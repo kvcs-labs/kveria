@@ -1,0 +1,11 @@
+# Third-Party Dependencies
+
+Runtime dependencies shipped or consumed by `@kveria/*` packages:
+
+| Package         | Version  | License      | Purpose                                                                                        |
+| :-------------- | :------- | :----------- | :--------------------------------------------------------------------------------------------- |
+| `@kvcs/core`    | `0.0.2`  | `Apache-2.0` | Rust/WASM KVCS ledger engine, QCCE closure builder, TMS impact analyzer, and `doctor` verifier |
+| `react`         | `19.3.1` | `MIT`        | UI component runtime for `@kveria/desktop`                                                     |
+| `react-dom`     | `19.3.1` | `MIT`        | DOM renderer for `@kveria/desktop`                                                             |
+| `zustand`       | `5.1.0`  | `MIT`        | Lightweight reactive store for UI & multi-Vault state                                          |
+| `dockview-core` | `8.11.1` | `MIT`        | Multi-tab and split-pane docking layout engine                                                 |

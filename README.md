@@ -1,5 +1,26 @@
-# kveria
+# Kveria
 
-> Incubation repository (`v0.0.1`) in [Kveria](https://github.com/kvcs-labs/kveria) (`kvcs-labs/kveria`).
+> **Status (`v0.0.1` incubation):** Private pre-release monorepo under [KVCS Labs](https://github.com/kvcs-labs). Target public release licensing (`v0.1.0+`): copyleft for the desktop application (`GPL-3.0-or-later`) and permissive licensing (`Apache-2.0` / `MIT`) for `@kveria/plugin-sdk` and companion tools. See [`LICENSE-POLICY.md`](LICENSE-POLICY.md).
 
-Establish the Kveria monorepo (@kveria/core, @kveria/plugin-sdk, @kveria/cli, @kveria/desktop), XDG paths, Day-1 i18n (en/zh-CN) & onboarding, Bitty 4-gate security lattice, Wheel-TS Three-Zone prefix-cache compiler, QCCE + D-RR retrieval, Pure Bun + Changesets + Lefthook + CodeQL + Nix flake.
+**Kveria** is a local-first, extensible Electron + CLI AI knowledge workbench built on:
+
+- **KVCS + QCCE** (<https://github.com/kvcs-labs/kvcs>): Append-only commit DAG, SHA-256 evidence-span grounding (`K-5`), temporal/reveal horizon isolation (`K-7`), Doyle TMS cascading invalidation, and hub-free `QCCE` retrieval with round-robin document diversity (`D-RR`).
+- **Wheel Three-Zone Prompt Compiler**: Byte-stable Zone 1 system prefix with append-only tail deltas for hot-reloaded skills, MCP tools, `AGENTS.md` edits, and source checkboxes.
+- **Bitty Capability Sandbox**: Deny-by-default 4-gate / 6-layer permission lattice, hard filesystem ceiling blocking sensitive directories (`~/.ssh`, keyrings, raw ledger files), and SHA-256 manifest pinning.
+
+## Monorepo Layout
+
+- `packages/core` (`@kveria/core`): Runtime-agnostic core services (paths, i18n, Vault/Profile state, keybinding conflict detection, security lattice, Three-Zone compiler, QCCE retrieval).
+- `packages/plugin-sdk` (`@kveria/plugin-sdk`): Extension SDK, capability bitmasks, sandboxed Custom Provider contract, and magic-byte format disambiguators.
+- `packages/cli` (`@kveria/cli`): Headless CLI entry point.
+- `apps/desktop` (`@kveria/desktop`): Electron + React 19 UI with `en` / `zh-CN` first-launch onboarding, `light-dark()` scoped themes, and multi-Vault switching.
+
+## Quickstart (Development)
+
+```bash
+PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 bun install
+just check
+just codeql
+```
+
+Run `just hooks-install` to enable Lefthook `pre-commit` (`bun fmt --check`, `bun lint --staged`) and `commit-msg` checks.
