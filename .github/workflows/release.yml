@@ -1,0 +1,54 @@
+name: Release npm Packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Validate Changesets and build without publishing to npm
+        type: boolean
+        required: true
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-npm
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Publish @kveria/* to npm
+    runs-on: ubuntu-latest
+    environment: release
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: canary
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          registry-url: "https://registry.npmjs.org"
+      - name: Install and verify gates
+        run: |
+          bun install --frozen-lockfile
+          bun fmt --no-script --check .
+          bun check --no-script
+          bun lint --no-script
+          bun test tests/unit tests/cli
+          bun run build
+      - name: Check Changesets status
+        run: ./node_modules/.bin/changeset status
+      - name: Publish packages via Changesets
+        if: ${{ !inputs.dry_run }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "::error::NPM_TOKEN secret is not configured in environment 'release'"
+            exit 1
+          fi
+          ./node_modules/.bin/changeset publish

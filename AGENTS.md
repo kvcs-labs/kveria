@@ -1,0 +1,26 @@
+# Kveria Monorepo Agent Guide
+
+## Scope and Architecture
+
+- Repository: <https://github.com/kvcs-labs/kveria> (private `v0.0.1` incubation).
+- Consumes `@kvcs/core` (WASM) from <https://github.com/kvcs-labs/kvcs> one-way. Never import domain/product logic back into `kvcs`.
+- Companion repositories:
+  - Docs: <https://github.com/kvcs-labs/kveria-docs>
+  - Plugin Registry: <https://github.com/kvcs-labs/kveria-plugins>
+  - Packaging & CD: <https://github.com/kvcs-labs/kveria-packaging>
+  - Website: <https://github.com/kvcs-labs/kveria-website>
+
+## Workspace Packages
+
+- `packages/core` (`@kveria/core`): XDG-first path resolution, `en`/`zh-CN` i18n, Vault manifest & session state, contextual `(chord, when)` keybindings, Bitty 4-gate permission lattice, Wheel-TS Three-Zone prefix-cache compiler, QCCE + `D-RR` retrieval pipeline.
+- `packages/plugin-sdk` (`@kveria/plugin-sdk`): Plugin manifest contracts, capability bitmasks, sandboxed Custom Provider template (`ctx.fetch` proxy, `AbortSignal`, normalized usage), and format/magic-byte ingestor interfaces.
+- `packages/cli` (`@kveria/cli` / `kveria`): Lightweight headless CLI for reads, diagnostics, permission explanation, keybinding conflict detection, and agent automation (no desktop GUI or daemon baggage).
+- `apps/desktop` (`@kveria/desktop`): Electron shell + React 19 + Dockview + Tailwind CSS v4 onboarding wizard and multi-Vault workbench built to `modern-web-guidance` standards.
+
+## Mandatory Rules
+
+1. **English & Google JS/TS Style Guide**: All code, identifiers, JSDoc comments, Markdown, commits, Issues, and PRs are English (`zh-CN` copy resides strictly in explicit i18n dictionaries). Every exported type, interface, class, constant, and function requires complete JSDoc.
+2. **Zero Hardcoded Host Paths or Secrets**: Use `$KVERIA_*` / `$XDG_*` variables and GitHub URLs. Never commit personal paths, usernames, or API keys.
+3. **Pure Bun Gates (`just check` & `just codeql`)**: Format (`bun fmt`), type-check (`bun check`), lint (`bun lint`), test (`bun test`), CI lint (`actionlint`), and local CodeQL (`just codeql`).
+4. **Modern Web Guidance**: Consult local `modern-web-guidance` before adding or changing HTML/CSS/client UI code.
+5. **CarryCtx Workflow**: Task prefix `KVR`, Milestone `v0.0.1`, dedicated branch & worktree per task, independent review before squash merge.
