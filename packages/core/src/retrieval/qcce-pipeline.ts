@@ -61,7 +61,7 @@ function isGroundedRecord(record: QcceCandidateRecord): boolean {
     Number.isInteger(record.endOffset) &&
     record.startOffset >= 0 &&
     record.endOffset > record.startOffset &&
-    record.quoteHash.trim().length > 0
+    record.quoteHash.trim().toLowerCase() === computeQuoteHash(record.excerpt)
   );
 }
 
