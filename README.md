@@ -1,6 +1,6 @@
 # Kveria
 
-> **Status (`v0.0.1` incubation):** Private pre-release monorepo under [KVCS Labs](https://github.com/kvcs-labs). Target public release licensing (`v0.1.0+`): copyleft for the desktop application (`GPL-3.0-or-later`) and permissive licensing (`Apache-2.0` / `MIT`) for `@kveria/plugin-sdk` and companion tools. See [`LICENSE-POLICY.md`](LICENSE-POLICY.md).
+> **Status (`v0.0.1` incubation):** Private pre-release monorepo under [KVCS Labs](https://github.com/kvcs-labs). Licensed under [`GPL-3.0-or-later`](LICENSE), with [`@kveria/plugin-sdk`](packages/plugin-sdk/LICENSE) permissively dual-boundary licensed under `Apache-2.0` so third-party plugins of any compatible license can target the extension API cleanly.
 
 **Kveria** is a local-first, extensible Electron + CLI AI knowledge workbench built on:
 
