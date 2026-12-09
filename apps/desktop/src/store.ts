@@ -9,6 +9,19 @@ import {
   type ThemeMode,
   type VaultManifest,
 } from "@kveria/core";
+import type { K5CitationSpan } from "./editor/index.ts";
+
+/** Default starter Markdown buffer displayed in the Knowledge View editor. */
+export const DEFAULT_WORKBENCH_DOCUMENT = [
+  "# Quickstart Knowledge Note",
+  "",
+  "Kveria preserves **exact UTF-8 offsets** for *KVCS K-5* `quoteSha256` citations.",
+  "",
+  "> Evidence-first retrieval grounds every summary in [Kveria](https://kveria.com).",
+  "",
+  "- [ ] Verify K-5 citation span offsets",
+  "- [x] Keep Vim preview opt-in (:vim on)",
+].join("\n");
 
 /** Four explicit steps of zero-config first-launch onboarding. */
 export type OnboardingStep = "locale" | "theme" | "vault-tour" | "finish";
@@ -26,6 +39,10 @@ export interface WorkbenchState {
   readonly profile: ProfileConfig | null;
   readonly activeVault: VaultManifest | null;
   readonly activeTabId: WorkbenchTabId;
+  readonly activeDocumentText: string;
+  readonly livePreviewEnabled: boolean;
+  readonly cursorUtf8Offset: number;
+  readonly activeCitationSpan: K5CitationSpan | null;
   readonly vimPreviewEnabled: boolean;
   readonly lastVimError: string | null;
   readonly agentTerminalOpen: boolean;
@@ -38,8 +55,14 @@ export interface WorkbenchState {
     readonly vaultRootUri?: string;
   }) => void;
   setActiveTab: (tab: WorkbenchTabId) => void;
+  setActiveDocumentText: (text: string) => void;
+  setLivePreviewEnabled: (enabled: boolean) => void;
+  toggleLivePreview: () => void;
+  setCursorUtf8Offset: (offset: number) => void;
+  setActiveCitationSpan: (span: K5CitationSpan | null) => void;
   openQuickstartVault: (vaultRootUri?: string) => void;
   enableVimPreviewWithCommand: (command: string) => boolean;
+  setVimPreviewEnabled: (enabled: boolean) => void;
   toggleAgentTerminal: () => void;
 }
 
@@ -50,6 +73,9 @@ export interface WorkbenchStoreOptions {
   readonly theme?: ThemeMode;
   readonly profileDir?: string;
   readonly groundedCardCount?: number;
+  readonly activeDocumentText?: string;
+  readonly livePreviewEnabled?: boolean;
+  readonly activeCitationSpan?: K5CitationSpan | null;
 }
 
 /**
@@ -78,6 +104,11 @@ export function createWorkbenchStore(
     profile: isFirstLaunch ? null : createDefaultProfile({ locale, theme }),
     activeVault: null,
     activeTabId: "notes",
+    activeDocumentText:
+      initial.activeDocumentText ?? DEFAULT_WORKBENCH_DOCUMENT,
+    livePreviewEnabled: initial.livePreviewEnabled ?? true,
+    cursorUtf8Offset: 0,
+    activeCitationSpan: initial.activeCitationSpan ?? null,
     vimPreviewEnabled: false,
     lastVimError: null,
     agentTerminalOpen: false,
@@ -119,6 +150,26 @@ export function createWorkbenchStore(
       set({ activeTabId: tab });
     },
 
+    setActiveDocumentText: (text) => {
+      set({ activeDocumentText: text });
+    },
+
+    setLivePreviewEnabled: (enabled) => {
+      set({ livePreviewEnabled: enabled });
+    },
+
+    toggleLivePreview: () => {
+      set((prev) => ({ livePreviewEnabled: !prev.livePreviewEnabled }));
+    },
+
+    setCursorUtf8Offset: (offset) => {
+      set({ cursorUtf8Offset: offset });
+    },
+
+    setActiveCitationSpan: (span) => {
+      set({ activeCitationSpan: span });
+    },
+
     openQuickstartVault: (vaultRootUri) => {
       set({
         activeVault: createQuickstartVaultManifest(
@@ -139,6 +190,13 @@ export function createWorkbenchStore(
         lastVimError: null,
       });
       return true;
+    },
+
+    setVimPreviewEnabled: (enabled) => {
+      set({
+        vimPreviewEnabled: enabled,
+        lastVimError: null,
+      });
     },
 
     toggleAgentTerminal: () => {
