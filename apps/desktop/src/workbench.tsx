@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { createTranslator } from "@kveria/core";
+import { MarkdownEditor } from "./editor/index.ts";
 import type { WorkbenchState, WorkbenchTabId } from "./store.ts";
 
 /** Props accepted by `WorkbenchShell`. */
@@ -189,6 +190,27 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                     </p>
                   )}
                 </div>
+                {state.activeTabId === "notes" && (
+                  <MarkdownEditor
+                    value={state.activeDocumentText}
+                    locale={state.locale}
+                    livePreviewEnabled={state.livePreviewEnabled}
+                    vimEnabled={state.vimPreviewEnabled}
+                    activeCitation={state.activeCitationSpan}
+                    onChange={(nextText) =>
+                      state.setActiveDocumentText(nextText)
+                    }
+                    onToggleLivePreview={(enabled) =>
+                      state.setLivePreviewEnabled(enabled)
+                    }
+                    onToggleVim={(enabled) =>
+                      state.setVimPreviewEnabled(enabled)
+                    }
+                    onCursorUtf8OffsetChange={(offset) =>
+                      state.setCursorUtf8Offset(offset)
+                    }
+                  />
+                )}
               </div>
             )}
           </section>

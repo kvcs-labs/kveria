@@ -9,6 +9,13 @@
   --text-muted: light-dark(oklch(48% 0.015 255), oklch(72% 0.01 250));
   --accent-primary: light-dark(oklch(52% 0.16 255), oklch(68% 0.15 245));
   --border-subtle: light-dark(oklch(88% 0.01 250), oklch(31% 0.014 255));
+  --status-danger: light-dark(oklch(52% 0.2 25), oklch(72% 0.18 25));
+  --surface-code: light-dark(oklch(94% 0.008 250), oklch(22% 0.015 255));
+  --surface-k5-highlight: light-dark(
+    oklch(92% 0.09 90 / 0.7),
+    oklch(38% 0.11 85 / 0.55)
+  );
+  --border-k5-highlight: light-dark(oklch(58% 0.16 75), oklch(75% 0.15 80));
 }
 
 [data-theme="light"] {
@@ -38,4 +45,129 @@ body {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+.kveria-editor-toolbar button {
+  background-color: var(--surface-elevated);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.kveria-editor-toolbar button[aria-pressed="true"] {
+  background-color: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: oklch(99% 0 0);
+}
+
+.kveria-editor-toolbar button:focus-visible,
+.kveria-editor-shell .cm-editor.cm-focused {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.kveria-editor-shell .cm-editor {
+  background-color: transparent;
+  color: var(--text-primary);
+  font-size: 0.9375rem;
+  line-height: 1.65;
+  min-height: 14rem;
+}
+
+.kveria-editor-shell .cm-scroller {
+  font-family:
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    sans-serif;
+}
+
+.kveria-editor-shell .cm-content {
+  caret-color: var(--accent-primary);
+}
+
+.kveria-editor-shell img.cm-widgetBuffer {
+  display: inline;
+  vertical-align: baseline;
+  height: 1em;
+  width: 0;
+}
+
+.cm-kv-heading-1,
+.cm-kv-heading-2,
+.cm-kv-heading-3,
+.cm-kv-heading-4,
+.cm-kv-heading-5,
+.cm-kv-heading-6 {
+  font-weight: 700;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+
+.cm-kv-heading-1 {
+  font-size: 1.5rem;
+  line-height: 1.3;
+}
+
+.cm-kv-heading-2 {
+  font-size: 1.3rem;
+  line-height: 1.35;
+}
+
+.cm-kv-heading-3 {
+  font-size: 1.15rem;
+}
+
+.cm-kv-heading-4,
+.cm-kv-heading-5,
+.cm-kv-heading-6 {
+  font-size: 1rem;
+}
+
+.cm-kv-strong {
+  font-weight: 700;
+}
+
+.cm-kv-emphasis {
+  font-style: italic;
+}
+
+.cm-kv-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.875em;
+  background-color: var(--surface-code);
+  border-radius: 0.25rem;
+  padding: 0.1em 0.3em;
+}
+
+.cm-kv-link {
+  color: var(--accent-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.cm-kv-quote {
+  border-left: 3px solid var(--accent-primary);
+  padding-left: 0.75rem;
+  color: var(--text-muted);
+}
+
+.cm-kv-task-preview::before {
+  content: "☐ ";
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+.cm-kv-task-done.cm-kv-task-preview::before {
+  content: "☑ ";
+}
+
+.cm-kv-task-done {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+.cm-kv-k5-highlight {
+  background-color: var(--surface-k5-highlight);
+  border-bottom: 2px solid var(--border-k5-highlight);
+  border-radius: 0.15rem;
 }
