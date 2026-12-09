@@ -1,0 +1,629 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  openKvcsVaultLedger,
+  openVaultDatabase,
+  resolveVaultStoragePaths,
+  type EnvMap,
+  type SourceSpan,
+} from "@kveria/core";
+import {
+  parseJsonc,
+  resolveSourceRootUri,
+  resolveVaultManifestPath,
+  runCli,
+  runCliAsync,
+} from "../../packages/cli/src/index.ts";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix = "kveria-cli-vault-test-"): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+interface TestVaultEnv {
+  readonly rootDir: string;
+  readonly configDir: string;
+  readonly dataDir: string;
+  readonly vaultsDir: string;
+  readonly notesDir: string;
+  readonly env: EnvMap;
+}
+
+function createIsolatedEnv(vaultId = "alpha"): TestVaultEnv {
+  const rootDir = makeTempDir();
+  const configDir = join(rootDir, "config");
+  const dataDir = join(rootDir, "data");
+  const vaultsDir = join(rootDir, "vaults");
+  const notesDir = join(vaultsDir, vaultId, "notes");
+
+  mkdirSync(configDir, { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(notesDir, { recursive: true });
+
+  const env: EnvMap = {
+    HOME: rootDir,
+    KVERIA_CONFIG_PATH: configDir,
+    KVERIA_DATA_PATH: dataDir,
+    KVERIA_VAULT_PATH: vaultsDir,
+  };
+
+  return {
+    rootDir,
+    configDir,
+    dataDir,
+    vaultsDir,
+    notesDir,
+    env,
+  };
+}
+
+function writeJsoncManifest(
+  vaultsDir: string,
+  vaultId: string,
+  rootUri = `$KVERIA_VAULT_PATH/${vaultId}/notes`,
+): string {
+  const manifestPath = join(vaultsDir, `${vaultId}.vault.jsonc`);
+  const content = [
+    "// Vault manifest with JSONC comments and trailing commas",
+    "{",
+    '  "schemaVersion": 1,',
+    `  "id": "${vaultId}",`,
+    `  "name": "Vault ${vaultId}",`,
+    '  "createdAt": "2026-12-09T00:00:00.000Z",',
+    '  "relocationHint": "prompt",',
+    "  /* Sources aggregated without copying files */",
+    '  "sources": [',
+    "    {",
+    '      "id": "primary",',
+    '      "label": "Primary Notes",',
+    `      "rootUri": "${rootUri}",`,
+    '      "includeGlobs": ["**/*.md", "**/*.txt",],',
+    '      "excludeGlobs": ["**/.git/**",],',
+    "    },",
+    "  ],",
+    "}",
+  ].join("\n");
+  writeFileSync(manifestPath, content, "utf8");
+  return manifestPath;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir !== undefined) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe("@kveria/cli Vault & KVCS Commands", () => {
+  test("parseJsonc strips comments, BOM, and trailing commas while preserving quoted strings", () => {
+    const raw = [
+      "\uFEFF// Leading comment",
+      "{",
+      '  "url": "https://example.com//path/*not-comment*/",',
+      '  "escaped": "value \\" // still inside string",',
+      '  "escapedSlash": "value \\\\", // trailing comment after escaped backslash',
+      "  /* Multi-line",
+      "     block comment */",
+      '  "nested": {',
+      '    "ok": true,',
+      "  },",
+      '  "items": [1, 2, 3,],',
+      "}",
+    ].join("\n");
+
+    const parsed = parseJsonc(raw) as {
+      url: string;
+      escaped: string;
+      escapedSlash: string;
+      nested: { ok: boolean };
+      items: number[];
+    };
+    expect(parsed.url).toBe("https://example.com//path/*not-comment*/");
+    expect(parsed.escaped).toBe('value " // still inside string');
+    expect(parsed.escapedSlash).toBe("value \\");
+    expect(parsed.nested.ok).toBe(true);
+    expect(parsed.items).toEqual([1, 2, 3]);
+
+    expect(() => parseJsonc('{"a": 1 /* unclosed')).toThrow(
+      "Unterminated block comment",
+    );
+  });
+
+  test("resolves manifest paths and source root URIs from env and rejects missing HOME", () => {
+    const { rootDir, configDir, dataDir, vaultsDir, env } = createIsolatedEnv();
+
+    expect(resolveVaultManifestPath("alpha", env)).toBe(
+      join(vaultsDir, "alpha.vault.jsonc"),
+    );
+    expect(resolveVaultManifestPath("./custom.vault.jsonc", env)).toContain(
+      "custom.vault.jsonc",
+    );
+    expect(resolveSourceRootUri("$KVERIA_VAULT_PATH/notes", env)).toBe(
+      join(vaultsDir, "notes"),
+    );
+    expect(resolveSourceRootUri("$KVERIA_CONFIG_PATH/extra", env)).toBe(
+      join(configDir, "extra"),
+    );
+    expect(resolveSourceRootUri("$KVERIA_DATA_PATH/blobs", env)).toBe(
+      join(dataDir, "blobs"),
+    );
+    expect(resolveSourceRootUri("$HOME/docs", env)).toBe(join(rootDir, "docs"));
+    expect(() => resolveSourceRootUri("$HOME/docs", {})).toThrow(
+      "neither HOME nor USERPROFILE is set",
+    );
+  });
+
+  test("vault reconcile supports --dry-run without mutating DB and relocates at $0 LLM cost", async () => {
+    const { vaultsDir, notesDir, env } = createIsolatedEnv("alpha");
+    writeJsoncManifest(vaultsDir, "alpha");
+
+    mkdirSync(join(notesDir, "inbox"), { recursive: true });
+    mkdirSync(join(notesDir, "archive"), { recursive: true });
+    const noteBody =
+      "Kveria vault reconciliation tracks file identity across renames cleanly.";
+    const originalFile = join(notesDir, "inbox", "overview.md");
+    writeFileSync(originalFile, noteBody, "utf8");
+
+    const storagePaths = resolveVaultStoragePaths("alpha", env);
+
+    // Dry-run before any DB exists must not create SQLite on disk.
+    const initialDryRun = await runCliAsync(
+      ["vault", "reconcile", "alpha", "--dry-run", "--json"],
+      env,
+    );
+    expect(initialDryRun.exitCode).toBe(0);
+    expect(existsSync(storagePaths.databaseFile)).toBe(false);
+    const dryPayload = JSON.parse(initialDryRun.stdout) as {
+      vaultId: string;
+      dryRun: boolean;
+      summary: { addedCount: number; kvcsCommitsAppended: number };
+    };
+    expect(dryPayload.vaultId).toBe("alpha");
+    expect(dryPayload.dryRun).toBe(true);
+    expect(dryPayload.summary.addedCount).toBe(1);
+    expect(dryPayload.summary.kvcsCommitsAppended).toBe(0);
+
+    // Real reconcile writes locators, chunks, and KVCS commit.
+    const realReconcile = await runCliAsync(
+      ["vault", "reconcile", "alpha", "--json"],
+      env,
+    );
+    expect(realReconcile.exitCode).toBe(0);
+    expect(existsSync(storagePaths.databaseFile)).toBe(true);
+    const realPayload = JSON.parse(realReconcile.stdout) as {
+      changes: Array<{ action: string; docId: string; relativePath: string }>;
+      summary: { addedCount: number; kvcsCommitsAppended: number };
+    };
+    expect(realPayload.summary.addedCount).toBe(1);
+    expect(realPayload.summary.kvcsCommitsAppended).toBe(1);
+    const trackedDocId = realPayload.changes[0]!.docId;
+
+    // Rename the file on disk.
+    const renamedFile = join(notesDir, "archive", "overview-renamed.md");
+    renameSync(originalFile, renamedFile);
+
+    // Dry-run after rename must leave the persisted locator and DB untouched.
+    const mtimeBeforeDryRun = statSync(storagePaths.databaseFile).mtimeMs;
+    const postRenameDryRun = await runCliAsync(
+      ["vault", "reconcile", "alpha", "--dry-run", "--json"],
+      env,
+    );
+    expect(postRenameDryRun.exitCode).toBe(0);
+    const postRenameDryPayload = JSON.parse(postRenameDryRun.stdout) as {
+      summary: { relocatedCount: number; llmCallsSavedByRelocation: number };
+    };
+    expect(postRenameDryPayload.summary.relocatedCount).toBe(1);
+    expect(postRenameDryPayload.summary.llmCallsSavedByRelocation).toBe(1);
+    expect(statSync(storagePaths.databaseFile).mtimeMs).toBe(mtimeBeforeDryRun);
+
+    // Real reconcile persists relocation with zero LLM cost and preserves docId.
+    const relocateRes = await runCliAsync(["vault", "reconcile", "alpha"], env);
+    expect(relocateRes.exitCode).toBe(0);
+    expect(relocateRes.stdout).toContain("Vault Reconcile: alpha");
+    expect(relocateRes.stdout).toContain("Relocated: 1");
+    expect(relocateRes.stdout).toContain("LLM Calls Saved By Relocation: 1");
+
+    const dbCheck = await openVaultDatabase({
+      filename: storagePaths.databaseFile,
+      readonly: true,
+    });
+    try {
+      const loc = dbCheck.getLocatorByDocId(trackedDocId);
+      expect(loc?.relativePath).toBe("archive/overview-renamed.md");
+      expect(loc?.status).toBe("active");
+    } finally {
+      dbCheck.close();
+    }
+
+    // Delete file + reconcile with --confirm-missing retracts it cleanly.
+    unlinkSync(renamedFile);
+    const retractRes = await runCliAsync(
+      ["vault", "reconcile", "alpha", "--confirm-missing", "--json"],
+      env,
+    );
+    expect(retractRes.exitCode).toBe(0);
+    const retractPayload = JSON.parse(retractRes.stdout) as {
+      summary: { retractedCount: number };
+    };
+    expect(retractPayload.summary.retractedCount).toBe(1);
+  });
+
+  test("query enforces --as-of and --horizon while returning grounded QCCE cards and FTS hits", async () => {
+    const { vaultsDir, notesDir, env } = createIsolatedEnv("beta");
+    writeJsoncManifest(vaultsDir, "beta");
+
+    const noteContent =
+      "Apollo kernel architecture enforces deterministic grounding.";
+    writeFileSync(join(notesDir, "apollo.md"), noteContent, "utf8");
+
+    const reconcileRes = await runCliAsync(
+      ["vault", "reconcile", "beta", "--json"],
+      env,
+    );
+    expect(reconcileRes.exitCode).toBe(0);
+    const reconcilePayload = JSON.parse(reconcileRes.stdout) as {
+      changes: Array<{ docId: string }>;
+    };
+    const docId = reconcilePayload.changes[0]!.docId;
+    const chunkId = `${docId}#0`;
+
+    // Seed two KVCS assertion commits at distinct reveal ordinals and effective_from dates.
+    const storagePaths = resolveVaultStoragePaths("beta", env);
+    const db = await openVaultDatabase({ filename: storagePaths.databaseFile });
+    const ledger = await openKvcsVaultLedger({ repoId: "beta", database: db });
+    try {
+      const span: SourceSpan = {
+        ...ledger.core.spanForSubstring({
+          docId,
+          blockId: chunkId,
+          text: noteContent,
+          needle: "Apollo kernel architecture",
+        }),
+      };
+      ledger.appendCommit({
+        commitId: "c:early",
+        revealOrdinal: 2,
+        ops: [
+          {
+            op_id: "op-ent-apollo",
+            op_kind: "ADD_ENTITY",
+            scope_id: "scope:main",
+            target_id: "ent:apollo",
+            payload: { entity_type: "system" },
+            evidence: span,
+          },
+          {
+            op_id: "op-name-apollo",
+            op_kind: "ADD_NAME",
+            scope_id: "scope:main",
+            target_id: "name:apollo",
+            payload: {
+              name_id: "name:apollo",
+              entity_id: "ent:apollo",
+              display_text: "Apollo",
+              name_kind: "canonical",
+            },
+            evidence: span,
+          },
+          {
+            op_id: "op-asrt-early",
+            op_kind: "ADD_ASSERTION",
+            scope_id: "scope:main",
+            target_id: "asrt:apollo-grounding",
+            payload: {
+              subject_id: "ent:apollo",
+              predicate: "enforces",
+              object_ref: "ent:grounding",
+              epistemic_status: "asserted",
+              effective_from: "2026-01-15",
+            },
+            evidence: span,
+          },
+        ],
+      });
+
+      ledger.appendCommit({
+        commitId: "c:future",
+        revealOrdinal: 5,
+        ops: [
+          {
+            op_id: "op-asrt-future",
+            op_kind: "ADD_ASSERTION",
+            scope_id: "scope:main",
+            target_id: "asrt:apollo-future",
+            payload: {
+              subject_id: "ent:apollo",
+              predicate: "ships_in",
+              object_ref: "ent:v2",
+              epistemic_status: "asserted",
+              effective_from: "2026-11-01",
+            },
+            evidence: span,
+          },
+        ],
+      });
+    } finally {
+      ledger.close();
+      db.close();
+    }
+
+    // Horizon 3 + as-of 2026-06-01 must include early assertion and hide future assertion.
+    const boundedRes = await runCliAsync(
+      [
+        "query",
+        "beta",
+        "Apollo",
+        "--as-of",
+        "2026-06-01",
+        "--horizon",
+        "3",
+        "--max-cards",
+        "5",
+        "--json",
+      ],
+      env,
+    );
+    expect(boundedRes.exitCode).toBe(0);
+    const boundedPayload = JSON.parse(boundedRes.stdout) as {
+      vaultId: string;
+      question: string;
+      asOf: string | null;
+      horizon: number | null;
+      stateHash: string;
+      cards: Array<{ assertionId: string; quote: string }>;
+      ftsHits: Array<{ chunkId: string; docId: string }>;
+      rejected: { outOfHorizon: number };
+    };
+    expect(boundedPayload.vaultId).toBe("beta");
+    expect(boundedPayload.asOf).toBe("2026-06-01");
+    expect(boundedPayload.horizon).toBe(3);
+    expect(boundedPayload.stateHash.length).toBeGreaterThan(0);
+    expect(boundedPayload.cards.map((card) => card.assertionId)).toEqual([
+      "asrt:apollo-grounding",
+    ]);
+    expect(boundedPayload.rejected.outOfHorizon).toBe(1);
+    expect(boundedPayload.ftsHits.length).toBeGreaterThanOrEqual(1);
+    expect(boundedPayload.ftsHits[0]?.docId).toBe(docId);
+
+    // Human-readable output without --json.
+    const humanRes = await runCliAsync(["query", "beta", "Apollo"], env);
+    expect(humanRes.exitCode).toBe(0);
+    expect(humanRes.stdout).toContain("Vault Query: beta");
+    expect(humanRes.stdout).toContain("Grounded Evidence Cards: 2");
+    expect(humanRes.stdout).toContain("FTS5 Chunk Hits: 1");
+    expect(humanRes.stdout).toContain("Apollo kernel architecture");
+
+    // Validation errors on invalid flags or missing arguments return exit code 1.
+    expect((await runCliAsync(["query", "beta"], env)).exitCode).toBe(1);
+    expect(
+      (await runCliAsync(["query", "beta", "Apollo", "--horizon", "-1"], env))
+        .exitCode,
+    ).toBe(1);
+    expect(
+      (await runCliAsync(["query", "beta", "Apollo", "--max-cards", "0"], env))
+        .exitCode,
+    ).toBe(1);
+    expect(
+      (
+        await runCliAsync(
+          ["query", "beta", "Apollo", "--as-of", "2026-02-30"],
+          env,
+        )
+      ).exitCode,
+    ).toBe(1);
+
+    // Query must preserve existing reconciled DB mtime (read-only posture).
+    const mtimeBeforeQuery = statSync(storagePaths.databaseFile).mtimeMs;
+    const roQueryRes = await runCliAsync(
+      ["query", "beta", "Apollo", "--json"],
+      env,
+    );
+    expect(roQueryRes.exitCode).toBe(0);
+    expect(statSync(storagePaths.databaseFile).mtimeMs).toBe(mtimeBeforeQuery);
+  });
+
+  test("doctor --vault verifies SQLite + KVCS spans, supports --since, and exits 2 on tamper", async () => {
+    const { vaultsDir, notesDir, env } = createIsolatedEnv("gamma");
+    const manifestPath = writeJsoncManifest(vaultsDir, "gamma");
+
+    const noteContent = "Doctor checks grounded spans and commit horizons.";
+    writeFileSync(join(notesDir, "doctor.md"), noteContent, "utf8");
+
+    const reconcileRes = await runCliAsync(
+      ["vault", "reconcile", manifestPath, "--json"],
+      env,
+    );
+    expect(reconcileRes.exitCode).toBe(0);
+    const reconcilePayload = JSON.parse(reconcileRes.stdout) as {
+      changes: Array<{ docId: string; kvcsCommitId?: string }>;
+    };
+    const docId = reconcilePayload.changes[0]!.docId;
+    const baseCommitId = reconcilePayload.changes[0]!.kvcsCommitId!;
+    const chunkId = `${docId}#0`;
+
+    // Healthy vault passes with exit code 0 and preserves DB mtime (read-only posture).
+    const storagePaths = resolveVaultStoragePaths("gamma", env);
+    const mtimeBeforeDoctor = statSync(storagePaths.databaseFile).mtimeMs;
+    const cleanDoctor = await runCliAsync(
+      ["doctor", "--vault", "gamma", "--json"],
+      env,
+    );
+    expect(cleanDoctor.exitCode).toBe(0);
+    expect(statSync(storagePaths.databaseFile).mtimeMs).toBe(mtimeBeforeDoctor);
+    const cleanPayload = JSON.parse(cleanDoctor.stdout) as {
+      vaultId: string;
+      ok: boolean;
+      sqlite: { ok: boolean };
+      kvcs: { ok: boolean; violations: unknown[]; checked_commits: number };
+    };
+    expect(cleanPayload.ok).toBe(true);
+    expect(cleanPayload.sqlite.ok).toBe(true);
+    expect(cleanPayload.kvcs.ok).toBe(true);
+    expect(cleanPayload.kvcs.checked_commits).toBe(1);
+
+    // --since <baseCommitId> passes with 0 subsequent commits checked.
+    const sinceDoctor = await runCliAsync(
+      ["doctor", "--vault", manifestPath, "--since", baseCommitId, "--json"],
+      env,
+    );
+    expect(sinceDoctor.exitCode).toBe(0);
+    const sincePayload = JSON.parse(sinceDoctor.stdout) as {
+      ok: boolean;
+      kvcs: { checked_commits: number };
+    };
+    expect(sincePayload.ok).toBe(true);
+    expect(sincePayload.kvcs.checked_commits).toBe(0);
+
+    // Append a commit with a tampered quote_sha256 span; doctor must exit 2.
+    const db = await openVaultDatabase({ filename: storagePaths.databaseFile });
+    const ledger = await openKvcsVaultLedger({ repoId: "gamma", database: db });
+    try {
+      ledger.appendCommit({
+        commitId: "c:tampered",
+        ops: [
+          {
+            op_id: "op-tampered-span",
+            op_kind: "ADD_ENTITY",
+            scope_id: "scope:main",
+            target_id: "ent:tampered",
+            payload: { entity_type: "note" },
+            evidence: {
+              doc_id: docId,
+              block_id: chunkId,
+              char_start: 0,
+              char_end: 13,
+              quote: "Doctor checks",
+              quote_sha256: "0".repeat(64),
+            },
+          },
+        ],
+      });
+    } finally {
+      ledger.close();
+      db.close();
+    }
+
+    const tamperedDoctor = await runCliAsync(
+      ["doctor", "--vault", "gamma", "--json"],
+      env,
+    );
+    expect(tamperedDoctor.exitCode).toBe(2);
+    const tamperedPayload = JSON.parse(tamperedDoctor.stdout) as {
+      ok: boolean;
+      kvcs: { ok: boolean; violations: Array<{ op_id?: string }> };
+    };
+    expect(tamperedPayload.ok).toBe(false);
+    expect(tamperedPayload.kvcs.ok).toBe(false);
+    expect(
+      tamperedPayload.kvcs.violations.some(
+        (v) => v.op_id === "op-tampered-span",
+      ),
+    ).toBe(true);
+
+    // Invalid doctor --vault arguments return exit code 1.
+    expect((await runCliAsync(["doctor", "--vault"], env)).exitCode).toBe(1);
+    expect(
+      (await runCliAsync(["doctor", "--since", "c:1"], env)).exitCode,
+    ).toBe(1);
+    expect(
+      (await runCliAsync(["doctor", "--vault", "missing-vault"], env)).exitCode,
+    ).toBe(1);
+    expect(
+      (await runCliAsync(["doctor", "--vault", "gamma", "--bogus"], env))
+        .exitCode,
+    ).toBe(1);
+
+    // Missing/corrupted source_chunks table still returns structured exitCode 2 report.
+    const corruptDb = await openVaultDatabase({
+      filename: storagePaths.databaseFile,
+    });
+    try {
+      corruptDb.adapter.exec("DROP TABLE source_chunks");
+    } finally {
+      corruptDb.close();
+    }
+    const missingTableDoctor = await runCliAsync(
+      ["doctor", "--vault", "gamma", "--json"],
+      env,
+    );
+    expect(missingTableDoctor.exitCode).toBe(2);
+    const missingTablePayload = JSON.parse(missingTableDoctor.stdout) as {
+      ok: boolean;
+      sqlite: { ok: boolean };
+      kvcs: { ok: boolean; violations: Array<{ code?: string }> };
+    };
+    expect(missingTablePayload.ok).toBe(false);
+    expect(missingTablePayload.sqlite.ok).toBe(true);
+    expect(missingTablePayload.kvcs.ok).toBe(false);
+    expect(missingTablePayload.kvcs.violations[0]?.code).toBe(
+      "KVCS_LEDGER_AUDIT_ERROR",
+    );
+  });
+
+  test("unreconciled vault query and doctor --vault exit 1 without creating vault.sqlite", async () => {
+    const { vaultsDir, env } = createIsolatedEnv("unreconciled");
+    writeJsoncManifest(vaultsDir, "unreconciled");
+    const storagePaths = resolveVaultStoragePaths("unreconciled", env);
+    expect(existsSync(storagePaths.databaseFile)).toBe(false);
+
+    const queryRes = await runCliAsync(
+      ["query", "unreconciled", "anything", "--json"],
+      env,
+    );
+    expect(queryRes.exitCode).toBe(1);
+    expect(queryRes.stderr).toContain("Vault database not found");
+    expect(existsSync(storagePaths.databaseFile)).toBe(false);
+
+    const doctorRes = await runCliAsync(
+      ["doctor", "--vault", "unreconciled", "--json"],
+      env,
+    );
+    expect(doctorRes.exitCode).toBe(1);
+    expect(doctorRes.stderr).toContain("Vault database not found");
+    expect(existsSync(storagePaths.databaseFile)).toBe(false);
+  });
+
+  test("preserves zero-config doctor --json and rejects async commands in sync runCli", async () => {
+    const { env } = createIsolatedEnv("zero");
+
+    const syncRes = runCli(["doctor", "--json"], env);
+    const asyncRes = await runCliAsync(["doctor", "--json"], env);
+
+    expect(syncRes.exitCode).toBe(0);
+    expect(asyncRes.exitCode).toBe(0);
+    expect(asyncRes.stdout).toBe(syncRes.stdout);
+
+    const parsed = JSON.parse(syncRes.stdout) as {
+      zeroConfigFirstLaunch: boolean;
+      supportedLocales: string[];
+    };
+    expect(parsed.zeroConfigFirstLaunch).toBe(true);
+    expect(parsed.supportedLocales).toContain("en");
+
+    expect(runCli(["vault", "reconcile", "zero"], env).exitCode).toBe(1);
+    expect(runCli(["query", "zero", "test"], env).exitCode).toBe(1);
+    expect(runCli(["doctor", "--vault", "zero"], env).exitCode).toBe(1);
+
+    const helpRes = runCli(["--help"]);
+    expect(helpRes.exitCode).toBe(0);
+    expect(helpRes.stdout).toContain("vault reconcile");
+    expect(helpRes.stdout).toContain("kveria query");
+    expect(helpRes.stdout).toContain("doctor --vault");
+  });
+});
