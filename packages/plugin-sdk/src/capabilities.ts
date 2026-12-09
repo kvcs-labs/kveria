@@ -6,7 +6,20 @@ export type CapabilityName =
   | "llm:embed"
   | "network:outbound"
   | "pty:spawn"
-  | "ui:panel";
+  | "ui:panel"
+  | "process:spawn";
+
+/** Ordered list of all canonical capability names recognized by `@kveria/plugin-sdk`. */
+export const ALL_CAPABILITY_NAMES: readonly CapabilityName[] = [
+  "vault:read",
+  "vault:write",
+  "llm:complete",
+  "llm:embed",
+  "network:outbound",
+  "pty:spawn",
+  "ui:panel",
+  "process:spawn",
+];
 
 /** Compact bitwise capability flags for fast runtime capability mask checks. */
 export const PluginCapabilityFlags = {
@@ -18,6 +31,7 @@ export const PluginCapabilityFlags = {
   NETWORK_OUTBOUND: 1 << 4,
   PTY_SPAWN: 1 << 5,
   UI_PANEL: 1 << 6,
+  PROCESS_SPAWN: 1 << 7,
 } as const;
 
 const CAPABILITY_FLAG_MAP: Readonly<Record<CapabilityName, number>> = {
@@ -28,6 +42,7 @@ const CAPABILITY_FLAG_MAP: Readonly<Record<CapabilityName, number>> = {
   "network:outbound": PluginCapabilityFlags.NETWORK_OUTBOUND,
   "pty:spawn": PluginCapabilityFlags.PTY_SPAWN,
   "ui:panel": PluginCapabilityFlags.UI_PANEL,
+  "process:spawn": PluginCapabilityFlags.PROCESS_SPAWN,
 };
 
 /**
