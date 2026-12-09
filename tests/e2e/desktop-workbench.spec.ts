@@ -1,0 +1,811 @@
+import { expect, test, type Page } from "@playwright/test";
+
+interface RecordedBridgeState {
+  readonly relocations: Array<{
+    readonly vaultIdOrPath: string;
+    readonly sourceRefId: string;
+    readonly nextRootUri: string;
+  }>;
+  readonly doctorRuns: Array<{
+    readonly vaultId: string;
+    readonly checkHorizons?: boolean;
+    readonly checkCharCutoffs?: boolean;
+  }>;
+  readonly pluginInstalls: Array<{
+    readonly bundlePath: string;
+    readonly expectedBundleSha256?: string;
+    readonly overwrite?: boolean;
+  }>;
+  readonly ptyOpens: Array<{
+    readonly command: string;
+    readonly cols?: number;
+    readonly rows?: number;
+  }>;
+  readonly ptyWrites: Array<{
+    readonly sessionId: string;
+    readonly data: string;
+  }>;
+  readonly ptyCloses: Array<{ readonly sessionId: string }>;
+}
+
+interface AttachedErrorTracker {
+  readonly consoleErrors: string[];
+  readonly pageErrors: string[];
+}
+
+function attachErrorTracker(page: Page): AttachedErrorTracker {
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  page.on("console", (msg) => {
+    if (msg.type() === "error") {
+      consoleErrors.push(msg.text());
+    }
+  });
+  page.on("pageerror", (err) => {
+    pageErrors.push(err.message);
+  });
+  return { consoleErrors, pageErrors };
+}
+
+async function installDeterministicKveriaBridge(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const dataListeners = new Set<
+      (event: { readonly sessionId: string; readonly data: string }) => void
+    >();
+    const exitListeners = new Set<
+      (event: {
+        readonly sessionId: string;
+        readonly exitCode: number;
+        readonly signal?: number;
+      }) => void
+    >();
+
+    let nextSessionSeq = 0;
+
+    const mockLog: RecordedBridgeState = {
+      relocations: [],
+      doctorRuns: [],
+      pluginInstalls: [],
+      ptyOpens: [],
+      ptyWrites: [],
+      ptyCloses: [],
+    };
+
+    const bridge = {
+      relocateVaultSource(request: {
+        readonly vaultIdOrPath: string;
+        readonly sourceRefId: string;
+        readonly nextRootUri: string;
+      }) {
+        mockLog.relocations.push(request);
+        return Promise.resolve({ ok: true, ...request });
+      },
+      runDoctor(request: {
+        readonly vaultId: string;
+        readonly checkHorizons?: boolean;
+        readonly checkCharCutoffs?: boolean;
+      }) {
+        mockLog.doctorRuns.push(request);
+        return Promise.resolve({ ok: true, ...request });
+      },
+      installLocalPlugin(request: {
+        readonly bundlePath: string;
+        readonly expectedBundleSha256?: string;
+        readonly overwrite?: boolean;
+      }) {
+        mockLog.pluginInstalls.push(request);
+        return Promise.resolve({ ok: true, ...request });
+      },
+      openPty(request: {
+        readonly command: string;
+        readonly args?: readonly string[];
+        readonly cwd?: string;
+        readonly cols?: number;
+        readonly rows?: number;
+        readonly title?: string;
+      }) {
+        nextSessionSeq += 1;
+        const sessionId = `pty-e2e-${nextSessionSeq}`;
+        mockLog.ptyOpens.push({
+          command: request.command,
+          ...(request.cols !== undefined ? { cols: request.cols } : {}),
+          ...(request.rows !== undefined ? { rows: request.rows } : {}),
+        });
+        const record = {
+          sessionId,
+          pid: 42000 + nextSessionSeq,
+          command: request.command,
+          cwd: request.cwd ?? "/workspace/kveria",
+          cols: request.cols ?? 80,
+          rows: request.rows ?? 24,
+          createdAt: "2026-12-09T18:00:00.000Z",
+        };
+        queueMicrotask(() => {
+          for (const listener of dataListeners) {
+            listener({
+              sessionId,
+              data: "\x1b[32mkveria-pty$\x1b[0m ready\r\n",
+            });
+          }
+        });
+        return Promise.resolve(record);
+      },
+      writePty(request: { readonly sessionId: string; readonly data: string }) {
+        mockLog.ptyWrites.push(request);
+        queueMicrotask(() => {
+          for (const listener of dataListeners) {
+            listener({ sessionId: request.sessionId, data: request.data });
+          }
+        });
+        return Promise.resolve();
+      },
+      resizePty() {
+        return Promise.resolve();
+      },
+      closePty(request: { readonly sessionId: string }) {
+        mockLog.ptyCloses.push(request);
+        queueMicrotask(() => {
+          for (const listener of exitListeners) {
+            listener({ sessionId: request.sessionId, exitCode: 0 });
+          }
+        });
+        return Promise.resolve({ sessionId: request.sessionId, closed: true });
+      },
+      onPtyData(
+        listener: (event: {
+          readonly sessionId: string;
+          readonly data: string;
+        }) => void,
+      ) {
+        dataListeners.add(listener);
+        return () => {
+          dataListeners.delete(listener);
+        };
+      },
+      onPtyExit(
+        listener: (event: {
+          readonly sessionId: string;
+          readonly exitCode: number;
+          readonly signal?: number;
+        }) => void,
+      ) {
+        exitListeners.add(listener);
+        return () => {
+          exitListeners.delete(listener);
+        };
+      },
+    };
+
+    const host = window as unknown as {
+      kveria?: typeof bridge;
+      __kveriaMockLog?: RecordedBridgeState;
+    };
+    host.kveria = bridge;
+    host.__kveriaMockLog = mockLog;
+  });
+}
+
+async function readMockLog(page: Page): Promise<RecordedBridgeState> {
+  return page.evaluate(() => {
+    const host = window as unknown as {
+      readonly __kveriaMockLog?: RecordedBridgeState;
+    };
+    if (host.__kveriaMockLog === undefined) {
+      throw new Error("Expected window.__kveriaMockLog to be installed.");
+    }
+    return host.__kveriaMockLog;
+  });
+}
+
+async function completeOnboardingToQuickstart(page: Page): Promise<void> {
+  await page.goto("/");
+  await expect(
+    page.getByRole("dialog", { name: "Kveria First-Launch Setup" }),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Select your visual theme" }),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "Light Paper" }).click();
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(
+    page.getByRole("heading", {
+      name: "Meet Kveria Vaults & Evidence-First AI",
+    }),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("button", { name: "Create Quickstart Vault" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Quickstart Vault" }),
+  ).toBeVisible();
+}
+
+test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
+  test("1. enforces strict CSP without unsafe-inline and completes zero-config onboarding with zh-CN switch/back", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page);
+
+    const response = await page.goto("/");
+    expect(response).not.toBeNull();
+    const cspHeader = response?.headers()["content-security-policy"] ?? "";
+    expect(cspHeader).not.toContain("'unsafe-inline'");
+    expect(cspHeader).toContain("style-src 'self'");
+    expect(cspHeader).toContain("script-src 'self' 'sha256-");
+
+    const metaCsp = await page
+      .locator('meta[http-equiv="Content-Security-Policy"]')
+      .getAttribute("content");
+    expect(metaCsp).not.toBeNull();
+    expect(metaCsp ?? "").not.toContain("'unsafe-inline'");
+
+    const onboardingDialog = page.getByRole("dialog", {
+      name: "Kveria First-Launch Setup",
+    });
+    await expect(onboardingDialog).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Choose your interface language" }),
+    ).toBeVisible();
+
+    // Switch to zh-CN during onboarding and verify localized copy, then switch back to en.
+    await page
+      .getByRole("button", { name: "Simplified Chinese (zh-CN)" })
+      .click();
+    await expect(
+      page.getByRole("dialog", { name: "Kveria 首次启动向导" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "选择界面语言" }),
+    ).toBeVisible();
+
+    await page.getByRole("button", { name: "English (en)" }).click();
+    await expect(onboardingDialog).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "English (en)" }),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    // Step 1 -> Step 2 (Theme: Light Paper)
+    await page.getByRole("button", { name: "Continue" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Select your visual theme" }),
+    ).toBeVisible();
+    const lightBtn = page.getByRole("button", { name: "Light Paper" });
+    await lightBtn.click();
+    await expect(lightBtn).toHaveAttribute("aria-pressed", "true");
+
+    // Step 2 -> Step 3 (Vault tour)
+    await page.getByRole("button", { name: "Continue" }).click();
+    await expect(
+      page.getByRole("heading", {
+        name: "Meet Kveria Vaults & Evidence-First AI",
+      }),
+    ).toBeVisible();
+    await expect(
+      page.getByText(
+        /Multi-directory references keep project folders untouched/,
+      ),
+    ).toBeVisible();
+
+    // Step 3 -> Step 4 (Quickstart Vault)
+    await page.getByRole("button", { name: "Continue" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Initialize Default Profile" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Create Quickstart Vault" }).click();
+
+    await expect(
+      page.getByRole("heading", { name: "Quickstart Vault" }),
+    ).toBeVisible();
+    await expect(page.locator('[data-theme="light"]')).toHaveCount(1);
+    await expect(
+      page.getByText("QCCE Verified · 2 grounded cards"),
+    ).toBeVisible();
+
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
+
+  test("2. Vault Explorer toggles/filters sources, jumps to SourceRefs, and runs RecoveryBar actions", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page);
+    await completeOnboardingToQuickstart(page);
+
+    const explorer = page.getByTestId("kveria-vault-explorer");
+    await expect(explorer).toBeVisible();
+    await expect(
+      explorer.getByRole("button", { name: "quickstart-note.md" }),
+    ).toBeVisible();
+
+    // Toggle Notes folder collapse and expand.
+    await explorer
+      .getByRole("button", { name: "Collapse folder: Notes" })
+      .click();
+    await expect(
+      explorer.getByRole("button", { name: "quickstart-note.md" }),
+    ).toHaveCount(0);
+    await explorer
+      .getByRole("button", { name: "Expand folder: Notes" })
+      .click();
+    await expect(
+      explorer.getByRole("button", { name: "quickstart-note.md" }),
+    ).toBeVisible();
+
+    // Filter Vault sources.
+    const filterInput = explorer.getByLabel("Filter Vault sources");
+    await filterInput.fill("kvcs-chronicles");
+    await expect(
+      explorer.getByRole("button", { name: "kvcs-chronicles-ch1.cbz" }),
+    ).toBeVisible();
+    await expect(
+      explorer.getByRole("button", { name: "quickstart-note.md" }),
+    ).toHaveCount(0);
+    await filterInput.fill("");
+
+    // SourceRef jump: media item opens Reader tab; note item returns to Knowledge View.
+    await explorer
+      .getByRole("button", { name: "kvcs-chronicles-ch1.cbz" })
+      .click();
+    await expect(page.getByRole("tab", { name: "Reader" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(page.getByTestId("kveria-multimodal-reader")).toBeVisible();
+
+    await explorer.getByRole("button", { name: "quickstart-note.md" }).click();
+    await expect(
+      page.getByRole("tab", { name: "Knowledge View" }),
+    ).toHaveAttribute("aria-selected", "true");
+
+    // Missing folder recovery action inside Vault Explorer + RecoveryBar actions.
+    await explorer
+      .getByRole("button", {
+        name: "Locate Moved Folder: External Research",
+      })
+      .click();
+    await expect(page.getByTestId("kveria-recovery-notice")).toContainText(
+      "Moved folders were re-linked and relocated evidence cards are now synced.",
+    );
+
+    const recoveryBar = page.getByTestId("kveria-recovery-bar");
+    await recoveryBar
+      .getByRole("button", { name: "Rebuild Search & Thumbnail Cache" })
+      .click();
+    await expect(page.getByTestId("kveria-recovery-notice")).toContainText(
+      "Search index and visual thumbnail cache were rebuilt locally.",
+    );
+
+    await recoveryBar
+      .getByRole("button", { name: "Verify Grounded Citations" })
+      .click();
+    await expect(page.getByTestId("kveria-recovery-notice")).toContainText(
+      "Verification finished: one or more citations need review",
+    );
+
+    await recoveryBar.getByRole("button", { name: "Dismiss notice" }).click();
+    await expect(page.getByTestId("kveria-recovery-notice")).toHaveCount(0);
+
+    const mockLog = await readMockLog(page);
+    expect(mockLog.relocations.length).toBeGreaterThanOrEqual(1);
+    expect(mockLog.doctorRuns).toHaveLength(1);
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
+
+  test("3. CodeMirror 6 Live Preview toolbar edits text, EvidenceCard jumps K-5 span, and :vim on toggles modal mode", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page);
+    await completeOnboardingToQuickstart(page);
+
+    const editorToolbar = page.getByRole("toolbar", {
+      name: "Markdown formatting toolbar",
+    });
+    await expect(editorToolbar).toBeVisible();
+
+    const livePreviewBtn = editorToolbar.getByRole("button", {
+      name: "Live Preview",
+    });
+    await expect(livePreviewBtn).toHaveAttribute("aria-pressed", "true");
+    await livePreviewBtn.click();
+    await expect(livePreviewBtn).toHaveAttribute("aria-pressed", "false");
+    await livePreviewBtn.click();
+    await expect(livePreviewBtn).toHaveAttribute("aria-pressed", "true");
+
+    // Verify CodeMirror 6 editor is mounted inside ShadowRoot and responds to toolbar formatting.
+    const cmContent = page.locator(
+      '.kveria-editor-viewport [aria-label="Kveria Markdown Editor"]',
+    );
+    await expect(cmContent).toBeVisible();
+    await cmContent.click();
+    await editorToolbar.getByRole("button", { name: "Bold" }).click();
+    await expect(cmContent).toContainText("**bold**");
+
+    // Jump to K-5 citation span from QCCE Evidence tab.
+    await page.getByRole("tab", { name: "QCCE Evidence" }).click();
+    const inspector = page.getByTestId("kveria-evidence-inspector");
+    await expect(inspector).toBeVisible();
+
+    await inspector
+      .getByRole("button", { name: "Jump to Source: K-5 UTF-8 Byte Grounding" })
+      .click();
+    await expect(
+      page.getByRole("tab", { name: "Knowledge View" }),
+    ).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByTestId("kveria-k5-badge")).toHaveAttribute(
+      "data-status",
+      "verified",
+    );
+    await expect(page.getByTestId("kveria-k5-badge")).toHaveText(
+      "Verified K-5",
+    );
+    await expect(
+      page.locator(".kveria-editor-viewport .cm-kv-k5-highlight"),
+    ).toHaveCount(1);
+
+    // Toggle Vim preview via explicit :vim on / :vim off ex-command input.
+    const vimInput = page.getByLabel("Vim preview command input");
+    await vimInput.fill(":vim on");
+    await page.getByRole("button", { name: "Run Command" }).click();
+    await expect(page.getByText("Vim Preview: Modal Active")).toBeVisible();
+    await expect(page.getByTestId("kveria-vim-badge")).toHaveText("VIM NORMAL");
+
+    await vimInput.fill(":vim off");
+    await page.getByRole("button", { name: "Run Command" }).click();
+    await expect(page.getByText("Vim Preview: Standard Mode")).toBeVisible();
+    await expect(page.getByTestId("kveria-vim-badge")).toHaveText("Standard");
+
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
+
+  test("4. L0 Multimodal Reader inspects comic/PDF regions, selects VisualRegionAnchor, and persists visual bookmarks", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page);
+    await completeOnboardingToQuickstart(page);
+
+    await page.getByRole("tab", { name: "Reader" }).click();
+    const reader = page.getByTestId("kveria-multimodal-reader");
+    await expect(reader).toBeVisible();
+    await expect(page.getByTestId("kveria-reader-page-indicator")).toHaveText(
+      "Page 1 / 2",
+    );
+
+    // Initial anchor shows OCR Verbatim epistemic badge.
+    await expect(
+      page.getByTestId("kveria-reader-epistemic-badge"),
+    ).toHaveAttribute("data-epistemic", "ocr-verbatim");
+    await expect(page.getByTestId("kveria-reader-epistemic-badge")).toHaveText(
+      "OCR Verbatim",
+    );
+
+    // Select second VisualRegionAnchor (diagram -> AI Visual Description (Inferred)).
+    const vlmOverlay = reader.locator(
+      '[data-testid="kveria-visual-anchor-overlay"][data-anchor-id="demo-anchor-vlm-2"]',
+    );
+    await vlmOverlay.click();
+    await expect(vlmOverlay).toHaveAttribute("data-active", "true");
+    await expect(
+      page.getByTestId("kveria-reader-epistemic-badge"),
+    ).toHaveAttribute("data-epistemic", "vlm-caption");
+    await expect(
+      page.getByTestId("kveria-reader-active-inspector"),
+    ).toContainText(
+      "Architecture diagram mapping VisualAnchor normalized coordinates to KVCS SourceSpan.",
+    );
+
+    // Add visual bookmark on Page 1.
+    await reader.getByRole("button", { name: "Add Visual Bookmark" }).click();
+    const bookmarksList = page.getByTestId("kveria-reader-bookmarks");
+    await expect(bookmarksList).toBeVisible();
+    await expect(bookmarksList.locator("li")).toHaveCount(1);
+
+    // Navigate to Page 2, zoom, toggle two-page spread & LTR direction.
+    await reader.getByRole("button", { name: "Next Page" }).click();
+    await expect(page.getByTestId("kveria-reader-page-indicator")).toHaveText(
+      "Page 2 / 2",
+    );
+    await reader.getByRole("button", { name: "Zoom In" }).click();
+    await expect(page.getByTestId("kveria-reader-zoom-reset")).toHaveText(
+      "125%",
+    );
+    await reader.getByRole("button", { name: "LTR" }).click();
+    await expect(reader).toHaveAttribute("data-direction", "ltr");
+
+    const spreadBtn = reader.getByRole("button", {
+      name: "Two-Page Spread",
+      exact: true,
+    });
+    await spreadBtn.click();
+    await expect(spreadBtn).toHaveAttribute("aria-pressed", "true");
+    await spreadBtn.click();
+    await expect(spreadBtn).toHaveAttribute("aria-pressed", "false");
+
+    // Verify bookmark persists across tab switches and jumps back to Page 1.
+    await page.getByRole("tab", { name: "Knowledge View" }).click();
+    await page.getByRole("tab", { name: "Reader" }).click();
+    await expect(page.getByTestId("kveria-reader-bookmarks")).toBeVisible();
+    await page
+      .getByTestId("kveria-reader-bookmarks")
+      .locator("button")
+      .first()
+      .click();
+    await expect(page.getByTestId("kveria-reader-page-indicator")).toHaveText(
+      "Page 1 / 2",
+    );
+
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
+
+  test("5. Settings native <dialog> toggles Air-Gapped, runtime mode, .kvpkg import, Dark + zh-CN, and closes on Escape", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page);
+    await completeOnboardingToQuickstart(page);
+
+    await page.getByRole("button", { name: "Settings & Plugins" }).click();
+    const dialog = page.getByTestId("kveria-settings-dialog");
+    await expect(dialog).toBeVisible();
+    const isModal = await dialog.evaluate((el) => {
+      const dlg = el as HTMLDialogElement;
+      return dlg.open && dlg.matches(":modal");
+    });
+    expect(isModal).toBe(true);
+
+    // Toggle Air-Gapped mode.
+    const airGapSwitch = dialog.getByRole("switch", {
+      name: "Air-Gapped / Intranet-Only Mode",
+    });
+    await expect(airGapSwitch).toHaveAttribute("aria-checked", "false");
+    await airGapSwitch.click();
+    await expect(airGapSwitch).toHaveAttribute("aria-checked", "true");
+    await expect(dialog.getByTestId("kveria-airgap-notice")).toBeVisible();
+    await expect(page.getByTestId("kveria-header-airgap-badge")).toBeVisible();
+
+    // Switch Built-in vs External ACP agent runtime.
+    const runtimeSelect = dialog.getByLabel("Interactive Agent Runtime");
+    await expect(runtimeSelect).toHaveValue("built-in");
+    await runtimeSelect.selectOption("external-acp");
+    await expect(runtimeSelect).toHaveValue("external-acp");
+
+    // Toggle plugin switch and import local .kvpkg bundle.
+    const cbzSwitch = dialog.getByRole("switch", {
+      name: "Toggle Plugin: CBZ & ComicInfo Reader",
+    });
+    await expect(cbzSwitch).toHaveAttribute("aria-checked", "true");
+    await cbzSwitch.click();
+    await expect(cbzSwitch).toHaveAttribute("aria-checked", "false");
+
+    await dialog
+      .getByLabel("Local .kvpkg bundle filename or path")
+      .fill("comic-upscaler.kvpkg");
+    await dialog.getByRole("button", { name: "Import Local .kvpkg" }).click();
+    await expect(dialog.getByTestId("kveria-plugin-notice")).toContainText(
+      "Local .kvpkg plugin bundle registered in sandboxed list.",
+    );
+    await expect(
+      dialog.getByTestId("kveria-plugin-entry-local-comic-upscaler"),
+    ).toBeVisible();
+
+    // Switch Color Theme to Dark and Interface Language to zh-CN.
+    await dialog.getByLabel("Color Theme").selectOption("dark");
+    await dialog.getByLabel("Interface Language").selectOption("zh-CN");
+    await expect(
+      dialog.getByRole("heading", { name: "工作台设置与插件管理" }),
+    ).toBeVisible();
+    await expect(page.locator('[data-theme="dark"]')).toHaveCount(1);
+
+    // Escape closes native <dialog>.
+    await page.keyboard.press("Escape");
+    await expect(dialog).not.toBeVisible();
+    const openAfterEscape = await dialog.evaluate(
+      (el) => (el as HTMLDialogElement).open,
+    );
+    expect(openAfterEscape).toBe(false);
+
+    // Verify Agents tab reflects External ACP and Air-Gapped state in zh-CN.
+    await page.getByRole("tab", { name: "Agent 终端监控" }).click();
+    await expect(page.getByTestId("kveria-agents-panel")).toContainText(
+      "external-acp",
+    );
+
+    const mockLog = await readMockLog(page);
+    expect(mockLog.pluginInstalls).toHaveLength(1);
+    expect(mockLog.pluginInstalls[0]?.bundlePath).toBe("comic-upscaler.kvpkg");
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
+
+  test("6. Agent PTY Terminal drawer fails closed when locked, unlocks pty:spawn, mounts xterm in ShadowRoot, and closes cleanly", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page);
+    await completeOnboardingToQuickstart(page);
+
+    // Collapsed by default.
+    await expect(page.getByTestId("kveria-agent-terminal-drawer")).toHaveCount(
+      0,
+    );
+    const toggleBtn = page.getByRole("button", { name: "Agent PTY Drawer" });
+    await expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+
+    await toggleBtn.click();
+    const drawer = page.getByTestId("kveria-agent-terminal-drawer");
+    await expect(drawer).toBeVisible();
+    await expect(
+      drawer.getByTestId("kveria-terminal-capability-badge"),
+    ).toHaveAttribute("data-approved", "false");
+
+    // Fail closed when locked.
+    await drawer.getByTestId("kveria-terminal-start-button").click();
+    await expect(drawer.getByTestId("kveria-terminal-banner")).toContainText(
+      "Fail-closed: explicit pty:spawn capability approval is required",
+    );
+    await expect(drawer.getByTestId("kveria-terminal-viewport")).toHaveCount(0);
+
+    // Unlock pty:spawn and start live @xterm/xterm session.
+    await drawer.getByTestId("kveria-terminal-approve-toggle").click();
+    await expect(
+      drawer.getByTestId("kveria-terminal-capability-badge"),
+    ).toHaveAttribute("data-approved", "true");
+
+    await drawer.getByTestId("kveria-terminal-start-button").click();
+    const viewport = drawer.getByTestId("kveria-terminal-viewport");
+    await expect(viewport).toBeVisible();
+    await expect(viewport.locator(".xterm")).toBeVisible();
+
+    const shadowMetrics = await viewport.evaluate((host) => {
+      const sr = host.shadowRoot;
+      if (sr === null) {
+        return null;
+      }
+      return {
+        hasXterm: sr.querySelector(".xterm") !== null,
+        adoptedStyleSheets: sr.adoptedStyleSheets.length,
+        inlineStyleTags: sr.querySelectorAll("style").length,
+        hostInlineStyleTags: document.querySelectorAll("style").length,
+      };
+    });
+    expect(shadowMetrics).not.toBeNull();
+    expect(shadowMetrics?.hasXterm).toBe(true);
+    expect(shadowMetrics?.adoptedStyleSheets).toBeGreaterThanOrEqual(3);
+    expect(shadowMetrics?.inlineStyleTags).toBe(0);
+    expect(shadowMetrics?.hostInlineStyleTags).toBe(0);
+
+    // Close session and hide drawer.
+    await drawer.getByTestId("kveria-terminal-close-button").click();
+    await expect(drawer.getByTestId("kveria-terminal-empty")).toBeVisible();
+    await drawer.getByTestId("kveria-terminal-hide-button").click();
+    await expect(page.getByTestId("kveria-agent-terminal-drawer")).toHaveCount(
+      0,
+    );
+
+    const mockLog = await readMockLog(page);
+    expect(mockLog.ptyOpens).toHaveLength(1);
+    expect(mockLog.ptyCloses).toHaveLength(1);
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
+
+  test("7. satisfies WCAG 2.2 AA structural checks for landmarks, headings, keyboard tablist, and accessible names", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page);
+    await completeOnboardingToQuickstart(page);
+
+    // Landmarks: banner, complementary sidebar, main.
+    await expect(page.getByRole("banner")).toBeVisible();
+    await expect(
+      page.getByRole("complementary", { name: "Vault Explorer" }),
+    ).toBeVisible();
+    await expect(page.getByRole("main")).toBeVisible();
+
+    // Heading hierarchy check (h1 present, no skipped heading levels).
+    const headingLevels = await page.evaluate(() => {
+      const headings = Array.from(
+        document.querySelectorAll("h1, h2, h3, h4, h5, h6"),
+      );
+      return headings
+        .filter((el) => (el as HTMLElement).offsetParent !== null)
+        .map((el) => Number(el.tagName.slice(1)));
+    });
+    expect(headingLevels.length).toBeGreaterThanOrEqual(2);
+    expect(headingLevels).toContain(1);
+    for (let i = 1; i < headingLevels.length; i += 1) {
+      const prev = headingLevels[i - 1]!;
+      const curr = headingLevels[i]!;
+      expect(curr - prev).toBeLessThanOrEqual(1);
+    }
+
+    // WAI-ARIA tablist keyboard arrow navigation.
+    const notesTab = page.getByRole("tab", { name: "Knowledge View" });
+    await notesTab.focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(page.getByRole("tab", { name: "Reader" })).toBeFocused();
+    await expect(page.getByRole("tab", { name: "Reader" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await page.keyboard.press("Home");
+    await expect(notesTab).toBeFocused();
+
+    // Every visible interactive control has a non-empty accessible name.
+    const unnamedControls = await page.evaluate(() => {
+      const controls = Array.from(
+        document.querySelectorAll(
+          'button, input:not([type="file"]), select, [role="tab"], [role="switch"]',
+        ),
+      );
+      const missing: string[] = [];
+      for (const el of controls) {
+        const htmlEl = el as HTMLElement;
+        if (htmlEl.offsetParent === null) {
+          continue;
+        }
+        const ariaLabel = htmlEl.getAttribute("aria-label")?.trim() ?? "";
+        const labelledById = htmlEl.getAttribute("aria-labelledby")?.trim();
+        const labelledByText =
+          labelledById !== undefined && labelledById.length > 0
+            ? (document.getElementById(labelledById)?.textContent?.trim() ?? "")
+            : "";
+        let labelForText = "";
+        if (htmlEl.id.length > 0) {
+          const assocLabel = document.querySelector(
+            `label[for="${htmlEl.id}"]`,
+          );
+          labelForText = assocLabel?.textContent?.trim() ?? "";
+        }
+        const text = htmlEl.textContent?.trim() ?? "";
+        if (
+          ariaLabel.length === 0 &&
+          labelledByText.length === 0 &&
+          labelForText.length === 0 &&
+          text.length === 0
+        ) {
+          missing.push(htmlEl.outerHTML.slice(0, 100));
+        }
+      }
+      return missing;
+    });
+    expect(unnamedControls).toEqual([]);
+
+    // Settings native <dialog> aria-labelledby points to an h1 and restores cleanly on Escape.
+    const settingsBtn = page.getByRole("button", {
+      name: "Settings & Plugins",
+    });
+    await settingsBtn.click();
+    const dialog = page.getByTestId("kveria-settings-dialog");
+    await expect(dialog).toBeVisible();
+    const dialogLabelCheck = await dialog.evaluate((el) => {
+      const labelledBy = el.getAttribute("aria-labelledby") ?? "";
+      const heading = document.getElementById(labelledBy);
+      return {
+        tagName: el.tagName,
+        labelledBy,
+        headingTag: heading?.tagName ?? null,
+        headingText: heading?.textContent?.trim() ?? "",
+      };
+    });
+    expect(dialogLabelCheck.tagName).toBe("DIALOG");
+    expect(dialogLabelCheck.headingTag).toBe("H1");
+    expect(dialogLabelCheck.headingText.length).toBeGreaterThan(0);
+
+    await page.keyboard.press("Escape");
+    await expect(dialog).not.toBeVisible();
+
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
+});

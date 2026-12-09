@@ -31,8 +31,15 @@ lint: deps
 test: deps
     bun test tests/unit tests/cli
 
+e2e: deps
+    bun test tests/e2e/cli-e2e.test.ts
+    ./node_modules/.bin/playwright test
+
 build: deps
     bun run scripts/build-all.ts
+
+release-gate: check build e2e
+    @if command -v gitleaks >/dev/null 2>&1; then gitleaks git --config .gitleaks.toml .; else echo "gitleaks not installed; skipping secret scan" >&2; fi
 
 lint-ci:
     actionlint -color=false

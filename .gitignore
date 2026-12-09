@@ -6,6 +6,8 @@ coverage/
 .worktrees/
 .codeql-db/
 sarif-results/
+test-results/
+playwright-report/
 *.tsbuildinfo
 *.log
 .DS_Store
