@@ -1,5 +1,6 @@
 import {
   IPC_CHANNELS,
+  IPC_EVENT_CHANNELS,
   type CompleteOnboardingDiskInput,
   type CompleteOnboardingDiskResult,
   type DoctorRunRequest,
@@ -7,6 +8,14 @@ import {
   type PathsResolveResult,
   type PluginInstallLocalRequest,
   type PluginInstallLocalResult,
+  type PtyCloseRequest,
+  type PtyCloseResult,
+  type PtyDataEvent,
+  type PtyExitEvent,
+  type PtyOpenRequest,
+  type PtyOpenResult,
+  type PtyResizeRequest,
+  type PtyWriteRequest,
   type QcceQueryRequest,
   type QcceQueryResponse,
   type QuickstartVaultRequest,
@@ -18,9 +27,17 @@ import {
   type VaultRelocateSourceRequest,
 } from "./ipc-protocol.ts";
 
+/** Listener signature accepted by `IpcRendererLike.on` and `removeListener`. */
+export type IpcRendererEventListener = (
+  event: unknown,
+  payload: unknown,
+) => void;
+
 /** Minimal Electron `ipcRenderer` surface accepted by the preload bridge. */
 export interface IpcRendererLike {
   invoke(channel: string, payload?: unknown): Promise<unknown>;
+  on?(channel: string, listener: IpcRendererEventListener): void;
+  removeListener?(channel: string, listener: IpcRendererEventListener): void;
 }
 
 /** Minimal Electron `contextBridge` surface accepted by `exposeKveriaPreloadBridge`. */
@@ -47,14 +64,20 @@ export interface KveriaPreloadApi {
   installLocalPlugin(
     request: PluginInstallLocalRequest,
   ): Promise<PluginInstallLocalResult>;
+  openPty(request: PtyOpenRequest): Promise<PtyOpenResult>;
+  writePty(request: PtyWriteRequest): Promise<void>;
+  resizePty(request: PtyResizeRequest): Promise<void>;
+  closePty(request: PtyCloseRequest): Promise<PtyCloseResult>;
+  onPtyData(listener: (event: PtyDataEvent) => void): () => void;
+  onPtyExit(listener: (event: PtyExitEvent) => void): () => void;
 }
 
 const VALID_GLOBAL_KEY_RE = /^[a-zA-Z_$][a-zA-Z0-9_$]{0,63}$/;
 
 /**
- * Creates a frozen, narrow preload bridge API exposing ONLY the 9 typed async
- * Kveria IPC methods with zero raw `ipcRenderer`, `fs`, `child_process`, or
- * `require` capabilities leaked to the renderer world.
+ * Creates a frozen, narrow preload bridge API exposing ONLY the 13 typed async
+ * invoke methods and 2 PTY stream event subscribers with zero raw `ipcRenderer`,
+ * `fs`, `child_process`, or `require` capabilities leaked to the renderer world.
  *
  * @param ipcRenderer Sandboxed Electron `ipcRenderer` instance or test stub.
  * @returns Deep-frozen `KveriaPreloadApi` object.
@@ -76,6 +99,27 @@ export function createKveriaPreloadApi(
     payload?: unknown,
   ): Promise<TResponse> =>
     ipcRenderer.invoke(channel, payload) as Promise<TResponse>;
+
+  const subscribeChannel = <TPayload>(
+    channel: string,
+    listener: (payload: TPayload) => void,
+  ): (() => void) => {
+    if (typeof ipcRenderer.on !== "function") {
+      return () => {};
+    }
+    const wrapped: IpcRendererEventListener = (_event, payload) => {
+      listener(payload as TPayload);
+    };
+    ipcRenderer.on(channel, wrapped);
+    let active = true;
+    return () => {
+      if (!active) {
+        return;
+      }
+      active = false;
+      ipcRenderer.removeListener?.(channel, wrapped);
+    };
+  };
 
   const api: KveriaPreloadApi = {
     resolvePaths: () =>
@@ -108,6 +152,17 @@ export function createKveriaPreloadApi(
         IPC_CHANNELS.pluginInstallLocal,
         request,
       ),
+    openPty: (request) =>
+      invokeChannel<PtyOpenResult>(IPC_CHANNELS.ptyOpen, request),
+    writePty: (request) => invokeChannel<void>(IPC_CHANNELS.ptyWrite, request),
+    resizePty: (request) =>
+      invokeChannel<void>(IPC_CHANNELS.ptyResize, request),
+    closePty: (request) =>
+      invokeChannel<PtyCloseResult>(IPC_CHANNELS.ptyClose, request),
+    onPtyData: (listener) =>
+      subscribeChannel<PtyDataEvent>(IPC_EVENT_CHANNELS.ptyData, listener),
+    onPtyExit: (listener) =>
+      subscribeChannel<PtyExitEvent>(IPC_EVENT_CHANNELS.ptyExit, listener),
   };
 
   return Object.freeze(api);

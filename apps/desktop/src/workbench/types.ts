@@ -114,4 +114,45 @@ export interface KveriaRendererBridge {
     readonly expectedBundleSha256?: string;
     readonly overwrite?: boolean;
   }) => Promise<unknown>;
+  readonly openPty?: (request: {
+    readonly command: string;
+    readonly args?: readonly string[];
+    readonly cwd?: string;
+    readonly cols?: number;
+    readonly rows?: number;
+    readonly title?: string;
+  }) => Promise<{
+    readonly sessionId: string;
+    readonly pid: number;
+    readonly command: string;
+    readonly cwd: string;
+    readonly cols: number;
+    readonly rows: number;
+    readonly createdAt: string;
+  }>;
+  readonly writePty?: (request: {
+    readonly sessionId: string;
+    readonly data: string;
+  }) => Promise<void>;
+  readonly resizePty?: (request: {
+    readonly sessionId: string;
+    readonly cols: number;
+    readonly rows: number;
+  }) => Promise<void>;
+  readonly closePty?: (request: {
+    readonly sessionId: string;
+  }) => Promise<{ readonly sessionId: string; readonly closed: boolean }>;
+  readonly onPtyData?: (
+    listener: (event: {
+      readonly sessionId: string;
+      readonly data: string;
+    }) => void,
+  ) => () => void;
+  readonly onPtyExit?: (
+    listener: (event: {
+      readonly sessionId: string;
+      readonly exitCode: number;
+      readonly signal?: number;
+    }) => void,
+  ) => () => void;
 }
