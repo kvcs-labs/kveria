@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { createTranslator } from "@kveria/core";
 import { MarkdownEditor } from "./editor/index.ts";
+import { MultimodalReader, getReaderTranslations } from "./reader/index.ts";
 import type { WorkbenchState, WorkbenchTabId } from "./store.ts";
 
 /** Props accepted by `WorkbenchShell`. */
@@ -18,6 +19,7 @@ export interface WorkbenchShellProps {
  */
 export function WorkbenchShell({ state }: WorkbenchShellProps) {
   const t = createTranslator(state.locale);
+  const readerT = getReaderTranslations(state.locale);
   const [vimInput, setVimInput] = useState("");
 
   const tabs: readonly {
@@ -25,6 +27,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
     readonly label: string;
   }[] = [
     { id: "notes", label: t("workbenchTabNotes") },
+    { id: "reader", label: readerT.tabLabel },
     { id: "evidence", label: t("workbenchTabEvidence") },
     { id: "agents", label: t("workbenchTabAgents") },
   ];
@@ -209,6 +212,34 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                     onCursorUtf8OffsetChange={(offset) =>
                       state.setCursorUtf8Offset(offset)
                     }
+                  />
+                )}
+                {state.activeTabId === "reader" && (
+                  <MultimodalReader
+                    locale={state.locale}
+                    pages={state.readerPages}
+                    anchors={state.readerAnchors}
+                    bookmarks={state.readerBookmarks}
+                    currentPage={state.readerCurrentPage}
+                    zoomPercent={state.readerZoomPercent}
+                    readingDirection={state.readerDirection}
+                    twoPageSpread={state.readerTwoPageSpread}
+                    activeVisualAnchorId={state.activeVisualAnchorId}
+                    errorMessage={state.readerErrorMessage}
+                    onPageChange={(page) => state.setReaderCurrentPage(page)}
+                    onZoomChange={(zoom) => state.setReaderZoomPercent(zoom)}
+                    onDirectionChange={(dir) => state.setReaderDirection(dir)}
+                    onToggleTwoPageSpread={(spread) =>
+                      state.setReaderTwoPageSpread(spread)
+                    }
+                    onSelectVisualAnchor={(anchorId) =>
+                      state.setActiveVisualAnchorId(anchorId)
+                    }
+                    onAddBookmark={(bm) => state.addVisualBookmark(bm)}
+                    onRemoveBookmark={(bmId) =>
+                      state.removeVisualBookmark(bmId)
+                    }
+                    onJumpToBookmark={(bm) => state.jumpToVisualBookmark(bm.id)}
                   />
                 )}
               </div>
