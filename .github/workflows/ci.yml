@@ -38,6 +38,27 @@ jobs:
       - name: Build packages and desktop bundle
         run: bun run build
 
+  playwright-e2e:
+    name: Playwright & CLI E2E
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: canary
+      - name: Install dependencies (frozen)
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: bun install --frozen-lockfile
+      - name: Install Playwright Chromium
+        run: ./node_modules/.bin/playwright install chromium --with-deps
+      - name: Build packages and desktop bundle
+        run: bun run build
+      - name: Run CLI E2E tests
+        run: bun test tests/e2e/cli-e2e.test.ts
+      - name: Run Playwright desktop E2E tests
+        run: ./node_modules/.bin/playwright test
+
   actionlint:
     name: Actionlint
     runs-on: ubuntu-latest

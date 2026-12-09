@@ -23,7 +23,8 @@
     "apps/*/electron/**/*.ts",
     "scripts/**/*.ts",
     "tests/**/*.ts",
-    "tests/**/*.tsx"
+    "tests/**/*.tsx",
+    "playwright.config.ts"
   ],
   "exclude": [
     "node_modules",
