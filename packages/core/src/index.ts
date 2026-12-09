@@ -11,6 +11,7 @@ export * from "./retrieval/qcce-wasm.ts";
 export * from "./storage/index.ts";
 export * from "./plugins/kvpkg/index.ts";
 export * from "./plugins/host/index.ts";
+export * from "./agent/index.ts";
 
 /** Current `@kveria/core` package release version. */
 export const KVERIA_CORE_VERSION = "0.0.1";
