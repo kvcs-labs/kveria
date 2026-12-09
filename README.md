@@ -1,6 +1,6 @@
 # Kveria
 
-> **Status (`v0.0.1` incubation):** Private pre-release monorepo under [KVCS Labs](https://github.com/kvcs-labs). Kveria is free, non-commercial open-source software with identical core capabilities for individuals and organizations—no paywalled Enterprise Edition. Core workbench packages are licensed under [`GPL-3.0-or-later`](LICENSE) with an explicit [GPL-3.0 Section 7 Plugin Interface Exception](LICENSE-PLUGIN-EXCEPTION.md), and [`@kveria/plugin-sdk`](packages/plugin-sdk/LICENSE) is licensed under `Apache-2.0`, allowing open-source and closed-source plugins (sandboxed JS/TS, WASM/WASI modules, offline `.kvpkg`/`.zip`/`.tar.gz` archives, external sidecars, and remote MCP/ACP/RPC backends) to integrate cleanly.
+> **Status (`v0.0.1` incubation):** Private pre-release monorepo under [KVCS Labs](https://github.com/kvcs-labs). Kveria is free, non-commercial open-source software with identical core capabilities for individuals and organizations—no paywalled Enterprise Edition. Core workbench packages are licensed under [`GPL-3.0-or-later`](LICENSE) with an explicit [GPL-3.0 Section 7 Plugin Interface Exception](LICENSE-PLUGIN-EXCEPTION.md), and [`@kveria/plugin-sdk`](packages/plugin-sdk/LICENSE) is licensed under `Apache-2.0`, allowing open-source and closed-source plugins (sandboxed JS/TS, WASM/WASI modules, offline `.kvpkg` archives, external sidecars, and remote MCP/ACP/RPC backends) to integrate cleanly.
 
 **Kveria** is a local-first, extensible Electron + CLI AI knowledge workbench built on:
 
