@@ -1,0 +1,373 @@
+import type { Readable, Writable } from "node:stream";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import {
+  ReadBuffer,
+  serializeMessage,
+} from "@modelcontextprotocol/sdk/shared/stdio.js";
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+import {
+  executeKvcsGetEvidence,
+  executeKvcsProposeAssertion,
+  executeKvcsQueryClosure,
+  executeVaultReadSpan,
+} from "./tools.ts";
+import { KveriaMcpError, type KveriaMcpServerOptions } from "./types.ts";
+
+/** Handle returned by `createKveriaMcpServer`. */
+export interface KveriaMcpServerHandle {
+  /** Configured `McpServer` instance with all 4 Kveria Vault tools registered. */
+  readonly server: McpServer;
+  /** Closes the underlying `McpServer` and attached transport cleanly. */
+  close(): Promise<void>;
+}
+
+/** Optional stdio stream overrides accepted by `startKveriaMcpStdioServer`. */
+export interface KveriaMcpStdioServerOptions extends KveriaMcpServerOptions {
+  /** Optional readable input stream overriding `process.stdin`. */
+  readonly stdin?: Readable;
+  /** Optional writable output stream overriding `process.stdout`. */
+  readonly stdout?: Writable;
+  /** Optional maximum stdio line buffer size in bytes (SDK default: 10 MiB). */
+  readonly maxBufferSize?: number;
+}
+
+/** Handle returned by `startKveriaMcpStdioServer`. */
+export interface KveriaMcpStdioServerHandle extends KveriaMcpServerHandle {
+  /** Active stdio `Transport` connected to `server`. */
+  readonly transport: Transport;
+  /** Resolves when stdin closes, the transport disconnects, or `close()` is called. */
+  waitUntilClosed(): Promise<void>;
+}
+
+type ToolSuccessPayload = {
+  readonly content: [{ readonly type: "text"; readonly text: string }];
+  readonly structuredContent: Record<string, unknown>;
+};
+
+type ToolErrorPayload = {
+  readonly isError: true;
+  readonly content: [{ readonly type: "text"; readonly text: string }];
+};
+
+class KveriaStdioServerTransport implements Transport {
+  private readonly stdin: Readable;
+  private readonly stdout: Writable;
+  private readonly readBuffer: ReadBuffer;
+  private started = false;
+
+  onclose?: () => void;
+  onerror?: (error: Error) => void;
+  onmessage?: (message: JSONRPCMessage) => void;
+
+  private readonly onData = (chunk: Buffer): void => {
+    try {
+      this.readBuffer.append(chunk);
+      this.processReadBuffer();
+    } catch (error: unknown) {
+      this.onerror?.(error instanceof Error ? error : new Error(String(error)));
+      void this.close().catch(() => {});
+    }
+  };
+
+  private readonly onError = (error: Error): void => {
+    this.onerror?.(error);
+  };
+
+  constructor(stdin: Readable, stdout: Writable, maxBufferSize?: number) {
+    this.stdin = stdin;
+    this.stdout = stdout;
+    this.readBuffer = new ReadBuffer(
+      maxBufferSize !== undefined ? { maxBufferSize } : undefined,
+    );
+  }
+
+  start(): Promise<void> {
+    if (this.started) {
+      return Promise.reject(
+        new Error("KveriaStdioServerTransport already started."),
+      );
+    }
+    this.started = true;
+    this.stdin.on("data", this.onData);
+    this.stdin.on("error", this.onError);
+    return Promise.resolve();
+  }
+
+  private processReadBuffer(): void {
+    while (true) {
+      try {
+        const message = this.readBuffer.readMessage();
+        if (message === null) {
+          break;
+        }
+        this.onmessage?.(message);
+      } catch (error: unknown) {
+        this.onerror?.(
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      }
+    }
+  }
+
+  close(): Promise<void> {
+    this.stdin.off("data", this.onData);
+    this.stdin.off("error", this.onError);
+    if (this.stdin.listenerCount("data") === 0) {
+      this.stdin.pause();
+    }
+    this.readBuffer.clear();
+    this.onclose?.();
+    return Promise.resolve();
+  }
+
+  send(message: JSONRPCMessage): Promise<void> {
+    return new Promise((resolve) => {
+      const serialized = serializeMessage(message);
+      if (this.stdout.write(serialized)) {
+        resolve();
+      } else {
+        this.stdout.once("drain", resolve);
+      }
+    });
+  }
+}
+
+async function runMcpTool<T extends object>(
+  execute: () => T | Promise<T>,
+): Promise<ToolSuccessPayload | ToolErrorPayload> {
+  try {
+    const result = await execute();
+    return {
+      content: [{ type: "text", text: JSON.stringify(result) }],
+      structuredContent: result as Record<string, unknown>,
+    };
+  } catch (error: unknown) {
+    if (error instanceof KveriaMcpError) {
+      return {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              error: {
+                code: error.code,
+                message: error.message,
+              },
+            }),
+          },
+        ],
+      };
+    }
+
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            error: {
+              code: "INTERNAL_ERROR",
+              message,
+            },
+          }),
+        },
+      ],
+    };
+  }
+}
+
+/**
+ * Instantiates a Kveria Local `McpServer` bound to an open Vault database,
+ * KVCS WASM ledger, and 6-layer capability/horizon ACL, registering all four
+ * core tools (`kvcs_query_closure`, `kvcs_get_evidence`,
+ * `kvcs_propose_assertion`, `vault_read_span`).
+ *
+ * @param options Vault manifest, database, ledger, ACL, and optional proposal hook.
+ * @returns Configured `McpServer` and async `close()` handle.
+ */
+export function createKveriaMcpServer(
+  options: KveriaMcpServerOptions,
+): KveriaMcpServerHandle {
+  const server = new McpServer({
+    name: "kveria-local-mcp",
+    version: "0.0.1",
+  });
+
+  server.registerTool(
+    "kvcs_query_closure",
+    {
+      description:
+        "Run horizon-safe, hub-free QCCE graph closure and FTS5 retrieval over the active Vault, returning K-5 grounded evidence cards and explicit rejection counters.",
+      inputSchema: {
+        question: z.string().min(1),
+        maxRevealOrdinal: z.number().int().nonnegative().nullable().optional(),
+        asOf: z.string().nullish(),
+        scopeFilter: z.string().nullable().optional(),
+        hops: z.number().int().min(1).max(6).optional(),
+        maxCards: z.number().int().min(1).max(64).optional(),
+        maxContextBytes: z.number().int().min(128).max(65_536).optional(),
+        includeReviewFlagged: z.boolean().optional(),
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    (args) => runMcpTool(() => executeKvcsQueryClosure(options, args)),
+  );
+
+  server.registerTool(
+    "kvcs_get_evidence",
+    {
+      description:
+        "Inspect K-5 verified assertions by assertionId, docId, or blockId while enforcing ACL scope, retraction hiding, and effective KVCS horizon bounds.",
+      inputSchema: {
+        assertionId: z.string().min(1).optional(),
+        docId: z.string().min(1).optional(),
+        blockId: z.string().min(1).optional(),
+        maxRevealOrdinal: z.number().int().nonnegative().nullable().optional(),
+        asOf: z.string().nullish(),
+        scopeFilter: z.string().nullable().optional(),
+        includeReviewFlagged: z.boolean().optional(),
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    (args) => runMcpTool(() => executeKvcsGetEvidence(options, args)),
+  );
+
+  server.registerTool(
+    "kvcs_propose_assertion",
+    {
+      description:
+        "Validate and stage a K-5 grounded assertion proposal against indexed source_chunks without mutating vault.sqlite or disk files directly.",
+      inputSchema: {
+        scopeId: z.string().min(1).optional(),
+        subjectId: z.string().min(1),
+        predicate: z.string().min(1),
+        objectRef: z.string().min(1),
+        docId: z.string().min(1),
+        blockId: z.string().min(1),
+        charStart: z.number().int().nonnegative(),
+        charEnd: z.number().int().positive(),
+        quote: z.string().min(1),
+        quoteSha256: z.string().min(64).max(64),
+        effectiveFrom: z.string().nullable().optional(),
+        effectiveTo: z.string().nullable().optional(),
+        rationale: z.string().optional(),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    (args) => runMcpTool(() => executeKvcsProposeAssertion(options, args)),
+  );
+
+  server.registerTool(
+    "vault_read_span",
+    {
+      description:
+        "Read an exact UTF-8 byte-bounded span from an allowed SourceRef file with path traversal, sensitive-pattern, and realpath symlink confinement.",
+      inputSchema: {
+        sourceRefId: z.string().min(1),
+        relativePath: z.string().min(1),
+        byteOffset: z.number().int().nonnegative().optional(),
+        maxBytes: z.number().int().positive().optional(),
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    (args) => runMcpTool(() => executeVaultReadSpan(options, args)),
+  );
+
+  return {
+    server,
+    async close(): Promise<void> {
+      await server.close();
+    },
+  };
+}
+
+/**
+ * Connects a Kveria Local `McpServer` over a stdio JSON-RPC `Transport`
+ * without importing Node-only stdio modules at bundle top level.
+ *
+ * @param options Vault, database, ledger, ACL, and optional stream overrides.
+ * @returns Active server, transport, `close()`, and `waitUntilClosed()` handle.
+ */
+export async function startKveriaMcpStdioServer(
+  options: KveriaMcpStdioServerOptions,
+): Promise<KveriaMcpStdioServerHandle> {
+  const mcpHandle = createKveriaMcpServer(options);
+  const { server } = mcpHandle;
+  const stdinStream = options.stdin ?? process.stdin;
+  const stdoutStream = options.stdout ?? process.stdout;
+  const transport = new KveriaStdioServerTransport(
+    stdinStream,
+    stdoutStream,
+    options.maxBufferSize,
+  );
+
+  let closed = false;
+  let resolveClosed: (() => void) | undefined;
+  const closedPromise = new Promise<void>((resolve) => {
+    resolveClosed = resolve;
+  });
+
+  const settleClosed = (): void => {
+    stdinStream.off("end", settleClosed);
+    stdinStream.off("close", settleClosed);
+    resolveClosed?.();
+  };
+
+  const prevTransportOnClose = transport.onclose;
+  transport.onclose = (): void => {
+    prevTransportOnClose?.();
+    settleClosed();
+  };
+
+  stdinStream.once("end", settleClosed);
+  stdinStream.once("close", settleClosed);
+
+  const close = async (): Promise<void> => {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    try {
+      await mcpHandle.close();
+    } finally {
+      settleClosed();
+    }
+  };
+
+  try {
+    await server.connect(transport);
+  } catch (error: unknown) {
+    await close();
+    throw error;
+  }
+
+  return {
+    server,
+    transport,
+    close,
+    waitUntilClosed: (): Promise<void> => closedPromise,
+  };
+}

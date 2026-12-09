@@ -1,0 +1,370 @@
+import type { EnvMap } from "../paths.ts";
+import type { KvcsVaultLedger } from "../kvcs/ledger.ts";
+import type { GroundedEvidenceCard } from "../retrieval/qcce-wasm.ts";
+import type { CapabilityGrantMode } from "../security/lattice.ts";
+import type { VaultDatabase } from "../storage/vault-database.ts";
+import type { VaultManifest } from "../vault/manifest.ts";
+
+/** Machine-readable error codes emitted by Kveria Local MCP tools and ACL gates. */
+export type KveriaMcpErrorCode =
+  | "CAPABILITY_DENIED"
+  | "CAPABILITY_PROMPT_REQUIRED"
+  | "INVALID_ARGUMENT"
+  | "HORIZON_VIOLATION"
+  | "SCOPE_FORBIDDEN"
+  | "NOT_FOUND"
+  | "GROUNDING_FAILED"
+  | "PATH_TRAVERSAL"
+  | "SENSITIVE_PATH"
+  | "SYMLINK_ESCAPE"
+  | "PROPOSAL_REJECTED"
+  | "INTERNAL_ERROR";
+
+/** Structured error thrown when an MCP request fails capability, grounding, or path checks. */
+export class KveriaMcpError extends Error {
+  /** Machine-readable failure code. */
+  readonly code: KveriaMcpErrorCode;
+  /** Optional structured diagnostic context safe to expose to callers. */
+  readonly details?: Readonly<Record<string, unknown>>;
+
+  /**
+   * Constructs a `KveriaMcpError`.
+   *
+   * @param code Stable machine-readable error code.
+   * @param message Human-readable diagnostic message.
+   * @param details Optional structured diagnostic metadata.
+   * @param options Optional standard `ErrorOptions` (for example `cause`).
+   */
+  constructor(
+    code: KveriaMcpErrorCode,
+    message: string,
+    details?: Readonly<Record<string, unknown>>,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = "KveriaMcpError";
+    this.code = code;
+    this.details = details;
+  }
+}
+
+/** Vault-scoped capability lattice and horizon ACL bound to a Local MCP session. */
+export interface KveriaMcpVaultAcl {
+  /** Target Vault identifier bound to this MCP session. */
+  readonly vaultId: string;
+  /** Optional explicit list of allowed Vault IDs (defaults to `[vaultId]`). */
+  readonly allowedVaultIds?: readonly string[];
+  /** Expected 64-character lowercase SHA-256 hex digest of the active manifest/plugin binding. */
+  readonly manifestSha256: string;
+  /**
+   * Capabilities declared in the manifest (`boolean` shorthand or explicit capability list).
+   * Defaults to `["vault:read", "vault:write"]` when omitted.
+   */
+  readonly manifestDeclared?: readonly string[] | boolean;
+  /**
+   * Manifest SHA-256 verification status (`boolean` shorthand or actual computed digest).
+   * Defaults to `true` (matching `manifestSha256`) when omitted.
+   */
+  readonly manifestHashVerified?: boolean | string;
+  /** Global plugin/MCP capability kill-switch (Layer 3 of the capability lattice). */
+  readonly globalPluginsEnabled: boolean;
+  /** Per-capability profile grant posture (`"allow" | "prompt" | "deny"`). */
+  readonly profileGrants: Readonly<Record<string, CapabilityGrantMode>>;
+  /** Runtime sandbox verification status (Layer 6; defaults to `true`). */
+  readonly runtimeSandboxPassed?: boolean;
+  /** Optional allowlist of `SourceRef.id` values accessible within the Vault. */
+  readonly allowedSourceRefIds?: readonly string[];
+  /** Optional upper-bound KVCS `revealOrdinal` horizon ceiling enforced on all reads. */
+  readonly maxRevealOrdinal?: number | null;
+  /** Optional upper-bound `YYYY-MM-DD` effective-date ceiling enforced on all reads. */
+  readonly asOf?: string | null;
+  /** Optional byte ceiling per `vault_read_span` call (capped at `65536`). */
+  readonly maxSpanBytes?: number;
+  /** Explicit flag permitting `kvcs_propose_assertion` alongside `vault:write`. */
+  readonly allowProposals?: boolean;
+  /** Stable identifier of the connected MCP client or ACP adapter. */
+  readonly clientId: string;
+}
+
+/** Input payload accepted by `kvcs_query_closure`. */
+export interface McpQueryClosureInput {
+  /** Natural-language or keyword research question. */
+  readonly question: string;
+  /** Optional requested `revealOrdinal` horizon (clamped to `acl.maxRevealOrdinal`). */
+  readonly maxRevealOrdinal?: number | null;
+  /** Optional requested `YYYY-MM-DD` date filter (clamped to `acl.asOf`). */
+  readonly asOf?: string | null;
+  /** Optional KVCS scope identifier filter. */
+  readonly scopeFilter?: string | null;
+  /** Graph expansion hop count (default `2`, clamped to `1..6`). */
+  readonly hops?: number;
+  /** Maximum number of D-RR packed evidence cards (default `8`, max `64`). */
+  readonly maxCards?: number;
+  /** Maximum UTF-8 byte budget for returned evidence cards (default `4096`). */
+  readonly maxContextBytes?: number;
+  /** Whether to include assertions flagged for TMS review (default `false`). */
+  readonly includeReviewFlagged?: boolean;
+}
+
+/** Grounded QCCE closure query result returned by `kvcs_query_closure`. */
+export interface McpQueryClosureResult {
+  /** Active Vault identifier. */
+  readonly vaultId: string;
+  /** Deterministic KVCS state hash at the effective horizon. */
+  readonly stateHash: string;
+  /** Effective `maxRevealOrdinal` horizon applied after ACL clamping. */
+  readonly effectiveMaxRevealOrdinal: number | null;
+  /** Effective `asOf` date applied after ACL clamping. */
+  readonly effectiveAsOf: string | null;
+  /** K-5 grounded, D-RR packed evidence cards. */
+  readonly cards: readonly GroundedEvidenceCard[];
+  /** Total closure candidates inspected before filtering. */
+  readonly totalCandidateCount: number;
+  /** Candidates rejected due to missing or invalid K-5 grounding. */
+  readonly rejectedUngroundedCount: number;
+  /** Candidates rejected by mega-hub structural predicate pruning. */
+  readonly rejectedHubCount: number;
+  /** Candidates rejected due to TMS invalidation, retraction, or review policy. */
+  readonly rejectedInvalidatedCount: number;
+  /** Candidates rejected by Vault `allowedSourceRefIds` ACL confinement. */
+  readonly rejectedAclCount: number;
+  /** Candidates hidden because they lie beyond the effective horizon. */
+  readonly rejectedOutOfHorizonCount: number;
+  /** Total UTF-8 bytes across packed evidence card quotes. */
+  readonly totalPackedBytes: number;
+  /** Document IDs matched by FTS5 seed recall within ACL scope. */
+  readonly ftsMatchedDocIds: readonly string[];
+}
+
+/** Input payload accepted by `kvcs_get_evidence`. */
+export interface McpGetEvidenceInput {
+  /** Specific KVCS assertion ID to inspect. */
+  readonly assertionId?: string;
+  /** Specific Vault document ID whose grounded assertions should be returned. */
+  readonly docId?: string;
+  /** Specific chunk/block ID filter. */
+  readonly blockId?: string;
+  /** Optional requested `revealOrdinal` horizon (clamped to `acl.maxRevealOrdinal`). */
+  readonly maxRevealOrdinal?: number | null;
+  /** Optional requested `YYYY-MM-DD` date filter (clamped to `acl.asOf`). */
+  readonly asOf?: string | null;
+  /** Optional KVCS scope identifier filter. */
+  readonly scopeFilter?: string | null;
+  /** Whether to include review-flagged assertions (default `false`). */
+  readonly includeReviewFlagged?: boolean;
+}
+
+/** Single K-5 verified evidence entry returned by `kvcs_get_evidence`. */
+export interface McpEvidenceRecord {
+  /** KVCS assertion identifier. */
+  readonly assertionId: string;
+  /** Owning KVCS scope identifier. */
+  readonly scopeId: string;
+  /** Subject entity identifier. */
+  readonly subjectId: string;
+  /** Assertion predicate name. */
+  readonly predicate: string;
+  /** Target entity ID or literal value reference. */
+  readonly objectRef: string;
+  /** Current epistemic status (`"asserted"`, `"hypothetical"`, etc.). */
+  readonly epistemicStatus: string;
+  /** Commit ID that introduced or last transitioned the assertion. */
+  readonly commitId: string;
+  /** Reveal ordinal of the visible assertion. */
+  readonly revealOrdinal: number;
+  /** Grounded document identifier. */
+  readonly docId: string;
+  /** Owning `SourceRef.id` when resolved from `doc_locators`, or `null`. */
+  readonly sourceRefId: string | null;
+  /** Source-relative POSIX path when resolved from `doc_locators`, or `null`. */
+  readonly relativePath: string | null;
+  /** Grounded block/chunk identifier, or `null`. */
+  readonly blockId: string | null;
+  /** Inclusive start offset in UTF-16 code units. */
+  readonly charStart: number;
+  /** Exclusive end offset in UTF-16 code units. */
+  readonly charEnd: number;
+  /** Exact verbatim grounded quote. */
+  readonly quote: string;
+  /** Lowercase SHA-256 hex digest of `quote`. */
+  readonly quoteSha256: string;
+  /** Optional effective start date (`YYYY-MM-DD`). */
+  readonly effectiveFrom: string | null;
+  /** Optional effective end date (`YYYY-MM-DD`). */
+  readonly effectiveTo: string | null;
+  /** Whether the assertion currently carries a TMS review flag. */
+  readonly needsReview: boolean;
+}
+
+/** Horizon-safe K-5 evidence lookup result returned by `kvcs_get_evidence`. */
+export interface McpGetEvidenceResult {
+  /** Active Vault identifier. */
+  readonly vaultId: string;
+  /** Deterministic KVCS state hash at the effective horizon. */
+  readonly stateHash: string;
+  /** Effective `maxRevealOrdinal` horizon applied after ACL clamping. */
+  readonly effectiveMaxRevealOrdinal: number | null;
+  /** Effective `asOf` date applied after ACL clamping. */
+  readonly effectiveAsOf: string | null;
+  /** Verified in-horizon evidence records. */
+  readonly evidence: readonly McpEvidenceRecord[];
+  /** Number of matching assertions hidden because they exceed the effective horizon. */
+  readonly hiddenOutOfHorizonCount: number;
+  /** Number of matching assertions withheld by `allowedSourceRefIds` ACL confinement. */
+  readonly rejectedAclCount: number;
+}
+
+/** Input payload accepted by `kvcs_propose_assertion`. */
+export interface McpProposeAssertionInput {
+  /** Target KVCS scope identifier (defaults to `"scope:main"`). */
+  readonly scopeId?: string;
+  /** Proposed subject entity identifier. */
+  readonly subjectId: string;
+  /** Proposed assertion predicate. */
+  readonly predicate: string;
+  /** Proposed object entity ID or literal reference. */
+  readonly objectRef: string;
+  /** Grounded document identifier in `doc_locators`. */
+  readonly docId: string;
+  /** Grounded chunk identifier in `source_chunks`. */
+  readonly blockId: string;
+  /** Inclusive start character offset within the document or chunk. */
+  readonly charStart: number;
+  /** Exclusive end character offset within the document or chunk. */
+  readonly charEnd: number;
+  /** Verbatim quote text matching `[charStart, charEnd)` in `blockId`. */
+  readonly quote: string;
+  /** Lowercase SHA-256 hex digest of `quote`. */
+  readonly quoteSha256: string;
+  /** Optional effective start date (`YYYY-MM-DD`). */
+  readonly effectiveFrom?: string | null;
+  /** Optional effective end date (`YYYY-MM-DD`). */
+  readonly effectiveTo?: string | null;
+  /** Optional human-readable rationale for staging/review. */
+  readonly rationale?: string;
+}
+
+/** Ground-truth-verified assertion proposal staged for host/user review. */
+export interface McpAssertionProposal {
+  /** Deterministic or UUID proposal identifier. */
+  readonly proposalId: string;
+  /** Target Vault identifier. */
+  readonly vaultId: string;
+  /** Proposing MCP client identifier. */
+  readonly clientId: string;
+  /** Target KVCS scope identifier. */
+  readonly scopeId: string;
+  /** Subject entity identifier. */
+  readonly subjectId: string;
+  /** Assertion predicate. */
+  readonly predicate: string;
+  /** Object entity ID or literal reference. */
+  readonly objectRef: string;
+  /** Grounded document identifier. */
+  readonly docId: string;
+  /** Owning `SourceRef.id` from `doc_locators`. */
+  readonly sourceRefId: string;
+  /** Grounded chunk/block identifier. */
+  readonly blockId: string;
+  /** Inclusive start character offset. */
+  readonly charStart: number;
+  /** Exclusive end character offset. */
+  readonly charEnd: number;
+  /** Verified verbatim quote text. */
+  readonly quote: string;
+  /** Verified lowercase SHA-256 hex digest of `quote`. */
+  readonly quoteSha256: string;
+  /** Optional effective start date. */
+  readonly effectiveFrom?: string | null;
+  /** Optional effective end date. */
+  readonly effectiveTo?: string | null;
+  /** Optional rationale provided by the proposing agent. */
+  readonly rationale?: string;
+  /** ISO-8601 UTC timestamp when the proposal was verified and staged. */
+  readonly createdAt: string;
+}
+
+/** Host review or staging decision returned by `kvcs_propose_assertion`. */
+export interface McpProposalDecision {
+  /** Proposal disposition (`"staged"`, `"accepted"`, or `"rejected"`). */
+  readonly status: "staged" | "accepted" | "rejected";
+  /** Proposal identifier matching `McpAssertionProposal.proposalId`. */
+  readonly proposalId: string;
+  /** Optional human-readable decision reason. */
+  readonly reason?: string;
+  /** Confirms `quote`, offsets, and `quoteSha256` matched `source_chunks` in SQLite. */
+  readonly verifiedGroundTruth: true;
+  /** Target Vault identifier. */
+  readonly vaultId: string;
+  /** Grounded document identifier. */
+  readonly docId: string;
+  /** Grounded chunk/block identifier. */
+  readonly blockId: string;
+  /** Inclusive start offset. */
+  readonly charStart: number;
+  /** Exclusive end offset. */
+  readonly charEnd: number;
+  /** Verified lowercase SHA-256 hex digest of the quote. */
+  readonly quoteSha256: string;
+}
+
+/** Input payload accepted by `vault_read_span`. */
+export interface McpReadSpanInput {
+  /** Target `SourceRef.id` declared in the Vault manifest. */
+  readonly sourceRefId: string;
+  /** Relative POSIX path inside the `SourceRef` root directory. */
+  readonly relativePath: string;
+  /** Non-negative UTF-8 byte offset to begin reading (default `0`). */
+  readonly byteOffset?: number;
+  /** Maximum UTF-8 bytes to read (clamped to `Math.min(acl.maxSpanBytes ?? 65536, 65536)`). */
+  readonly maxBytes?: number;
+}
+
+/** Exact UTF-8 bounded span read result returned by `vault_read_span`. */
+export interface McpReadSpanResult {
+  /** Active Vault identifier. */
+  readonly vaultId: string;
+  /** Resolved `SourceRef.id`. */
+  readonly sourceRefId: string;
+  /** Normalized source-relative path. */
+  readonly relativePath: string;
+  /** Decoded UTF-8 text within the bounded byte window. */
+  readonly text: string;
+  /** Inclusive start offset in UTF-16 code units from the start of the file. */
+  readonly charStart: number;
+  /** Exclusive end offset in UTF-16 code units from the start of the file. */
+  readonly charEnd: number;
+  /** Inclusive start byte offset aligned on a UTF-8 codepoint boundary. */
+  readonly byteStart: number;
+  /** Exclusive end byte offset aligned on a UTF-8 codepoint boundary. */
+  readonly byteEnd: number;
+  /** Total file size in bytes. */
+  readonly totalBytes: number;
+  /** Lowercase SHA-256 hex digest of `text`. */
+  readonly quoteSha256: string;
+}
+
+/** Callback invoked when `kvcs_propose_assertion` verifies a valid grounded proposal. */
+export type McpProposalHandler = (
+  proposal: McpAssertionProposal,
+) => Promise<McpProposalDecision> | McpProposalDecision;
+
+/** Configuration options accepted by `createKveriaMcpServer` and `startKveriaMcpStdioServer`. */
+export interface KveriaMcpServerOptions {
+  /** Validated Vault manifest governing source roots and horizon metadata. */
+  readonly manifest: VaultManifest;
+  /** Absolute directory containing the Vault manifest file. */
+  readonly vaultDir: string;
+  /** Open `VaultDatabase` handle for locator, chunk, and FTS5 lookups. */
+  readonly database: VaultDatabase;
+  /** Open `KvcsVaultLedger` handle for WASM projection and QCCE closure. */
+  readonly ledger: KvcsVaultLedger;
+  /** Vault-scoped capability lattice and horizon ACL. */
+  readonly acl: KveriaMcpVaultAcl;
+  /** Optional host callback receiving verified assertion proposals without mutating SQLite. */
+  readonly onProposal?: McpProposalHandler;
+  /** Optional environment variable map used to resolve `$KVERIA_*` and `$HOME` source URIs. */
+  readonly env?: EnvMap;
+  /** Optional custom `SourceRef.rootUri` resolver overriding default XDG/file URI resolution. */
+  readonly rootResolver?: (rootUri: string) => string;
+}

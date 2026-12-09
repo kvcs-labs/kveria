@@ -397,7 +397,13 @@ export function resolveSourceRootUri(
   return resolve(trimmed);
 }
 
-function isValidCalendarDate(dateStr: string): boolean {
+/**
+ * Validates that `dateStr` is an exact `YYYY-MM-DD` calendar date.
+ *
+ * @param dateStr Raw date string to validate.
+ * @returns `true` if `dateStr` is a valid calendar date.
+ */
+export function isValidCalendarDate(dateStr: string): boolean {
   if (!DATE_YYYY_MM_DD_PATTERN.test(dateStr)) {
     return false;
   }
@@ -413,7 +419,14 @@ function isValidCalendarDate(dateStr: string): boolean {
   );
 }
 
-function closeVaultHandles(
+/**
+ * Closes optional `KvcsVaultLedger` and `VaultDatabase` handles cleanly,
+ * ensuring the database closes even if closing the ledger throws.
+ *
+ * @param ledger Optional KVCS ledger handle.
+ * @param database Optional Vault SQLite database handle.
+ */
+export function closeVaultHandles(
   ledger: KvcsVaultLedger | undefined,
   database: VaultDatabase | undefined,
 ): void {
