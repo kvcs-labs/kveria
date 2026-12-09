@@ -171,3 +171,43 @@ body {
   border-bottom: 2px solid var(--border-k5-highlight);
   border-radius: 0.15rem;
 }
+
+.kveria-reader-toolbar button {
+  background-color: var(--surface-elevated);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.kveria-reader-toolbar button[aria-pressed="true"] {
+  background-color: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: oklch(99% 0 0);
+}
+
+.kveria-reader-toolbar button:focus-visible,
+.kveria-reader-anchor-overlay:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.kveria-reader-anchor-overlay {
+  border-color: var(--border-k5-highlight);
+  background-color: transparent;
+  cursor: pointer;
+}
+
+.kveria-reader-anchor-overlay.kveria-reader-anchor-active {
+  border-color: var(--accent-primary);
+  background-color: var(--surface-k5-highlight);
+}
+
+.kveria-reader-epistemic-badge[data-epistemic="ocr-verbatim"] {
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+}
+
+.kveria-reader-epistemic-badge[data-epistemic="vlm-caption"] {
+  border-color: var(--border-k5-highlight);
+  color: var(--text-primary);
+  background-color: var(--surface-k5-highlight);
+}

@@ -10,6 +10,15 @@ import {
   type VaultManifest,
 } from "@kveria/core";
 import type { K5CitationSpan } from "./editor/index.ts";
+import {
+  DEMO_READER_ANCHORS,
+  DEMO_READER_PAGES,
+  clampZoomPercent,
+  type ReaderPageItem,
+  type ReaderVisualAnchor,
+  type ReadingDirection,
+  type VisualBookmark,
+} from "./reader/index.ts";
 
 /** Default starter Markdown buffer displayed in the Knowledge View editor. */
 export const DEFAULT_WORKBENCH_DOCUMENT = [
@@ -27,7 +36,7 @@ export const DEFAULT_WORKBENCH_DOCUMENT = [
 export type OnboardingStep = "locale" | "theme" | "vault-tour" | "finish";
 
 /** Top-level workspace tabs rendered inside the Kveria workbench shell. */
-export type WorkbenchTabId = "notes" | "evidence" | "agents";
+export type WorkbenchTabId = "notes" | "reader" | "evidence" | "agents";
 
 /** Complete UI and workspace state managed by Zustand. */
 export interface WorkbenchState {
@@ -47,6 +56,15 @@ export interface WorkbenchState {
   readonly lastVimError: string | null;
   readonly agentTerminalOpen: boolean;
   readonly groundedCardCount: number;
+  readonly readerPages: readonly ReaderPageItem[];
+  readonly readerAnchors: readonly ReaderVisualAnchor[];
+  readonly readerBookmarks: readonly VisualBookmark[];
+  readonly readerCurrentPage: number;
+  readonly readerZoomPercent: number;
+  readonly readerDirection: ReadingDirection;
+  readonly readerTwoPageSpread: boolean;
+  readonly activeVisualAnchorId: string | null;
+  readonly readerErrorMessage: string | null;
   selectLocale: (locale: LocaleId) => void;
   selectTheme: (theme: ThemeMode) => void;
   setOnboardingStep: (step: OnboardingStep) => void;
@@ -64,6 +82,22 @@ export interface WorkbenchState {
   enableVimPreviewWithCommand: (command: string) => boolean;
   setVimPreviewEnabled: (enabled: boolean) => void;
   toggleAgentTerminal: () => void;
+  setReaderCurrentPage: (pageIndex: number) => void;
+  setReaderZoomPercent: (zoomPercent: number) => void;
+  setReaderDirection: (direction: ReadingDirection) => void;
+  setReaderTwoPageSpread: (twoPageSpread: boolean) => void;
+  setActiveVisualAnchorId: (anchorId: string | null) => void;
+  addVisualBookmark: (bookmark?: Partial<VisualBookmark>) => VisualBookmark;
+  removeVisualBookmark: (bookmarkId: string) => void;
+  jumpToVisualBookmark: (bookmarkId: string) => void;
+  loadReaderDocument: (
+    pages: readonly ReaderPageItem[],
+    options?: {
+      readonly anchors?: readonly ReaderVisualAnchor[];
+      readonly readingDirection?: ReadingDirection;
+      readonly errorMessage?: string | null;
+    },
+  ) => void;
 }
 
 /** Initialization options accepted when instantiating a desktop store. */
@@ -76,6 +110,10 @@ export interface WorkbenchStoreOptions {
   readonly activeDocumentText?: string;
   readonly livePreviewEnabled?: boolean;
   readonly activeCitationSpan?: K5CitationSpan | null;
+  readonly activeTabId?: WorkbenchTabId;
+  readonly readerPages?: readonly ReaderPageItem[];
+  readonly readerAnchors?: readonly ReaderVisualAnchor[];
+  readonly readerDirection?: ReadingDirection;
 }
 
 /**
@@ -103,7 +141,7 @@ export function createWorkbenchStore(
     profileDir,
     profile: isFirstLaunch ? null : createDefaultProfile({ locale, theme }),
     activeVault: null,
-    activeTabId: "notes",
+    activeTabId: initial.activeTabId ?? "notes",
     activeDocumentText:
       initial.activeDocumentText ?? DEFAULT_WORKBENCH_DOCUMENT,
     livePreviewEnabled: initial.livePreviewEnabled ?? true,
@@ -113,6 +151,16 @@ export function createWorkbenchStore(
     lastVimError: null,
     agentTerminalOpen: false,
     groundedCardCount: initial.groundedCardCount ?? 0,
+    readerPages: initial.readerPages ?? DEMO_READER_PAGES,
+    readerAnchors: initial.readerAnchors ?? DEMO_READER_ANCHORS,
+    readerBookmarks: [],
+    readerCurrentPage: 0,
+    readerZoomPercent: 100,
+    readerDirection: initial.readerDirection ?? "rtl",
+    readerTwoPageSpread: false,
+    activeVisualAnchorId:
+      (initial.readerAnchors ?? DEMO_READER_ANCHORS)[0]?.id ?? null,
+    readerErrorMessage: null,
 
     selectLocale: (nextLocale) => {
       set({ locale: nextLocale });
@@ -201,6 +249,113 @@ export function createWorkbenchStore(
 
     toggleAgentTerminal: () => {
       set((prev) => ({ agentTerminalOpen: !prev.agentTerminalOpen }));
+    },
+
+    setReaderCurrentPage: (pageIndex) => {
+      const state = get();
+      const maxIndex = Math.max(0, state.readerPages.length - 1);
+      const safePage = Number.isFinite(pageIndex)
+        ? Math.max(0, Math.min(maxIndex, Math.trunc(pageIndex)))
+        : 0;
+      set({ readerCurrentPage: safePage });
+    },
+
+    setReaderZoomPercent: (zoomPercent) => {
+      set({ readerZoomPercent: clampZoomPercent(zoomPercent) });
+    },
+
+    setReaderDirection: (direction) => {
+      set({ readerDirection: direction });
+    },
+
+    setReaderTwoPageSpread: (twoPageSpread) => {
+      set({ readerTwoPageSpread: twoPageSpread });
+    },
+
+    setActiveVisualAnchorId: (anchorId) => {
+      const state = get();
+      const target =
+        anchorId === null
+          ? null
+          : (state.readerAnchors.find((item) => item.id === anchorId) ?? null);
+      set({
+        activeVisualAnchorId: anchorId,
+        ...(target !== null ? { readerCurrentPage: target.pageIndex } : {}),
+      });
+    },
+
+    addVisualBookmark: (bookmark) => {
+      const state = get();
+      const pageIndex =
+        bookmark?.pageIndex !== undefined
+          ? Math.max(
+              0,
+              Math.min(
+                Math.max(0, state.readerPages.length - 1),
+                Math.trunc(bookmark.pageIndex),
+              ),
+            )
+          : state.readerCurrentPage;
+      const pageItem = state.readerPages[pageIndex];
+      const activeAnchor =
+        state.activeVisualAnchorId !== null
+          ? (state.readerAnchors.find(
+              (a) => a.id === state.activeVisualAnchorId,
+            ) ?? null)
+          : null;
+      const uniqueSuffix =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      const nextBookmark: VisualBookmark = {
+        id: bookmark?.id ?? `bm-${pageIndex}-${uniqueSuffix}`,
+        pageIndex,
+        label:
+          bookmark?.label ??
+          `Page ${pageIndex + 1}${pageItem ? ` — ${pageItem.label}` : ""}`,
+        createdAt: bookmark?.createdAt ?? new Date().toISOString(),
+        ...(bookmark?.bbox !== undefined
+          ? { bbox: bookmark.bbox }
+          : activeAnchor !== null && activeAnchor.pageIndex === pageIndex
+            ? { bbox: activeAnchor.bbox }
+            : {}),
+      };
+      set({ readerBookmarks: [...state.readerBookmarks, nextBookmark] });
+      return nextBookmark;
+    },
+
+    removeVisualBookmark: (bookmarkId) => {
+      set((prev) => ({
+        readerBookmarks: prev.readerBookmarks.filter(
+          (item) => item.id !== bookmarkId,
+        ),
+      }));
+    },
+
+    jumpToVisualBookmark: (bookmarkId) => {
+      const state = get();
+      const found = state.readerBookmarks.find(
+        (item) => item.id === bookmarkId,
+      );
+      if (found === undefined) {
+        return;
+      }
+      const maxIndex = Math.max(0, state.readerPages.length - 1);
+      set({
+        readerCurrentPage: Math.max(0, Math.min(maxIndex, found.pageIndex)),
+      });
+    },
+
+    loadReaderDocument: (pages, options = {}) => {
+      const anchors = options.anchors ?? [];
+      set((prev) => ({
+        readerPages: pages,
+        readerAnchors: anchors,
+        readerCurrentPage: 0,
+        readerDirection: options.readingDirection ?? prev.readerDirection,
+        activeVisualAnchorId: anchors[0]?.id ?? null,
+        readerErrorMessage: options.errorMessage ?? null,
+      }));
     },
   }));
 }
