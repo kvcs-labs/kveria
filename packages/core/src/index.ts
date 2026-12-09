@@ -2,6 +2,7 @@ export * from "./paths.ts";
 export * from "./i18n/index.ts";
 export * from "./vault/manifest.ts";
 export * from "./vault/keybindings.ts";
+export * from "./vault/reconciler.ts";
 export * from "./security/lattice.ts";
 export * from "./context/three-zone.ts";
 export * from "./kvcs/index.ts";
