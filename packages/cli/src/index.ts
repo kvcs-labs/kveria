@@ -5,17 +5,27 @@ import {
   SUPPORTED_LOCALES,
   computeManifestSha256,
   detectKeybindingConflicts,
-  resolveKveriaPaths,
   isZeroConfigFirstLaunch,
+  resolveKveriaPaths,
   type EnvMap,
 } from "@kveria/core";
+import type { CliExecutionResult } from "./types.ts";
+import {
+  runQueryCommand,
+  runVaultDoctorCommand,
+  runVaultReconcileCommand,
+} from "./vault-commands.ts";
 
-/** Structured CLI output envelope returned by `runCli` for deterministic testing. */
-export interface CliExecutionResult {
-  readonly exitCode: number;
-  readonly stdout: string;
-  readonly stderr: string;
-}
+export type { CliExecutionResult } from "./types.ts";
+export {
+  loadValidatedVaultManifest,
+  parseJsonc,
+  resolveSourceRootUri,
+  resolveVaultManifestPath,
+  runQueryCommand,
+  runVaultDoctorCommand,
+  runVaultReconcileCommand,
+} from "./vault-commands.ts";
 
 const HELP_TEXT = [
   "kveria - Kveria Knowledge Workbench CLI (v0.0.1)",
@@ -25,12 +35,29 @@ const HELP_TEXT = [
   "  kveria --version               Print package version",
   "  kveria paths --json            Print XDG-resolved directory paths",
   "  kveria doctor --json           Inspect zero-config state and locale readiness",
+  "  kveria doctor --vault <vault> [--since <commitId>] [--json]",
+  "                                 Audit Vault SQLite integrity and KVCS kernel ledger",
+  "  kveria vault reconcile <vault> [--dry-run] [--confirm-missing] [--json]",
+  "                                 Reconcile Vault sources against SQLite & KVCS ledger",
+  '  kveria query <vault> "<question>" [--as-of <YYYY-MM-DD>] [--horizon <int>] [--max-cards <int>] [--json]',
+  "                                 Query grounded KVCS QCCE evidence and FTS5 chunks",
   "  kveria keymap-check            Verify default keybindings have zero conflicts",
   "  kveria manifest-hash <payload> Print SHA-256 hex digest of a manifest string",
 ].join("\n");
 
+function hasDoctorVaultFlags(args: readonly string[]): boolean {
+  return args.some(
+    (arg) =>
+      arg === "--vault" ||
+      arg.startsWith("--vault=") ||
+      arg === "--since" ||
+      arg.startsWith("--since="),
+  );
+}
+
 /**
- * Executes Kveria CLI commands in a pure, testable manner without forcing process exit.
+ * Executes synchronous Kveria CLI commands in a pure, testable manner without
+ * forcing process exit.
  *
  * @param argv CLI arguments excluding `bun` and script name.
  * @param env Environment variable overrides (defaults to `process.env`).
@@ -54,13 +81,21 @@ export function runCli(
     const asJson = argv.includes("--json");
     const output = asJson
       ? `${JSON.stringify(paths, null, 2)}\n`
-      : Object.entries(paths)
+      : `${Object.entries(paths)
           .map(([key, value]) => `${key}=${value}`)
-          .join("\n") + "\n";
+          .join("\n")}\n`;
     return { exitCode: 0, stdout: output, stderr: "" };
   }
 
   if (command === "doctor") {
+    if (hasDoctorVaultFlags(argv.slice(1))) {
+      return {
+        exitCode: 1,
+        stdout: "",
+        stderr:
+          "The 'doctor --vault' command is asynchronous; use runCliAsync or the kveria CLI binary.\n",
+      };
+    }
     const paths = resolveKveriaPaths(env);
     const report = {
       version: KVERIA_CORE_VERSION,
@@ -107,6 +142,14 @@ export function runCli(
     };
   }
 
+  if (command === "vault" || command === "query") {
+    return {
+      exitCode: 1,
+      stdout: "",
+      stderr: `The '${command}' command is asynchronous; use runCliAsync or the kveria CLI binary.\n`,
+    };
+  }
+
   return {
     exitCode: 1,
     stdout: "",
@@ -114,8 +157,49 @@ export function runCli(
   };
 }
 
+/**
+ * Executes all Kveria CLI commands, supporting both synchronous utilities and
+ * asynchronous Vault/KVCS commands (`vault reconcile`, `query`, `doctor --vault`).
+ *
+ * @param argv CLI arguments excluding `bun` and script name.
+ * @param env Environment variable overrides (defaults to `process.env`).
+ * @returns Exit code alongside captured `stdout` and `stderr`.
+ */
+export async function runCliAsync(
+  argv: readonly string[],
+  env: EnvMap = process.env,
+): Promise<CliExecutionResult> {
+  const command = argv[0];
+
+  if (command === "vault") {
+    const subcommand = argv[1];
+    if (subcommand === "reconcile") {
+      return runVaultReconcileCommand(argv.slice(2), env);
+    }
+    return {
+      exitCode: 1,
+      stdout: "",
+      stderr: [
+        `Unknown vault subcommand: ${subcommand ?? "(missing)"}`,
+        "Usage: kveria vault reconcile <vault> [--dry-run] [--confirm-missing] [--json]",
+        "",
+      ].join("\n"),
+    };
+  }
+
+  if (command === "query") {
+    return runQueryCommand(argv.slice(1), env);
+  }
+
+  if (command === "doctor" && hasDoctorVaultFlags(argv.slice(1))) {
+    return runVaultDoctorCommand(argv.slice(1), env);
+  }
+
+  return runCli(argv, env);
+}
+
 if (import.meta.main) {
-  const result = runCli(Bun.argv.slice(2));
+  const result = await runCliAsync(Bun.argv.slice(2));
   if (result.stdout.length > 0) {
     process.stdout.write(result.stdout);
   }
