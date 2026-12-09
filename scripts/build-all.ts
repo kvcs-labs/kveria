@@ -29,7 +29,7 @@ await bundleEntry(
   `${ROOT}/packages/core/src/index.ts`,
   `${ROOT}/packages/core/dist`,
   "bun",
-  ["@kvcs/core"],
+  ["@kvcs/core", "bun:sqlite", "node:sqlite"],
 );
 await bundleEntry(
   `${ROOT}/packages/plugin-sdk/src/index.ts`,
@@ -41,6 +41,7 @@ await bundleEntry(
   `${ROOT}/packages/cli/src/index.ts`,
   `${ROOT}/packages/cli/dist`,
   "bun",
+  ["bun:sqlite", "node:sqlite"],
 );
 await bundleEntry(
   `${ROOT}/apps/desktop/src/app.tsx`,

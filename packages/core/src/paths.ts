@@ -21,6 +21,14 @@ export interface ProfilePaths {
   readonly permissionsFile: string;
 }
 
+/** Vault-scoped SQLite ledger and cache directory paths. */
+export interface VaultStoragePaths {
+  readonly vaultId: string;
+  readonly dataDir: string;
+  readonly databaseFile: string;
+  readonly cacheDir: string;
+}
+
 /** Predicate checking whether a file or directory path exists on disk. */
 export type PathExistsFn = (targetPath: string) => boolean;
 
@@ -125,6 +133,35 @@ export function resolveProfilePaths(
     profileFile: join(profileDir, "profile.json"),
     keybindingsFile: join(profileDir, "keybindings.json"),
     permissionsFile: join(profileDir, "permissions.json"),
+  };
+}
+
+/**
+ * Resolves Vault-scoped local ledger and cache storage paths.
+ * Vault manifests remain under `$KVERIA_VAULT_PATH` while mutable SQLite state
+ * lives under `$KVERIA_DATA_PATH/vaults/<vaultId>` and disposable caches under
+ * `$KVERIA_CACHE_PATH/vaults/<vaultId>`.
+ *
+ * @param vaultId Target Vault identifier (lowercase alphanumeric, `_`, `-`).
+ * @param env Environment variable map (defaults to `process.env`).
+ * @returns Vault-scoped data directory, SQLite database file, and cache directory.
+ * @throws {Error} If `vaultId` is empty or contains invalid path characters.
+ */
+export function resolveVaultStoragePaths(
+  vaultId: string,
+  env: EnvMap = process.env,
+): VaultStoragePaths {
+  const normalized = vaultId.trim();
+  if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(normalized)) {
+    throw new Error(`Invalid Vault identifier: ${vaultId}`);
+  }
+  const { dataHome, cacheHome } = resolveKveriaPaths(env);
+  const dataDir = join(dataHome, "vaults", normalized);
+  return {
+    vaultId: normalized,
+    dataDir,
+    databaseFile: join(dataDir, "vault.sqlite"),
+    cacheDir: join(cacheHome, "vaults", normalized),
   };
 }
 
