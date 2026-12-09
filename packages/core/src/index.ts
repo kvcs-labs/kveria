@@ -4,7 +4,9 @@ export * from "./vault/manifest.ts";
 export * from "./vault/keybindings.ts";
 export * from "./security/lattice.ts";
 export * from "./context/three-zone.ts";
+export * from "./kvcs/index.ts";
 export * from "./retrieval/qcce-pipeline.ts";
+export * from "./retrieval/qcce-wasm.ts";
 export * from "./storage/index.ts";
 
 /** Current `@kveria/core` package release version. */
