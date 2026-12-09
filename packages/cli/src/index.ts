@@ -10,6 +10,7 @@ import {
   type EnvMap,
 } from "@kveria/core";
 import type { CliExecutionResult } from "./types.ts";
+import { runPluginCommand } from "./plugin-commands.ts";
 import {
   runQueryCommand,
   runVaultDoctorCommand,
@@ -17,6 +18,18 @@ import {
 } from "./vault-commands.ts";
 
 export type { CliExecutionResult } from "./types.ts";
+export {
+  runPluginCommand,
+  runPluginInstallCommand,
+  runPluginPackCommand,
+  runPluginVerifyCommand,
+  type PluginCliAction,
+  type PluginCliErrorReport,
+  type PluginInstallJsonReport,
+  type PluginPackJsonReport,
+  type PluginVerifyEntrySummary,
+  type PluginVerifyJsonReport,
+} from "./plugin-commands.ts";
 export {
   loadValidatedVaultManifest,
   parseJsonc,
@@ -41,6 +54,12 @@ const HELP_TEXT = [
   "                                 Reconcile Vault sources against SQLite & KVCS ledger",
   '  kveria query <vault> "<question>" [--as-of <YYYY-MM-DD>] [--horizon <int>] [--max-cards <int>] [--json]',
   "                                 Query grounded KVCS QCCE evidence and FTS5 chunks",
+  "  kveria plugin pack [dir] [-o|--output <file.kvpkg>] [--json]",
+  "                                 Validate manifest, generate CHECKSUMS.sha256, and pack .kvpkg",
+  "  kveria plugin verify <file.kvpkg> [--expected-sha256 <hex>] [--json]",
+  "                                 Verify .kvpkg magic bytes, Tar-Slip/symlinks, size, and SHA-256",
+  "  kveria plugin install <file.kvpkg> [--plugins-dir <dir>] [--force] [--expected-sha256 <hex>] [--json]",
+  "                                 Verify and atomically install a .kvpkg plugin offline",
   "  kveria keymap-check            Verify default keybindings have zero conflicts",
   "  kveria manifest-hash <payload> Print SHA-256 hex digest of a manifest string",
 ].join("\n");
@@ -142,7 +161,7 @@ export function runCli(
     };
   }
 
-  if (command === "vault" || command === "query") {
+  if (command === "vault" || command === "query" || command === "plugin") {
     return {
       exitCode: 1,
       stdout: "",
@@ -159,17 +178,24 @@ export function runCli(
 
 /**
  * Executes all Kveria CLI commands, supporting both synchronous utilities and
- * asynchronous Vault/KVCS commands (`vault reconcile`, `query`, `doctor --vault`).
+ * asynchronous Vault/KVCS and plugin commands (`vault reconcile`, `query`,
+ * `doctor --vault`, `plugin pack|verify|install`).
  *
  * @param argv CLI arguments excluding `bun` and script name.
  * @param env Environment variable overrides (defaults to `process.env`).
+ * @param cwd Working directory used to resolve relative CLI paths (defaults to `process.cwd()`).
  * @returns Exit code alongside captured `stdout` and `stderr`.
  */
 export async function runCliAsync(
   argv: readonly string[],
   env: EnvMap = process.env,
+  cwd: string = process.cwd(),
 ): Promise<CliExecutionResult> {
   const command = argv[0];
+
+  if (command === "plugin") {
+    return runPluginCommand(argv.slice(1), env, cwd);
+  }
 
   if (command === "vault") {
     const subcommand = argv[1];

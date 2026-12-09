@@ -20,6 +20,7 @@ import {
   type VaultDatabase,
   type VaultManifest,
 } from "@kveria/core";
+import { readFlagValue } from "./flag-utils.ts";
 import type { CliExecutionResult } from "./types.ts";
 
 const DEFAULT_MAX_CARDS = 8;
@@ -394,28 +395,6 @@ export function resolveSourceRootUri(
   }
 
   return resolve(trimmed);
-}
-
-function readFlagValue(
-  args: readonly string[],
-  index: number,
-  flagName: string,
-): { readonly value: string; readonly nextIndex: number } {
-  const token = args[index]!;
-  const eqPrefix = `${flagName}=`;
-  if (token.startsWith(eqPrefix)) {
-    const inlineValue = token.slice(eqPrefix.length);
-    if (inlineValue.length === 0) {
-      throw new Error(`Flag ${flagName} requires a non-empty value.`);
-    }
-    return { value: inlineValue, nextIndex: index };
-  }
-
-  const nextToken = args[index + 1];
-  if (nextToken === undefined || nextToken.length === 0) {
-    throw new Error(`Flag ${flagName} requires a value.`);
-  }
-  return { value: nextToken, nextIndex: index + 1 };
 }
 
 function isValidCalendarDate(dateStr: string): boolean {
