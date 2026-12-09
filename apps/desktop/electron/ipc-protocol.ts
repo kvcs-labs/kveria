@@ -29,10 +29,24 @@ export const IPC_CHANNELS = {
   qcceQuery: "kveria:qcce:query",
   doctorRun: "kveria:doctor:run",
   pluginInstallLocal: "kveria:plugin:installLocal",
+  ptyOpen: "kveria:pty:open",
+  ptyWrite: "kveria:pty:write",
+  ptyResize: "kveria:pty:resize",
+  ptyClose: "kveria:pty:close",
 } as const;
 
 /** Union of all valid Kveria IPC channel strings. */
 export type IpcChannelName = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
+
+/** Canonical renderer push event channels emitted from Electron main to renderer. */
+export const IPC_EVENT_CHANNELS = {
+  ptyData: "kveria:pty:data",
+  ptyExit: "kveria:pty:exit",
+} as const;
+
+/** Union of all valid Kveria IPC push event channel strings. */
+export type IpcEventChannelName =
+  (typeof IPC_EVENT_CHANNELS)[keyof typeof IPC_EVENT_CHANNELS];
 
 /** Structured error codes emitted by IPC schema validation and host handlers. */
 export type IpcErrorCode =
@@ -45,6 +59,11 @@ export type IpcErrorCode =
   | "SOURCE_NOT_FOUND"
   | "PLUGIN_BUNDLE_INVALID"
   | "PLUGIN_INSTALL_FAILED"
+  | "PTY_CAPABILITY_DENIED"
+  | "PTY_APPROVAL_REQUIRED"
+  | "PTY_SESSION_NOT_FOUND"
+  | "PTY_UNAVAILABLE"
+  | "PTY_LIMIT_EXCEEDED"
   | "INTERNAL_ERROR";
 
 /** Typed error thrown when IPC payload validation or host execution fails. */
@@ -156,7 +175,65 @@ export interface PluginInstallLocalResult {
   readonly lockFilePath: string;
 }
 
-/** Re-exported request/response types for complete 9-channel IPC contract typing. */
+/** Request payload accepted by `kveria:pty:open`. */
+export interface PtyOpenRequest {
+  readonly command: string;
+  readonly args?: readonly string[];
+  readonly cwd?: string;
+  readonly cols?: number;
+  readonly rows?: number;
+  readonly title?: string;
+}
+
+/** Response returned by `kveria:pty:open`. */
+export interface PtyOpenResult {
+  readonly sessionId: string;
+  readonly pid: number;
+  readonly command: string;
+  readonly cwd: string;
+  readonly cols: number;
+  readonly rows: number;
+  readonly createdAt: string;
+}
+
+/** Request payload accepted by `kveria:pty:write`. */
+export interface PtyWriteRequest {
+  readonly sessionId: string;
+  readonly data: string;
+}
+
+/** Request payload accepted by `kveria:pty:resize`. */
+export interface PtyResizeRequest {
+  readonly sessionId: string;
+  readonly cols: number;
+  readonly rows: number;
+}
+
+/** Request payload accepted by `kveria:pty:close`. */
+export interface PtyCloseRequest {
+  readonly sessionId: string;
+}
+
+/** Response returned by `kveria:pty:close`. */
+export interface PtyCloseResult {
+  readonly sessionId: string;
+  readonly closed: boolean;
+}
+
+/** Event pushed over `kveria:pty:data` with K-10 redacted terminal output. */
+export interface PtyDataEvent {
+  readonly sessionId: string;
+  readonly data: string;
+}
+
+/** Event pushed over `kveria:pty:exit` when a PTY process terminates. */
+export interface PtyExitEvent {
+  readonly sessionId: string;
+  readonly exitCode: number;
+  readonly signal?: number;
+}
+
+/** Re-exported request/response types for complete IPC contract typing. */
 export type {
   CompleteOnboardingDiskInput,
   CompleteOnboardingDiskResult,
@@ -166,7 +243,19 @@ export type {
 
 const VAULT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const SOURCE_REF_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const PTY_SESSION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
 const SHA256_HEX_RE = /^[0-9a-fA-F]{64}$/;
+const PTY_SHELL_METACHAR_PATTERN = /[;&|`$()<>\n\r'"\0]/;
+const PTY_DISALLOWED_RUNNERS: ReadonlySet<string> = new Set([
+  "npx",
+  "npx.cmd",
+  "npx.exe",
+  "bunx",
+  "bunx.cmd",
+  "bunx.exe",
+]);
+const PTY_MAX_WRITE_BYTES = 65_536;
+const PTY_MAX_ARGS = 64;
 const VALID_THEMES: ReadonlySet<string> = new Set(["system", "light", "dark"]);
 const FORBIDDEN_PROTO_KEYS: ReadonlySet<string> = new Set([
   "__proto__",
@@ -740,4 +829,185 @@ export function validatePluginInstallLocalRequest(
     ...(expectedBundleSha256 !== undefined ? { expectedBundleSha256 } : {}),
     ...(overwrite !== undefined ? { overwrite } : {}),
   };
+}
+
+function requirePtySessionId(
+  record: Record<string, unknown>,
+  channel: string,
+): string {
+  const sessionId = requireNonEmptyString(record, "sessionId", channel);
+  if (!PTY_SESSION_ID_RE.test(sessionId)) {
+    throw new IpcProtocolError(
+      "INVALID_IDENTIFIER",
+      `Invalid sessionId: "${sessionId}".`,
+      channel,
+    );
+  }
+  return sessionId;
+}
+
+function requireBoundedInt(
+  record: Record<string, unknown>,
+  field: string,
+  min: number,
+  max: number,
+  channel: string,
+): number {
+  const value = record[field];
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value < min ||
+    value > max
+  ) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${field} must be an integer between ${min} and ${max}.`,
+      channel,
+    );
+  }
+  return value;
+}
+
+function validatePtyCommandText(rawCommand: string, channel: string): string {
+  if (PTY_SHELL_METACHAR_PATTERN.test(rawCommand)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "command must not contain shell metacharacters or control bytes.",
+      channel,
+    );
+  }
+  const segments = rawCommand.split(/[\\/]+/);
+  const baseName = (segments[segments.length - 1] ?? rawCommand).toLowerCase();
+  if (PTY_DISALLOWED_RUNNERS.has(baseName)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `On-the-fly runner "${baseName}" is forbidden for PTY sessions.`,
+      channel,
+    );
+  }
+  return rawCommand;
+}
+
+/**
+ * Validates payload for `kveria:pty:open`, enforcing safe command syntax,
+ * forbidden on-the-fly runner rejection, and bounded terminal dimensions.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `PtyOpenRequest`.
+ * @throws {IpcProtocolError} If command, args, cwd, cols, or rows are invalid.
+ */
+export function validatePtyOpenRequest(payload: unknown): PtyOpenRequest {
+  const channel = IPC_CHANNELS.ptyOpen;
+  const record = assertPlainObject(payload, channel);
+  const command = validatePtyCommandText(
+    requireNonEmptyString(record, "command", channel),
+    channel,
+  );
+
+  let args: string[] | undefined;
+  if (record.args !== undefined) {
+    if (!Array.isArray(record.args) || record.args.length > PTY_MAX_ARGS) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `args must be an array of at most ${PTY_MAX_ARGS} strings.`,
+        channel,
+      );
+    }
+    const rawArgs: unknown[] = record.args;
+    args = [];
+    for (let i = 0; i < rawArgs.length; i += 1) {
+      const item: unknown = rawArgs[i];
+      if (typeof item !== "string") {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          `args[${i}] must be a string.`,
+          channel,
+        );
+      }
+      assertNoControlOrNul(item, `args[${i}]`, channel);
+      if (PTY_SHELL_METACHAR_PATTERN.test(item)) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          `args[${i}] must not contain shell metacharacters.`,
+          channel,
+        );
+      }
+      args.push(item);
+    }
+  }
+
+  const cwd = optionalNonEmptyString(record, "cwd", channel);
+  const cols = optionalBoundedInt(record, "cols", 20, 400, channel);
+  const rows = optionalBoundedInt(record, "rows", 5, 120, channel);
+  const title = optionalNonEmptyString(record, "title", channel);
+
+  return {
+    command,
+    ...(args !== undefined ? { args } : {}),
+    ...(cwd !== undefined ? { cwd } : {}),
+    ...(cols !== undefined ? { cols } : {}),
+    ...(rows !== undefined ? { rows } : {}),
+    ...(title !== undefined ? { title } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:pty:write`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `PtyWriteRequest`.
+ * @throws {IpcProtocolError} If `sessionId` or `data` is invalid or oversized.
+ */
+export function validatePtyWriteRequest(payload: unknown): PtyWriteRequest {
+  const channel = IPC_CHANNELS.ptyWrite;
+  const record = assertPlainObject(payload, channel);
+  const sessionId = requirePtySessionId(record, channel);
+  const data = record.data;
+  if (typeof data !== "string" || data.length === 0) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "data must be a non-empty string.",
+      channel,
+    );
+  }
+  assertNoControlOrNul(data, "data", channel);
+  if (data.length > PTY_MAX_WRITE_BYTES) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `data exceeds maximum chunk length (${PTY_MAX_WRITE_BYTES} characters).`,
+      channel,
+    );
+  }
+  return { sessionId, data };
+}
+
+/**
+ * Validates payload for `kveria:pty:resize`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `PtyResizeRequest`.
+ * @throws {IpcProtocolError} If `sessionId`, `cols`, or `rows` is out of bounds.
+ */
+export function validatePtyResizeRequest(payload: unknown): PtyResizeRequest {
+  const channel = IPC_CHANNELS.ptyResize;
+  const record = assertPlainObject(payload, channel);
+  const sessionId = requirePtySessionId(record, channel);
+  const cols = requireBoundedInt(record, "cols", 20, 400, channel);
+  const rows = requireBoundedInt(record, "rows", 5, 120, channel);
+  return { sessionId, cols, rows };
+}
+
+/**
+ * Validates payload for `kveria:pty:close`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `PtyCloseRequest`.
+ * @throws {IpcProtocolError} If `sessionId` is missing or malformed.
+ */
+export function validatePtyCloseRequest(payload: unknown): PtyCloseRequest {
+  const channel = IPC_CHANNELS.ptyClose;
+  const record = assertPlainObject(payload, channel);
+  const sessionId = requirePtySessionId(record, channel);
+  return { sessionId };
 }

@@ -20,11 +20,16 @@ import {
 import { validatePluginManifest } from "@kveria/plugin-sdk";
 import {
   IPC_CHANNELS,
+  IPC_EVENT_CHANNELS,
   IpcProtocolError,
   validateDoctorRunRequest,
   validateOnboardingCompleteRequest,
   validatePathsResolveRequest,
   validatePluginInstallLocalRequest,
+  validatePtyCloseRequest,
+  validatePtyOpenRequest,
+  validatePtyResizeRequest,
+  validatePtyWriteRequest,
   validateQcceQueryRequest,
   validateQuickstartVaultRequest,
   validateVaultOpenRequest,
@@ -35,11 +40,18 @@ import {
   type IpcChannelName,
   type PathsResolveResult,
   type PluginInstallLocalResult,
+  type PtyCloseResult,
+  type PtyOpenResult,
   type QcceQueryResponse,
   type ReconcileVaultResult,
   type RelocateVaultSourceResult,
   type VaultOpenResult,
 } from "./ipc-protocol.ts";
+import {
+  createPtySessionManager,
+  type PtyManagerOptions,
+  type PtySessionManager,
+} from "./pty/index.ts";
 import {
   assertSandboxWebPreferences,
   DEFAULT_DESKTOP_CSP,
@@ -69,8 +81,15 @@ export interface IpcMainLike {
   removeHandler?(channel: string): void;
 }
 
+/** Minimal Electron `WebContents` push surface used for PTY event streaming. */
+export interface ElectronWebContentsLike {
+  send(channel: string, payload?: unknown): void;
+  isDestroyed?(): boolean;
+}
+
 /** Minimal Electron `BrowserWindow` instance surface. */
 export interface ElectronBrowserWindowLike {
+  readonly webContents?: ElectronWebContentsLike;
   loadFile(filePath: string): Promise<void>;
   loadURL(url: string): Promise<void>;
   on?(event: string, listener: () => void): void;
@@ -118,6 +137,8 @@ export interface KveriaMainHostOptions {
   readonly env?: EnvMap;
   readonly store?: XdgPersistenceStore;
   readonly nowIso?: () => string;
+  readonly ptyManager?: PtySessionManager;
+  readonly ptyOptions?: PtyManagerOptions;
 }
 
 /** Stateful Electron main-process host orchestrating IPC, Vault scope, and XDG persistence. */
@@ -125,12 +146,15 @@ export interface KveriaMainHost {
   readonly activeVaultManifest: VaultManifest | null;
   readonly activeVaultPath: string | null;
   readonly store: XdgPersistenceStore;
+  readonly ptyManager: PtySessionManager;
   readonly handlers: Readonly<Record<IpcChannelName, IpcMainInvokeHandler>>;
   invoke(channel: IpcChannelName, payload?: unknown): Promise<unknown>;
   setActiveVault(
     manifest: VaultManifest | null,
     manifestPath?: string | null,
   ): void;
+  attachWebContents(webContents: ElectronWebContentsLike | null): void;
+  dispose(): void;
 }
 
 /** Options accepted by `launchElectronApp`. */
@@ -222,9 +246,9 @@ async function withVaultResources<T>(
 
 /**
  * Instantiates the Kveria Electron main-process host tracking active Vault
- * confinement and providing schema-validated handlers for all 9 IPC channels.
+ * confinement and providing schema-validated handlers for all IPC channels.
  *
- * @param options Optional environment, store, and deterministic clock overrides.
+ * @param options Optional environment, store, PTY manager, and clock overrides.
  * @returns Stateful `KveriaMainHost` controller.
  */
 export function createKveriaMainHost(
@@ -233,9 +257,48 @@ export function createKveriaMainHost(
   const env = options.env ?? process.env;
   const store = options.store ?? createXdgPersistenceStore(env);
   const nowIso = options.nowIso;
+  const ptyManager =
+    options.ptyManager ??
+    createPtySessionManager({
+      env,
+      nowIso,
+      ...options.ptyOptions,
+    });
 
   let activeVaultManifest: VaultManifest | null = null;
   let activeVaultPath: string | null = null;
+  let attachedWebContents: ElectronWebContentsLike | null = null;
+
+  const pushToWebContents = (channel: string, payload: unknown): void => {
+    if (
+      attachedWebContents === null ||
+      attachedWebContents.isDestroyed?.() === true
+    ) {
+      return;
+    }
+    attachedWebContents.send(channel, payload);
+  };
+
+  const unsubscribePty = ptyManager.subscribe({
+    onData: (event) => {
+      pushToWebContents(IPC_EVENT_CHANNELS.ptyData, event);
+    },
+    onExit: (event) => {
+      pushToWebContents(IPC_EVENT_CHANNELS.ptyExit, event);
+    },
+  });
+
+  const attachWebContents = (
+    webContents: ElectronWebContentsLike | null,
+  ): void => {
+    attachedWebContents = webContents;
+  };
+
+  const dispose = (): void => {
+    attachedWebContents = null;
+    unsubscribePty();
+    ptyManager.disposeAll();
+  };
 
   const setActiveVault = (
     manifest: VaultManifest | null,
@@ -578,6 +641,41 @@ export function createKveriaMainHost(
     }
   };
 
+  const handlePtyOpen = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<PtyOpenResult> => {
+    const req = validatePtyOpenRequest(payload);
+    return await ptyManager.openSession(req);
+  };
+
+  const handlePtyWrite = (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): void => {
+    const req = validatePtyWriteRequest(payload);
+    ptyManager.writeSession(req);
+  };
+
+  const handlePtyResize = (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): void => {
+    const req = validatePtyResizeRequest(payload);
+    ptyManager.resizeSession(req);
+  };
+
+  const handlePtyClose = (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): PtyCloseResult => {
+    const req = validatePtyCloseRequest(payload);
+    return {
+      sessionId: req.sessionId,
+      closed: ptyManager.closeSession(req.sessionId),
+    };
+  };
+
   const handlers: Readonly<Record<IpcChannelName, IpcMainInvokeHandler>> = {
     [IPC_CHANNELS.pathsResolve]: handlePathsResolve,
     [IPC_CHANNELS.onboardingComplete]: handleOnboardingComplete,
@@ -588,6 +686,10 @@ export function createKveriaMainHost(
     [IPC_CHANNELS.qcceQuery]: handleQcceQuery,
     [IPC_CHANNELS.doctorRun]: handleDoctorRun,
     [IPC_CHANNELS.pluginInstallLocal]: handlePluginInstallLocal,
+    [IPC_CHANNELS.ptyOpen]: handlePtyOpen,
+    [IPC_CHANNELS.ptyWrite]: handlePtyWrite,
+    [IPC_CHANNELS.ptyResize]: handlePtyResize,
+    [IPC_CHANNELS.ptyClose]: handlePtyClose,
   };
 
   return {
@@ -598,17 +700,20 @@ export function createKveriaMainHost(
       return activeVaultPath;
     },
     store,
+    ptyManager,
     handlers,
     async invoke(channel: IpcChannelName, payload?: unknown): Promise<unknown> {
       const handler = handlers[channel];
       return await handler({}, payload);
     },
     setActiveVault,
+    attachWebContents,
+    dispose,
   };
 }
 
 /**
- * Registers all 9 schema-validated Kveria IPC handlers onto an Electron
+ * Registers all 13 schema-validated Kveria IPC handlers onto an Electron
  * `ipcMain`-compatible dispatcher and returns a cleanup callback.
  *
  * @param ipcMain Electron `ipcMain` instance or in-memory test mock.
@@ -634,7 +739,7 @@ export function registerIpcHandlers(
 
 /**
  * Verifies renderer sandbox flags, dynamically imports Electron without static
- * bundler coupling, attaches `DEFAULT_DESKTOP_CSP` headers, registers all 9 IPC
+ * bundler coupling, attaches `DEFAULT_DESKTOP_CSP` headers, registers all 13 IPC
  * handlers, and launches the primary sandboxed `BrowserWindow`.
  *
  * @param options Window dimensions, preload path, renderer entry, and optional mocks.
@@ -668,7 +773,11 @@ export async function launchElectronApp(
       return;
     }
     unregistered = true;
-    rawUnregister();
+    try {
+      rawUnregister();
+    } finally {
+      host.dispose();
+    }
   };
 
   electron.session?.defaultSession?.webRequest?.onHeadersReceived(
@@ -692,6 +801,10 @@ export async function launchElectronApp(
     show: true,
     webPreferences,
   });
+
+  if (window.webContents !== undefined) {
+    host.attachWebContents(window.webContents);
+  }
 
   if (options.rendererUrl !== undefined) {
     await window.loadURL(options.rendererUrl);

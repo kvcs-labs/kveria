@@ -1,8 +1,12 @@
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createTranslator } from "@kveria/core";
 import { MarkdownEditor } from "./editor/index.ts";
 import { MultimodalReader, getReaderTranslations } from "./reader/index.ts";
 import type { WorkbenchState, WorkbenchTabId } from "./store.ts";
+import {
+  AgentTerminalDrawer,
+  getTerminalTranslations,
+} from "./terminal/index.ts";
 import {
   EvidenceInspector,
   RecoveryBar,
@@ -10,6 +14,7 @@ import {
   VaultExplorer,
   getWorkbenchTranslations,
 } from "./workbench/index.ts";
+import type { KveriaRendererBridge } from "./workbench/types.ts";
 
 /** Props accepted by `WorkbenchShell`. */
 export interface WorkbenchShellProps {
@@ -29,10 +34,47 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
   const t = createTranslator(state.locale);
   const readerT = getReaderTranslations(state.locale);
   const uxT = getWorkbenchTranslations(state.locale);
+  const termT = getTerminalTranslations(state.locale);
   const [vimInput, setVimInput] = useState("");
   const tabRefs = useRef<
     Partial<Record<WorkbenchTabId, HTMLButtonElement | null>>
   >({});
+  const ptyCallbacksRef = useRef({
+    appendOutput: state.appendPtySessionOutput,
+    markExited: state.markPtySessionExited,
+  });
+  ptyCallbacksRef.current = {
+    appendOutput: state.appendPtySessionOutput,
+    markExited: state.markPtySessionExited,
+  };
+
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return;
+    }
+    const bridge = (
+      globalThis as {
+        readonly window?: { readonly kveria?: KveriaRendererBridge };
+      }
+    ).window?.kveria;
+    if (bridge === undefined) {
+      return;
+    }
+    const unsubData = bridge.onPtyData?.((event) => {
+      ptyCallbacksRef.current.appendOutput(event.sessionId, event.data);
+    });
+    const unsubExit = bridge.onPtyExit?.((event) => {
+      ptyCallbacksRef.current.markExited(
+        event.sessionId,
+        event.exitCode,
+        event.signal,
+      );
+    });
+    return () => {
+      unsubData?.();
+      unsubExit?.();
+    };
+  }, []);
 
   const tabs: readonly {
     readonly id: WorkbenchTabId;
@@ -380,7 +422,10 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                         }}
                       >
                         {uxT.agentsRuntimeLabel}:{" "}
-                        {state.privacyCostSettings.agentRuntime}
+                        {state.privacyCostSettings.agentRuntime === "built-in"
+                          ? uxT.settingsRuntimeBuiltIn
+                          : uxT.settingsRuntimeExternalAcp}{" "}
+                        ({state.privacyCostSettings.agentRuntime})
                       </span>
                       <span
                         className="rounded border px-2 py-1 font-medium"
@@ -393,6 +438,31 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                           ? uxT.agentsAirGapStatusOn
                           : uxT.agentsAirGapStatusOff}
                       </span>
+                      <span
+                        className="rounded border px-2 py-1 font-medium"
+                        style={{
+                          backgroundColor: "var(--surface-elevated)",
+                          borderColor: "var(--border-subtle)",
+                        }}
+                      >
+                        {state.ptyCapabilityApproved
+                          ? termT.capabilityPostureUnlocked
+                          : termT.capabilityPostureLocked}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        aria-expanded={state.agentTerminalOpen}
+                        onClick={() => state.toggleAgentTerminal()}
+                        className="min-h-6 min-w-6 rounded border px-2.5 py-1 font-medium"
+                        style={{
+                          backgroundColor: "var(--surface-elevated)",
+                          borderColor: "var(--border-subtle)",
+                        }}
+                      >
+                        {t("workbenchAgentTerminalToggle")}
+                      </button>
                     </div>
                   </section>
                 )}
@@ -401,21 +471,32 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
           </section>
 
           {state.agentTerminalOpen && (
-            <section
-              aria-label={t("workbenchAgentTerminalTitle")}
-              className="mt-4 rounded-lg border p-3 text-xs"
-              style={{
-                backgroundColor: "var(--surface-panel)",
-                borderColor: "var(--border-subtle)",
-              }}
-            >
-              <div className="font-semibold">
-                {t("workbenchAgentTerminalTitle")}
-              </div>
-              <div style={{ color: "var(--text-muted)" }}>
-                {t("workbenchAgentTerminalSubtitle")}
-              </div>
-            </section>
+            <AgentTerminalDrawer
+              locale={state.locale}
+              theme={state.theme}
+              capabilityApproved={state.ptyCapabilityApproved}
+              sessions={state.ptySessions}
+              activeSessionId={state.activePtySessionId}
+              notice={state.ptyNotice}
+              error={state.ptyError}
+              onToggleCapabilityApproval={(approved) =>
+                state.setPtyCapabilityApproved(approved)
+              }
+              onStartSession={(input) => state.openPtySession(input)}
+              onSelectSession={(sessionId) => state.selectPtySession(sessionId)}
+              onWriteSession={(sessionId, data) =>
+                state.writePtySession(sessionId, data)
+              }
+              onResizeSession={(sessionId, cols, rows) =>
+                state.resizePtySession(sessionId, cols, rows)
+              }
+              onClearOutput={(sessionId) =>
+                state.clearPtySessionOutput(sessionId)
+              }
+              onCloseSession={(sessionId) => state.closePtySession(sessionId)}
+              onHideDrawer={() => state.toggleAgentTerminal()}
+              onDismissBanner={() => state.dismissPtyBanner()}
+            />
           )}
         </main>
       </div>

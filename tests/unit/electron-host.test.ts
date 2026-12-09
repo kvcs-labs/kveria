@@ -262,18 +262,24 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
     expect(exposedKey).toBe("kveria");
     expect(exposedApi).toBe(api);
 
-    // 1. Preload isolation: frozen object with strictly 9 methods and zero Node/Electron globals.
+    // 1. Preload isolation: frozen object with strict typed IPC methods and zero Node/Electron globals.
     expect(Object.isFrozen(api)).toBe(true);
     expect(Object.keys(api).sort()).toEqual([
+      "closePty",
       "completeOnboarding",
       "createQuickstartVault",
       "installLocalPlugin",
+      "onPtyData",
+      "onPtyExit",
+      "openPty",
       "openVault",
       "queryQcce",
       "reconcileVault",
       "relocateVaultSource",
+      "resizePty",
       "resolvePaths",
       "runDoctor",
+      "writePty",
     ]);
     const rawApiRecord = api as unknown as Record<string, unknown>;
     expect(rawApiRecord.ipcRenderer).toBeUndefined();

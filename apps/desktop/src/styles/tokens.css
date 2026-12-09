@@ -269,3 +269,18 @@ dialog.kveria-settings-dialog[open] {
   border-color: var(--status-danger);
   color: var(--status-danger);
 }
+
+.kveria-terminal-status-badge[data-approved="true"] {
+  border-color: var(--status-success);
+  color: var(--status-success);
+}
+
+.kveria-terminal-status-badge[data-approved="false"] {
+  border-color: var(--status-warning);
+  color: var(--status-warning);
+}
+
+.kveria-terminal-viewport {
+  min-height: 13rem;
+  overflow: hidden;
+}

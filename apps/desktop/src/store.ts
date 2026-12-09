@@ -24,6 +24,13 @@ import {
   type VisualBookmark,
 } from "./reader/index.ts";
 import {
+  TERMINAL_I18N_DICTIONARY,
+  getTerminalTranslations,
+  type OpenPtySessionInput,
+  type PtySessionRecord,
+  type TerminalTranslationCatalog,
+} from "./terminal/index.ts";
+import {
   DEFAULT_PRIVACY_COST_SETTINGS,
   DEFAULT_WORKBENCH_DOCUMENT,
   DEMO_INSTALLED_PLUGINS,
@@ -74,6 +81,11 @@ export interface WorkbenchState {
   readonly vimPreviewEnabled: boolean;
   readonly lastVimError: string | null;
   readonly agentTerminalOpen: boolean;
+  readonly ptyCapabilityApproved: boolean;
+  readonly ptySessions: readonly PtySessionRecord[];
+  readonly activePtySessionId: string | null;
+  readonly ptyNotice: string | null;
+  readonly ptyError: string | null;
   readonly groundedCardCount: number;
   readonly readerPages: readonly ReaderPageItem[];
   readonly readerAnchors: readonly ReaderVisualAnchor[];
@@ -113,6 +125,26 @@ export interface WorkbenchState {
   enableVimPreviewWithCommand: (command: string) => boolean;
   setVimPreviewEnabled: (enabled: boolean) => void;
   toggleAgentTerminal: () => void;
+  setPtyCapabilityApproved: (approved: boolean) => void;
+  openPtySession: (
+    input?: OpenPtySessionInput,
+  ) => Promise<PtySessionRecord | null>;
+  selectPtySession: (sessionId: string) => void;
+  writePtySession: (sessionId: string, data: string) => Promise<void>;
+  resizePtySession: (
+    sessionId: string,
+    cols: number,
+    rows: number,
+  ) => Promise<void>;
+  closePtySession: (sessionId: string) => Promise<void>;
+  appendPtySessionOutput: (sessionId: string, chunk: string) => void;
+  markPtySessionExited: (
+    sessionId: string,
+    exitCode: number,
+    signal?: number,
+  ) => void;
+  clearPtySessionOutput: (sessionId: string) => void;
+  dismissPtyBanner: () => void;
   setReaderCurrentPage: (pageIndex: number) => void;
   setReaderZoomPercent: (zoomPercent: number) => void;
   setReaderDirection: (direction: ReadingDirection) => void;
@@ -167,6 +199,9 @@ export interface WorkbenchStoreOptions {
   readonly explorerSources?: readonly VaultExplorerNode[];
   readonly evidenceCards?: readonly EvidenceCard[];
   readonly settingsOpen?: boolean;
+  readonly agentTerminalOpen?: boolean;
+  readonly ptyCapabilityApproved?: boolean;
+  readonly ptySessions?: readonly PtySessionRecord[];
   readonly privacyCostSettings?: PrivacyCostSettings;
   readonly installedPlugins?: readonly InstalledPluginEntry[];
 }
@@ -370,6 +405,70 @@ function translateKnownBanner(
   return message;
 }
 
+function translateKnownTerminalBanner(
+  message: string | null,
+  fromLocale: LocaleId,
+  toLocale: LocaleId,
+): string | null {
+  if (message === null || fromLocale === toLocale) {
+    return message;
+  }
+  const fromCatalog = TERMINAL_I18N_DICTIONARY[fromLocale];
+  const toCatalog = TERMINAL_I18N_DICTIONARY[toLocale];
+  for (const key of Object.keys(
+    fromCatalog,
+  ) as (keyof TerminalTranslationCatalog)[]) {
+    if (fromCatalog[key] === message) {
+      return toCatalog[key];
+    }
+  }
+  return message;
+}
+
+const MAX_PTY_OUTPUT_CHARS = 128_000;
+
+function mapPtyErrorMessage(rawError: unknown, locale: LocaleId): string {
+  const t = getTerminalTranslations(locale);
+  const code =
+    rawError !== null &&
+    typeof rawError === "object" &&
+    typeof (rawError as { readonly code?: unknown }).code === "string"
+      ? (rawError as { readonly code: string }).code
+      : "";
+  const message =
+    rawError instanceof Error
+      ? rawError.message
+      : typeof rawError === "string"
+        ? rawError
+        : "";
+
+  if (
+    code === "PTY_APPROVAL_REQUIRED" ||
+    message.includes("PTY_APPROVAL_REQUIRED")
+  ) {
+    return t.errorApprovalRequired;
+  }
+  if (
+    code === "PTY_CAPABILITY_DENIED" ||
+    message.includes("PTY_CAPABILITY_DENIED")
+  ) {
+    return t.errorCapabilityDenied;
+  }
+  if (code === "PTY_UNAVAILABLE" || message.includes("PTY_UNAVAILABLE")) {
+    return t.errorHostUnavailable;
+  }
+  if (code === "PTY_LIMIT_EXCEEDED" || message.includes("PTY_LIMIT_EXCEEDED")) {
+    return t.errorLimitExceeded;
+  }
+  if (
+    code === "PTY_SESSION_NOT_FOUND" ||
+    message.includes("PTY_SESSION_NOT_FOUND")
+  ) {
+    return t.errorSessionNotFound;
+  }
+  return sanitizeUserErrorMessage(rawError, locale);
+}
+
 /**
  * Creates an isolated Zustand store instance for Kveria desktop UI and tests.
  * Zero-config first launch starts with `profile: null` and `activeVault: null`
@@ -405,7 +504,12 @@ export function createWorkbenchStore(
     activeCitationSpan: initial.activeCitationSpan ?? null,
     vimPreviewEnabled: false,
     lastVimError: null,
-    agentTerminalOpen: false,
+    agentTerminalOpen: initial.agentTerminalOpen ?? false,
+    ptyCapabilityApproved: initial.ptyCapabilityApproved ?? false,
+    ptySessions: initial.ptySessions ?? [],
+    activePtySessionId: initial.ptySessions?.[0]?.sessionId ?? null,
+    ptyNotice: null,
+    ptyError: null,
     groundedCardCount:
       initial.groundedCardCount ??
       countGroundedEvidenceCards(initialEvidenceCards),
@@ -454,6 +558,16 @@ export function createWorkbenchStore(
         ),
         pluginError: translateKnownBanner(
           state.pluginError,
+          state.locale,
+          nextLocale,
+        ),
+        ptyNotice: translateKnownTerminalBanner(
+          state.ptyNotice,
+          state.locale,
+          nextLocale,
+        ),
+        ptyError: translateKnownTerminalBanner(
+          state.ptyError,
           state.locale,
           nextLocale,
         ),
@@ -573,6 +687,187 @@ export function createWorkbenchStore(
 
     toggleAgentTerminal: () => {
       set((prev) => ({ agentTerminalOpen: !prev.agentTerminalOpen }));
+    },
+
+    setPtyCapabilityApproved: (approved) => {
+      set({
+        ptyCapabilityApproved: approved,
+        ptyError: null,
+      });
+    },
+
+    openPtySession: async (input = {}) => {
+      const state = get();
+      const t = getTerminalTranslations(state.locale);
+      if (!state.ptyCapabilityApproved) {
+        set({
+          ptyNotice: null,
+          ptyError: t.errorApprovalRequired,
+        });
+        return null;
+      }
+
+      const bridge = getKveriaBridge();
+      if (bridge?.openPty === undefined) {
+        set({
+          ptyNotice: null,
+          ptyError: t.errorHostUnavailable,
+        });
+        return null;
+      }
+
+      const command = input.command?.trim() || "sh";
+      const title = input.title?.trim() || command;
+      try {
+        const opened = await bridge.openPty({
+          command,
+          ...(input.args !== undefined ? { args: input.args } : {}),
+          ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
+          ...(input.cols !== undefined ? { cols: input.cols } : {}),
+          ...(input.rows !== undefined ? { rows: input.rows } : {}),
+          title,
+        });
+        const record: PtySessionRecord = {
+          sessionId: opened.sessionId,
+          title,
+          command: opened.command,
+          cwd: opened.cwd,
+          cols: opened.cols,
+          rows: opened.rows,
+          status: "active",
+          outputBuffer: "",
+          pid: opened.pid,
+        };
+        set((prev) => ({
+          ptySessions: [...prev.ptySessions, record],
+          activePtySessionId: record.sessionId,
+          ptyNotice: null,
+          ptyError: null,
+        }));
+        return record;
+      } catch (err: unknown) {
+        set({
+          ptyNotice: null,
+          ptyError: mapPtyErrorMessage(err, get().locale),
+        });
+        return null;
+      }
+    },
+
+    selectPtySession: (sessionId) => {
+      const state = get();
+      if (state.ptySessions.some((item) => item.sessionId === sessionId)) {
+        set({ activePtySessionId: sessionId });
+      }
+    },
+
+    writePtySession: async (sessionId, data) => {
+      const state = get();
+      const session = state.ptySessions.find(
+        (item) => item.sessionId === sessionId,
+      );
+      if (session === undefined || session.status !== "active") {
+        set({
+          ptyError: getTerminalTranslations(state.locale).errorSessionNotFound,
+        });
+        return;
+      }
+      const bridge = getKveriaBridge();
+      if (bridge?.writePty === undefined) {
+        return;
+      }
+      try {
+        await bridge.writePty({ sessionId, data });
+      } catch (err: unknown) {
+        set({ ptyError: mapPtyErrorMessage(err, get().locale) });
+      }
+    },
+
+    resizePtySession: async (sessionId, cols, rows) => {
+      set((prev) => ({
+        ptySessions: prev.ptySessions.map((item) =>
+          item.sessionId === sessionId ? { ...item, cols, rows } : item,
+        ),
+      }));
+      const bridge = getKveriaBridge();
+      if (bridge?.resizePty === undefined) {
+        return;
+      }
+      try {
+        await bridge.resizePty({ sessionId, cols, rows });
+      } catch (err: unknown) {
+        set({ ptyError: mapPtyErrorMessage(err, get().locale) });
+      }
+    },
+
+    closePtySession: async (sessionId) => {
+      const bridge = getKveriaBridge();
+      if (bridge?.closePty !== undefined) {
+        try {
+          await bridge.closePty({ sessionId });
+        } catch (err: unknown) {
+          set({ ptyError: mapPtyErrorMessage(err, get().locale) });
+        }
+      }
+      set((prev) => {
+        const remaining = prev.ptySessions.filter(
+          (item) => item.sessionId !== sessionId,
+        );
+        const nextActiveId =
+          prev.activePtySessionId === sessionId
+            ? (remaining[remaining.length - 1]?.sessionId ?? null)
+            : prev.activePtySessionId;
+        return {
+          ptySessions: remaining,
+          activePtySessionId: nextActiveId,
+        };
+      });
+    },
+
+    appendPtySessionOutput: (sessionId, chunk) => {
+      if (chunk.length === 0) {
+        return;
+      }
+      set((prev) => ({
+        ptySessions: prev.ptySessions.map((item) => {
+          if (item.sessionId !== sessionId) {
+            return item;
+          }
+          const combined = `${item.outputBuffer}${chunk}`;
+          const bounded =
+            combined.length > MAX_PTY_OUTPUT_CHARS
+              ? combined.slice(combined.length - MAX_PTY_OUTPUT_CHARS)
+              : combined;
+          return { ...item, outputBuffer: bounded };
+        }),
+      }));
+    },
+
+    markPtySessionExited: (sessionId, exitCode, signal) => {
+      set((prev) => ({
+        ptySessions: prev.ptySessions.map((item) =>
+          item.sessionId === sessionId
+            ? {
+                ...item,
+                status: "exited",
+                exitCode,
+                ...(signal !== undefined ? { signal } : {}),
+              }
+            : item,
+        ),
+      }));
+    },
+
+    clearPtySessionOutput: (sessionId) => {
+      set((prev) => ({
+        ptySessions: prev.ptySessions.map((item) =>
+          item.sessionId === sessionId ? { ...item, outputBuffer: "" } : item,
+        ),
+      }));
+    },
+
+    dismissPtyBanner: () => {
+      set({ ptyNotice: null, ptyError: null });
     },
 
     setReaderCurrentPage: (pageIndex) => {
