@@ -369,7 +369,9 @@ export function runKvcsQcceQuery(
       DEFAULT_FTS_SEED_LIMIT,
     );
     for (const hit of ftsHits) {
-      ftsMatchedDocIds.add(hit.docId);
+      if (allowedDocSet === null || allowedDocSet.has(hit.docId)) {
+        ftsMatchedDocIds.add(hit.docId);
+      }
     }
   }
 

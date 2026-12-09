@@ -10,6 +10,7 @@ import {
   type EnvMap,
 } from "@kveria/core";
 import type { CliExecutionResult } from "./types.ts";
+import { runMcpCommand } from "./mcp-commands.ts";
 import { runPluginCommand } from "./plugin-commands.ts";
 import {
   runQueryCommand,
@@ -18,6 +19,11 @@ import {
 } from "./vault-commands.ts";
 
 export type { CliExecutionResult } from "./types.ts";
+export {
+  runMcpCommand,
+  runMcpServeCommand,
+  type McpServeCheckJsonReport,
+} from "./mcp-commands.ts";
 export {
   runPluginCommand,
   runPluginInstallCommand,
@@ -54,6 +60,8 @@ const HELP_TEXT = [
   "                                 Reconcile Vault sources against SQLite & KVCS ledger",
   '  kveria query <vault> "<question>" [--as-of <YYYY-MM-DD>] [--horizon <int>] [--max-cards <int>] [--json]',
   "                                 Query grounded KVCS QCCE evidence and FTS5 chunks",
+  "  kveria mcp serve --vault <vault> [--horizon <int>] [--as-of <YYYY-MM-DD>] [--read-only] [--source-id <id>] [--check] [--json]",
+  "                                 Serve the scoped Kveria Local MCP Server over stdio",
   "  kveria plugin pack [dir] [-o|--output <file.kvpkg>] [--json]",
   "                                 Validate manifest, generate CHECKSUMS.sha256, and pack .kvpkg",
   "  kveria plugin verify <file.kvpkg> [--expected-sha256 <hex>] [--json]",
@@ -161,7 +169,12 @@ export function runCli(
     };
   }
 
-  if (command === "vault" || command === "query" || command === "plugin") {
+  if (
+    command === "vault" ||
+    command === "query" ||
+    command === "plugin" ||
+    command === "mcp"
+  ) {
     return {
       exitCode: 1,
       stdout: "",
@@ -178,8 +191,8 @@ export function runCli(
 
 /**
  * Executes all Kveria CLI commands, supporting both synchronous utilities and
- * asynchronous Vault/KVCS and plugin commands (`vault reconcile`, `query`,
- * `doctor --vault`, `plugin pack|verify|install`).
+ * asynchronous Vault/KVCS, MCP, and plugin commands (`vault reconcile`, `query`,
+ * `doctor --vault`, `mcp serve`, `plugin pack|verify|install`).
  *
  * @param argv CLI arguments excluding `bun` and script name.
  * @param env Environment variable overrides (defaults to `process.env`).
@@ -192,6 +205,10 @@ export async function runCliAsync(
   cwd: string = process.cwd(),
 ): Promise<CliExecutionResult> {
   const command = argv[0];
+
+  if (command === "mcp") {
+    return runMcpCommand(argv.slice(1), env);
+  }
 
   if (command === "plugin") {
     return runPluginCommand(argv.slice(1), env, cwd);
