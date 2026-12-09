@@ -9,7 +9,11 @@ import {
   type ThemeMode,
   type VaultManifest,
 } from "@kveria/core";
-import type { K5CitationSpan } from "./editor/index.ts";
+import {
+  computeUtf8Sha256Hex,
+  verifyK5CitationSpan,
+  type K5CitationSpan,
+} from "./editor/index.ts";
 import {
   DEMO_READER_ANCHORS,
   DEMO_READER_PAGES,
@@ -19,18 +23,33 @@ import {
   type ReadingDirection,
   type VisualBookmark,
 } from "./reader/index.ts";
+import {
+  DEFAULT_PRIVACY_COST_SETTINGS,
+  DEFAULT_WORKBENCH_DOCUMENT,
+  DEMO_INSTALLED_PLUGINS,
+  countGroundedEvidenceCards,
+  createDemoEvidenceCards,
+  createDemoExplorerSources,
+} from "./workbench/demo-data.ts";
+import { sanitizeUserErrorMessage } from "./workbench/error-sanitizer.ts";
+import {
+  WORKBENCH_I18N_DICTIONARY,
+  getWorkbenchTranslations,
+  type WorkbenchTranslationCatalog,
+} from "./workbench/i18n.ts";
+import type {
+  DroppedFileEntry,
+  EvidenceCard,
+  EvidenceFilter,
+  InstalledPluginEntry,
+  KveriaRendererBridge,
+  PrivacyCostSettings,
+  RecoveryActionId,
+  VaultExplorerNode,
+} from "./workbench/types.ts";
+import { inferExplorerKindFromName } from "./workbench/VaultExplorer.tsx";
 
-/** Default starter Markdown buffer displayed in the Knowledge View editor. */
-export const DEFAULT_WORKBENCH_DOCUMENT = [
-  "# Quickstart Knowledge Note",
-  "",
-  "Kveria preserves **exact UTF-8 offsets** for *KVCS K-5* `quoteSha256` citations.",
-  "",
-  "> Evidence-first retrieval grounds every summary in [Kveria](https://kveria.com).",
-  "",
-  "- [ ] Verify K-5 citation span offsets",
-  "- [x] Keep Vim preview opt-in (:vim on)",
-].join("\n");
+export { DEFAULT_WORKBENCH_DOCUMENT } from "./workbench/demo-data.ts";
 
 /** Four explicit steps of zero-config first-launch onboarding. */
 export type OnboardingStep = "locale" | "theme" | "vault-tour" | "finish";
@@ -65,6 +84,18 @@ export interface WorkbenchState {
   readonly readerTwoPageSpread: boolean;
   readonly activeVisualAnchorId: string | null;
   readonly readerErrorMessage: string | null;
+  readonly explorerSources: readonly VaultExplorerNode[];
+  readonly explorerSearchQuery: string;
+  readonly activeExplorerNodeId: string | null;
+  readonly evidenceCards: readonly EvidenceCard[];
+  readonly evidenceFilter: EvidenceFilter;
+  readonly recoveryNotice: string | null;
+  readonly recoveryError: string | null;
+  readonly settingsOpen: boolean;
+  readonly privacyCostSettings: PrivacyCostSettings;
+  readonly installedPlugins: readonly InstalledPluginEntry[];
+  readonly pluginNotice: string | null;
+  readonly pluginError: string | null;
   selectLocale: (locale: LocaleId) => void;
   selectTheme: (theme: ThemeMode) => void;
   setOnboardingStep: (step: OnboardingStep) => void;
@@ -98,6 +129,25 @@ export interface WorkbenchState {
       readonly errorMessage?: string | null;
     },
   ) => void;
+  toggleExplorerFolder: (folderId: string) => void;
+  setExplorerSearchQuery: (query: string) => void;
+  selectExplorerNode: (nodeId: string) => void;
+  ingestDroppedFiles: (files: readonly DroppedFileEntry[]) => void;
+  setEvidenceFilter: (filter: EvidenceFilter) => void;
+  jumpToEvidenceCard: (cardId: string) => void;
+  runRecoveryAction: (
+    action: RecoveryActionId,
+    options?: {
+      readonly sourceNodeId?: string;
+      readonly nextRootUri?: string;
+    },
+  ) => Promise<void>;
+  dismissRecoveryBanner: () => void;
+  setSettingsOpen: (open: boolean) => void;
+  updatePrivacyCostSettings: (patch: Partial<PrivacyCostSettings>) => void;
+  togglePluginEnabled: (pluginId: string) => void;
+  importLocalKvpkgPlugin: (bundlePathOrName: string) => Promise<boolean>;
+  dismissPluginBanner: () => void;
 }
 
 /** Initialization options accepted when instantiating a desktop store. */
@@ -114,6 +164,210 @@ export interface WorkbenchStoreOptions {
   readonly readerPages?: readonly ReaderPageItem[];
   readonly readerAnchors?: readonly ReaderVisualAnchor[];
   readonly readerDirection?: ReadingDirection;
+  readonly explorerSources?: readonly VaultExplorerNode[];
+  readonly evidenceCards?: readonly EvidenceCard[];
+  readonly settingsOpen?: boolean;
+  readonly privacyCostSettings?: PrivacyCostSettings;
+  readonly installedPlugins?: readonly InstalledPluginEntry[];
+}
+
+function getKveriaBridge(): KveriaRendererBridge | undefined {
+  const host = globalThis as {
+    readonly window?: { readonly kveria?: KveriaRendererBridge };
+  };
+  return host.window?.kveria;
+}
+
+function toggleFolderInTree(
+  nodes: readonly VaultExplorerNode[],
+  folderId: string,
+): readonly VaultExplorerNode[] {
+  return nodes.map((node) => {
+    const nextChildren =
+      node.children !== undefined
+        ? toggleFolderInTree(node.children, folderId)
+        : undefined;
+    if (node.id === folderId && node.kind === "folder") {
+      return {
+        ...node,
+        expanded: !(node.expanded ?? false),
+        ...(nextChildren !== undefined ? { children: nextChildren } : {}),
+      };
+    }
+    return nextChildren !== undefined
+      ? { ...node, children: nextChildren }
+      : node;
+  });
+}
+
+function findNodeInTree(
+  nodes: readonly VaultExplorerNode[],
+  nodeId: string,
+): VaultExplorerNode | null {
+  for (const node of nodes) {
+    if (node.id === nodeId) {
+      return node;
+    }
+    if (node.children !== undefined) {
+      const childMatch = findNodeInTree(node.children, nodeId);
+      if (childMatch !== null) {
+        return childMatch;
+      }
+    }
+  }
+  return null;
+}
+
+function markSourcesSynced(
+  nodes: readonly VaultExplorerNode[],
+  targetNodeId?: string,
+  forceBranchSync = false,
+): readonly VaultExplorerNode[] {
+  return nodes.map((node) => {
+    const matchesTarget =
+      forceBranchSync || targetNodeId === undefined || node.id === targetNodeId;
+    const shouldRecover =
+      matchesTarget &&
+      (node.status === "missing" || node.status === "relocated");
+    const nextChildren =
+      node.children !== undefined
+        ? markSourcesSynced(
+            node.children,
+            targetNodeId,
+            forceBranchSync || node.id === targetNodeId,
+          )
+        : undefined;
+    return {
+      ...node,
+      status: shouldRecover ? "synced" : node.status,
+      ...(shouldRecover ? { previousPath: undefined } : {}),
+      ...(node.id === targetNodeId && node.kind === "folder"
+        ? { expanded: true }
+        : {}),
+      ...(nextChildren !== undefined ? { children: nextChildren } : {}),
+    };
+  });
+}
+
+function appendIngestedNodesToTree(
+  nodes: readonly VaultExplorerNode[],
+  vaultRootUri: string,
+  files: readonly DroppedFileEntry[],
+): {
+  readonly nextNodes: readonly VaultExplorerNode[];
+  readonly lastAddedId: string | null;
+} {
+  const cleanRoot = vaultRootUri.replace(/\/+$/, "");
+  let nextNodes = [...nodes];
+  let lastAddedId: string | null = null;
+
+  for (let idx = 0; idx < files.length; idx += 1) {
+    const entry = files[idx];
+    if (entry === undefined) {
+      continue;
+    }
+    const cleanName = entry.name.trim();
+    if (cleanName.length === 0) {
+      continue;
+    }
+    const slug = cleanName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "");
+    const safeSlug = slug.length > 0 ? slug : `item-${idx}`;
+
+    if (entry.isDirectory) {
+      const folderId = `ingested-folder-${safeSlug}-${nextNodes.length + 1}`;
+      const newFolder: VaultExplorerNode = {
+        id: folderId,
+        parentId: null,
+        name: cleanName,
+        path: entry.path ?? `${cleanRoot}/${cleanName}`,
+        kind: "folder",
+        status: "synced",
+        sourceRefId: `linked-${safeSlug}`,
+        expanded: true,
+        children: [],
+      };
+      nextNodes = [...nextNodes, newFolder];
+      lastAddedId = folderId;
+      continue;
+    }
+
+    const kind = inferExplorerKindFromName(cleanName);
+    const targetFolderId =
+      kind === "media" ? "src-folder-media" : "src-folder-notes";
+    const nodeId = `ingested-${kind}-${safeSlug}-${Date.now().toString(36)}-${idx}`;
+    const newNode: VaultExplorerNode = {
+      id: nodeId,
+      parentId: targetFolderId,
+      name: cleanName,
+      path:
+        entry.path ??
+        `${cleanRoot}/${kind === "media" ? "media" : "notes"}/${cleanName}`,
+      kind,
+      status: "synced",
+      sourceRefId: kind === "media" ? "visual-media" : "primary-notes",
+      ...(entry.textContent !== undefined
+        ? { documentText: entry.textContent }
+        : {}),
+      ...(kind === "media"
+        ? { readerPageIndex: 0, readerAnchorId: DEMO_READER_ANCHORS[0]?.id }
+        : {}),
+    };
+    lastAddedId = nodeId;
+
+    const folderIndex = nextNodes.findIndex((n) => n.id === targetFolderId);
+    if (folderIndex >= 0) {
+      const folder = nextNodes[folderIndex]!;
+      nextNodes[folderIndex] = {
+        ...folder,
+        expanded: true,
+        children: [...(folder.children ?? []), newNode],
+      };
+    } else {
+      nextNodes = [...nextNodes, { ...newNode, parentId: null }];
+    }
+  }
+
+  return { nextNodes, lastAddedId };
+}
+
+function createInitialVaultData(
+  vaultRootUri: string,
+  docText: string,
+): {
+  readonly explorerSources: readonly VaultExplorerNode[];
+  readonly evidenceCards: readonly EvidenceCard[];
+  readonly groundedCardCount: number;
+} {
+  const explorerSources = createDemoExplorerSources(vaultRootUri);
+  const evidenceCards = createDemoEvidenceCards(docText, vaultRootUri);
+  return {
+    explorerSources,
+    evidenceCards,
+    groundedCardCount: countGroundedEvidenceCards(evidenceCards),
+  };
+}
+
+function translateKnownBanner(
+  message: string | null,
+  fromLocale: LocaleId,
+  toLocale: LocaleId,
+): string | null {
+  if (message === null || fromLocale === toLocale) {
+    return message;
+  }
+  const fromCatalog = WORKBENCH_I18N_DICTIONARY[fromLocale];
+  const toCatalog = WORKBENCH_I18N_DICTIONARY[toLocale];
+  for (const key of Object.keys(
+    fromCatalog,
+  ) as (keyof WorkbenchTranslationCatalog)[]) {
+    if (fromCatalog[key] === message) {
+      return toCatalog[key];
+    }
+  }
+  return message;
 }
 
 /**
@@ -132,6 +386,9 @@ export function createWorkbenchStore(
   const theme = initial.theme ?? "system";
   const profileDir =
     initial.profileDir ?? "$KVERIA_CONFIG_PATH/profiles/default";
+  const activeDocumentText =
+    initial.activeDocumentText ?? DEFAULT_WORKBENCH_DOCUMENT;
+  const initialEvidenceCards = initial.evidenceCards ?? [];
 
   return createStore<WorkbenchState>((set, get) => ({
     isFirstLaunch,
@@ -142,15 +399,16 @@ export function createWorkbenchStore(
     profile: isFirstLaunch ? null : createDefaultProfile({ locale, theme }),
     activeVault: null,
     activeTabId: initial.activeTabId ?? "notes",
-    activeDocumentText:
-      initial.activeDocumentText ?? DEFAULT_WORKBENCH_DOCUMENT,
+    activeDocumentText,
     livePreviewEnabled: initial.livePreviewEnabled ?? true,
     cursorUtf8Offset: 0,
     activeCitationSpan: initial.activeCitationSpan ?? null,
     vimPreviewEnabled: false,
     lastVimError: null,
     agentTerminalOpen: false,
-    groundedCardCount: initial.groundedCardCount ?? 0,
+    groundedCardCount:
+      initial.groundedCardCount ??
+      countGroundedEvidenceCards(initialEvidenceCards),
     readerPages: initial.readerPages ?? DEMO_READER_PAGES,
     readerAnchors: initial.readerAnchors ?? DEMO_READER_ANCHORS,
     readerBookmarks: [],
@@ -161,9 +419,45 @@ export function createWorkbenchStore(
     activeVisualAnchorId:
       (initial.readerAnchors ?? DEMO_READER_ANCHORS)[0]?.id ?? null,
     readerErrorMessage: null,
+    explorerSources: initial.explorerSources ?? [],
+    explorerSearchQuery: "",
+    activeExplorerNodeId: null,
+    evidenceCards: initialEvidenceCards,
+    evidenceFilter: "all",
+    recoveryNotice: null,
+    recoveryError: null,
+    settingsOpen: initial.settingsOpen ?? false,
+    privacyCostSettings:
+      initial.privacyCostSettings ?? DEFAULT_PRIVACY_COST_SETTINGS,
+    installedPlugins: initial.installedPlugins ?? DEMO_INSTALLED_PLUGINS,
+    pluginNotice: null,
+    pluginError: null,
 
     selectLocale: (nextLocale) => {
-      set({ locale: nextLocale });
+      const state = get();
+      set({
+        locale: nextLocale,
+        recoveryNotice: translateKnownBanner(
+          state.recoveryNotice,
+          state.locale,
+          nextLocale,
+        ),
+        recoveryError: translateKnownBanner(
+          state.recoveryError,
+          state.locale,
+          nextLocale,
+        ),
+        pluginNotice: translateKnownBanner(
+          state.pluginNotice,
+          state.locale,
+          nextLocale,
+        ),
+        pluginError: translateKnownBanner(
+          state.pluginError,
+          state.locale,
+          nextLocale,
+        ),
+      });
     },
 
     selectTheme: (nextTheme) => {
@@ -180,17 +474,27 @@ export function createWorkbenchStore(
         locale: state.locale,
         theme: state.theme,
       });
+      const resolvedRootUri = vaultRootUri ?? "$KVERIA_VAULT_PATH/quickstart";
       const activeVault = createQuickstart
-        ? createQuickstartVaultManifest(
-            "Quickstart Vault",
-            vaultRootUri ?? "$KVERIA_VAULT_PATH/quickstart",
-          )
+        ? createQuickstartVaultManifest("Quickstart Vault", resolvedRootUri)
+        : null;
+      const seeded = createQuickstart
+        ? createInitialVaultData(resolvedRootUri, state.activeDocumentText)
         : null;
       set({
         isFirstLaunch: false,
         onboardingStep: "finish",
         profile,
         activeVault,
+        ...(seeded !== null
+          ? {
+              explorerSources:
+                initial.explorerSources ?? seeded.explorerSources,
+              evidenceCards: initial.evidenceCards ?? seeded.evidenceCards,
+              groundedCardCount:
+                initial.groundedCardCount ?? seeded.groundedCardCount,
+            }
+          : {}),
       });
     },
 
@@ -219,11 +523,31 @@ export function createWorkbenchStore(
     },
 
     openQuickstartVault: (vaultRootUri) => {
+      const state = get();
+      const resolvedRootUri = vaultRootUri ?? "$KVERIA_VAULT_PATH/quickstart";
+      const seeded = createInitialVaultData(
+        resolvedRootUri,
+        state.activeDocumentText,
+      );
       set({
         activeVault: createQuickstartVaultManifest(
           "Quickstart Vault",
-          vaultRootUri ?? "$KVERIA_VAULT_PATH/quickstart",
+          resolvedRootUri,
         ),
+        explorerSources:
+          state.explorerSources.length > 0
+            ? state.explorerSources
+            : seeded.explorerSources,
+        evidenceCards:
+          state.evidenceCards.length > 0
+            ? state.evidenceCards
+            : seeded.evidenceCards,
+        groundedCardCount:
+          state.evidenceCards.length > 0
+            ? countGroundedEvidenceCards(state.evidenceCards)
+            : (initial.groundedCardCount ?? seeded.groundedCardCount),
+        recoveryNotice: null,
+        recoveryError: null,
       });
     },
 
@@ -356,6 +680,374 @@ export function createWorkbenchStore(
         activeVisualAnchorId: anchors[0]?.id ?? null,
         readerErrorMessage: options.errorMessage ?? null,
       }));
+    },
+
+    toggleExplorerFolder: (folderId) => {
+      set((prev) => ({
+        explorerSources: toggleFolderInTree(prev.explorerSources, folderId),
+      }));
+    },
+
+    setExplorerSearchQuery: (query) => {
+      set({ explorerSearchQuery: query });
+    },
+
+    selectExplorerNode: (nodeId) => {
+      const state = get();
+      const target = findNodeInTree(state.explorerSources, nodeId);
+      if (target === null) {
+        return;
+      }
+      if (target.kind === "folder") {
+        set({
+          activeExplorerNodeId: nodeId,
+          explorerSources: toggleFolderInTree(state.explorerSources, nodeId),
+        });
+        return;
+      }
+      if (target.kind === "media") {
+        const anchorId =
+          target.readerAnchorId ?? state.readerAnchors[0]?.id ?? null;
+        const anchor =
+          anchorId !== null
+            ? (state.readerAnchors.find((item) => item.id === anchorId) ?? null)
+            : null;
+        const maxPage = Math.max(0, state.readerPages.length - 1);
+        const targetPage =
+          target.readerPageIndex ??
+          anchor?.pageIndex ??
+          state.readerCurrentPage;
+        set({
+          activeExplorerNodeId: nodeId,
+          activeTabId: "reader",
+          activeVisualAnchorId: anchorId,
+          readerCurrentPage: Math.max(0, Math.min(maxPage, targetPage)),
+        });
+        return;
+      }
+      set({
+        activeExplorerNodeId: nodeId,
+        activeTabId: "notes",
+        ...(target.documentText !== undefined
+          ? { activeDocumentText: target.documentText }
+          : {}),
+      });
+    },
+
+    ingestDroppedFiles: (files) => {
+      if (files.length === 0) {
+        return;
+      }
+      const state = get();
+      const vaultRootUri =
+        state.activeVault?.sources[0]?.rootUri ??
+        "$KVERIA_VAULT_PATH/quickstart";
+      const { nextNodes, lastAddedId } = appendIngestedNodesToTree(
+        state.explorerSources,
+        vaultRootUri,
+        files,
+      );
+      set({
+        explorerSources: nextNodes,
+        ...(lastAddedId !== null ? { activeExplorerNodeId: lastAddedId } : {}),
+      });
+    },
+
+    setEvidenceFilter: (filter) => {
+      set({ evidenceFilter: filter });
+    },
+
+    jumpToEvidenceCard: (cardId) => {
+      const state = get();
+      const card = state.evidenceCards.find((item) => item.id === cardId);
+      if (card === undefined) {
+        return;
+      }
+      if (card.targetKind === "visual") {
+        const anchorId =
+          card.visualAnchorId ?? state.readerAnchors[0]?.id ?? null;
+        state.setActiveVisualAnchorId(anchorId);
+        set({
+          activeTabId: "reader",
+          ...(card.pageIndex !== undefined && anchorId === null
+            ? { readerCurrentPage: card.pageIndex }
+            : {}),
+        });
+        return;
+      }
+
+      if (card.k5Span !== undefined) {
+        const verification = verifyK5CitationSpan(
+          state.activeDocumentText,
+          card.k5Span,
+        );
+        if (!verification.valid) {
+          const nextCards = state.evidenceCards.map((item) =>
+            item.id === card.id
+              ? {
+                  ...item,
+                  status: "stale" as const,
+                  verificationReason: verification.reason,
+                }
+              : item,
+          );
+          set({
+            evidenceCards: nextCards,
+            groundedCardCount: countGroundedEvidenceCards(nextCards),
+            activeCitationSpan: card.k5Span,
+            activeTabId: "notes",
+          });
+          return;
+        }
+        set({
+          activeCitationSpan: card.k5Span,
+          activeTabId: "notes",
+        });
+        return;
+      }
+
+      set({ activeTabId: "notes" });
+    },
+
+    runRecoveryAction: (action, options = {}) => {
+      const state = get();
+      const t = getWorkbenchTranslations(state.locale);
+      const bridge = getKveriaBridge();
+
+      if (action === "rebuild-cache") {
+        set({
+          recoveryNotice: t.recoveryCacheRebuilt,
+          recoveryError: null,
+        });
+        return Promise.resolve();
+      }
+
+      if (action === "locate-moved-folder") {
+        const prevSources = state.explorerSources;
+        const prevCards = state.evidenceCards;
+        const prevCount = state.groundedCardCount;
+        const targetNode =
+          options.sourceNodeId !== undefined
+            ? findNodeInTree(state.explorerSources, options.sourceNodeId)
+            : null;
+        const nextSources = markSourcesSynced(
+          state.explorerSources,
+          options.sourceNodeId,
+        );
+        const nextCards = state.evidenceCards.map((card) =>
+          card.status === "relocated"
+            ? {
+                ...card,
+                status: "grounded" as const,
+                previousPath: undefined,
+              }
+            : card,
+        );
+        set({
+          explorerSources: nextSources,
+          evidenceCards: nextCards,
+          groundedCardCount: countGroundedEvidenceCards(nextCards),
+          recoveryNotice: t.recoveryLocateSuccess,
+          recoveryError: null,
+        });
+
+        if (
+          bridge?.relocateVaultSource !== undefined &&
+          state.activeVault !== null
+        ) {
+          const sourceRefId =
+            targetNode?.sourceRefId ??
+            state.activeVault.sources[0]?.id ??
+            "primary-notes";
+          const nextRootUri =
+            options.nextRootUri ??
+            targetNode?.path ??
+            state.activeVault.sources[0]?.rootUri ??
+            "$KVERIA_VAULT_PATH/quickstart";
+          return bridge
+            .relocateVaultSource({
+              vaultIdOrPath: state.activeVault.id,
+              sourceRefId,
+              nextRootUri,
+            })
+            .then(
+              () => undefined,
+              (err: unknown) => {
+                set({
+                  explorerSources: prevSources,
+                  evidenceCards: prevCards,
+                  groundedCardCount: prevCount,
+                  recoveryNotice: null,
+                  recoveryError: sanitizeUserErrorMessage(err, get().locale),
+                });
+              },
+            );
+        }
+        return Promise.resolve();
+      }
+
+      let hasStale = false;
+      const verifiedCards: EvidenceCard[] = state.evidenceCards.map((card) => {
+        if (card.targetKind !== "note" || card.k5Span === undefined) {
+          return card;
+        }
+        const check = verifyK5CitationSpan(
+          state.activeDocumentText,
+          card.k5Span,
+        );
+        if (check.valid) {
+          if (card.status === "relocated") {
+            return card;
+          }
+          return {
+            ...card,
+            status: "grounded",
+            verificationReason: undefined,
+          };
+        }
+        hasStale = true;
+        return {
+          ...card,
+          status: "stale",
+          verificationReason: check.reason,
+        };
+      });
+
+      set({
+        evidenceCards: verifiedCards,
+        groundedCardCount: countGroundedEvidenceCards(verifiedCards),
+        recoveryNotice: hasStale
+          ? t.recoveryCitationsStaleDetected
+          : t.recoveryCitationsVerifiedOk,
+        recoveryError: null,
+      });
+
+      if (bridge?.runDoctor !== undefined && state.activeVault !== null) {
+        return bridge
+          .runDoctor({
+            vaultId: state.activeVault.id,
+            checkHorizons: true,
+            checkCharCutoffs: true,
+          })
+          .then(
+            () => undefined,
+            (err: unknown) => {
+              set({
+                recoveryNotice: null,
+                recoveryError: sanitizeUserErrorMessage(err, get().locale),
+              });
+            },
+          );
+      }
+      return Promise.resolve();
+    },
+
+    dismissRecoveryBanner: () => {
+      set({ recoveryNotice: null, recoveryError: null });
+    },
+
+    setSettingsOpen: (open) => {
+      set({ settingsOpen: open });
+    },
+
+    updatePrivacyCostSettings: (patch) => {
+      set((prev) => ({
+        privacyCostSettings: {
+          ...prev.privacyCostSettings,
+          ...patch,
+        },
+      }));
+    },
+
+    togglePluginEnabled: (pluginId) => {
+      set((prev) => ({
+        installedPlugins: prev.installedPlugins.map((plugin) => {
+          if (plugin.id !== pluginId) {
+            return plugin;
+          }
+          const nextEnabled = !plugin.enabled;
+          return {
+            ...plugin,
+            enabled: nextEnabled,
+            faultStatus: nextEnabled ? "healthy" : "disabled",
+          };
+        }),
+      }));
+    },
+
+    importLocalKvpkgPlugin: (bundlePathOrName) => {
+      const state = get();
+      const t = getWorkbenchTranslations(state.locale);
+      const trimmed = bundlePathOrName.trim();
+      const hasTraversal = trimmed.split(/[\\/]+/).includes("..");
+      if (
+        trimmed.length === 0 ||
+        hasTraversal ||
+        !trimmed.toLowerCase().endsWith(".kvpkg")
+      ) {
+        set({
+          pluginNotice: null,
+          pluginError: sanitizeUserErrorMessage(
+            "PLUGIN_BUNDLE_INVALID",
+            state.locale,
+          ),
+        });
+        return Promise.resolve(false);
+      }
+
+      const basename = trimmed.split(/[\\/]/).pop() ?? trimmed;
+      const slug = basename
+        .replace(/\.kvpkg$/i, "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "");
+      const pluginId = `local-${slug.length > 0 ? slug : "kvpkg-plugin"}`;
+      const digest = computeUtf8Sha256Hex(trimmed);
+      const entry: InstalledPluginEntry = {
+        id: pluginId,
+        name: basename.replace(/\.kvpkg$/i, ""),
+        version: "0.1.0",
+        runtime: "worker",
+        license: "MIT",
+        sha256: digest,
+        capabilities: ["reader.archive", "fs.read.vault"],
+        faultStatus: "healthy",
+        enabled: true,
+        sourceBundleName: basename,
+      };
+
+      const prevPlugins = state.installedPlugins;
+      const deduped = prevPlugins.filter((p) => p.id !== pluginId);
+      set({
+        installedPlugins: [...deduped, entry],
+        pluginNotice: t.settingsImportKvpkgSuccess,
+        pluginError: null,
+      });
+
+      const bridge = getKveriaBridge();
+      if (bridge?.installLocalPlugin !== undefined) {
+        return bridge
+          .installLocalPlugin({
+            bundlePath: trimmed,
+            expectedBundleSha256: digest,
+          })
+          .then(
+            () => true,
+            (err: unknown) => {
+              set({
+                installedPlugins: prevPlugins,
+                pluginNotice: null,
+                pluginError: sanitizeUserErrorMessage(err, get().locale),
+              });
+              return false;
+            },
+          );
+      }
+      return Promise.resolve(true);
+    },
+
+    dismissPluginBanner: () => {
+      set({ pluginNotice: null, pluginError: null });
     },
   }));
 }
