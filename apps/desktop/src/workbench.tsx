@@ -1,8 +1,15 @@
-import { useState } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
 import { createTranslator } from "@kveria/core";
 import { MarkdownEditor } from "./editor/index.ts";
 import { MultimodalReader, getReaderTranslations } from "./reader/index.ts";
 import type { WorkbenchState, WorkbenchTabId } from "./store.ts";
+import {
+  EvidenceInspector,
+  RecoveryBar,
+  SettingsDialog,
+  VaultExplorer,
+  getWorkbenchTranslations,
+} from "./workbench/index.ts";
 
 /** Props accepted by `WorkbenchShell`. */
 export interface WorkbenchShellProps {
@@ -10,9 +17,10 @@ export interface WorkbenchShellProps {
 }
 
 /**
- * Main Kveria desktop shell rendering WAI-ARIA tabs, Vault empty state,
- * Obsidian-style Vim preview ex-command input, QCCE grounding summary badge,
- * and collapsible Agent Multiplexer Terminal drawer (`node-pty` + `xterm.js`).
+ * Main Kveria desktop shell rendering WAI-ARIA tabs with keyboard arrow navigation,
+ * multi-source `VaultExplorer`, `RecoveryBar`, `EvidenceInspector`,
+ * `SettingsDialog`, Obsidian-style Vim preview ex-command input, QCCE grounding
+ * summary badge, and collapsible Agent Multiplexer Terminal drawer.
  *
  * @param props Current Zustand workbench state snapshot.
  * @returns Accessible multi-pane React workbench tree.
@@ -20,7 +28,11 @@ export interface WorkbenchShellProps {
 export function WorkbenchShell({ state }: WorkbenchShellProps) {
   const t = createTranslator(state.locale);
   const readerT = getReaderTranslations(state.locale);
+  const uxT = getWorkbenchTranslations(state.locale);
   const [vimInput, setVimInput] = useState("");
+  const tabRefs = useRef<
+    Partial<Record<WorkbenchTabId, HTMLButtonElement | null>>
+  >({});
 
   const tabs: readonly {
     readonly id: WorkbenchTabId;
@@ -32,6 +44,32 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
     { id: "agents", label: t("workbenchTabAgents") },
   ];
 
+  const handleTabKeyDown = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ): void => {
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight") {
+      nextIndex = (index + 1) % tabs.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex = (index - 1 + tabs.length) % tabs.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = tabs.length - 1;
+    }
+    if (nextIndex === null) {
+      return;
+    }
+    const nextTab = tabs[nextIndex];
+    if (nextTab === undefined) {
+      return;
+    }
+    event.preventDefault();
+    state.setActiveTab(nextTab.id);
+    tabRefs.current[nextTab.id]?.focus();
+  };
+
   return (
     <div
       data-theme={state.theme}
@@ -42,13 +80,13 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
       }}
     >
       <header
-        className="flex items-center justify-between border-b px-4 py-2 text-xs"
+        className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs"
         style={{
           backgroundColor: "var(--surface-panel)",
           borderColor: "var(--border-subtle)",
         }}
       >
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <strong>{t("appTitle")}</strong>
           <span>
             {t("workbenchCommandPaletteHint", { shortcut: "Mod+Shift+P" })}
@@ -56,8 +94,20 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
           <span>
             {t("workbenchQcceBadge", { count: state.groundedCardCount })}
           </span>
+          {state.privacyCostSettings.airGapped && (
+            <span
+              data-testid="kveria-header-airgap-badge"
+              className="rounded border px-2 py-0.5 text-[11px] font-semibold"
+              style={{
+                backgroundColor: "var(--surface-k5-highlight)",
+                borderColor: "var(--border-k5-highlight)",
+              }}
+            >
+              {uxT.settingsAirGapHeaderBadge}
+            </span>
+          )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span>
             {state.vimPreviewEnabled
               ? t("workbenchVimActive")
@@ -67,9 +117,22 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
             type="button"
             aria-expanded={state.agentTerminalOpen}
             onClick={() => state.toggleAgentTerminal()}
-            className="rounded border px-2 py-1"
+            className="min-h-6 min-w-6 rounded border px-2 py-1"
+            style={{ borderColor: "var(--border-subtle)" }}
           >
             {t("workbenchAgentTerminalToggle")}
+          </button>
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            onClick={() => state.setSettingsOpen(true)}
+            className="min-h-6 min-w-6 rounded border px-2.5 py-1 font-medium"
+            style={{
+              backgroundColor: "var(--surface-elevated)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            {uxT.settingsOpenButton}
           </button>
         </div>
       </header>
@@ -77,7 +140,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
       <div className="flex flex-1">
         <aside
           aria-label={t("workbenchSidebarTitle")}
-          className="w-64 border-r p-3 text-sm"
+          className="w-72 border-r p-3 text-sm"
           style={{
             backgroundColor: "var(--surface-panel)",
             borderColor: "var(--border-subtle)",
@@ -89,14 +152,24 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
               {t("workbenchEmptyTitle")}
             </p>
           ) : (
-            <div className="space-y-1 text-xs">
-              <div className="font-semibold">{state.activeVault.name}</div>
-              {state.activeVault.sources.map((src) => (
-                <div key={src.id} style={{ color: "var(--text-muted)" }}>
-                  {src.label} ({src.rootUri})
-                </div>
-              ))}
-            </div>
+            <VaultExplorer
+              locale={state.locale}
+              vaultName={state.activeVault.name}
+              nodes={state.explorerSources}
+              searchQuery={state.explorerSearchQuery}
+              activeNodeId={state.activeExplorerNodeId}
+              onSearchChange={(query) => state.setExplorerSearchQuery(query)}
+              onToggleFolder={(folderId) =>
+                state.toggleExplorerFolder(folderId)
+              }
+              onSelectNode={(nodeId) => state.selectExplorerNode(nodeId)}
+              onLocateMissingSource={(sourceNodeId) => {
+                void state.runRecoveryAction("locate-moved-folder", {
+                  sourceNodeId,
+                });
+              }}
+              onIngestFiles={(files) => state.ingestDroppedFiles(files)}
+            />
           )}
         </aside>
 
@@ -106,11 +179,14 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
             aria-label={t("appTitle")}
             className="flex gap-2 border-b pb-2"
           >
-            {tabs.map((tab) => {
+            {tabs.map((tab, index) => {
               const selected = state.activeTabId === tab.id;
               return (
                 <button
                   key={tab.id}
+                  ref={(el) => {
+                    tabRefs.current[tab.id] = el;
+                  }}
                   id={`kveria-tab-${tab.id}`}
                   role="tab"
                   type="button"
@@ -118,7 +194,9 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                   aria-controls={`kveria-panel-${tab.id}`}
                   tabIndex={selected ? 0 : -1}
                   onClick={() => state.setActiveTab(tab.id)}
-                  className="rounded border px-3 py-1 text-sm"
+                  onKeyDown={(event) => handleTabKeyDown(event, index)}
+                  className="min-h-7 min-w-6 rounded border px-3 py-1 text-sm"
+                  style={{ borderColor: "var(--border-subtle)" }}
                 >
                   {tab.label}
                 </button>
@@ -147,13 +225,16 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                   <button
                     type="button"
                     onClick={() => state.openQuickstartVault()}
-                    className="rounded border px-3 py-1.5 text-sm font-semibold"
+                    className="min-h-8 min-w-6 rounded border px-3 py-1.5 text-sm font-semibold"
+                    style={{ borderColor: "var(--accent-primary)" }}
                   >
                     {t("workbenchCreateQuickstartButton")}
                   </button>
                   <button
                     type="button"
-                    className="rounded border px-3 py-1.5 text-sm"
+                    onClick={() => state.setSettingsOpen(true)}
+                    className="min-h-8 min-w-6 rounded border px-3 py-1.5 text-sm"
+                    style={{ borderColor: "var(--border-subtle)" }}
                   >
                     {t("workbenchOpenVaultButton")}
                   </button>
@@ -162,7 +243,9 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
             ) : (
               <div className="space-y-4">
                 <div className="rounded-lg border p-4">
-                  <h2 className="font-semibold">{state.activeVault.name}</h2>
+                  <h1 className="text-base font-semibold">
+                    {state.activeVault.name}
+                  </h1>
                   <form
                     className="mt-3 flex gap-2"
                     onSubmit={(event) => {
@@ -170,16 +253,23 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                       state.enableVimPreviewWithCommand(vimInput);
                     }}
                   >
+                    <label
+                      htmlFor="kveria-vim-command-input"
+                      className="sr-only"
+                    >
+                      {uxT.vimCommandInputLabel}
+                    </label>
                     <input
+                      id="kveria-vim-command-input"
                       type="text"
                       value={vimInput}
                       onChange={(event) => setVimInput(event.target.value)}
                       placeholder={t("workbenchVimPromptPlaceholder")}
-                      className="flex-1 rounded border px-2 py-1 text-xs"
+                      className="min-h-7 flex-1 rounded border px-2 py-1 text-xs"
                     />
                     <button
                       type="submit"
-                      className="rounded border px-3 py-1 text-xs"
+                      className="min-h-7 min-w-6 rounded border px-3 py-1 text-xs"
                     >
                       {t("workbenchVimActivateButton")}
                     </button>
@@ -193,6 +283,17 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                     </p>
                   )}
                 </div>
+
+                <RecoveryBar
+                  locale={state.locale}
+                  notice={state.recoveryNotice}
+                  error={state.recoveryError}
+                  onRunAction={(action) => {
+                    void state.runRecoveryAction(action);
+                  }}
+                  onDismissBanner={() => state.dismissRecoveryBanner()}
+                />
+
                 {state.activeTabId === "notes" && (
                   <MarkdownEditor
                     value={state.activeDocumentText}
@@ -242,6 +343,59 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                     onJumpToBookmark={(bm) => state.jumpToVisualBookmark(bm.id)}
                   />
                 )}
+                {state.activeTabId === "evidence" && (
+                  <EvidenceInspector
+                    locale={state.locale}
+                    cards={state.evidenceCards}
+                    activeFilter={state.evidenceFilter}
+                    onFilterChange={(filter) => state.setEvidenceFilter(filter)}
+                    onJumpToCard={(cardId) => state.jumpToEvidenceCard(cardId)}
+                    onRunRecovery={(action) => {
+                      void state.runRecoveryAction(action);
+                    }}
+                  />
+                )}
+                {state.activeTabId === "agents" && (
+                  <section
+                    aria-label={uxT.agentsTabTitle}
+                    data-testid="kveria-agents-panel"
+                    className="space-y-3 rounded-lg border p-4 text-xs"
+                    style={{
+                      backgroundColor: "var(--surface-panel)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  >
+                    <h2 className="text-base font-bold">
+                      {uxT.agentsTabTitle}
+                    </h2>
+                    <p style={{ color: "var(--text-muted)" }}>
+                      {uxT.agentsTabBody}
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <span
+                        className="rounded border px-2 py-1 font-medium"
+                        style={{
+                          backgroundColor: "var(--surface-elevated)",
+                          borderColor: "var(--border-subtle)",
+                        }}
+                      >
+                        {uxT.agentsRuntimeLabel}:{" "}
+                        {state.privacyCostSettings.agentRuntime}
+                      </span>
+                      <span
+                        className="rounded border px-2 py-1 font-medium"
+                        style={{
+                          backgroundColor: "var(--surface-elevated)",
+                          borderColor: "var(--border-subtle)",
+                        }}
+                      >
+                        {state.privacyCostSettings.airGapped
+                          ? uxT.agentsAirGapStatusOn
+                          : uxT.agentsAirGapStatusOff}
+                      </span>
+                    </div>
+                  </section>
+                )}
               </div>
             )}
           </section>
@@ -265,6 +419,25 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
           )}
         </main>
       </div>
+
+      <SettingsDialog
+        open={state.settingsOpen}
+        locale={state.locale}
+        theme={state.theme}
+        privacyCost={state.privacyCostSettings}
+        plugins={state.installedPlugins}
+        pluginNotice={state.pluginNotice}
+        pluginError={state.pluginError}
+        onClose={() => state.setSettingsOpen(false)}
+        onSelectLocale={(locale) => state.selectLocale(locale)}
+        onSelectTheme={(theme) => state.selectTheme(theme)}
+        onUpdatePrivacyCost={(patch) => state.updatePrivacyCostSettings(patch)}
+        onTogglePlugin={(pluginId) => state.togglePluginEnabled(pluginId)}
+        onImportKvpkg={(bundlePathOrName) => {
+          void state.importLocalKvpkgPlugin(bundlePathOrName);
+        }}
+        onDismissPluginBanner={() => state.dismissPluginBanner()}
+      />
     </div>
   );
 }

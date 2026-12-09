@@ -9,6 +9,8 @@
   --text-muted: light-dark(oklch(48% 0.015 255), oklch(72% 0.01 250));
   --accent-primary: light-dark(oklch(52% 0.16 255), oklch(68% 0.15 245));
   --border-subtle: light-dark(oklch(88% 0.01 250), oklch(31% 0.014 255));
+  --status-success: light-dark(oklch(46% 0.14 148), oklch(72% 0.14 148));
+  --status-warning: light-dark(oklch(54% 0.15 70), oklch(76% 0.14 75));
   --status-danger: light-dark(oklch(52% 0.2 25), oklch(72% 0.18 25));
   --surface-code: light-dark(oklch(94% 0.008 250), oklch(22% 0.015 255));
   --surface-k5-highlight: light-dark(
@@ -210,4 +212,60 @@ body {
   border-color: var(--border-k5-highlight);
   color: var(--text-primary);
   background-color: var(--surface-k5-highlight);
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+[role="tab"]:focus-visible,
+[role="switch"]:focus-visible,
+.kveria-file-picker-wrap:focus-within > label {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+[role="tab"] {
+  position: relative;
+  min-height: 1.5rem;
+  min-width: 1.5rem;
+}
+
+[role="tab"][aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0.25rem;
+  inset-block-end: 0;
+  border-block-end: 3px solid var(--accent-primary);
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: oklch(15% 0.01 255 / 0.55);
+}
+
+dialog.kveria-settings-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.kveria-status-badge[data-status="synced"],
+.kveria-status-badge[data-status="grounded"] {
+  border-color: var(--status-success);
+  color: var(--status-success);
+}
+
+.kveria-status-badge[data-status="relocated"] {
+  border-color: var(--status-warning);
+  color: var(--status-warning);
+}
+
+.kveria-status-badge[data-status="missing"],
+.kveria-status-badge[data-status="stale"] {
+  border-color: var(--status-danger);
+  color: var(--status-danger);
 }
