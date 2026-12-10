@@ -92,7 +92,7 @@ export interface PtyManagerOptions {
   readonly allowedCwds?: readonly string[];
   readonly allowedEnvKeys?: readonly string[];
   readonly maxSessions?: number;
-  readonly profileGrantMode?: CapabilityGrantMode;
+  readonly profileGrantMode?: CapabilityGrantMode | (() => CapabilityGrantMode);
   readonly capabilityContext?: PtyCapabilityContext;
   readonly capabilityEvaluator?: PtyCapabilityEvaluator;
   readonly approvalHandler?: (

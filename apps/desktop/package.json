@@ -4,6 +4,7 @@
   "private": true,
   "license": "GPL-3.0-or-later",
   "type": "module",
+  "main": "./dist/electron-main.mjs",
   "dependencies": {
     "@codemirror/commands": "6.11.2",
     "@codemirror/lang-markdown": "6.5.3",

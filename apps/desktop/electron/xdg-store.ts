@@ -17,6 +17,7 @@ import {
   createQuickstartVaultManifest,
   DEFAULT_KEYBINDINGS,
   isZeroConfigFirstLaunch,
+  normalizeProfileConfig,
   resolveKveriaPaths,
   resolveProfilePaths,
   SUPPORTED_LOCALES,
@@ -129,6 +130,26 @@ export interface XdgPersistenceStore {
   saveProfile(profile: ProfileConfig): string;
 
   /**
+   * Reads a persisted keybindings document from disk, or `null` if absent.
+   *
+   * @param profileId Target profile identifier (defaults to `"default"`).
+   * @returns Parsed `ProfileKeybindingsDocument` or `null`.
+   */
+  readKeybindings(profileId?: string): ProfileKeybindingsDocument | null;
+
+  /**
+   * Atomically writes a `ProfileKeybindingsDocument` to disk with `.bak` backup.
+   *
+   * @param profileId Target profile identifier.
+   * @param document Keybindings document to persist.
+   * @returns Path to the written `keybindings.json` file.
+   */
+  saveKeybindings(
+    profileId: string,
+    document: ProfileKeybindingsDocument,
+  ): string;
+
+  /**
    * Resolves either a Vault identifier (`<vaultId>.vault.jsonc` inside
    * `$KVERIA_VAULT_PATH`) or an explicit manifest file path.
    *
@@ -204,6 +225,47 @@ function writeAllBytes(fd: number, data: Buffer): void {
       throw new Error("Short write while flushing temporary file.");
     }
     offset += written;
+  }
+}
+
+/**
+ * Atomically writes `content` to `targetPath` via a sibling temporary file and
+ * `fsyncSync` without creating a `.bak` sibling file (ideal for user Markdown
+ * note folders so directories stay clutter-free).
+ *
+ * Complexity: Time `O(N)` in content byte length, Space `O(N)`.
+ *
+ * @param targetPath Destination filesystem path.
+ * @param content UTF-8 text payload to persist.
+ * @throws {Error} If `targetPath` is blank or any filesystem operation fails.
+ */
+export function writeFileAtomicallyClean(
+  targetPath: string,
+  content: string,
+): void {
+  const cleanTarget = targetPath.trim();
+  if (cleanTarget.length === 0 || cleanTarget.includes("\0")) {
+    throw new Error("Target file path must be non-empty without NUL bytes.");
+  }
+
+  mkdirSync(dirname(cleanTarget), { recursive: true });
+
+  const suffix = randomUUID();
+  const tempPath = `${cleanTarget}.tmp-${suffix}`;
+  const payload = Buffer.from(content, "utf8");
+
+  try {
+    const fd = openSync(tempPath, "wx", 0o644);
+    try {
+      writeAllBytes(fd, payload);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tempPath, cleanTarget);
+  } catch (error: unknown) {
+    rmSync(tempPath, { force: true });
+    throw error;
   }
 }
 
@@ -487,10 +549,11 @@ export function createXdgPersistenceStore(
   const saveProfile = (profile: ProfileConfig): string => {
     assertSupportedLocale(profile.locale);
     assertSupportedTheme(profile.theme);
-    const profilePaths = resolveProfilePaths(profile.id, env);
+    const normalized = normalizeProfileConfig(profile);
+    const profilePaths = resolveProfilePaths(normalized.id, env);
     writeFileAtomicallyWithBackup(
       profilePaths.profileFile,
-      formatJson(profile),
+      formatJson(normalized),
     );
     return profilePaths.profileFile;
   };
@@ -512,7 +575,38 @@ export function createXdgPersistenceStore(
     const candidate = parsed as ProfileConfig;
     assertSupportedLocale(candidate.locale);
     assertSupportedTheme(candidate.theme);
-    return candidate;
+    return normalizeProfileConfig(candidate);
+  };
+
+  const readKeybindings = (
+    profileId = "default",
+  ): ProfileKeybindingsDocument | null => {
+    const profilePaths = resolveProfilePaths(profileId, env);
+    if (!existsSync(profilePaths.keybindingsFile)) {
+      return null;
+    }
+    const raw = readFileSync(profilePaths.keybindingsFile, "utf8");
+    const parsed = JSON.parse(raw) as unknown;
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      Array.isArray(parsed)
+    ) {
+      throw new Error("Stored keybindings.json must be a JSON object.");
+    }
+    return parsed as ProfileKeybindingsDocument;
+  };
+
+  const saveKeybindings = (
+    profileId: string,
+    document: ProfileKeybindingsDocument,
+  ): string => {
+    const profilePaths = resolveProfilePaths(profileId, env);
+    writeFileAtomicallyWithBackup(
+      profilePaths.keybindingsFile,
+      formatJson(document),
+    );
+    return profilePaths.keybindingsFile;
   };
 
   const saveVaultManifest = (
@@ -676,6 +770,8 @@ export function createXdgPersistenceStore(
     completeOnboarding,
     readProfile,
     saveProfile,
+    readKeybindings,
+    saveKeybindings,
     resolveVaultManifestPath,
     openVaultManifest,
     saveVaultManifest,

@@ -694,6 +694,12 @@ export function createWorkbenchStore(
         ptyCapabilityApproved: approved,
         ptyError: null,
       });
+      const bridge = getKveriaBridge();
+      if (bridge?.setPtyApproval !== undefined) {
+        void bridge.setPtyApproval({ approved }).catch((err: unknown) => {
+          set({ ptyError: mapPtyErrorMessage(err, get().locale) });
+        });
+      }
     },
 
     openPtySession: async (input = {}) => {
@@ -714,6 +720,10 @@ export function createWorkbenchStore(
           ptyError: t.errorHostUnavailable,
         });
         return null;
+      }
+
+      if (bridge.setPtyApproval !== undefined) {
+        await bridge.setPtyApproval({ approved: true });
       }
 
       const command = input.command?.trim() || "sh";

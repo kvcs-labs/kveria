@@ -1,7 +1,75 @@
-import type { LocaleId } from "../i18n/index.ts";
+import { SUPPORTED_LOCALES, type LocaleId } from "../i18n/index.ts";
 
 /** Supported appearance modes in user profiles. */
 export type ThemeMode = "system" | "light" | "dark";
+
+/** Supported Material 3 accent color seeds for desktop theming. */
+export type AccentSeedId =
+  "indigo" | "blue" | "teal" | "emerald" | "rose" | "amber" | "slate";
+
+/** Supported workbench interface layout density modes. */
+export type InterfaceDensity = "comfortable" | "compact";
+
+/** Supported readable prose line-width presets in the Markdown editor. */
+export type LineWidthMode = "narrow" | "medium" | "wide";
+
+/** Supported component corner radius profiles. */
+export type CornerStyle = "sharp" | "m3" | "pill";
+
+/** Supported default editor view modes when opening a Markdown note. */
+export type EditorDefaultViewMode = "live-preview" | "source" | "reading";
+
+/** Typography, layout density, and accent customization stored in a user profile. */
+export interface ProfileAppearanceConfig {
+  readonly accentSeed: AccentSeedId;
+  readonly uiFontFamily: string;
+  readonly uiFontSizePx: number;
+  readonly editorFontFamily: string;
+  readonly editorFontSizePx: number;
+  readonly editorLineHeight: number;
+  readonly monoFontFamily: string;
+  readonly monoFontSizePx: number;
+  readonly readableLineWidth: LineWidthMode;
+  readonly density: InterfaceDensity;
+  readonly cornerStyle?: CornerStyle;
+}
+
+/** Markdown editor interaction and view defaults stored in a user profile. */
+export interface ProfileEditorBehaviorConfig {
+  readonly autoSave: boolean;
+  readonly spellcheck: boolean;
+  readonly showLineNumbers: boolean;
+  readonly showInlineTitle: boolean;
+  readonly tabSize: number;
+  readonly autoPairBrackets: boolean;
+  readonly defaultViewMode: EditorDefaultViewMode;
+}
+
+/** Baseline Material 3 appearance defaults applied to new or legacy profiles. */
+export const DEFAULT_PROFILE_APPEARANCE: ProfileAppearanceConfig = {
+  accentSeed: "indigo",
+  uiFontFamily: "Inter, system-ui, -apple-system, sans-serif",
+  uiFontSizePx: 14,
+  editorFontFamily: "Inter, system-ui, -apple-system, sans-serif",
+  editorFontSizePx: 15,
+  editorLineHeight: 1.65,
+  monoFontFamily: "JetBrains Mono, ui-monospace, monospace",
+  monoFontSizePx: 13,
+  readableLineWidth: "medium",
+  density: "comfortable",
+  cornerStyle: "m3",
+};
+
+/** Baseline editor behavior defaults applied to new or legacy profiles. */
+export const DEFAULT_PROFILE_EDITOR_BEHAVIOR: ProfileEditorBehaviorConfig = {
+  autoSave: true,
+  spellcheck: false,
+  showLineNumbers: false,
+  showInlineTitle: true,
+  tabSize: 2,
+  autoPairBrackets: true,
+  defaultViewMode: "live-preview",
+};
 
 /** External directory reference aggregated into a Vault without file duplication. */
 export interface SourceRef {
@@ -43,6 +111,10 @@ export interface ProfileConfig {
   readonly activeProviderId?: string;
   readonly providers: readonly LlmProviderBinding[];
   readonly keymapOverrides: Readonly<Record<string, string>>;
+  readonly appearance?: ProfileAppearanceConfig;
+  readonly editorBehavior?: ProfileEditorBehaviorConfig;
+  readonly hardwareAcceleration?: boolean;
+  readonly airGapped?: boolean;
 }
 
 /** Validation outcome for a `VaultManifest` payload. */
@@ -56,6 +128,256 @@ export interface CreateDefaultProfileOptions {
   readonly locale: LocaleId;
   readonly theme: ThemeMode;
   readonly createdAt?: string;
+}
+
+const VALID_ACCENT_SEEDS: ReadonlySet<string> = new Set([
+  "indigo",
+  "blue",
+  "teal",
+  "emerald",
+  "rose",
+  "amber",
+  "slate",
+]);
+const VALID_INTERFACE_DENSITIES: ReadonlySet<string> = new Set([
+  "comfortable",
+  "compact",
+]);
+const VALID_LINE_WIDTHS: ReadonlySet<string> = new Set([
+  "narrow",
+  "medium",
+  "wide",
+]);
+const VALID_CORNER_STYLES: ReadonlySet<string> = new Set([
+  "sharp",
+  "m3",
+  "pill",
+]);
+const VALID_VIEW_MODES: ReadonlySet<string> = new Set([
+  "live-preview",
+  "source",
+  "reading",
+]);
+const VALID_THEME_MODES: ReadonlySet<string> = new Set([
+  "system",
+  "light",
+  "dark",
+]);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function pickNonEmptyString(value: unknown, fallback: string): string {
+  if (typeof value !== "string") {
+    return fallback;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 && !trimmed.includes("\0") ? trimmed : fallback;
+}
+
+function pickBoundedNumber(
+  value: unknown,
+  min: number,
+  max: number,
+  fallback: number,
+  integerOnly = false,
+): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return fallback;
+  }
+  if (integerOnly && !Number.isInteger(value)) {
+    return fallback;
+  }
+  return value >= min && value <= max ? value : fallback;
+}
+
+function normalizeAppearanceConfig(raw: unknown): ProfileAppearanceConfig {
+  const rec = isPlainRecord(raw) ? raw : {};
+  const cornerCandidate = rec.cornerStyle;
+  const cornerStyle: CornerStyle =
+    typeof cornerCandidate === "string" &&
+    VALID_CORNER_STYLES.has(cornerCandidate)
+      ? (cornerCandidate as CornerStyle)
+      : (DEFAULT_PROFILE_APPEARANCE.cornerStyle ?? "m3");
+
+  return {
+    accentSeed:
+      typeof rec.accentSeed === "string" &&
+      VALID_ACCENT_SEEDS.has(rec.accentSeed)
+        ? (rec.accentSeed as AccentSeedId)
+        : DEFAULT_PROFILE_APPEARANCE.accentSeed,
+    uiFontFamily: pickNonEmptyString(
+      rec.uiFontFamily,
+      DEFAULT_PROFILE_APPEARANCE.uiFontFamily,
+    ),
+    uiFontSizePx: pickBoundedNumber(
+      rec.uiFontSizePx,
+      10,
+      32,
+      DEFAULT_PROFILE_APPEARANCE.uiFontSizePx,
+    ),
+    editorFontFamily: pickNonEmptyString(
+      rec.editorFontFamily,
+      DEFAULT_PROFILE_APPEARANCE.editorFontFamily,
+    ),
+    editorFontSizePx: pickBoundedNumber(
+      rec.editorFontSizePx,
+      10,
+      36,
+      DEFAULT_PROFILE_APPEARANCE.editorFontSizePx,
+    ),
+    editorLineHeight: pickBoundedNumber(
+      rec.editorLineHeight,
+      1.0,
+      3.0,
+      DEFAULT_PROFILE_APPEARANCE.editorLineHeight,
+    ),
+    monoFontFamily: pickNonEmptyString(
+      rec.monoFontFamily,
+      DEFAULT_PROFILE_APPEARANCE.monoFontFamily,
+    ),
+    monoFontSizePx: pickBoundedNumber(
+      rec.monoFontSizePx,
+      10,
+      32,
+      DEFAULT_PROFILE_APPEARANCE.monoFontSizePx,
+    ),
+    readableLineWidth:
+      typeof rec.readableLineWidth === "string" &&
+      VALID_LINE_WIDTHS.has(rec.readableLineWidth)
+        ? (rec.readableLineWidth as LineWidthMode)
+        : DEFAULT_PROFILE_APPEARANCE.readableLineWidth,
+    density:
+      typeof rec.density === "string" &&
+      VALID_INTERFACE_DENSITIES.has(rec.density)
+        ? (rec.density as InterfaceDensity)
+        : DEFAULT_PROFILE_APPEARANCE.density,
+    cornerStyle,
+  };
+}
+
+function normalizeEditorBehaviorConfig(
+  raw: unknown,
+): ProfileEditorBehaviorConfig {
+  const rec = isPlainRecord(raw) ? raw : {};
+  return {
+    autoSave:
+      typeof rec.autoSave === "boolean"
+        ? rec.autoSave
+        : DEFAULT_PROFILE_EDITOR_BEHAVIOR.autoSave,
+    spellcheck:
+      typeof rec.spellcheck === "boolean"
+        ? rec.spellcheck
+        : DEFAULT_PROFILE_EDITOR_BEHAVIOR.spellcheck,
+    showLineNumbers:
+      typeof rec.showLineNumbers === "boolean"
+        ? rec.showLineNumbers
+        : DEFAULT_PROFILE_EDITOR_BEHAVIOR.showLineNumbers,
+    showInlineTitle:
+      typeof rec.showInlineTitle === "boolean"
+        ? rec.showInlineTitle
+        : DEFAULT_PROFILE_EDITOR_BEHAVIOR.showInlineTitle,
+    tabSize: pickBoundedNumber(
+      rec.tabSize,
+      1,
+      8,
+      DEFAULT_PROFILE_EDITOR_BEHAVIOR.tabSize,
+      true,
+    ),
+    autoPairBrackets:
+      typeof rec.autoPairBrackets === "boolean"
+        ? rec.autoPairBrackets
+        : DEFAULT_PROFILE_EDITOR_BEHAVIOR.autoPairBrackets,
+    defaultViewMode:
+      typeof rec.defaultViewMode === "string" &&
+      VALID_VIEW_MODES.has(rec.defaultViewMode)
+        ? (rec.defaultViewMode as EditorDefaultViewMode)
+        : DEFAULT_PROFILE_EDITOR_BEHAVIOR.defaultViewMode,
+  };
+}
+
+/**
+ * Normalizes a parsed or partial `ProfileConfig` object, backfilling default
+ * appearance, editor behavior, hardware acceleration, and air-gap flags for
+ * backward-compatible profile loading.
+ *
+ * @param raw Raw parsed or partial profile payload.
+ * @returns Normalized `ProfileConfig` with all optional customization sections populated.
+ * @throws {Error} If `raw` is not a plain object.
+ */
+export function normalizeProfileConfig(raw: unknown): ProfileConfig {
+  if (!isPlainRecord(raw)) {
+    throw new Error("Profile configuration must be a JSON object.");
+  }
+
+  const locale: LocaleId =
+    typeof raw.locale === "string" &&
+    (SUPPORTED_LOCALES as readonly string[]).includes(raw.locale)
+      ? (raw.locale as LocaleId)
+      : "en";
+  const theme: ThemeMode =
+    typeof raw.theme === "string" && VALID_THEME_MODES.has(raw.theme)
+      ? (raw.theme as ThemeMode)
+      : "system";
+  const id = pickNonEmptyString(raw.id, "default");
+
+  const recentVaultIds: string[] = Array.isArray(raw.recentVaultIds)
+    ? raw.recentVaultIds
+        .filter((item): item is string => typeof item === "string")
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0 && !item.includes("\0"))
+    : [];
+
+  const providers: LlmProviderBinding[] = Array.isArray(raw.providers)
+    ? (raw.providers.filter((entry) =>
+        isPlainRecord(entry),
+      ) as unknown as LlmProviderBinding[])
+    : [];
+
+  const keymapOverrides: Record<string, string> = {};
+  if (isPlainRecord(raw.keymapOverrides)) {
+    for (const [cmd, chord] of Object.entries(raw.keymapOverrides)) {
+      if (
+        cmd !== "__proto__" &&
+        cmd !== "constructor" &&
+        cmd !== "prototype" &&
+        typeof chord === "string" &&
+        chord.trim().length > 0 &&
+        !chord.includes("\0")
+      ) {
+        keymapOverrides[cmd] = chord.trim();
+      }
+    }
+  }
+
+  const activeProviderId =
+    typeof raw.activeProviderId === "string" &&
+    raw.activeProviderId.trim().length > 0
+      ? raw.activeProviderId.trim()
+      : undefined;
+
+  return {
+    schemaVersion: 1,
+    id,
+    locale,
+    theme,
+    vimPreviewEnabled:
+      typeof raw.vimPreviewEnabled === "boolean"
+        ? raw.vimPreviewEnabled
+        : false,
+    recentVaultIds,
+    ...(activeProviderId !== undefined ? { activeProviderId } : {}),
+    providers,
+    keymapOverrides,
+    appearance: normalizeAppearanceConfig(raw.appearance),
+    editorBehavior: normalizeEditorBehaviorConfig(raw.editorBehavior),
+    hardwareAcceleration:
+      typeof raw.hardwareAcceleration === "boolean"
+        ? raw.hardwareAcceleration
+        : true,
+    airGapped: typeof raw.airGapped === "boolean" ? raw.airGapped : false,
+  };
 }
 
 /**
@@ -77,6 +399,10 @@ export function createDefaultProfile(
     recentVaultIds: [],
     providers: [],
     keymapOverrides: {},
+    appearance: { ...DEFAULT_PROFILE_APPEARANCE },
+    editorBehavior: { ...DEFAULT_PROFILE_EDITOR_BEHAVIOR },
+    hardwareAcceleration: true,
+    airGapped: false,
   };
 }
 

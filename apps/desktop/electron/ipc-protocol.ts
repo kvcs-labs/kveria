@@ -1,58 +1,56 @@
 import { isAbsolute } from "node:path";
 import {
+  normalizeChord,
   SUPPORTED_LOCALES,
+  type AccentSeedId,
+  type CornerStyle,
   type DoctorReport,
+  type EditorDefaultViewMode,
   type FtsChunkHit,
+  type InterfaceDensity,
   type KveriaPaths,
   type KvcsQcceQueryResult,
   type KvpkgLockRecord,
+  type LineWidthMode,
   type LocaleId,
+  type ProfileAppearanceConfig,
+  type ProfileConfig,
+  type ProfileEditorBehaviorConfig,
   type ReconcileVaultResult,
   type SqliteIntegrityReport,
   type ThemeMode,
   type VaultManifest,
 } from "@kveria/core";
+import {
+  IPC_CHANNELS,
+  IPC_EVENT_CHANNELS,
+  type IpcChannelName,
+  type IpcEventChannelName,
+} from "./ipc-channels.ts";
+import type { GpuStatusSummary } from "./gpu-config.ts";
 import type {
   CompleteOnboardingDiskInput,
   CompleteOnboardingDiskResult,
+  ProfileKeybindingsDocument,
   RelocateVaultSourceResult,
 } from "./xdg-store.ts";
 
-/** Canonical IPC channel names exposed across Kveria Electron preload/main. */
-export const IPC_CHANNELS = {
-  pathsResolve: "kveria:paths:resolve",
-  onboardingComplete: "kveria:onboarding:complete",
-  vaultOpen: "kveria:vault:open",
-  vaultCreateQuickstart: "kveria:vault:createQuickstart",
-  vaultReconcile: "kveria:vault:reconcile",
-  vaultRelocateSource: "kveria:vault:relocateSource",
-  qcceQuery: "kveria:qcce:query",
-  doctorRun: "kveria:doctor:run",
-  pluginInstallLocal: "kveria:plugin:installLocal",
-  ptyOpen: "kveria:pty:open",
-  ptyWrite: "kveria:pty:write",
-  ptyResize: "kveria:pty:resize",
-  ptyClose: "kveria:pty:close",
-} as const;
-
-/** Union of all valid Kveria IPC channel strings. */
-export type IpcChannelName = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
-
-/** Canonical renderer push event channels emitted from Electron main to renderer. */
-export const IPC_EVENT_CHANNELS = {
-  ptyData: "kveria:pty:data",
-  ptyExit: "kveria:pty:exit",
-} as const;
-
-/** Union of all valid Kveria IPC push event channel strings. */
-export type IpcEventChannelName =
-  (typeof IPC_EVENT_CHANNELS)[keyof typeof IPC_EVENT_CHANNELS];
+export {
+  IPC_CHANNELS,
+  IPC_EVENT_CHANNELS,
+  type IpcChannelName,
+  type IpcEventChannelName,
+};
 
 /** Structured error codes emitted by IPC schema validation and host handlers. */
 export type IpcErrorCode =
   | "INVALID_PAYLOAD"
   | "INVALID_IDENTIFIER"
   | "PROTOTYPE_POLLUTION_REJECTED"
+  | "DIALOG_UNAVAILABLE"
+  | "KEYBINDING_CONFLICT"
+  | "FILE_NOT_FOUND"
+  | "FILE_EXISTS"
   | "VAULT_NOT_FOUND"
   | "VAULT_SCOPE_VIOLATION"
   | "VAULT_MANIFEST_INVALID"
@@ -108,6 +106,185 @@ export interface QuickstartVaultRequest {
   readonly name?: string;
   readonly rootUri?: string;
   readonly createdAt?: string;
+  readonly seedIfEmpty?: boolean;
+}
+
+/** Supported native OS dialog picker modes. */
+export type DialogOpenMode =
+  "open-folder" | "open-files" | "open-vault" | "open-kvpkg";
+
+/** Request payload accepted by `kveria:dialog:openPath`. */
+export interface DialogOpenPathRequest {
+  readonly mode: DialogOpenMode;
+  readonly title?: string;
+  readonly defaultPath?: string;
+  readonly allowMultiple?: boolean;
+}
+
+/** Response returned by `kveria:dialog:openPath`. */
+export interface DialogOpenPathResult {
+  readonly canceled: boolean;
+  readonly filePaths: readonly string[];
+}
+
+/** Request payload accepted by `kveria:profile:get`. */
+export interface ProfileGetRequest {
+  readonly profileId?: string;
+}
+
+/** Response returned by `kveria:profile:get`. */
+export interface ProfileGetResult {
+  readonly profile: ProfileConfig | null;
+  readonly keybindings: ProfileKeybindingsDocument | null;
+  readonly activeVault: VaultOpenResult | null;
+  readonly paths: KveriaPaths;
+  readonly isFirstLaunch: boolean;
+}
+
+/** Request payload accepted by `kveria:profile:update`. */
+export interface ProfileUpdateRequest {
+  readonly profileId?: string;
+  readonly locale?: LocaleId;
+  readonly theme?: ThemeMode;
+  readonly vimPreviewEnabled?: boolean;
+  readonly appearance?: Partial<ProfileAppearanceConfig>;
+  readonly editorBehavior?: Partial<ProfileEditorBehaviorConfig>;
+  readonly keymapOverrides?: Readonly<Record<string, string>>;
+  readonly hardwareAcceleration?: boolean;
+  readonly airGapped?: boolean;
+  readonly recentVaultIds?: readonly string[];
+}
+
+/** Response returned by `kveria:profile:update`. */
+export interface ProfileUpdateResult {
+  readonly profile: ProfileConfig;
+  readonly profileFile: string;
+  readonly keybindings: ProfileKeybindingsDocument;
+  readonly keybindingsFile: string;
+}
+
+/** Request payload accepted by `kveria:vault:createVault`. */
+export interface VaultCreateRequest {
+  readonly name: string;
+  readonly rootPath?: string;
+  readonly id?: string;
+  readonly initialNoteName?: string;
+  readonly initialNoteContent?: string;
+  readonly createdAt?: string;
+}
+
+/** Response returned by `kveria:vault:createVault`. */
+export interface VaultCreateResult {
+  readonly manifest: VaultManifest;
+  readonly manifestPath: string;
+  readonly rootDir: string;
+  readonly initialNotePath: string;
+  readonly reconcile: ReconcileVaultResult;
+}
+
+/** Request payload accepted by `kveria:vault:scanTree`. */
+export interface VaultScanTreeRequest {
+  readonly vaultId?: string;
+  readonly maxDepth?: number;
+}
+
+/** Hierarchical file/folder node returned by `kveria:vault:scanTree`. */
+export interface VaultScannedExplorerNode {
+  readonly id: string;
+  readonly parentId: string | null;
+  readonly name: string;
+  readonly path: string;
+  readonly kind: "folder" | "note" | "media";
+  readonly status: "synced" | "relocated" | "missing" | "stale";
+  readonly sourceRefId: string;
+  readonly previousPath?: string;
+  readonly expanded?: boolean;
+  readonly documentText?: string;
+  readonly readerPageIndex?: number;
+  readonly readerAnchorId?: string;
+  readonly children?: readonly VaultScannedExplorerNode[];
+}
+
+/** Response returned by `kveria:vault:scanTree`. */
+export interface VaultScanTreeResult {
+  readonly vaultId: string;
+  readonly nodes: readonly VaultScannedExplorerNode[];
+}
+
+/** Request payload accepted by `kveria:vault:readNote`. */
+export interface VaultReadNoteRequest {
+  readonly vaultId?: string;
+  readonly filePath: string;
+}
+
+/** Response returned by `kveria:vault:readNote`. */
+export interface VaultReadNoteResult {
+  readonly vaultId: string;
+  readonly filePath: string;
+  readonly content: string;
+  readonly byteSize: number;
+  readonly mtimeMs: number;
+}
+
+/** Request payload accepted by `kveria:vault:saveNote`. */
+export interface VaultSaveNoteRequest {
+  readonly vaultId?: string;
+  readonly filePath: string;
+  readonly content: string;
+  readonly reconcile?: boolean;
+}
+
+/** Response returned by `kveria:vault:saveNote`. */
+export interface VaultSaveNoteResult {
+  readonly vaultId: string;
+  readonly filePath: string;
+  readonly byteSize: number;
+  readonly sha256: string;
+  readonly reconciled: boolean;
+}
+
+/** Request payload accepted by `kveria:vault:createNote`. */
+export interface VaultCreateNoteRequest {
+  readonly vaultId?: string;
+  readonly parentDir?: string;
+  readonly sourceRefId?: string;
+  readonly fileName: string;
+  readonly content?: string;
+  readonly overwrite?: boolean;
+}
+
+/** Response returned by `kveria:vault:createNote`. */
+export interface VaultCreateNoteResult {
+  readonly vaultId: string;
+  readonly filePath: string;
+  readonly sourceRefId: string;
+  readonly relativePath: string;
+}
+
+/** Request payload accepted by `kveria:vault:createFolder`. */
+export interface VaultCreateFolderRequest {
+  readonly vaultId?: string;
+  readonly parentDir?: string;
+  readonly sourceRefId?: string;
+  readonly folderName: string;
+}
+
+/** Response returned by `kveria:vault:createFolder`. */
+export interface VaultCreateFolderResult {
+  readonly vaultId: string;
+  readonly folderPath: string;
+  readonly sourceRefId: string;
+  readonly relativePath: string;
+}
+
+/** Request payload accepted by `kveria:pty:setApproval`. */
+export interface PtySetApprovalRequest {
+  readonly approved: boolean;
+}
+
+/** Response returned by `kveria:pty:setApproval`. */
+export interface PtySetApprovalResult {
+  readonly approved: boolean;
 }
 
 /** Request payload accepted by `kveria:vault:reconcile`. */
@@ -237,6 +414,8 @@ export interface PtyExitEvent {
 export type {
   CompleteOnboardingDiskInput,
   CompleteOnboardingDiskResult,
+  GpuStatusSummary,
+  ProfileKeybindingsDocument,
   ReconcileVaultResult,
   RelocateVaultSourceResult,
 };
@@ -257,6 +436,41 @@ const PTY_DISALLOWED_RUNNERS: ReadonlySet<string> = new Set([
 const PTY_MAX_WRITE_BYTES = 65_536;
 const PTY_MAX_ARGS = 64;
 const VALID_THEMES: ReadonlySet<string> = new Set(["system", "light", "dark"]);
+const VALID_DIALOG_MODES: ReadonlySet<string> = new Set([
+  "open-folder",
+  "open-files",
+  "open-vault",
+  "open-kvpkg",
+]);
+const VALID_ACCENT_SEEDS: ReadonlySet<string> = new Set([
+  "indigo",
+  "blue",
+  "teal",
+  "emerald",
+  "rose",
+  "amber",
+  "slate",
+]);
+const VALID_DENSITIES: ReadonlySet<string> = new Set([
+  "comfortable",
+  "compact",
+]);
+const VALID_LINE_WIDTHS: ReadonlySet<string> = new Set([
+  "narrow",
+  "medium",
+  "wide",
+]);
+const VALID_CORNER_STYLES: ReadonlySet<string> = new Set([
+  "sharp",
+  "m3",
+  "pill",
+]);
+const VALID_VIEW_MODES: ReadonlySet<string> = new Set([
+  "live-preview",
+  "source",
+  "reading",
+]);
+const MAX_NOTE_CONTENT_BYTES = 16 * 1024 * 1024;
 const FORBIDDEN_PROTO_KEYS: ReadonlySet<string> = new Set([
   "__proto__",
   "constructor",
@@ -618,10 +832,12 @@ export function validateQuickstartVaultRequest(
   const name = optionalNonEmptyString(record, "name", channel);
   const rootUri = optionalNonEmptyString(record, "rootUri", channel);
   const createdAt = optionalNonEmptyString(record, "createdAt", channel);
+  const seedIfEmpty = optionalBoolean(record, "seedIfEmpty", channel);
   return {
     ...(name !== undefined ? { name } : {}),
     ...(rootUri !== undefined ? { rootUri } : {}),
     ...(createdAt !== undefined ? { createdAt } : {}),
+    ...(seedIfEmpty !== undefined ? { seedIfEmpty } : {}),
   };
 }
 
@@ -1010,4 +1226,753 @@ export function validatePtyCloseRequest(payload: unknown): PtyCloseRequest {
   const record = assertPlainObject(payload, channel);
   const sessionId = requirePtySessionId(record, channel);
   return { sessionId };
+}
+
+function optionalFiniteNumber(
+  record: Record<string, unknown>,
+  field: string,
+  min: number,
+  max: number,
+  channel: string,
+): number | undefined {
+  const value = record[field];
+  if (value === undefined) {
+    return undefined;
+  }
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
+    value < min ||
+    value > max
+  ) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${field} must be a finite number between ${min} and ${max}.`,
+      channel,
+    );
+  }
+  return value;
+}
+
+function validateSafeSingleSegmentName(
+  raw: string,
+  field: string,
+  channel: string,
+): string {
+  if (
+    raw === "." ||
+    raw === ".." ||
+    raw.includes("/") ||
+    raw.includes("\\") ||
+    raw.includes("..")
+  ) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${field} must be a single path segment without slashes or '..'.`,
+      channel,
+    );
+  }
+  return raw;
+}
+
+/**
+ * Validates payload for `kveria:dialog:openPath`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `DialogOpenPathRequest`.
+ * @throws {IpcProtocolError} If mode or optional path fields are invalid.
+ */
+export function validateDialogOpenPathRequest(
+  payload: unknown,
+): DialogOpenPathRequest {
+  const channel = IPC_CHANNELS.dialogOpenPath;
+  const record = assertPlainObject(payload, channel);
+  const mode = requireNonEmptyString(record, "mode", channel);
+  if (!VALID_DIALOG_MODES.has(mode)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Unsupported dialog mode: "${mode}".`,
+      channel,
+    );
+  }
+  const title = optionalNonEmptyString(record, "title", channel);
+  const defaultPath = optionalNonEmptyString(record, "defaultPath", channel);
+  if (defaultPath !== undefined && hasParentTraversalSegment(defaultPath)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "defaultPath must not contain '..' traversal segments.",
+      channel,
+    );
+  }
+  const allowMultiple = optionalBoolean(record, "allowMultiple", channel);
+
+  return {
+    mode: mode as DialogOpenMode,
+    ...(title !== undefined ? { title } : {}),
+    ...(defaultPath !== undefined ? { defaultPath } : {}),
+    ...(allowMultiple !== undefined ? { allowMultiple } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:profile:get`.
+ *
+ * @param payload Raw IPC request payload (`undefined` or `{ profileId? }`).
+ * @returns Validated `ProfileGetRequest`.
+ * @throws {IpcProtocolError} If `profileId` is invalid or payload is polluted.
+ */
+export function validateProfileGetRequest(payload: unknown): ProfileGetRequest {
+  const channel = IPC_CHANNELS.profileGet;
+  if (payload === undefined) {
+    return {};
+  }
+  const record = assertPlainObject(payload, channel);
+  const profileId = optionalNonEmptyString(record, "profileId", channel);
+  if (profileId !== undefined && !VAULT_ID_RE.test(profileId)) {
+    throw new IpcProtocolError(
+      "INVALID_IDENTIFIER",
+      `Invalid profileId: "${profileId}".`,
+      channel,
+    );
+  }
+  return {
+    ...(profileId !== undefined ? { profileId } : {}),
+  };
+}
+
+/**
+ * Validates partial appearance customization updates inside `kveria:profile:update`.
+ *
+ * @param raw Raw `appearance` object.
+ * @param channel Originating IPC channel.
+ * @returns Validated `Partial<ProfileAppearanceConfig>`.
+ * @throws {IpcProtocolError} On out-of-range metrics or invalid enum values.
+ */
+function validateAppearanceUpdate(
+  raw: unknown,
+  channel: string,
+): Partial<ProfileAppearanceConfig> {
+  const rec = assertPlainObject(raw, channel);
+  const result: {
+    accentSeed?: AccentSeedId;
+    uiFontFamily?: string;
+    uiFontSizePx?: number;
+    editorFontFamily?: string;
+    editorFontSizePx?: number;
+    editorLineHeight?: number;
+    monoFontFamily?: string;
+    monoFontSizePx?: number;
+    readableLineWidth?: LineWidthMode;
+    density?: InterfaceDensity;
+    cornerStyle?: CornerStyle;
+  } = {};
+
+  if (rec.accentSeed !== undefined) {
+    const seed = requireNonEmptyString(rec, "accentSeed", channel);
+    if (!VALID_ACCENT_SEEDS.has(seed)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Unsupported accentSeed: "${seed}".`,
+        channel,
+      );
+    }
+    result.accentSeed = seed as AccentSeedId;
+  }
+  const uiFontFamily = optionalNonEmptyString(rec, "uiFontFamily", channel);
+  if (uiFontFamily !== undefined) {
+    result.uiFontFamily = uiFontFamily;
+  }
+  const uiFontSizePx = optionalBoundedInt(rec, "uiFontSizePx", 10, 32, channel);
+  if (uiFontSizePx !== undefined) {
+    result.uiFontSizePx = uiFontSizePx;
+  }
+  const editorFontFamily = optionalNonEmptyString(
+    rec,
+    "editorFontFamily",
+    channel,
+  );
+  if (editorFontFamily !== undefined) {
+    result.editorFontFamily = editorFontFamily;
+  }
+  const editorFontSizePx = optionalBoundedInt(
+    rec,
+    "editorFontSizePx",
+    10,
+    36,
+    channel,
+  );
+  if (editorFontSizePx !== undefined) {
+    result.editorFontSizePx = editorFontSizePx;
+  }
+  const editorLineHeight = optionalFiniteNumber(
+    rec,
+    "editorLineHeight",
+    1.0,
+    3.0,
+    channel,
+  );
+  if (editorLineHeight !== undefined) {
+    result.editorLineHeight = editorLineHeight;
+  }
+  const monoFontFamily = optionalNonEmptyString(rec, "monoFontFamily", channel);
+  if (monoFontFamily !== undefined) {
+    result.monoFontFamily = monoFontFamily;
+  }
+  const monoFontSizePx = optionalBoundedInt(
+    rec,
+    "monoFontSizePx",
+    10,
+    32,
+    channel,
+  );
+  if (monoFontSizePx !== undefined) {
+    result.monoFontSizePx = monoFontSizePx;
+  }
+  if (rec.readableLineWidth !== undefined) {
+    const lw = requireNonEmptyString(rec, "readableLineWidth", channel);
+    if (!VALID_LINE_WIDTHS.has(lw)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Unsupported readableLineWidth: "${lw}".`,
+        channel,
+      );
+    }
+    result.readableLineWidth = lw as LineWidthMode;
+  }
+  if (rec.density !== undefined) {
+    const density = requireNonEmptyString(rec, "density", channel);
+    if (!VALID_DENSITIES.has(density)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Unsupported density: "${density}".`,
+        channel,
+      );
+    }
+    result.density = density as InterfaceDensity;
+  }
+  if (rec.cornerStyle !== undefined) {
+    const corner = requireNonEmptyString(rec, "cornerStyle", channel);
+    if (!VALID_CORNER_STYLES.has(corner)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Unsupported cornerStyle: "${corner}".`,
+        channel,
+      );
+    }
+    result.cornerStyle = corner as CornerStyle;
+  }
+  return result;
+}
+
+function validateEditorBehaviorUpdate(
+  raw: unknown,
+  channel: string,
+): Partial<ProfileEditorBehaviorConfig> {
+  const rec = assertPlainObject(raw, channel);
+  const autoSave = optionalBoolean(rec, "autoSave", channel);
+  const spellcheck = optionalBoolean(rec, "spellcheck", channel);
+  const showLineNumbers = optionalBoolean(rec, "showLineNumbers", channel);
+  const showInlineTitle = optionalBoolean(rec, "showInlineTitle", channel);
+  const tabSize = optionalBoundedInt(rec, "tabSize", 1, 8, channel);
+  const autoPairBrackets = optionalBoolean(rec, "autoPairBrackets", channel);
+
+  let defaultViewMode: EditorDefaultViewMode | undefined;
+  if (rec.defaultViewMode !== undefined) {
+    const mode = requireNonEmptyString(rec, "defaultViewMode", channel);
+    if (!VALID_VIEW_MODES.has(mode)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Unsupported defaultViewMode: "${mode}".`,
+        channel,
+      );
+    }
+    defaultViewMode = mode as EditorDefaultViewMode;
+  }
+
+  return {
+    ...(autoSave !== undefined ? { autoSave } : {}),
+    ...(spellcheck !== undefined ? { spellcheck } : {}),
+    ...(showLineNumbers !== undefined ? { showLineNumbers } : {}),
+    ...(showInlineTitle !== undefined ? { showInlineTitle } : {}),
+    ...(tabSize !== undefined ? { tabSize } : {}),
+    ...(autoPairBrackets !== undefined ? { autoPairBrackets } : {}),
+    ...(defaultViewMode !== undefined ? { defaultViewMode } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:profile:update`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `ProfileUpdateRequest`.
+ * @throws {IpcProtocolError} If profile fields, fonts, chords, or flags are invalid.
+ */
+export function validateProfileUpdateRequest(
+  payload: unknown,
+): ProfileUpdateRequest {
+  const channel = IPC_CHANNELS.profileUpdate;
+  const record = assertPlainObject(payload, channel);
+
+  const profileId = optionalNonEmptyString(record, "profileId", channel);
+  if (profileId !== undefined && !VAULT_ID_RE.test(profileId)) {
+    throw new IpcProtocolError(
+      "INVALID_IDENTIFIER",
+      `Invalid profileId: "${profileId}".`,
+      channel,
+    );
+  }
+
+  let locale: LocaleId | undefined;
+  if (record.locale !== undefined) {
+    if (
+      typeof record.locale !== "string" ||
+      !(SUPPORTED_LOCALES as readonly string[]).includes(record.locale)
+    ) {
+      const desc =
+        typeof record.locale === "string"
+          ? record.locale
+          : typeof record.locale;
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Unsupported locale: ${desc}.`,
+        channel,
+      );
+    }
+    locale = record.locale as LocaleId;
+  }
+
+  let theme: ThemeMode | undefined;
+  if (record.theme !== undefined) {
+    if (typeof record.theme !== "string" || !VALID_THEMES.has(record.theme)) {
+      const desc =
+        typeof record.theme === "string" ? record.theme : typeof record.theme;
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Unsupported theme: ${desc}.`,
+        channel,
+      );
+    }
+    theme = record.theme as ThemeMode;
+  }
+
+  const vimPreviewEnabled = optionalBoolean(
+    record,
+    "vimPreviewEnabled",
+    channel,
+  );
+  const hardwareAcceleration = optionalBoolean(
+    record,
+    "hardwareAcceleration",
+    channel,
+  );
+  const airGapped = optionalBoolean(record, "airGapped", channel);
+
+  const appearance =
+    record.appearance !== undefined
+      ? validateAppearanceUpdate(record.appearance, channel)
+      : undefined;
+  const editorBehavior =
+    record.editorBehavior !== undefined
+      ? validateEditorBehaviorUpdate(record.editorBehavior, channel)
+      : undefined;
+
+  let keymapOverrides: Record<string, string> | undefined;
+  if (record.keymapOverrides !== undefined) {
+    const rawMap = assertPlainObject(record.keymapOverrides, channel);
+    keymapOverrides = {};
+    for (const [cmdId, rawChord] of Object.entries(rawMap)) {
+      assertNoControlOrNul(cmdId, "keymapOverrides key", channel);
+      if (cmdId.trim().length === 0) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          "keymapOverrides commandId must be non-empty.",
+          channel,
+        );
+      }
+      if (typeof rawChord !== "string" || rawChord.trim().length === 0) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          `keymapOverrides["${cmdId}"] must be a non-empty chord string.`,
+          channel,
+        );
+      }
+      assertNoControlOrNul(rawChord, `keymapOverrides["${cmdId}"]`, channel);
+      try {
+        keymapOverrides[cmdId.trim()] = normalizeChord(rawChord);
+      } catch (error: unknown) {
+        const msg = error instanceof Error ? error.message : String(error);
+        throw new IpcProtocolError("INVALID_PAYLOAD", msg, channel);
+      }
+    }
+  }
+
+  let recentVaultIds: string[] | undefined;
+  if (record.recentVaultIds !== undefined) {
+    if (
+      !Array.isArray(record.recentVaultIds) ||
+      record.recentVaultIds.length > 64
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "recentVaultIds must be an array of at most 64 vault IDs.",
+        channel,
+      );
+    }
+    recentVaultIds = [];
+    for (let i = 0; i < record.recentVaultIds.length; i += 1) {
+      const item: unknown = record.recentVaultIds[i];
+      if (typeof item !== "string" || !VAULT_ID_RE.test(item.trim())) {
+        throw new IpcProtocolError(
+          "INVALID_IDENTIFIER",
+          `Invalid recentVaultIds[${i}]: "${String(item)}".`,
+          channel,
+        );
+      }
+      recentVaultIds.push(item.trim());
+    }
+  }
+
+  return {
+    ...(profileId !== undefined ? { profileId } : {}),
+    ...(locale !== undefined ? { locale } : {}),
+    ...(theme !== undefined ? { theme } : {}),
+    ...(vimPreviewEnabled !== undefined ? { vimPreviewEnabled } : {}),
+    ...(appearance !== undefined ? { appearance } : {}),
+    ...(editorBehavior !== undefined ? { editorBehavior } : {}),
+    ...(keymapOverrides !== undefined ? { keymapOverrides } : {}),
+    ...(hardwareAcceleration !== undefined ? { hardwareAcceleration } : {}),
+    ...(airGapped !== undefined ? { airGapped } : {}),
+    ...(recentVaultIds !== undefined ? { recentVaultIds } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:createVault`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultCreateRequest`.
+ * @throws {IpcProtocolError} If name, id, or optional paths/notes are invalid.
+ */
+export function validateVaultCreateRequest(
+  payload: unknown,
+): VaultCreateRequest {
+  const channel = IPC_CHANNELS.vaultCreateVault;
+  const record = assertPlainObject(payload, channel);
+  const name = requireNonEmptyString(record, "name", channel);
+  const id = optionalNonEmptyString(record, "id", channel);
+  if (id !== undefined && !VAULT_ID_RE.test(id)) {
+    throw new IpcProtocolError(
+      "INVALID_IDENTIFIER",
+      `Invalid vault id: "${id}".`,
+      channel,
+    );
+  }
+  const rootPath = optionalNonEmptyString(record, "rootPath", channel);
+  if (rootPath !== undefined) {
+    if (!isAbsolute(rootPath) || hasParentTraversalSegment(rootPath)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "rootPath must be an absolute path without '..' traversal.",
+        channel,
+      );
+    }
+  }
+  const initialNoteName = optionalNonEmptyString(
+    record,
+    "initialNoteName",
+    channel,
+  );
+  if (initialNoteName !== undefined) {
+    validateSafeSingleSegmentName(initialNoteName, "initialNoteName", channel);
+  }
+
+  let initialNoteContent: string | undefined;
+  if (record.initialNoteContent !== undefined) {
+    if (typeof record.initialNoteContent !== "string") {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "initialNoteContent must be a string.",
+        channel,
+      );
+    }
+    assertNoControlOrNul(
+      record.initialNoteContent,
+      "initialNoteContent",
+      channel,
+    );
+    initialNoteContent = record.initialNoteContent;
+  }
+
+  const createdAt = optionalNonEmptyString(record, "createdAt", channel);
+
+  return {
+    name,
+    ...(rootPath !== undefined ? { rootPath } : {}),
+    ...(id !== undefined ? { id } : {}),
+    ...(initialNoteName !== undefined ? { initialNoteName } : {}),
+    ...(initialNoteContent !== undefined ? { initialNoteContent } : {}),
+    ...(createdAt !== undefined ? { createdAt } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:scanTree`.
+ *
+ * @param payload Raw IPC request payload (`undefined` or `{ vaultId?, maxDepth? }`).
+ * @returns Validated `VaultScanTreeRequest`.
+ * @throws {IpcProtocolError} If `vaultId` or `maxDepth` is invalid.
+ */
+export function validateVaultScanTreeRequest(
+  payload: unknown,
+): VaultScanTreeRequest {
+  const channel = IPC_CHANNELS.vaultScanTree;
+  if (payload === undefined) {
+    return {};
+  }
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const maxDepth = optionalBoundedInt(record, "maxDepth", 1, 32, channel);
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    ...(maxDepth !== undefined ? { maxDepth } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:readNote`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultReadNoteRequest`.
+ * @throws {IpcProtocolError} If `filePath` is relative, contains traversal, or is missing.
+ */
+export function validateVaultReadNoteRequest(
+  payload: unknown,
+): VaultReadNoteRequest {
+  const channel = IPC_CHANNELS.vaultReadNote;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const filePath = requireNonEmptyString(record, "filePath", channel);
+  if (!isAbsolute(filePath) || hasParentTraversalSegment(filePath)) {
+    throw new IpcProtocolError(
+      "VAULT_SCOPE_VIOLATION",
+      `Note path must be an absolute path without '..' traversal: "${filePath}".`,
+      channel,
+    );
+  }
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    filePath,
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:saveNote`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultSaveNoteRequest`.
+ * @throws {IpcProtocolError} If `filePath` is unsafe or `content` is not a bounded string.
+ */
+export function validateVaultSaveNoteRequest(
+  payload: unknown,
+): VaultSaveNoteRequest {
+  const channel = IPC_CHANNELS.vaultSaveNote;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const filePath = requireNonEmptyString(record, "filePath", channel);
+  if (!isAbsolute(filePath) || hasParentTraversalSegment(filePath)) {
+    throw new IpcProtocolError(
+      "VAULT_SCOPE_VIOLATION",
+      `Note path must be an absolute path without '..' traversal: "${filePath}".`,
+      channel,
+    );
+  }
+  const content = record.content;
+  if (typeof content !== "string") {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "content must be a string.",
+      channel,
+    );
+  }
+  assertNoControlOrNul(content, "content", channel);
+  if (Buffer.byteLength(content, "utf8") > MAX_NOTE_CONTENT_BYTES) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Note content exceeds ${MAX_NOTE_CONTENT_BYTES} bytes.`,
+      channel,
+    );
+  }
+  const reconcile = optionalBoolean(record, "reconcile", channel);
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    filePath,
+    content,
+    ...(reconcile !== undefined ? { reconcile } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:createNote`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultCreateNoteRequest`.
+ * @throws {IpcProtocolError} If `fileName`, `parentDir`, or `content` is invalid.
+ */
+export function validateVaultCreateNoteRequest(
+  payload: unknown,
+): VaultCreateNoteRequest {
+  const channel = IPC_CHANNELS.vaultCreateNote;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const parentDir = optionalNonEmptyString(record, "parentDir", channel);
+  if (
+    parentDir !== undefined &&
+    (!isAbsolute(parentDir) || hasParentTraversalSegment(parentDir))
+  ) {
+    throw new IpcProtocolError(
+      "VAULT_SCOPE_VIOLATION",
+      `parentDir must be an absolute path without '..' traversal: "${parentDir}".`,
+      channel,
+    );
+  }
+  const sourceRefId =
+    record.sourceRefId !== undefined
+      ? requireSourceRefId(record, "sourceRefId", channel)
+      : undefined;
+  const fileName = validateSafeSingleSegmentName(
+    requireNonEmptyString(record, "fileName", channel),
+    "fileName",
+    channel,
+  );
+
+  let content: string | undefined;
+  if (record.content !== undefined) {
+    if (typeof record.content !== "string") {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "content must be a string.",
+        channel,
+      );
+    }
+    assertNoControlOrNul(record.content, "content", channel);
+    if (Buffer.byteLength(record.content, "utf8") > MAX_NOTE_CONTENT_BYTES) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Note content exceeds ${MAX_NOTE_CONTENT_BYTES} bytes.`,
+        channel,
+      );
+    }
+    content = record.content;
+  }
+  const overwrite = optionalBoolean(record, "overwrite", channel);
+
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    ...(parentDir !== undefined ? { parentDir } : {}),
+    ...(sourceRefId !== undefined ? { sourceRefId } : {}),
+    fileName,
+    ...(content !== undefined ? { content } : {}),
+    ...(overwrite !== undefined ? { overwrite } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:createFolder`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultCreateFolderRequest`.
+ * @throws {IpcProtocolError} If `folderName` or `parentDir` is invalid.
+ */
+export function validateVaultCreateFolderRequest(
+  payload: unknown,
+): VaultCreateFolderRequest {
+  const channel = IPC_CHANNELS.vaultCreateFolder;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const parentDir = optionalNonEmptyString(record, "parentDir", channel);
+  if (
+    parentDir !== undefined &&
+    (!isAbsolute(parentDir) || hasParentTraversalSegment(parentDir))
+  ) {
+    throw new IpcProtocolError(
+      "VAULT_SCOPE_VIOLATION",
+      `parentDir must be an absolute path without '..' traversal: "${parentDir}".`,
+      channel,
+    );
+  }
+  const sourceRefId =
+    record.sourceRefId !== undefined
+      ? requireSourceRefId(record, "sourceRefId", channel)
+      : undefined;
+  const folderName = validateSafeSingleSegmentName(
+    requireNonEmptyString(record, "folderName", channel),
+    "folderName",
+    channel,
+  );
+
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    ...(parentDir !== undefined ? { parentDir } : {}),
+    ...(sourceRefId !== undefined ? { sourceRefId } : {}),
+    folderName,
+  };
+}
+
+/**
+ * Validates payload for `kveria:pty:setApproval`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `PtySetApprovalRequest`.
+ * @throws {IpcProtocolError} If `approved` is missing or not a boolean.
+ */
+export function validatePtySetApprovalRequest(
+  payload: unknown,
+): PtySetApprovalRequest {
+  const channel = IPC_CHANNELS.ptySetApproval;
+  const record = assertPlainObject(payload, channel);
+  if (typeof record.approved !== "boolean") {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "approved must be a boolean.",
+      channel,
+    );
+  }
+  return { approved: record.approved };
+}
+
+/**
+ * Validates payload for `kveria:app:getGpuStatus`. Accepts `undefined` or an
+ * empty plain object and rejects non-objects or prototype-polluting keys.
+ *
+ * @param payload Raw IPC request payload.
+ * @throws {IpcProtocolError} On non-plain-object or polluted payload.
+ */
+export function validateAppGetGpuStatusRequest(payload: unknown): void {
+  const channel = IPC_CHANNELS.appGetGpuStatus;
+  if (payload === undefined) {
+    return;
+  }
+  const obj = assertPlainObject(payload, channel);
+  if (Object.keys(obj).length > 0) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "kveria:app:getGpuStatus does not accept request parameters.",
+      channel,
+    );
+  }
 }
