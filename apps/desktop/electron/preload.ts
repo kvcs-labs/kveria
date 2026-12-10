@@ -45,6 +45,11 @@ import type {
   VaultSaveNoteResult,
   VaultScanTreeRequest,
   VaultScanTreeResult,
+  WindowDockBackPanelRequest,
+  WindowDockBackPanelResult,
+  WindowPanelDockedBackEvent,
+  WindowPopoutPanelRequest,
+  WindowPopoutPanelResult,
 } from "./ipc-protocol.ts";
 
 /** Listener signature accepted by `IpcRendererLike.on` and `removeListener`. */
@@ -101,8 +106,17 @@ export interface KveriaPreloadApi {
   closePty(request: PtyCloseRequest): Promise<PtyCloseResult>;
   setPtyApproval(request: PtySetApprovalRequest): Promise<PtySetApprovalResult>;
   getGpuStatus(): Promise<GpuStatusSummary>;
+  popoutPanel(
+    request: WindowPopoutPanelRequest,
+  ): Promise<WindowPopoutPanelResult>;
+  dockBackPanel(
+    request: WindowDockBackPanelRequest,
+  ): Promise<WindowDockBackPanelResult>;
   onPtyData(listener: (event: PtyDataEvent) => void): () => void;
   onPtyExit(listener: (event: PtyExitEvent) => void): () => void;
+  onPanelDockedBack(
+    listener: (event: WindowPanelDockedBackEvent) => void,
+  ): () => void;
 }
 
 const VALID_GLOBAL_KEY_RE = /^[a-zA-Z_$][a-zA-Z0-9_$]{0,63}$/;
@@ -220,10 +234,25 @@ export function createKveriaPreloadApi(
       invokeChannel<PtySetApprovalResult>(IPC_CHANNELS.ptySetApproval, request),
     getGpuStatus: () =>
       invokeChannel<GpuStatusSummary>(IPC_CHANNELS.appGetGpuStatus),
+    popoutPanel: (request) =>
+      invokeChannel<WindowPopoutPanelResult>(
+        IPC_CHANNELS.windowPopoutPanel,
+        request,
+      ),
+    dockBackPanel: (request) =>
+      invokeChannel<WindowDockBackPanelResult>(
+        IPC_CHANNELS.windowDockBackPanel,
+        request,
+      ),
     onPtyData: (listener) =>
       subscribeChannel<PtyDataEvent>(IPC_EVENT_CHANNELS.ptyData, listener),
     onPtyExit: (listener) =>
       subscribeChannel<PtyExitEvent>(IPC_EVENT_CHANNELS.ptyExit, listener),
+    onPanelDockedBack: (listener) =>
+      subscribeChannel<WindowPanelDockedBackEvent>(
+        IPC_EVENT_CHANNELS.windowPanelDockedBack,
+        listener,
+      ),
   };
 
   return Object.freeze(api);

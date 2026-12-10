@@ -28,6 +28,11 @@ interface RecordedBridgeState {
   readonly ptyCloses: Array<{ readonly sessionId: string }>;
   readonly ptyApprovals: Array<{ readonly approved: boolean }>;
   readonly profileUpdates: Array<Record<string, unknown>>;
+  readonly popouts: Array<{
+    readonly panel: string;
+    readonly title: string;
+    readonly notePath?: string;
+  }>;
 }
 
 interface AttachedErrorTracker {
@@ -73,6 +78,7 @@ async function installDeterministicKveriaBridge(page: Page): Promise<void> {
       ptyCloses: [],
       ptyApprovals: [],
       profileUpdates: [],
+      popouts: [],
     };
 
     const bridge = {
@@ -162,6 +168,17 @@ async function installDeterministicKveriaBridge(page: Page): Promise<void> {
       updateProfile(request: Record<string, unknown>) {
         mockLog.profileUpdates.push(request);
         return Promise.resolve({ profile: request });
+      },
+      popoutPanel(request: {
+        readonly panel: string;
+        readonly title: string;
+        readonly notePath?: string;
+      }) {
+        mockLog.popouts.push(request);
+        return Promise.resolve({
+          windowId: `e2e-float-${mockLog.popouts.length}`,
+          nativeWindowed: false,
+        });
       },
       onPtyData(
         listener: (event: {
@@ -921,6 +938,137 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
 
     const mockLog = await readMockLog(page);
     expect(mockLog.profileUpdates.length).toBeGreaterThanOrEqual(2);
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
+
+  test("9. WorkspaceCompositor supports bidirectional divider resize, horizontal/vertical splits, Floating pop-out + Dock Back, Scratchpad, and WM Settings with zero CSP/console errors", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page);
+    await completeOnboardingToQuickstart(page);
+
+    // 1) Bidirectional sidebar & inspector divider resize via keyboard.
+    const leftDivider = page.getByTestId("kveria-left-sidebar-divider");
+    await expect(leftDivider).toBeVisible();
+    const initialLeftVal = Number(
+      (await leftDivider.getAttribute("aria-valuenow")) ?? "0",
+    );
+    await leftDivider.focus();
+    await page.keyboard.press("Shift+ArrowRight");
+    const widenedLeftVal = Number(
+      (await leftDivider.getAttribute("aria-valuenow")) ?? "0",
+    );
+    expect(widenedLeftVal).toBeGreaterThan(initialLeftVal);
+
+    const rightDivider = page.getByTestId("kveria-right-inspector-divider");
+    await expect(rightDivider).toBeVisible();
+    const initialRightVal = Number(
+      (await rightDivider.getAttribute("aria-valuenow")) ?? "0",
+    );
+    await rightDivider.focus();
+    await page.keyboard.press("ArrowLeft");
+    const widenedRightVal = Number(
+      (await rightDivider.getAttribute("aria-valuenow")) ?? "0",
+    );
+    expect(widenedRightVal).toBeGreaterThan(initialRightVal);
+
+    // 2) Horizontal split (Split Right), resize split divider, then vertical split (Split Down).
+    await expect(page.getByTestId("kveria-wm-leaf-leaf-1")).toBeVisible();
+    await page.getByTestId("kveria-wm-split-right-leaf-1").click();
+    await expect(page.getByTestId("kveria-wm-split-split-2")).toBeVisible();
+    await expect(page.getByTestId("kveria-wm-leaf-leaf-3")).toBeVisible();
+
+    const splitDivider = page.getByTestId("kveria-wm-split-divider-split-2");
+    await expect(splitDivider).toHaveAttribute("aria-valuenow", "50");
+    await splitDivider.focus();
+    await page.keyboard.press("Shift+ArrowRight");
+    await expect(splitDivider).toHaveAttribute("aria-valuenow", "60");
+
+    await page.getByTestId("kveria-wm-split-down-leaf-3").click();
+    await expect(page.getByTestId("kveria-wm-split-split-4")).toBeVisible();
+    await expect(page.getByTestId("kveria-wm-leaf-leaf-5")).toBeVisible();
+
+    // Zoom and restore leaf-5 cleanly.
+    const zoomBtn = page.getByTestId("kveria-wm-zoom-leaf-5");
+    await zoomBtn.click();
+    await expect(page.getByTestId("kveria-wm-leaf-leaf-5")).toHaveAttribute(
+      "data-zoomed",
+      "true",
+    );
+    await zoomBtn.click();
+    await expect(page.getByTestId("kveria-wm-split-split-2")).toBeVisible();
+
+    // 3) Pop Out Floating + in-app floating window + Dock Back + WAI-ARIA leaf tablist keyboard nav.
+    await page.getByTestId("kveria-wm-popout-leaf-5").click();
+    const floatingWindow = page.getByTestId("kveria-floating-window");
+    await expect(floatingWindow).toBeVisible();
+    await floatingWindow.getByRole("button", { name: "Dock Back" }).click();
+    await expect(page.getByTestId("kveria-floating-window")).toHaveCount(0);
+
+    // Leaf tablist exposes valid role="tablist" -> role="tab" with ArrowRight/ArrowLeft roving focus.
+    const leafTablist = page
+      .getByTestId("kveria-wm-leaf-leaf-1")
+      .getByRole("tablist", { name: "Pane tabs" });
+    await expect(leafTablist).toBeVisible();
+    const leafTabs = leafTablist.getByRole("tab");
+    const leafTabCount = await leafTabs.count();
+    expect(leafTabCount).toBeGreaterThanOrEqual(2);
+    await leafTabs.first().click();
+    await expect(leafTabs.first()).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("ArrowRight");
+    await expect(leafTabs.nth(1)).toBeFocused();
+    await expect(leafTabs.nth(1)).toHaveAttribute("aria-selected", "true");
+
+    // Undo layout restores previous split state.
+    await page.getByTestId("kveria-wm-undo-leaf-1").click();
+    await expect(page.getByTestId("kveria-floating-window")).toBeVisible();
+    await page
+      .getByTestId("kveria-floating-window")
+      .getByRole("button", { name: "Dock Back" })
+      .click();
+    await expect(page.getByTestId("kveria-floating-window")).toHaveCount(0);
+
+    // 4) Scratchpad toggle via Top App Bar button & keyboard shortcut Alt+Shift+S.
+    const scratchpadDrawer = page.getByTestId("kveria-scratchpad-drawer");
+    await expect(scratchpadDrawer).toHaveAttribute("data-open", "false");
+    await page.getByTestId("kveria-header-scratchpad-toggle").click();
+    await expect(scratchpadDrawer).toHaveAttribute("data-open", "true");
+    await expect(scratchpadDrawer).toBeVisible();
+    await page.getByTestId("kveria-scratchpad-tab-scratch-agents").click();
+    await expect(scratchpadDrawer).toContainText("Agent Multiplexer");
+    await page.getByTestId("kveria-scratchpad-close").click();
+    await expect(scratchpadDrawer).toHaveAttribute("data-open", "false");
+
+    await page.keyboard.press("Alt+Shift+S");
+    await expect(scratchpadDrawer).toHaveAttribute("data-open", "true");
+    await page.keyboard.press("Alt+Shift+S");
+    await expect(scratchpadDrawer).toHaveAttribute("data-open", "false");
+
+    // 5) WM Settings under Hotkeys (Mod Key + Drag-to-Split toggle).
+    await page.getByRole("button", { name: "Settings & Plugins" }).click();
+    const dialog = page.getByTestId("kveria-settings-dialog");
+    await expect(dialog).toBeVisible();
+    await dialog.getByTestId("kveria-settings-nav-hotkeys").click();
+    const modSelect = dialog.getByTestId("kveria-wm-modkey-select");
+    await expect(modSelect).toHaveValue("Alt");
+    await modSelect.selectOption("Meta");
+    await expect(modSelect).toHaveValue("Meta");
+    const dragSwitch = dialog.getByTestId("kveria-switch-drag-to-dock");
+    await expect(dragSwitch).toHaveAttribute("aria-checked", "true");
+    await dragSwitch.click();
+    await expect(dragSwitch).toHaveAttribute("aria-checked", "false");
+    await page.keyboard.press("Escape");
+    await expect(dialog).not.toBeVisible();
+
+    const hostStyleCount = await page.evaluate(
+      () => document.querySelectorAll("style").length,
+    );
+    expect(hostStyleCount).toBe(0);
+
+    const mockLog = await readMockLog(page);
+    expect(mockLog.popouts).toHaveLength(1);
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });

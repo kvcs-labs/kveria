@@ -3,6 +3,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import {
   DEFAULT_PROFILE_APPEARANCE,
   DEFAULT_PROFILE_EDITOR_BEHAVIOR,
+  DEFAULT_WORKSPACE_WM_CONFIG,
   createDefaultProfile,
   createQuickstartVaultManifest,
   detectKeybindingConflicts,
@@ -15,7 +16,38 @@ import {
   type ProfileEditorBehaviorConfig,
   type ThemeMode,
   type VaultManifest,
+  type WorkspaceWmConfig,
 } from "@kveria/core";
+import {
+  clampSplitRatio,
+  closeTabOrLeaf,
+  createDefaultWorkspaceLayout,
+  createDragHistory,
+  dockFloatingPanelBack,
+  dockTabIntoLeaf,
+  ensurePanelVisible,
+  findLeafById,
+  focusTabInLeaf,
+  moveOrSwapTabAcrossLeaves,
+  popOutTabToFloating,
+  pushLayoutSnapshot,
+  recallFromScratchpad,
+  redoLayoutSnapshot,
+  resizeSplitRatio,
+  sendTabToScratchpad,
+  splitLeaf,
+  toggleScratchpad,
+  toggleZoomLeaf,
+  undoLayoutSnapshot,
+  updateFloatingPanelBounds,
+  type DockZone,
+  type DragHistoryState,
+  type FloatingPanelEntry,
+  type PanelKind,
+  type PanelTabItem,
+  type SplitAxis,
+  type WorkspaceLayoutState,
+} from "@kveria/panel-wm";
 import {
   computeUtf8Sha256Hex,
   verifyK5CitationSpan,
@@ -77,6 +109,13 @@ export type WorkbenchTabId = "notes" | "reader" | "evidence" | "agents";
 /** Mode for Command Palette `<dialog>` (`"commands"` vs `"quick-open"`). */
 export type CommandPaletteMode = "commands" | "quick-open";
 
+/** Per-note-path editor buffer keeping split/multi-tab notes isolated. */
+export interface NoteBufferEntry {
+  readonly text: string;
+  readonly lastSavedText: string;
+  readonly dirty: boolean;
+}
+
 /** Complete UI and workspace state managed by Zustand. */
 export interface WorkbenchState {
   readonly isFirstLaunch: boolean;
@@ -87,7 +126,10 @@ export interface WorkbenchState {
   readonly theme: ThemeMode;
   readonly appearance: ProfileAppearanceConfig;
   readonly editorBehavior: ProfileEditorBehaviorConfig;
+  readonly workspaceWm: WorkspaceWmConfig;
   readonly keymapOverrides: Readonly<Record<string, string>>;
+  readonly workspaceLayout: WorkspaceLayoutState;
+  readonly layoutHistory: DragHistoryState;
   readonly hardwareAcceleration: boolean;
   readonly hardwareAccelerationRestartRequired: boolean;
   readonly gpuStatus: GpuStatusSummary | null;
@@ -98,6 +140,7 @@ export interface WorkbenchState {
   readonly activeDocumentText: string;
   readonly lastSavedDocumentText: string;
   readonly activeNotePath: string | null;
+  readonly noteBuffersByPath: Readonly<Record<string, NoteBufferEntry>>;
   readonly noteDirty: boolean;
   readonly savingNote: boolean;
   readonly noteSaveNotice: string | null;
@@ -139,11 +182,67 @@ export interface WorkbenchState {
   readonly installedPlugins: readonly InstalledPluginEntry[];
   readonly pluginNotice: string | null;
   readonly pluginError: string | null;
-  hydrateFromBridge: () => Promise<void>;
+  hydrateFromBridge: (preferredNotePath?: string) => Promise<void>;
   selectLocale: (locale: LocaleId) => void;
   selectTheme: (theme: ThemeMode) => void;
   updateAppearance: (patch: Partial<ProfileAppearanceConfig>) => void;
   updateEditorBehavior: (patch: Partial<ProfileEditorBehaviorConfig>) => void;
+  updateWorkspaceWm: (patch: Partial<WorkspaceWmConfig>) => void;
+  resizeWorkspaceSplit: (
+    splitId: string,
+    nextRatio: number,
+    recordHistory?: boolean,
+  ) => void;
+  resizeSidebarRatio: (nextRatio: number, recordHistory?: boolean) => void;
+  resizeInspectorRatio: (nextRatio: number, recordHistory?: boolean) => void;
+  splitWorkspaceLeaf: (
+    leafId: string,
+    axis: SplitAxis,
+    tab?: PanelTabItem,
+    position?: "after" | "before",
+  ) => void;
+  dockTabIntoWorkspaceLeaf: (
+    targetLeafId: string,
+    tab: PanelTabItem,
+    zone: DockZone,
+    sourceLeafId?: string,
+  ) => void;
+  openExplorerNodeInLeaf: (
+    nodeId: string,
+    targetLeafId: string,
+    zone: DockZone,
+  ) => void;
+  focusWorkspaceLeafTab: (leafId: string, tabKey: string) => void;
+  closeWorkspaceTabOrLeaf: (leafId: string, tabKey?: string) => void;
+  moveOrSwapWorkspaceLeafTab: (
+    fromLeafId: string,
+    toLeafId: string,
+    tabKey?: string,
+  ) => void;
+  toggleWorkspaceZoomLeaf: (leafId?: string) => void;
+  popOutWorkspaceTab: (leafId: string, tabKey?: string) => Promise<void>;
+  dockFloatingWorkspacePanelBack: (
+    floatingId: string,
+    targetLeafId?: string,
+    zone?: DockZone,
+    fallbackTab?: PanelTabItem,
+  ) => void;
+  dismissFloatingWorkspacePanel: (floatingId: string) => void;
+  updateFloatingWorkspacePanelBounds: (
+    floatingId: string,
+    bounds: Partial<Pick<FloatingPanelEntry, "x" | "y" | "width" | "height">>,
+  ) => void;
+  toggleWorkspaceScratchpad: (open?: boolean) => void;
+  selectWorkspaceScratchpadTab: (tabKey: string) => void;
+  sendWorkspaceTabToScratchpad: (leafId: string, tabKey?: string) => void;
+  recallWorkspaceScratchpadTab: (
+    tabKey: string,
+    targetLeafId?: string,
+    zone?: DockZone,
+  ) => void;
+  undoWorkspaceLayout: () => void;
+  redoWorkspaceLayout: () => void;
+  resetWorkspaceLayout: () => void;
   updateKeymapOverrides: (
     overrides: Readonly<Record<string, string>>,
   ) => Promise<boolean>;
@@ -157,7 +256,13 @@ export interface WorkbenchState {
   }) => void;
   setActiveTab: (tab: WorkbenchTabId) => void;
   setActiveDocumentText: (text: string) => void;
+  setNoteBufferText: (
+    notePath: string | null | undefined,
+    text: string,
+  ) => void;
   saveActiveNote: () => Promise<boolean>;
+  saveNoteForPath: (notePath?: string | null) => Promise<boolean>;
+  loadNotePathIntoBuffer: (notePath: string) => Promise<void>;
   setLivePreviewEnabled: (enabled: boolean) => void;
   toggleLivePreview: () => void;
   setCursorUtf8Offset: (offset: number) => void;
@@ -250,6 +355,8 @@ export interface WorkbenchStoreOptions {
   readonly theme?: ThemeMode;
   readonly appearance?: ProfileAppearanceConfig;
   readonly editorBehavior?: ProfileEditorBehaviorConfig;
+  readonly workspaceWm?: WorkspaceWmConfig;
+  readonly workspaceLayout?: WorkspaceLayoutState;
   readonly keymapOverrides?: Readonly<Record<string, string>>;
   readonly hardwareAcceleration?: boolean;
   readonly gpuStatus?: GpuStatusSummary | null;
@@ -628,6 +735,14 @@ export function createWorkbenchStore(
   const editorBehavior = initial.editorBehavior ?? {
     ...DEFAULT_PROFILE_EDITOR_BEHAVIOR,
   };
+  const workspaceWm = initial.workspaceWm ?? {
+    ...DEFAULT_WORKSPACE_WM_CONFIG,
+  };
+  const initialTabId: WorkbenchTabId = initial.activeTabId ?? "notes";
+  const initialLayout: WorkspaceLayoutState =
+    initial.workspaceLayout ??
+    ensurePanelVisible(createDefaultWorkspaceLayout(), initialTabId);
+  const initialLayoutHistory = createDragHistory(initialLayout);
   const keymapOverrides = initial.keymapOverrides ?? {};
   const hardwareAcceleration = initial.hardwareAcceleration ?? true;
   const profileDir =
@@ -672,7 +787,7 @@ export function createWorkbenchStore(
       nextDoc = targetNode.documentText;
     }
 
-    set({
+    set((prev) => ({
       explorerSources: scanned.nodes,
       ...(targetNode !== null ? { activeExplorerNodeId: targetNode.id } : {}),
       ...(nextPath !== null ? { activeNotePath: nextPath } : {}),
@@ -681,9 +796,75 @@ export function createWorkbenchStore(
             activeDocumentText: nextDoc,
             lastSavedDocumentText: nextDoc,
             noteDirty: false,
+            ...(nextPath !== null
+              ? {
+                  noteBuffersByPath: {
+                    ...prev.noteBuffersByPath,
+                    [nextPath]: {
+                      text: nextDoc,
+                      lastSavedText: nextDoc,
+                      dirty: false,
+                    },
+                  },
+                }
+              : {}),
           }
         : {}),
-    });
+    }));
+  };
+
+  const syncNoteSelectionFromTab = (tab: PanelTabItem | undefined): void => {
+    if (
+      tab === undefined ||
+      tab.kind !== "notes" ||
+      tab.notePath === undefined
+    ) {
+      return;
+    }
+    const targetPath = tab.notePath;
+    const current = get();
+    const existingBuffer = current.noteBuffersByPath[targetPath];
+    const matchingNode = findNodeByPathInTree(
+      current.explorerSources,
+      targetPath,
+    );
+
+    if (existingBuffer !== undefined) {
+      set({
+        activeNotePath: targetPath,
+        activeDocumentText: existingBuffer.text,
+        lastSavedDocumentText: existingBuffer.lastSavedText,
+        noteDirty: existingBuffer.dirty,
+        noteSaveNotice: null,
+        ...(matchingNode !== null
+          ? { activeExplorerNodeId: matchingNode.id }
+          : {}),
+      });
+      return;
+    }
+
+    const fallbackText =
+      matchingNode?.documentText ?? current.activeDocumentText;
+    set((prev) => ({
+      activeNotePath: targetPath,
+      activeDocumentText: fallbackText,
+      lastSavedDocumentText: fallbackText,
+      noteDirty: false,
+      noteSaveNotice: null,
+      ...(matchingNode !== null
+        ? { activeExplorerNodeId: matchingNode.id }
+        : {}),
+      noteBuffersByPath: {
+        ...prev.noteBuffersByPath,
+        [targetPath]: {
+          text: fallbackText,
+          lastSavedText: fallbackText,
+          dirty: false,
+        },
+      },
+    }));
+
+    void get().loadNotePathIntoBuffer(targetPath);
   };
 
   let set!: StoreApi<WorkbenchState>["setState"];
@@ -702,7 +883,10 @@ export function createWorkbenchStore(
       theme,
       appearance,
       editorBehavior,
+      workspaceWm,
       keymapOverrides,
+      workspaceLayout: initialLayout,
+      layoutHistory: initialLayoutHistory,
       hardwareAcceleration,
       hardwareAccelerationRestartRequired: false,
       gpuStatus: initial.gpuStatus ?? null,
@@ -713,6 +897,7 @@ export function createWorkbenchStore(
       activeDocumentText,
       lastSavedDocumentText: activeDocumentText,
       activeNotePath: null,
+      noteBuffersByPath: {},
       noteDirty: false,
       savingNote: false,
       noteSaveNotice: null,
@@ -759,10 +944,13 @@ export function createWorkbenchStore(
       pluginNotice: null,
       pluginError: null,
 
-      hydrateFromBridge: async () => {
+      hydrateFromBridge: async (preferredNotePath) => {
         const bridge = getKveriaBridge();
         if (bridge === undefined) {
           set({ hydrated: true });
+          if (preferredNotePath !== undefined) {
+            await get().loadNotePathIntoBuffer(preferredNotePath);
+          }
           return;
         }
         try {
@@ -776,6 +964,9 @@ export function createWorkbenchStore(
           }
           if (bridge.getProfile === undefined) {
             set({ hydrated: true });
+            if (preferredNotePath !== undefined) {
+              await get().loadNotePathIntoBuffer(preferredNotePath);
+            }
             return;
           }
           const profileResult = await bridge.getProfile();
@@ -794,6 +985,9 @@ export function createWorkbenchStore(
           const nextEditorBehavior = normalized.editorBehavior ?? {
             ...DEFAULT_PROFILE_EDITOR_BEHAVIOR,
           };
+          const nextWorkspaceWm = normalized.workspaceWm ?? {
+            ...DEFAULT_WORKSPACE_WM_CONFIG,
+          };
           const activeVault = profileResult.activeVault?.manifest ?? null;
           set((prev) => ({
             isFirstLaunch: false,
@@ -804,6 +998,7 @@ export function createWorkbenchStore(
             theme: normalized.theme,
             appearance: nextAppearance,
             editorBehavior: nextEditorBehavior,
+            workspaceWm: nextWorkspaceWm,
             livePreviewEnabled: nextEditorBehavior.defaultViewMode !== "source",
             keymapOverrides: normalized.keymapOverrides,
             vimPreviewEnabled: normalized.vimPreviewEnabled,
@@ -817,7 +1012,11 @@ export function createWorkbenchStore(
 
           if (activeVault !== null) {
             if (bridge.scanVaultTree !== undefined) {
-              await syncVaultTreeFromBridge(bridge, activeVault.id);
+              await syncVaultTreeFromBridge(
+                bridge,
+                activeVault.id,
+                preferredNotePath,
+              );
             } else {
               const rootUri =
                 activeVault.sources[0]?.rootUri ??
@@ -831,6 +1030,12 @@ export function createWorkbenchStore(
                 evidenceCards: seeded.evidenceCards,
                 groundedCardCount: seeded.groundedCardCount,
               });
+            }
+            if (
+              preferredNotePath !== undefined &&
+              get().activeNotePath !== preferredNotePath
+            ) {
+              await get().loadNotePathIntoBuffer(preferredNotePath);
             }
           }
         } catch {
@@ -934,6 +1139,552 @@ export function createWorkbenchStore(
         if (state.profile !== null) {
           persistProfilePatchSafely({ editorBehavior: patch });
         }
+      },
+
+      updateWorkspaceWm: (patch) => {
+        const state = get();
+        const nextWorkspaceWm: WorkspaceWmConfig = {
+          ...state.workspaceWm,
+          ...patch,
+        };
+        set({
+          workspaceWm: nextWorkspaceWm,
+          ...(state.profile !== null
+            ? {
+                profile: {
+                  ...state.profile,
+                  workspaceWm: nextWorkspaceWm,
+                },
+              }
+            : {}),
+        });
+        if (state.profile !== null) {
+          persistProfilePatchSafely({ workspaceWm: patch });
+        }
+      },
+
+      resizeWorkspaceSplit: (splitId, nextRatio, recordHistory = false) => {
+        set((prev) => {
+          const nextLayout = resizeSplitRatio(
+            prev.workspaceLayout,
+            splitId,
+            nextRatio,
+          );
+          if (nextLayout === prev.workspaceLayout) {
+            return prev;
+          }
+          const nextHistory = recordHistory
+            ? pushLayoutSnapshot(prev.layoutHistory, nextLayout)
+            : { ...prev.layoutHistory, present: nextLayout };
+          return {
+            workspaceLayout: nextLayout,
+            layoutHistory: nextHistory,
+          };
+        });
+      },
+
+      resizeSidebarRatio: (nextRatio, recordHistory = false) => {
+        set((prev) => {
+          const clamped = clampSplitRatio(nextRatio, 0.12, 0.4);
+          if (clamped === prev.workspaceLayout.sidebarRatio) {
+            return prev;
+          }
+          const nextLayout: WorkspaceLayoutState = {
+            ...prev.workspaceLayout,
+            sidebarRatio: clamped,
+          };
+          const nextHistory = recordHistory
+            ? pushLayoutSnapshot(prev.layoutHistory, nextLayout)
+            : { ...prev.layoutHistory, present: nextLayout };
+          return {
+            workspaceLayout: nextLayout,
+            layoutHistory: nextHistory,
+          };
+        });
+      },
+
+      resizeInspectorRatio: (nextRatio, recordHistory = false) => {
+        set((prev) => {
+          const clamped = clampSplitRatio(nextRatio, 0.12, 0.4);
+          if (clamped === prev.workspaceLayout.inspectorRatio) {
+            return prev;
+          }
+          const nextLayout: WorkspaceLayoutState = {
+            ...prev.workspaceLayout,
+            inspectorRatio: clamped,
+          };
+          const nextHistory = recordHistory
+            ? pushLayoutSnapshot(prev.layoutHistory, nextLayout)
+            : { ...prev.layoutHistory, present: nextLayout };
+          return {
+            workspaceLayout: nextLayout,
+            layoutHistory: nextHistory,
+          };
+        });
+      },
+
+      splitWorkspaceLeaf: (leafId, axis, tab, position = "after") => {
+        set((prev) => {
+          const existingLeaf = findLeafById(prev.workspaceLayout.root, leafId);
+          const activeTab =
+            existingLeaf?.tabs.find(
+              (item) => item.key === existingLeaf.activeTabKey,
+            ) ?? existingLeaf?.tabs[0];
+          const fallbackKind: PanelKind =
+            activeTab?.kind === "notes" ? "evidence" : "notes";
+          const nextTab: PanelTabItem = tab ?? {
+            key: `tab-${fallbackKind}-${prev.workspaceLayout.nextNodeSeq}`,
+            kind: fallbackKind,
+            title:
+              fallbackKind === "evidence" ? "QCCE Evidence" : "Knowledge View",
+            closable: true,
+          };
+          const nextLayout = splitLeaf(
+            prev.workspaceLayout,
+            leafId,
+            axis,
+            nextTab,
+            position,
+          );
+          if (nextLayout === prev.workspaceLayout) {
+            return prev;
+          }
+          return {
+            workspaceLayout: nextLayout,
+            layoutHistory: pushLayoutSnapshot(prev.layoutHistory, nextLayout),
+          };
+        });
+      },
+
+      dockTabIntoWorkspaceLeaf: (targetLeafId, tab, zone, sourceLeafId) => {
+        set((prev) => {
+          const nextLayout = dockTabIntoLeaf(
+            prev.workspaceLayout,
+            targetLeafId,
+            tab,
+            zone,
+            sourceLeafId,
+          );
+          if (nextLayout === prev.workspaceLayout) {
+            return prev;
+          }
+          const nextTabId: WorkbenchTabId =
+            tab.kind === "notes" ||
+            tab.kind === "reader" ||
+            tab.kind === "evidence" ||
+            tab.kind === "agents"
+              ? tab.kind
+              : prev.activeTabId;
+          return {
+            activeTabId: nextTabId,
+            workspaceLayout: nextLayout,
+            layoutHistory: pushLayoutSnapshot(prev.layoutHistory, nextLayout),
+          };
+        });
+        syncNoteSelectionFromTab(tab);
+      },
+
+      openExplorerNodeInLeaf: (nodeId, targetLeafId, zone) => {
+        const state = get();
+        const node = findNodeInTree(state.explorerSources, nodeId);
+        if (node === null || node.kind === "folder") {
+          return;
+        }
+        if (node.kind === "media") {
+          const anchorId =
+            node.readerAnchorId ?? state.readerAnchors[0]?.id ?? null;
+          const anchor =
+            anchorId !== null
+              ? (state.readerAnchors.find((item) => item.id === anchorId) ??
+                null)
+              : null;
+          const maxPage = Math.max(0, state.readerPages.length - 1);
+          const targetPage =
+            node.readerPageIndex ??
+            anchor?.pageIndex ??
+            state.readerCurrentPage;
+          const mediaTab: PanelTabItem = {
+            key: `explorer:${node.path}`,
+            kind: "reader",
+            title: node.name,
+            notePath: node.path,
+            closable: true,
+          };
+          set({
+            activeExplorerNodeId: nodeId,
+            activeVisualAnchorId: anchorId,
+            readerCurrentPage: Math.max(0, Math.min(maxPage, targetPage)),
+          });
+          get().dockTabIntoWorkspaceLeaf(targetLeafId, mediaTab, zone);
+          return;
+        }
+
+        const existingLeaf = findLeafById(
+          state.workspaceLayout.root,
+          targetLeafId,
+        );
+        const existingPathTab = existingLeaf?.tabs.find(
+          (item) => item.kind === "notes" && item.notePath === node.path,
+        );
+        const tabKey = existingPathTab?.key ?? `note:${node.path}`;
+        const noteTab: PanelTabItem = {
+          key: tabKey,
+          kind: "notes",
+          title: node.name,
+          notePath: node.path,
+          closable: true,
+        };
+
+        // Ensure buffer exists before docking so split editors render the target file immediately.
+        if (state.noteBuffersByPath[node.path] === undefined) {
+          const seedText = node.documentText ?? state.activeDocumentText;
+          set((prev) => ({
+            noteBuffersByPath: {
+              ...prev.noteBuffersByPath,
+              [node.path]: {
+                text: seedText,
+                lastSavedText: seedText,
+                dirty: false,
+              },
+            },
+          }));
+        }
+
+        get().dockTabIntoWorkspaceLeaf(targetLeafId, noteTab, zone);
+        void get().loadNotePathIntoBuffer(node.path);
+      },
+
+      focusWorkspaceLeafTab: (leafId, tabKey) => {
+        let focusedTab: PanelTabItem | undefined;
+        set((prev) => {
+          const nextLayout = focusTabInLeaf(
+            prev.workspaceLayout,
+            leafId,
+            tabKey,
+          );
+          const leaf = findLeafById(nextLayout.root, leafId);
+          const active = leaf?.tabs.find((item) => item.key === tabKey);
+          focusedTab = active;
+          const nextTabId: WorkbenchTabId =
+            active !== undefined &&
+            (active.kind === "notes" ||
+              active.kind === "reader" ||
+              active.kind === "evidence" ||
+              active.kind === "agents")
+              ? active.kind
+              : prev.activeTabId;
+          return {
+            activeTabId: nextTabId,
+            workspaceLayout: nextLayout,
+            layoutHistory: { ...prev.layoutHistory, present: nextLayout },
+          };
+        });
+        syncNoteSelectionFromTab(focusedTab);
+      },
+
+      closeWorkspaceTabOrLeaf: (leafId, tabKey) => {
+        set((prev) => {
+          const nextLayout = closeTabOrLeaf(
+            prev.workspaceLayout,
+            leafId,
+            tabKey,
+          );
+          if (nextLayout === prev.workspaceLayout) {
+            return prev;
+          }
+          return {
+            workspaceLayout: nextLayout,
+            layoutHistory: pushLayoutSnapshot(prev.layoutHistory, nextLayout),
+          };
+        });
+      },
+
+      moveOrSwapWorkspaceLeafTab: (fromLeafId, toLeafId, tabKey) => {
+        let movedTab: PanelTabItem | undefined;
+        set((prev) => {
+          const nextLayout = moveOrSwapTabAcrossLeaves(
+            prev.workspaceLayout,
+            fromLeafId,
+            toLeafId,
+            tabKey,
+          );
+          if (nextLayout === prev.workspaceLayout) {
+            return prev;
+          }
+          const destLeaf = findLeafById(nextLayout.root, toLeafId);
+          movedTab = destLeaf?.tabs.find(
+            (item) => item.key === destLeaf.activeTabKey,
+          );
+          return {
+            workspaceLayout: nextLayout,
+            layoutHistory: pushLayoutSnapshot(prev.layoutHistory, nextLayout),
+          };
+        });
+        syncNoteSelectionFromTab(movedTab);
+      },
+
+      toggleWorkspaceZoomLeaf: (leafId) => {
+        set((prev) => {
+          const nextLayout = toggleZoomLeaf(prev.workspaceLayout, leafId);
+          if (nextLayout === prev.workspaceLayout) {
+            return prev;
+          }
+          return {
+            workspaceLayout: nextLayout,
+            layoutHistory: pushLayoutSnapshot(prev.layoutHistory, nextLayout),
+          };
+        });
+      },
+
+      popOutWorkspaceTab: async (leafId, tabKey) => {
+        const current = get();
+        const leaf = findLeafById(current.workspaceLayout.root, leafId);
+        if (leaf === null) {
+          return;
+        }
+        const targetTab =
+          tabKey !== undefined
+            ? leaf.tabs.find((item) => item.key === tabKey)
+            : (leaf.tabs.find((item) => item.key === leaf.activeTabKey) ??
+              leaf.tabs[0]);
+        if (targetTab === undefined) {
+          return;
+        }
+
+        let windowId: string | undefined;
+        let nativeWindowed = false;
+        const bridge = getKveriaBridge();
+        if (bridge?.popoutPanel !== undefined) {
+          try {
+            const res = await bridge.popoutPanel({
+              panel: targetTab.kind,
+              title: targetTab.title,
+              ...(targetTab.notePath !== undefined
+                ? { notePath: targetTab.notePath }
+                : {}),
+              width: 760,
+              height: 560,
+            });
+            windowId = res.windowId;
+            nativeWindowed = res.nativeWindowed;
+          } catch {
+            nativeWindowed = false;
+          }
+        }
+
+        set((prev) => {
+          const nextLayout = popOutTabToFloating(
+            prev.workspaceLayout,
+            leafId,
+            targetTab.key,
+            {
+              ...(windowId !== undefined ? { windowId } : {}),
+              nativeWindowed,
+            },
+          );
+          if (nextLayout === prev.workspaceLayout) {
+            return prev;
+          }
+          return {
+            workspaceLayout: nextLayout,
+            layoutHistory: pushLayoutSnapshot(prev.layoutHistory, nextLayout),
+          };
+        });
+      },
+
+      dockFloatingWorkspacePanelBack: (
+        floatingId,
+        targetLeafId,
+        zone = "center",
+        fallbackTab,
+      ) => {
+        let dockedTab: PanelTabItem | undefined;
+        set((prev) => {
+          const existingFloating = prev.workspaceLayout.floatingPanels.find(
+            (item) => item.id === floatingId,
+          );
+          if (existingFloating !== undefined) {
+            dockedTab = existingFloating.tab;
+            const nextLayout = dockFloatingPanelBack(
+              prev.workspaceLayout,
+              floatingId,
+              targetLeafId,
+              zone,
+            );
+            if (nextLayout === prev.workspaceLayout) {
+              return prev;
+            }
+            return {
+              workspaceLayout: nextLayout,
+              layoutHistory: pushLayoutSnapshot(prev.layoutHistory, nextLayout),
+            };
+          }
+          if (fallbackTab !== undefined) {
+            dockedTab = fallbackTab;
+            const resolvedTarget =
+              targetLeafId ?? prev.workspaceLayout.focusedLeafId;
+            const nextLayout = dockTabIntoLeaf(
+              prev.workspaceLayout,
+              resolvedTarget,
+              fallbackTab,
+              zone,
+            );
+            if (nextLayout === prev.workspaceLayout) {
+              return prev;
+            }
+            return {
+              workspaceLayout: nextLayout,
+              layoutHistory: pushLayoutSnapshot(prev.layoutHistory, nextLayout),
+            };
+          }
+          return prev;
+        });
+        syncNoteSelectionFromTab(dockedTab);
+      },
+
+      dismissFloatingWorkspacePanel: (floatingId) => {
+        set((prev) => {
+          const remaining = prev.workspaceLayout.floatingPanels.filter(
+            (item) => item.id !== floatingId,
+          );
+          if (remaining.length === prev.workspaceLayout.floatingPanels.length) {
+            return prev;
+          }
+          const nextLayout: WorkspaceLayoutState = {
+            ...prev.workspaceLayout,
+            floatingPanels: remaining,
+          };
+          return {
+            workspaceLayout: nextLayout,
+            layoutHistory: pushLayoutSnapshot(prev.layoutHistory, nextLayout),
+          };
+        });
+      },
+
+      updateFloatingWorkspacePanelBounds: (floatingId, bounds) => {
+        set((prev) => {
+          const nextLayout = updateFloatingPanelBounds(
+            prev.workspaceLayout,
+            floatingId,
+            bounds,
+          );
+          if (nextLayout === prev.workspaceLayout) {
+            return prev;
+          }
+          return {
+            workspaceLayout: nextLayout,
+            layoutHistory: { ...prev.layoutHistory, present: nextLayout },
+          };
+        });
+      },
+
+      toggleWorkspaceScratchpad: (open) => {
+        set((prev) => {
+          const nextLayout = toggleScratchpad(prev.workspaceLayout, open);
+          return {
+            workspaceLayout: nextLayout,
+            layoutHistory: { ...prev.layoutHistory, present: nextLayout },
+          };
+        });
+      },
+
+      selectWorkspaceScratchpadTab: (tabKey) => {
+        set((prev) => {
+          if (
+            !prev.workspaceLayout.scratchpadTabs.some(
+              (item) => item.key === tabKey,
+            )
+          ) {
+            return prev;
+          }
+          const nextLayout: WorkspaceLayoutState = {
+            ...prev.workspaceLayout,
+            activeScratchpadTabKey: tabKey,
+          };
+          return {
+            workspaceLayout: nextLayout,
+            layoutHistory: { ...prev.layoutHistory, present: nextLayout },
+          };
+        });
+      },
+
+      sendWorkspaceTabToScratchpad: (leafId, tabKey) => {
+        set((prev) => {
+          const nextLayout = sendTabToScratchpad(
+            prev.workspaceLayout,
+            leafId,
+            tabKey,
+          );
+          if (nextLayout === prev.workspaceLayout) {
+            return prev;
+          }
+          return {
+            workspaceLayout: nextLayout,
+            layoutHistory: pushLayoutSnapshot(prev.layoutHistory, nextLayout),
+          };
+        });
+      },
+
+      recallWorkspaceScratchpadTab: (tabKey, targetLeafId, zone = "center") => {
+        let recalledTab: PanelTabItem | undefined;
+        set((prev) => {
+          recalledTab = prev.workspaceLayout.scratchpadTabs.find(
+            (item) => item.key === tabKey,
+          );
+          const nextLayout = recallFromScratchpad(
+            prev.workspaceLayout,
+            tabKey,
+            targetLeafId,
+            zone,
+          );
+          if (nextLayout === prev.workspaceLayout) {
+            return prev;
+          }
+          return {
+            workspaceLayout: nextLayout,
+            layoutHistory: pushLayoutSnapshot(prev.layoutHistory, nextLayout),
+          };
+        });
+        syncNoteSelectionFromTab(recalledTab);
+      },
+
+      undoWorkspaceLayout: () => {
+        set((prev) => {
+          const nextHistory = undoLayoutSnapshot(prev.layoutHistory);
+          if (nextHistory === prev.layoutHistory) {
+            return prev;
+          }
+          return {
+            workspaceLayout: nextHistory.present,
+            layoutHistory: nextHistory,
+          };
+        });
+      },
+
+      redoWorkspaceLayout: () => {
+        set((prev) => {
+          const nextHistory = redoLayoutSnapshot(prev.layoutHistory);
+          if (nextHistory === prev.layoutHistory) {
+            return prev;
+          }
+          return {
+            workspaceLayout: nextHistory.present,
+            layoutHistory: nextHistory,
+          };
+        });
+      },
+
+      resetWorkspaceLayout: () => {
+        set((prev) => {
+          const nextLayout = ensurePanelVisible(
+            createDefaultWorkspaceLayout(),
+            prev.activeTabId,
+          );
+          return {
+            workspaceLayout: nextLayout,
+            layoutHistory: pushLayoutSnapshot(prev.layoutHistory, nextLayout),
+          };
+        });
       },
 
       updateKeymapOverrides: async (overrides) => {
@@ -1071,49 +1822,221 @@ export function createWorkbenchStore(
       },
 
       setActiveTab: (tab) => {
-        set({ activeTabId: tab });
+        set((prev) => {
+          const nextLayout = ensurePanelVisible(prev.workspaceLayout, tab);
+          return {
+            activeTabId: tab,
+            workspaceLayout: nextLayout,
+            layoutHistory: { ...prev.layoutHistory, present: nextLayout },
+          };
+        });
+      },
+
+      setNoteBufferText: (notePath, text) => {
+        set((prev) => {
+          const resolvedPath = notePath ?? prev.activeNotePath;
+          const matchingNode =
+            resolvedPath !== null
+              ? findNodeByPathInTree(prev.explorerSources, resolvedPath)
+              : null;
+          const targetNodeId =
+            matchingNode?.id ??
+            (resolvedPath === prev.activeNotePath
+              ? prev.activeExplorerNodeId
+              : null);
+
+          if (resolvedPath !== null) {
+            const existing = prev.noteBuffersByPath[resolvedPath];
+            const lastSaved =
+              existing?.lastSavedText ??
+              (resolvedPath === prev.activeNotePath
+                ? prev.lastSavedDocumentText
+                : (matchingNode?.documentText ?? text));
+            const dirty = text !== lastSaved;
+            const isActivePath =
+              resolvedPath === prev.activeNotePath || notePath === undefined;
+            return {
+              noteBuffersByPath: {
+                ...prev.noteBuffersByPath,
+                [resolvedPath]: {
+                  text,
+                  lastSavedText: lastSaved,
+                  dirty,
+                },
+              },
+              ...(isActivePath
+                ? {
+                    activeNotePath: resolvedPath,
+                    activeDocumentText: text,
+                    lastSavedDocumentText: lastSaved,
+                    noteDirty: dirty,
+                    noteSaveNotice: null,
+                  }
+                : {}),
+              ...(targetNodeId !== null
+                ? {
+                    explorerSources: updateNodeTextInTree(
+                      prev.explorerSources,
+                      targetNodeId,
+                      text,
+                    ),
+                  }
+                : {}),
+            };
+          }
+
+          return {
+            activeDocumentText: text,
+            noteDirty: text !== prev.lastSavedDocumentText,
+            noteSaveNotice: null,
+            ...(prev.activeExplorerNodeId !== null
+              ? {
+                  explorerSources: updateNodeTextInTree(
+                    prev.explorerSources,
+                    prev.activeExplorerNodeId,
+                    text,
+                  ),
+                }
+              : {}),
+          };
+        });
       },
 
       setActiveDocumentText: (text) => {
-        set((prev) => ({
-          activeDocumentText: text,
-          noteDirty: text !== prev.lastSavedDocumentText,
-          noteSaveNotice: null,
-          ...(prev.activeExplorerNodeId !== null
-            ? {
-                explorerSources: updateNodeTextInTree(
-                  prev.explorerSources,
-                  prev.activeExplorerNodeId,
-                  text,
-                ),
-              }
-            : {}),
-        }));
+        get().setNoteBufferText(get().activeNotePath, text);
       },
 
-      saveActiveNote: async () => {
+      loadNotePathIntoBuffer: async (notePath) => {
         const state = get();
+        const bridge = getKveriaBridge();
+        const matchingNode = findNodeByPathInTree(
+          state.explorerSources,
+          notePath,
+        );
+        if (
+          bridge?.readNote !== undefined &&
+          state.activeVault !== null &&
+          notePath.length > 0 &&
+          !notePath.startsWith("$KVERIA_VAULT_PATH")
+        ) {
+          try {
+            const res = await bridge.readNote({
+              vaultId: state.activeVault.id,
+              filePath: notePath,
+            });
+            set((prev) => {
+              const existing = prev.noteBuffersByPath[res.filePath];
+              if (existing?.dirty === true) {
+                return prev;
+              }
+              const isCurrent =
+                prev.activeNotePath === res.filePath ||
+                prev.activeNotePath === notePath;
+              return {
+                noteBuffersByPath: {
+                  ...prev.noteBuffersByPath,
+                  [notePath]: {
+                    text: res.content,
+                    lastSavedText: res.content,
+                    dirty: false,
+                  },
+                  [res.filePath]: {
+                    text: res.content,
+                    lastSavedText: res.content,
+                    dirty: false,
+                  },
+                },
+                ...(isCurrent
+                  ? {
+                      activeNotePath: res.filePath,
+                      activeDocumentText: res.content,
+                      lastSavedDocumentText: res.content,
+                      noteDirty: false,
+                    }
+                  : {}),
+              };
+            });
+            return;
+          } catch {
+            // Keep fallback documentText smoothly when path is virtual or unread.
+          }
+        }
+        if (matchingNode?.documentText !== undefined) {
+          const docText = matchingNode.documentText;
+          set((prev) => {
+            if (prev.noteBuffersByPath[notePath]?.dirty === true) {
+              return prev;
+            }
+            const isCurrent = prev.activeNotePath === notePath;
+            return {
+              noteBuffersByPath: {
+                ...prev.noteBuffersByPath,
+                [notePath]: {
+                  text: docText,
+                  lastSavedText: docText,
+                  dirty: false,
+                },
+              },
+              ...(isCurrent
+                ? {
+                    activeDocumentText: docText,
+                    lastSavedDocumentText: docText,
+                    noteDirty: false,
+                  }
+                : {}),
+            };
+          });
+        }
+      },
+
+      saveNoteForPath: async (notePath) => {
+        const state = get();
+        const targetPath = notePath ?? state.activeNotePath;
+        const targetEntry =
+          targetPath !== null ? state.noteBuffersByPath[targetPath] : undefined;
+        const contentToSave =
+          targetEntry?.text ??
+          (targetPath === state.activeNotePath || notePath === undefined
+            ? state.activeDocumentText
+            : ((targetPath !== null
+                ? findNodeByPathInTree(state.explorerSources, targetPath)
+                    ?.documentText
+                : undefined) ?? state.activeDocumentText));
+
         const bridge = getKveriaBridge();
         set({ savingNote: true });
         if (
           bridge?.saveNote !== undefined &&
           state.activeVault !== null &&
-          state.activeNotePath !== null
+          targetPath !== null
         ) {
           try {
             await bridge.saveNote({
               vaultId: state.activeVault.id,
-              filePath: state.activeNotePath,
-              content: state.activeDocumentText,
+              filePath: targetPath,
+              content: contentToSave,
               reconcile: true,
             });
-            set({
+            set((prev) => ({
               savingNote: false,
-              lastSavedDocumentText: state.activeDocumentText,
-              noteDirty: false,
-              noteSaveNotice: getWorkbenchTranslations(state.locale)
+              noteBuffersByPath: {
+                ...prev.noteBuffersByPath,
+                [targetPath]: {
+                  text: contentToSave,
+                  lastSavedText: contentToSave,
+                  dirty: false,
+                },
+              },
+              ...(prev.activeNotePath === targetPath
+                ? {
+                    activeDocumentText: contentToSave,
+                    lastSavedDocumentText: contentToSave,
+                    noteDirty: false,
+                  }
+                : {}),
+              noteSaveNotice: getWorkbenchTranslations(prev.locale)
                 .headerSavedBadge,
-            });
+            }));
             return true;
           } catch (err: unknown) {
             set({
@@ -1123,24 +2046,53 @@ export function createWorkbenchStore(
             return false;
           }
         }
-        set((prev) => ({
-          savingNote: false,
-          lastSavedDocumentText: prev.activeDocumentText,
-          noteDirty: false,
-          noteSaveNotice: getWorkbenchTranslations(prev.locale)
-            .headerSavedBadge,
-          ...(prev.activeExplorerNodeId !== null
-            ? {
-                explorerSources: updateNodeTextInTree(
-                  prev.explorerSources,
-                  prev.activeExplorerNodeId,
-                  prev.activeDocumentText,
-                ),
-              }
-            : {}),
-        }));
+        set((prev) => {
+          const matchingNode =
+            targetPath !== null
+              ? findNodeByPathInTree(prev.explorerSources, targetPath)
+              : null;
+          const nodeId =
+            matchingNode?.id ??
+            (targetPath === prev.activeNotePath
+              ? prev.activeExplorerNodeId
+              : null);
+          return {
+            savingNote: false,
+            ...(targetPath !== null
+              ? {
+                  noteBuffersByPath: {
+                    ...prev.noteBuffersByPath,
+                    [targetPath]: {
+                      text: contentToSave,
+                      lastSavedText: contentToSave,
+                      dirty: false,
+                    },
+                  },
+                }
+              : {}),
+            ...(targetPath === prev.activeNotePath || targetPath === null
+              ? {
+                  lastSavedDocumentText: contentToSave,
+                  noteDirty: false,
+                }
+              : {}),
+            noteSaveNotice: getWorkbenchTranslations(prev.locale)
+              .headerSavedBadge,
+            ...(nodeId !== null
+              ? {
+                  explorerSources: updateNodeTextInTree(
+                    prev.explorerSources,
+                    nodeId,
+                    contentToSave,
+                  ),
+                }
+              : {}),
+          };
+        });
         return true;
       },
+
+      saveActiveNote: async () => get().saveNoteForPath(get().activeNotePath),
 
       setLivePreviewEnabled: (enabled) => {
         set({ livePreviewEnabled: enabled });
@@ -1398,13 +2350,21 @@ export function createWorkbenchStore(
               state.activeVault.id,
               res.filePath,
             );
-            set({
+            set((prev) => ({
               activeTabId: "notes",
               activeNotePath: res.filePath,
               activeDocumentText: initialContent,
               lastSavedDocumentText: initialContent,
               noteDirty: false,
-            });
+              noteBuffersByPath: {
+                ...prev.noteBuffersByPath,
+                [res.filePath]: {
+                  text: initialContent,
+                  lastSavedText: initialContent,
+                  dirty: false,
+                },
+              },
+            }));
             return true;
           } catch (err: unknown) {
             set({
@@ -1430,7 +2390,7 @@ export function createWorkbenchStore(
         );
         const addedNode =
           lastAddedId !== null ? findNodeInTree(nextNodes, lastAddedId) : null;
-        set({
+        set((prev) => ({
           explorerSources: nextNodes,
           activeExplorerNodeId: lastAddedId,
           activeNotePath: addedNode?.path ?? null,
@@ -1438,7 +2398,19 @@ export function createWorkbenchStore(
           activeDocumentText: initialContent,
           lastSavedDocumentText: initialContent,
           noteDirty: false,
-        });
+          ...(addedNode?.path !== undefined
+            ? {
+                noteBuffersByPath: {
+                  ...prev.noteBuffersByPath,
+                  [addedNode.path]: {
+                    text: initialContent,
+                    lastSavedText: initialContent,
+                    dirty: false,
+                  },
+                },
+              }
+            : {}),
+        }));
         return true;
       },
 
@@ -1868,54 +2840,58 @@ export function createWorkbenchStore(
             target.readerPageIndex ??
             anchor?.pageIndex ??
             state.readerCurrentPage;
-          set({
-            activeExplorerNodeId: nodeId,
-            activeTabId: "reader",
-            activeVisualAnchorId: anchorId,
-            readerCurrentPage: Math.max(0, Math.min(maxPage, targetPage)),
+          set((prev) => {
+            const nextLayout = ensurePanelVisible(
+              prev.workspaceLayout,
+              "reader",
+            );
+            return {
+              activeExplorerNodeId: nodeId,
+              activeTabId: "reader",
+              activeVisualAnchorId: anchorId,
+              readerCurrentPage: Math.max(0, Math.min(maxPage, targetPage)),
+              workspaceLayout: nextLayout,
+              layoutHistory: { ...prev.layoutHistory, present: nextLayout },
+            };
           });
           return;
         }
-        set({
-          activeExplorerNodeId: nodeId,
-          activeTabId: "notes",
-          activeNotePath: target.path,
-          noteSaveNotice: null,
-          ...(target.documentText !== undefined
-            ? {
-                activeDocumentText: target.documentText,
-                lastSavedDocumentText: target.documentText,
-                noteDirty: false,
-              }
-            : {}),
+        set((prev) => {
+          const existingBuffer = prev.noteBuffersByPath[target.path];
+          const nextLayout = ensurePanelVisible(prev.workspaceLayout, "notes", {
+            title: target.name,
+            notePath: target.path,
+          });
+          const nextText = existingBuffer?.text ?? target.documentText;
+          const nextLastSaved =
+            existingBuffer?.lastSavedText ?? target.documentText;
+          const nextDirty = existingBuffer?.dirty ?? false;
+          return {
+            activeExplorerNodeId: nodeId,
+            activeTabId: "notes",
+            activeNotePath: target.path,
+            noteSaveNotice: null,
+            workspaceLayout: nextLayout,
+            layoutHistory: { ...prev.layoutHistory, present: nextLayout },
+            ...(nextText !== undefined && nextLastSaved !== undefined
+              ? {
+                  activeDocumentText: nextText,
+                  lastSavedDocumentText: nextLastSaved,
+                  noteDirty: nextDirty,
+                  noteBuffersByPath: {
+                    ...prev.noteBuffersByPath,
+                    [target.path]: {
+                      text: nextText,
+                      lastSavedText: nextLastSaved,
+                      dirty: nextDirty,
+                    },
+                  },
+                }
+              : {}),
+          };
         });
 
-        const bridge = getKveriaBridge();
-        if (
-          bridge?.readNote !== undefined &&
-          state.activeVault !== null &&
-          target.path.length > 0 &&
-          !target.path.startsWith("$KVERIA_VAULT_PATH")
-        ) {
-          void bridge
-            .readNote({
-              vaultId: state.activeVault.id,
-              filePath: target.path,
-            })
-            .then((res) => {
-              if (get().activeExplorerNodeId === nodeId) {
-                set({
-                  activeNotePath: res.filePath,
-                  activeDocumentText: res.content,
-                  lastSavedDocumentText: res.content,
-                  noteDirty: false,
-                });
-              }
-            })
-            .catch(() => {
-              // Keep existing fallback documentText smoothly when path is virtual/missing.
-            });
-        }
+        void get().loadNotePathIntoBuffer(target.path);
       },
 
       ingestDroppedFiles: (files) => {
@@ -1966,11 +2942,19 @@ export function createWorkbenchStore(
           const anchorId =
             card.visualAnchorId ?? state.readerAnchors[0]?.id ?? null;
           state.setActiveVisualAnchorId(anchorId);
-          set({
-            activeTabId: "reader",
-            ...(card.pageIndex !== undefined && anchorId === null
-              ? { readerCurrentPage: card.pageIndex }
-              : {}),
+          set((prev) => {
+            const nextLayout = ensurePanelVisible(
+              prev.workspaceLayout,
+              "reader",
+            );
+            return {
+              activeTabId: "reader",
+              workspaceLayout: nextLayout,
+              layoutHistory: { ...prev.layoutHistory, present: nextLayout },
+              ...(card.pageIndex !== undefined && anchorId === null
+                ? { readerCurrentPage: card.pageIndex }
+                : {}),
+            };
           });
           return;
         }
@@ -1990,22 +2974,45 @@ export function createWorkbenchStore(
                   }
                 : item,
             );
-            set({
-              evidenceCards: nextCards,
-              groundedCardCount: countGroundedEvidenceCards(nextCards),
-              activeCitationSpan: card.k5Span,
-              activeTabId: "notes",
+            set((prev) => {
+              const nextLayout = ensurePanelVisible(
+                prev.workspaceLayout,
+                "notes",
+              );
+              return {
+                evidenceCards: nextCards,
+                groundedCardCount: countGroundedEvidenceCards(nextCards),
+                activeCitationSpan: card.k5Span,
+                activeTabId: "notes",
+                workspaceLayout: nextLayout,
+                layoutHistory: { ...prev.layoutHistory, present: nextLayout },
+              };
             });
             return;
           }
-          set({
-            activeCitationSpan: card.k5Span,
-            activeTabId: "notes",
+          set((prev) => {
+            const nextLayout = ensurePanelVisible(
+              prev.workspaceLayout,
+              "notes",
+            );
+            return {
+              activeCitationSpan: card.k5Span,
+              activeTabId: "notes",
+              workspaceLayout: nextLayout,
+              layoutHistory: { ...prev.layoutHistory, present: nextLayout },
+            };
           });
           return;
         }
 
-        set({ activeTabId: "notes" });
+        set((prev) => {
+          const nextLayout = ensurePanelVisible(prev.workspaceLayout, "notes");
+          return {
+            activeTabId: "notes",
+            workspaceLayout: nextLayout,
+            layoutHistory: { ...prev.layoutHistory, present: nextLayout },
+          };
+        });
       },
 
       runRecoveryAction: async (action, options = {}) => {

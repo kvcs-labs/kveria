@@ -24,6 +24,8 @@ export const IPC_CHANNELS = {
   ptyClose: "kveria:pty:close",
   ptySetApproval: "kveria:pty:setApproval",
   appGetGpuStatus: "kveria:app:getGpuStatus",
+  windowPopoutPanel: "kveria:window:popoutPanel",
+  windowDockBackPanel: "kveria:window:dockBackPanel",
 } as const;
 
 /** Union of all valid Kveria IPC channel strings. */
@@ -33,6 +35,7 @@ export type IpcChannelName = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
 export const IPC_EVENT_CHANNELS = {
   ptyData: "kveria:pty:data",
   ptyExit: "kveria:pty:exit",
+  windowPanelDockedBack: "kveria:window:panelDockedBack",
 } as const;
 
 /** Union of all valid Kveria IPC push event channel strings. */

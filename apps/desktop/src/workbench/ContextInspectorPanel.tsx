@@ -14,6 +14,7 @@ export interface ContextInspectorPanelProps {
   readonly activeNotePath: string | null;
   readonly evidenceCards: readonly EvidenceCard[];
   readonly groundedCardCount?: number;
+  readonly widthStyle?: string;
   readonly onSelectHeading: (utf16Offset: number) => void;
   readonly onJumpToEvidenceCard: (cardId: string) => void;
 }
@@ -120,6 +121,7 @@ export function ContextInspectorPanel({
   activeNotePath,
   evidenceCards,
   groundedCardCount,
+  widthStyle,
   onSelectHeading,
   onJumpToEvidenceCard,
 }: ContextInspectorPanelProps) {
@@ -145,8 +147,13 @@ export function ContextInspectorPanel({
     <aside
       aria-label={t.inspectorPanelTitle}
       data-testid="kveria-context-inspector"
-      className="w-72 shrink-0 space-y-4 border-l p-3 text-xs"
+      className={
+        widthStyle !== undefined
+          ? "min-w-48 shrink-0 space-y-4 border-l p-3 text-xs"
+          : "w-72 shrink-0 space-y-4 border-l p-3 text-xs"
+      }
       style={{
+        ...(widthStyle !== undefined ? { width: widthStyle } : {}),
         backgroundColor: "var(--surface-panel)",
         borderColor: "var(--border-subtle)",
       }}

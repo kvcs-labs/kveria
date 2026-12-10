@@ -227,3 +227,97 @@ export function IconChevronDown({ className, size }: IconProps): ReactElement {
     </svg>
   );
 }
+
+/** Horizontal split (side-by-side columns) icon. */
+export function IconSplitHorizontal({
+  className,
+  size,
+}: IconProps): ReactElement {
+  return (
+    <svg {...makeSvgProps(className, size)}>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M12 4v16" />
+    </svg>
+  );
+}
+
+/** Vertical split (stacked rows) icon. */
+export function IconSplitVertical({
+  className,
+  size,
+}: IconProps): ReactElement {
+  return (
+    <svg {...makeSvgProps(className, size)}>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M3 12h18" />
+    </svg>
+  );
+}
+
+/** Pop-out floating window icon. */
+export function IconExternalWindow({
+  className,
+  size,
+}: IconProps): ReactElement {
+  return (
+    <svg {...makeSvgProps(className, size)}>
+      <path d="M14 4h6v6" />
+      <path d="M10 14L20 4" />
+      <path d="M18 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5" />
+    </svg>
+  );
+}
+
+/** Maximize / zoom pane icon. */
+export function IconMaximize({ className, size }: IconProps): ReactElement {
+  return (
+    <svg {...makeSvgProps(className, size)}>
+      <path d="M8 3H5a2 2 0 0 0-2 2v3" />
+      <path d="M16 3h3a2 2 0 0 1 2 2v3" />
+      <path d="M8 21H5a2 2 0 0 1-2-2v-3" />
+      <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
+    </svg>
+  );
+}
+
+/** Restore / unzoom pane icon. */
+export function IconMinimize({ className, size }: IconProps): ReactElement {
+  return (
+    <svg {...makeSvgProps(className, size)}>
+      <path d="M4 14h6v6" />
+      <path d="M20 10h-6V4" />
+      <path d="M14 10l7-7" />
+      <path d="M3 21l7-7" />
+    </svg>
+  );
+}
+
+/** Undo layout history icon. */
+export function IconUndo({ className, size }: IconProps): ReactElement {
+  return (
+    <svg {...makeSvgProps(className, size)}>
+      <path d="M9 14L4 9l5-5" />
+      <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
+    </svg>
+  );
+}
+
+/** Stacked layers icon for Scratchpad special workspace. */
+export function IconLayers({ className, size }: IconProps): ReactElement {
+  return (
+    <svg {...makeSvgProps(className, size)}>
+      <path d="M12 3l9 4.5-9 4.5-9-4.5L12 3z" />
+      <path d="M3 12l9 4.5 9-4.5" />
+      <path d="M3 16.5L12 21l9-4.5" />
+    </svg>
+  );
+}
+
+/** Close X icon for tabs, splits, and floating windows. */
+export function IconClose({ className, size }: IconProps): ReactElement {
+  return (
+    <svg {...makeSvgProps(className, size)}>
+      <path d="M6 6l12 12M18 6L6 18" />
+    </svg>
+  );
+}

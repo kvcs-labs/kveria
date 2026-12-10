@@ -41,6 +41,12 @@ await bundleEntry(
   ["@kvcs/core", "bun:sqlite", "node:sqlite"],
 );
 await bundleEntry(
+  `${ROOT}/packages/panel-wm/src/index.ts`,
+  `${ROOT}/packages/panel-wm/dist`,
+  "bun",
+  [],
+);
+await bundleEntry(
   `${ROOT}/packages/plugin-sdk/src/index.ts`,
   `${ROOT}/packages/plugin-sdk/dist`,
   "bun",

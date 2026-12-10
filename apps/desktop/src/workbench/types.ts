@@ -5,6 +5,7 @@ import type {
   ProfileEditorBehaviorConfig,
   ThemeMode,
   VaultManifest,
+  WorkspaceWmConfig,
 } from "@kveria/core";
 import type { K5CitationSpan } from "../editor/index.ts";
 
@@ -261,6 +262,7 @@ export interface KveriaRendererBridge {
     readonly vimPreviewEnabled?: boolean;
     readonly appearance?: Partial<ProfileAppearanceConfig>;
     readonly editorBehavior?: Partial<ProfileEditorBehaviorConfig>;
+    readonly workspaceWm?: Partial<WorkspaceWmConfig>;
     readonly keymapOverrides?: Readonly<Record<string, string>>;
     readonly hardwareAcceleration?: boolean;
     readonly airGapped?: boolean;
@@ -269,6 +271,40 @@ export interface KveriaRendererBridge {
     readonly profile: ProfileConfig;
   }>;
   readonly getGpuStatus?: () => Promise<GpuStatusSummary>;
+  readonly popoutPanel?: (request: {
+    readonly panel:
+      | "explorer"
+      | "notes"
+      | "reader"
+      | "evidence"
+      | "agents"
+      | "inspector"
+      | "terminal";
+    readonly title: string;
+    readonly notePath?: string;
+    readonly width?: number;
+    readonly height?: number;
+  }) => Promise<{
+    readonly windowId: string;
+    readonly nativeWindowed: boolean;
+  }>;
+  readonly dockBackPanel?: (request: {
+    readonly windowId: string;
+    readonly panel:
+      | "explorer"
+      | "notes"
+      | "reader"
+      | "evidence"
+      | "agents"
+      | "inspector"
+      | "terminal";
+    readonly title: string;
+    readonly notePath?: string;
+    readonly restoreToLayout?: boolean;
+  }) => Promise<{
+    readonly windowId: string;
+    readonly dockedBack: boolean;
+  }>;
   readonly relocateVaultSource?: (request: {
     readonly vaultIdOrPath: string;
     readonly sourceRefId: string;
@@ -326,6 +362,22 @@ export interface KveriaRendererBridge {
       readonly sessionId: string;
       readonly exitCode: number;
       readonly signal?: number;
+    }) => void,
+  ) => () => void;
+  readonly onPanelDockedBack?: (
+    listener: (event: {
+      readonly windowId: string;
+      readonly panel:
+        | "explorer"
+        | "notes"
+        | "reader"
+        | "evidence"
+        | "agents"
+        | "inspector"
+        | "terminal";
+      readonly title: string;
+      readonly notePath?: string;
+      readonly restoreToLayout: boolean;
     }) => void,
   ) => () => void;
 }

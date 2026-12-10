@@ -277,14 +277,17 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       "createNote",
       "createQuickstartVault",
       "createVault",
+      "dockBackPanel",
       "getGpuStatus",
       "getProfile",
       "installLocalPlugin",
+      "onPanelDockedBack",
       "onPtyData",
       "onPtyExit",
       "openDialogPath",
       "openPty",
       "openVault",
+      "popoutPanel",
       "queryQcce",
       "readNote",
       "reconcileVault",
@@ -1332,5 +1335,215 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
 
     await api.closePty({ sessionId: session.sessionId });
     host.dispose();
+  });
+
+  test("kveria:window:popoutPanel spawns sandboxed floating BrowserWindow and profile:update validates workspaceWm", async () => {
+    const tempDir = makeTempDir();
+    const env = makeIsolatedEnv(tempDir);
+
+    // 1. Headless host without floatingWindowFactory falls back gracefully to nativeWindowed: false.
+    const headlessHost = createKveriaMainHost({ env });
+    const headlessPair = createInMemoryIpcPair();
+    registerIpcHandlers(headlessPair.ipcMain, headlessHost);
+    const headlessApi = createKveriaPreloadApi(headlessPair.ipcRenderer);
+
+    const headlessPopout = await headlessApi.popoutPanel({
+      panel: "notes",
+      title: "Detached Note",
+      notePath: "notes/quickstart-note.md",
+    });
+    expect(headlessPopout.nativeWindowed).toBe(false);
+    expect(headlessPopout.windowId).toMatch(/^kveria-float-/);
+
+    // Rejects unsupported panel kinds, traversal notePaths, C0 control chars, and out-of-range dimensions.
+    await expectProtocolError(
+      headlessApi.popoutPanel({
+        panel: "invalid" as unknown as "notes",
+        title: "Bad",
+      }),
+      "INVALID_PAYLOAD",
+    );
+    await expectProtocolError(
+      headlessApi.popoutPanel({
+        panel: "notes",
+        title: "Bad\x07Title",
+      }),
+      "INVALID_PAYLOAD",
+    );
+    await expectProtocolError(
+      headlessApi.popoutPanel({
+        panel: "notes",
+        title: "Bad\nNewline",
+      }),
+      "INVALID_PAYLOAD",
+    );
+    await expectProtocolError(
+      headlessApi.popoutPanel({
+        panel: "notes",
+        title: "Traversal",
+        notePath: "../../etc/passwd",
+      }),
+      "VAULT_SCOPE_VIOLATION",
+    );
+    await expectProtocolError(
+      headlessApi.popoutPanel({
+        panel: "notes",
+        title: "Tiny",
+        width: 120,
+      }),
+      "INVALID_PAYLOAD",
+    );
+    await expectProtocolError(
+      headlessApi.dockBackPanel({
+        windowId: "../bad",
+        panel: "notes",
+        title: "Bad Id",
+      }),
+      "INVALID_IDENTIFIER",
+    );
+
+    // Profile update persists workspaceWm and rejects invalid modKey.
+    const updatedProfile = await headlessApi.updateProfile({
+      workspaceWm: { modKey: "Meta", enableDragToDock: false },
+    });
+    expect(updatedProfile.profile.workspaceWm).toEqual({
+      modKey: "Meta",
+      enableDragToDock: false,
+    });
+    await expectProtocolError(
+      headlessApi.updateProfile({
+        workspaceWm: {
+          modKey: "Ctrl" as unknown as "Alt",
+        },
+      }),
+      "INVALID_PAYLOAD",
+    );
+
+    // 2. Real launchElectronApp host spawns a sandboxed floating BrowserWindow with ?floating=1&panel=...
+    const spawnedWindows: Array<{
+      readonly options: {
+        readonly width?: number;
+        readonly height?: number;
+        readonly show?: boolean;
+        readonly webPreferences: Record<string, unknown>;
+      };
+      readonly loadedUrls: string[];
+    }> = [];
+    const pushedEvents: Array<{
+      readonly channel: string;
+      readonly payload: unknown;
+    }> = [];
+    const { ipcMain, ipcRenderer } = createInMemoryIpcPair();
+    const mockElectron: ElectronModuleLike = {
+      app: {
+        whenReady: () => Promise.resolve(),
+        on() {},
+        quit() {},
+      },
+      BrowserWindow: class {
+        readonly loadedUrls: string[] = [];
+        readonly webContents = {
+          send(channel: string, payload?: unknown) {
+            pushedEvents.push({ channel, payload });
+          },
+          isDestroyed: () => false,
+        };
+        constructor(options: {
+          readonly width?: number;
+          readonly height?: number;
+          readonly show?: boolean;
+          readonly webPreferences: Record<string, unknown>;
+        }) {
+          spawnedWindows.push({
+            options,
+            loadedUrls: this.loadedUrls,
+          });
+        }
+        loadFile() {
+          return Promise.resolve();
+        }
+        loadURL(url: string) {
+          this.loadedUrls.push(url);
+          return Promise.resolve();
+        }
+      },
+      ipcMain,
+    };
+
+    const launched = await launchElectronApp({
+      hostOptions: { env },
+      preloadPath: join(tempDir, "preload.cjs"),
+      rendererUrl: "http://127.0.0.1:4179/index.html",
+      electronImporter: () => Promise.resolve(mockElectron),
+    });
+
+    const nativeApi = createKveriaPreloadApi(ipcRenderer);
+    const nativePopout = await nativeApi.popoutPanel({
+      panel: "evidence",
+      title: "QCCE Evidence",
+      notePath: "notes/k5-offsets-spec.md",
+      width: 820,
+      height: 600,
+    });
+    expect(nativePopout.nativeWindowed).toBe(true);
+    expect(spawnedWindows).toHaveLength(2);
+    const popupWindow = spawnedWindows[1]!;
+    const popupWebPrefs = popupWindow.options.webPreferences;
+    expect(popupWebPrefs.contextIsolation).toBe(true);
+    expect(popupWebPrefs.sandbox).toBe(true);
+    expect(popupWebPrefs.nodeIntegration).toBe(false);
+    expect(popupWebPrefs.preload).toBe(join(tempDir, "preload.cjs"));
+    expect(popupWindow.loadedUrls[0]).toContain("floating=1");
+    expect(popupWindow.loadedUrls[0]).toContain(
+      `windowId=${nativePopout.windowId}`,
+    );
+    expect(popupWindow.loadedUrls[0]).toContain("panel=evidence");
+    expect(popupWindow.loadedUrls[0]).toContain("title=QCCE+Evidence");
+    expect(popupWindow.loadedUrls[0]).toContain(
+      "notePath=notes%2Fk5-offsets-spec.md",
+    );
+
+    // Dock-back IPC forwards structured restore event to main window's webContents.
+    const dockBackRes = await nativeApi.dockBackPanel({
+      windowId: nativePopout.windowId,
+      panel: "evidence",
+      title: "QCCE Evidence",
+      notePath: "notes/k5-offsets-spec.md",
+      restoreToLayout: true,
+    });
+    expect(dockBackRes).toEqual({
+      windowId: nativePopout.windowId,
+      dockedBack: true,
+    });
+    expect(pushedEvents).toContainEqual({
+      channel: "kveria:window:panelDockedBack",
+      payload: {
+        windowId: nativePopout.windowId,
+        panel: "evidence",
+        title: "QCCE Evidence",
+        notePath: "notes/k5-offsets-spec.md",
+        restoreToLayout: true,
+      },
+    });
+
+    const closeOnlyRes = await nativeApi.dockBackPanel({
+      windowId: nativePopout.windowId,
+      panel: "evidence",
+      title: "QCCE Evidence",
+      restoreToLayout: false,
+    });
+    expect(closeOnlyRes.dockedBack).toBe(true);
+    expect(pushedEvents).toContainEqual({
+      channel: "kveria:window:panelDockedBack",
+      payload: {
+        windowId: nativePopout.windowId,
+        panel: "evidence",
+        title: "QCCE Evidence",
+        restoreToLayout: false,
+      },
+    });
+
+    launched.unregister();
+    headlessHost.dispose();
   });
 });

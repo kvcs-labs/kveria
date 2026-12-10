@@ -233,6 +233,39 @@ export interface WorkbenchTranslationCatalog {
   readonly agentsAirGapStatusOn: string;
   readonly agentsAirGapStatusOff: string;
   readonly vimCommandInputLabel: string;
+  readonly wmSplitRight: string;
+  readonly wmSplitDown: string;
+  readonly wmPopOutFloating: string;
+  readonly wmSendToScratchpad: string;
+  readonly wmZoomPane: string;
+  readonly wmRestorePane: string;
+  readonly wmUndoLayout: string;
+  readonly wmRedoLayout: string;
+  readonly wmCloseSplit: string;
+  readonly wmCloseTab: string;
+  readonly wmDockBack: string;
+  readonly wmScratchpadButton: string;
+  readonly wmScratchpadTitle: string;
+  readonly wmScratchpadEmpty: string;
+  readonly wmScratchpadRecall: string;
+  readonly wmDockZoneCenter: string;
+  readonly wmDockZoneLeft: string;
+  readonly wmDockZoneRight: string;
+  readonly wmDockZoneTop: string;
+  readonly wmDockZoneBottom: string;
+  readonly wmResizeLeftSidebar: string;
+  readonly wmResizeRightInspector: string;
+  readonly wmResizeSplitDivider: string;
+  readonly wmFloatingClose: string;
+  readonly wmFloatingWindowBadge: string;
+  readonly wmPaneTabsLabel: string;
+  readonly wmPaneActionsLabel: string;
+  readonly settingsWorkspaceWmHeading: string;
+  readonly settingsWmModKeyLabel: string;
+  readonly settingsWmModKeyAlt: string;
+  readonly settingsWmModKeyMeta: string;
+  readonly settingsWmDragToDockLabel: string;
+  readonly settingsWmGestureHint: string;
   readonly errorCodeSourceNotFound: string;
   readonly errorCodeVaultNotFound: string;
   readonly errorCodePluginBundleInvalid: string;
@@ -495,6 +528,41 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     agentsAirGapStatusOn: "Air-Gapped: External Cloud Blocked",
     agentsAirGapStatusOff: "Standard Policy: Confirmation Threshold Active",
     vimCommandInputLabel: "Vim preview command input",
+    wmSplitRight: "Split Right",
+    wmSplitDown: "Split Down",
+    wmPopOutFloating: "Pop Out Floating",
+    wmSendToScratchpad: "Send to Scratchpad",
+    wmZoomPane: "Zoom Pane",
+    wmRestorePane: "Restore Pane",
+    wmUndoLayout: "Undo Layout",
+    wmRedoLayout: "Redo Layout",
+    wmCloseSplit: "Close Split",
+    wmCloseTab: "Close Tab",
+    wmDockBack: "Dock Back",
+    wmScratchpadButton: "Scratchpad",
+    wmScratchpadTitle: "Scratchpad Special Workspace",
+    wmScratchpadEmpty:
+      "No stashed panels yet. Send any pane tab here for instant recall.",
+    wmScratchpadRecall: "Recall to Workspace",
+    wmDockZoneCenter: "Center: New Tab",
+    wmDockZoneLeft: "Left Split",
+    wmDockZoneRight: "Right Split",
+    wmDockZoneTop: "Top Split",
+    wmDockZoneBottom: "Bottom Split",
+    wmResizeLeftSidebar: "Resize Vault Explorer sidebar",
+    wmResizeRightInspector: "Resize Context Inspector panel",
+    wmResizeSplitDivider: "Resize split pane divider",
+    wmFloatingClose: "Close Floating Window",
+    wmFloatingWindowBadge: "Floating Surface",
+    wmPaneTabsLabel: "Pane tabs",
+    wmPaneActionsLabel: "Pane layout actions",
+    settingsWorkspaceWmHeading: "Window Manager & Split Compositor",
+    settingsWmModKeyLabel: "Workspace Gesture Mod Key",
+    settingsWmModKeyAlt: "Alt (Option)",
+    settingsWmModKeyMeta: "Super / Meta (Cmd)",
+    settingsWmDragToDockLabel: "Enable Drag-to-Split Dock Zones",
+    settingsWmGestureHint:
+      "Hold Mod + Left-Drag on a pane to move/dock, Mod + Right-Drag to resize in 2D, and Mod + Shift + S to toggle Scratchpad.",
     errorCodeSourceNotFound:
       "That source folder could not be found at its previous location. Use Locate Moved Folder to re-link it.",
     errorCodeVaultNotFound:
@@ -755,6 +823,40 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     agentsAirGapStatusOn: "离线隔离：已阻断外部云端连接",
     agentsAirGapStatusOff: "标准策略：已启用确认阈值保护",
     vimCommandInputLabel: "Vim 预览命令输入",
+    wmSplitRight: "向右分屏",
+    wmSplitDown: "向下分屏",
+    wmPopOutFloating: "弹出浮动窗口",
+    wmSendToScratchpad: "收入暂存区",
+    wmZoomPane: "最大化面板",
+    wmRestorePane: "还原面板",
+    wmUndoLayout: "撤销布局",
+    wmRedoLayout: "重做布局",
+    wmCloseSplit: "关闭分屏",
+    wmCloseTab: "关闭标签页",
+    wmDockBack: "停靠回工作台",
+    wmScratchpadButton: "暂存工作区",
+    wmScratchpadTitle: "暂存特殊工作区 (Scratchpad)",
+    wmScratchpadEmpty: "暂无暂存面板，可将任意面板标签页收入此处以便随时唤出。",
+    wmScratchpadRecall: "唤回工作台",
+    wmDockZoneCenter: "中心：新建标签",
+    wmDockZoneLeft: "左侧分屏",
+    wmDockZoneRight: "右侧分屏",
+    wmDockZoneTop: "顶部分屏",
+    wmDockZoneBottom: "底部分屏",
+    wmResizeLeftSidebar: "调整左侧浏览器宽度",
+    wmResizeRightInspector: "调整右侧检查器宽度",
+    wmResizeSplitDivider: "调整分屏面板分隔条",
+    wmFloatingClose: "关闭浮动窗口",
+    wmFloatingWindowBadge: "浮动面板",
+    wmPaneTabsLabel: "面板标签页",
+    wmPaneActionsLabel: "面板布局操作",
+    settingsWorkspaceWmHeading: "窗口管理与分屏合成器",
+    settingsWmModKeyLabel: "工作区手势修饰键 (Mod)",
+    settingsWmModKeyAlt: "Alt (Option)",
+    settingsWmModKeyMeta: "Super / Meta (Cmd)",
+    settingsWmDragToDockLabel: "启用拖拽分屏停靠区",
+    settingsWmGestureHint:
+      "按住 Mod + 左键拖拽面板可移动停靠，Mod + 右键拖拽可双向缩放分屏，Mod + Shift + S 切换暂存工作区。",
     errorCodeSourceNotFound:
       "未在原位置找到该源文件夹，请点击“定位已移动文件夹”重新关联。",
     errorCodeVaultNotFound:

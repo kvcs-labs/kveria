@@ -7,6 +7,7 @@ import {
   type FormEvent,
 } from "react";
 import {
+  DEFAULT_WORKSPACE_WM_CONFIG,
   detectKeybindingConflicts,
   normalizeChord,
   resolveKeybindings,
@@ -19,7 +20,9 @@ import {
   type MotionSpeedMode,
   type ProfileAppearanceConfig,
   type ProfileEditorBehaviorConfig,
+  type ProfileWorkspaceModKey,
   type ThemeMode,
+  type WorkspaceWmConfig,
 } from "@kveria/core";
 import { getWorkbenchTranslations } from "./i18n.ts";
 import {
@@ -51,6 +54,7 @@ export interface SettingsDialogProps {
   readonly editorBehavior: ProfileEditorBehaviorConfig;
   readonly vimPreviewEnabled: boolean;
   readonly keymapOverrides: Readonly<Record<string, string>>;
+  readonly workspaceWm?: WorkspaceWmConfig;
   readonly hardwareAcceleration: boolean;
   readonly hardwareAccelerationRestartRequired: boolean;
   readonly gpuStatus: GpuStatusSummary | null;
@@ -72,6 +76,7 @@ export interface SettingsDialogProps {
   readonly onUpdateKeymapOverrides: (
     overrides: Readonly<Record<string, string>>,
   ) => Promise<boolean> | void;
+  readonly onUpdateWorkspaceWm?: (patch: Partial<WorkspaceWmConfig>) => void;
   readonly onToggleHardwareAcceleration: (enabled: boolean) => void;
   readonly onRunVaultDoctor: () => void;
   readonly onUpdatePrivacyCost: (patch: Partial<PrivacyCostSettings>) => void;
@@ -187,6 +192,7 @@ export function SettingsDialog({
   editorBehavior,
   vimPreviewEnabled,
   keymapOverrides,
+  workspaceWm = DEFAULT_WORKSPACE_WM_CONFIG,
   hardwareAcceleration,
   hardwareAccelerationRestartRequired,
   gpuStatus,
@@ -202,6 +208,7 @@ export function SettingsDialog({
   onUpdateEditorBehavior,
   onToggleVimPreview,
   onUpdateKeymapOverrides,
+  onUpdateWorkspaceWm,
   onToggleHardwareAcceleration,
   onRunVaultDoctor,
   onUpdatePrivacyCost,
@@ -247,6 +254,8 @@ export function SettingsDialog({
   const kvpkgInputId = useId();
   const kvpkgPickerId = useId();
   const hardwareSwitchId = useId();
+  const wmModKeySelectId = useId();
+  const wmDragToDockSwitchId = useId();
 
   const [kvpkgPathInput, setKvpkgPathInput] = useState("");
   const [hotkeyDrafts, setHotkeyDrafts] = useState<Record<string, string>>({});
@@ -1110,6 +1119,58 @@ export function SettingsDialog({
               >
                 {t.settingsHotkeysResetButton}
               </button>
+            </div>
+
+            <div
+              className="space-y-2.5 rounded-lg border p-3"
+              style={{
+                backgroundColor: "var(--surface-panel)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <h3 className="text-xs font-semibold">
+                {t.settingsWorkspaceWmHeading}
+              </h3>
+              <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                {t.settingsWmGestureHint}
+              </p>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor={wmModKeySelectId}
+                    className="mb-1 block font-medium"
+                  >
+                    {t.settingsWmModKeyLabel}
+                  </label>
+                  <select
+                    id={wmModKeySelectId}
+                    data-testid="kveria-wm-modkey-select"
+                    value={workspaceWm.modKey}
+                    onChange={(event) =>
+                      onUpdateWorkspaceWm?.({
+                        modKey: event.target.value as ProfileWorkspaceModKey,
+                      })
+                    }
+                    className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
+                    style={{
+                      backgroundColor: "var(--surface-canvas)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  >
+                    <option value="Alt">{t.settingsWmModKeyAlt}</option>
+                    <option value="Meta">{t.settingsWmModKeyMeta}</option>
+                  </select>
+                </div>
+                <div className="flex items-end">
+                  {renderBooleanSwitch(
+                    wmDragToDockSwitchId,
+                    t.settingsWmDragToDockLabel,
+                    workspaceWm.enableDragToDock,
+                    (next) => onUpdateWorkspaceWm?.({ enableDragToDock: next }),
+                    "kveria-switch-drag-to-dock",
+                  )}
+                </div>
+              </div>
             </div>
 
             {hotkeyFormatError !== null && (

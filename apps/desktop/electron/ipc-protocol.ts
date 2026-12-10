@@ -21,6 +21,7 @@ import {
   type SqliteIntegrityReport,
   type ThemeMode,
   type VaultManifest,
+  type WorkspaceWmConfig,
 } from "@kveria/core";
 import {
   IPC_CHANNELS,
@@ -150,6 +151,7 @@ export interface ProfileUpdateRequest {
   readonly vimPreviewEnabled?: boolean;
   readonly appearance?: Partial<ProfileAppearanceConfig>;
   readonly editorBehavior?: Partial<ProfileEditorBehaviorConfig>;
+  readonly workspaceWm?: Partial<WorkspaceWmConfig>;
   readonly keymapOverrides?: Readonly<Record<string, string>>;
   readonly hardwareAcceleration?: boolean;
   readonly airGapped?: boolean;
@@ -286,6 +288,55 @@ export interface PtySetApprovalRequest {
 /** Response returned by `kveria:pty:setApproval`. */
 export interface PtySetApprovalResult {
   readonly approved: boolean;
+}
+
+/** Supported panel kinds permitted to pop out into a floating Electron window. */
+export type PopoutPanelKind =
+  | "explorer"
+  | "notes"
+  | "reader"
+  | "evidence"
+  | "agents"
+  | "inspector"
+  | "terminal";
+
+/** Request payload accepted by `kveria:window:popoutPanel`. */
+export interface WindowPopoutPanelRequest {
+  readonly panel: PopoutPanelKind;
+  readonly title: string;
+  readonly notePath?: string;
+  readonly width?: number;
+  readonly height?: number;
+}
+
+/** Response returned by `kveria:window:popoutPanel`. */
+export interface WindowPopoutPanelResult {
+  readonly windowId: string;
+  readonly nativeWindowed: boolean;
+}
+
+/** Request payload accepted by `kveria:window:dockBackPanel`. */
+export interface WindowDockBackPanelRequest {
+  readonly windowId: string;
+  readonly panel: PopoutPanelKind;
+  readonly title: string;
+  readonly notePath?: string;
+  readonly restoreToLayout?: boolean;
+}
+
+/** Response returned by `kveria:window:dockBackPanel`. */
+export interface WindowDockBackPanelResult {
+  readonly windowId: string;
+  readonly dockedBack: boolean;
+}
+
+/** Push event emitted on `kveria:window:panelDockedBack` to the main workbench window. */
+export interface WindowPanelDockedBackEvent {
+  readonly windowId: string;
+  readonly panel: PopoutPanelKind;
+  readonly title: string;
+  readonly notePath?: string;
+  readonly restoreToLayout: boolean;
 }
 
 /** Request payload accepted by `kveria:vault:reconcile`. */
@@ -565,13 +616,33 @@ function assertNoControlOrNul(
   raw: string,
   field: string,
   channel: string,
+  mode: "strict" | "multiline" | "nul-only" = "strict",
 ): void {
-  if (raw.includes("\0")) {
-    throw new IpcProtocolError(
-      "INVALID_PAYLOAD",
-      `${field} must not contain NUL bytes.`,
-      channel,
-    );
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code === 0) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${field} must not contain NUL bytes.`,
+        channel,
+      );
+    }
+    if (mode === "nul-only") {
+      continue;
+    }
+    if (code <= 0x1f || code === 0x7f) {
+      if (
+        mode === "multiline" &&
+        (code === 0x09 || code === 0x0a || code === 0x0d)
+      ) {
+        continue;
+      }
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${field} must not contain control characters.`,
+        channel,
+      );
+    }
   }
 }
 
@@ -1194,7 +1265,7 @@ export function validatePtyWriteRequest(payload: unknown): PtyWriteRequest {
       channel,
     );
   }
-  assertNoControlOrNul(data, "data", channel);
+  assertNoControlOrNul(data, "data", channel, "nul-only");
   if (data.length > PTY_MAX_WRITE_BYTES) {
     throw new IpcProtocolError(
       "INVALID_PAYLOAD",
@@ -1595,6 +1666,32 @@ export function validateProfileUpdateRequest(
       ? validateEditorBehaviorUpdate(record.editorBehavior, channel)
       : undefined;
 
+  let workspaceWm: Partial<WorkspaceWmConfig> | undefined;
+  if (record.workspaceWm !== undefined) {
+    const wmRec = assertPlainObject(record.workspaceWm, channel);
+    let modKey: "Alt" | "Meta" | undefined;
+    if (wmRec.modKey !== undefined) {
+      const candidate = requireNonEmptyString(wmRec, "modKey", channel);
+      if (candidate !== "Alt" && candidate !== "Meta") {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          `Unsupported workspaceWm.modKey: "${candidate}".`,
+          channel,
+        );
+      }
+      modKey = candidate;
+    }
+    const enableDragToDock = optionalBoolean(
+      wmRec,
+      "enableDragToDock",
+      channel,
+    );
+    workspaceWm = {
+      ...(modKey !== undefined ? { modKey } : {}),
+      ...(enableDragToDock !== undefined ? { enableDragToDock } : {}),
+    };
+  }
+
   let keymapOverrides: Record<string, string> | undefined;
   if (record.keymapOverrides !== undefined) {
     const rawMap = assertPlainObject(record.keymapOverrides, channel);
@@ -1658,6 +1755,7 @@ export function validateProfileUpdateRequest(
     ...(vimPreviewEnabled !== undefined ? { vimPreviewEnabled } : {}),
     ...(appearance !== undefined ? { appearance } : {}),
     ...(editorBehavior !== undefined ? { editorBehavior } : {}),
+    ...(workspaceWm !== undefined ? { workspaceWm } : {}),
     ...(keymapOverrides !== undefined ? { keymapOverrides } : {}),
     ...(hardwareAcceleration !== undefined ? { hardwareAcceleration } : {}),
     ...(airGapped !== undefined ? { airGapped } : {}),
@@ -1718,6 +1816,7 @@ export function validateVaultCreateRequest(
       record.initialNoteContent,
       "initialNoteContent",
       channel,
+      "multiline",
     );
     initialNoteContent = record.initialNoteContent;
   }
@@ -1822,7 +1921,7 @@ export function validateVaultSaveNoteRequest(
       channel,
     );
   }
-  assertNoControlOrNul(content, "content", channel);
+  assertNoControlOrNul(content, "content", channel, "multiline");
   if (Buffer.byteLength(content, "utf8") > MAX_NOTE_CONTENT_BYTES) {
     throw new IpcProtocolError(
       "INVALID_PAYLOAD",
@@ -1885,7 +1984,7 @@ export function validateVaultCreateNoteRequest(
         channel,
       );
     }
-    assertNoControlOrNul(record.content, "content", channel);
+    assertNoControlOrNul(record.content, "content", channel, "multiline");
     if (Buffer.byteLength(record.content, "utf8") > MAX_NOTE_CONTENT_BYTES) {
       throw new IpcProtocolError(
         "INVALID_PAYLOAD",
@@ -1994,4 +2093,117 @@ export function validateAppGetGpuStatusRequest(payload: unknown): void {
       channel,
     );
   }
+}
+
+const VALID_POPOUT_PANELS: ReadonlySet<string> = new Set([
+  "explorer",
+  "notes",
+  "reader",
+  "evidence",
+  "agents",
+  "inspector",
+  "terminal",
+]);
+
+/**
+ * Validates payload for `kveria:window:popoutPanel`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `WindowPopoutPanelRequest`.
+ * @throws {IpcProtocolError} If panel kind, title, notePath, or dimensions are invalid.
+ */
+export function validateWindowPopoutPanelRequest(
+  payload: unknown,
+): WindowPopoutPanelRequest {
+  const channel = IPC_CHANNELS.windowPopoutPanel;
+  const record = assertPlainObject(payload, channel);
+  const panel = requireNonEmptyString(record, "panel", channel);
+  if (!VALID_POPOUT_PANELS.has(panel)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Unsupported popout panel kind: "${panel}".`,
+      channel,
+    );
+  }
+  const title = requireNonEmptyString(record, "title", channel);
+  if (title.length > 160) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "Popout window title must not exceed 160 characters.",
+      channel,
+    );
+  }
+  const notePath = optionalNonEmptyString(record, "notePath", channel);
+  if (notePath !== undefined && hasParentTraversalSegment(notePath)) {
+    throw new IpcProtocolError(
+      "VAULT_SCOPE_VIOLATION",
+      `Popout notePath must not contain '..' traversal segments: "${notePath}".`,
+      channel,
+    );
+  }
+  const width = optionalBoundedInt(record, "width", 320, 3840, channel);
+  const height = optionalBoundedInt(record, "height", 240, 2160, channel);
+  return {
+    panel: panel as PopoutPanelKind,
+    title,
+    ...(notePath !== undefined ? { notePath } : {}),
+    ...(width !== undefined ? { width } : {}),
+    ...(height !== undefined ? { height } : {}),
+  };
+}
+
+const WINDOW_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+
+/**
+ * Validates payload for `kveria:window:dockBackPanel`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `WindowDockBackPanelRequest`.
+ * @throws {IpcProtocolError} If `windowId`, `panel`, `title`, or `notePath` is invalid.
+ */
+export function validateWindowDockBackPanelRequest(
+  payload: unknown,
+): WindowDockBackPanelRequest {
+  const channel = IPC_CHANNELS.windowDockBackPanel;
+  const record = assertPlainObject(payload, channel);
+  const windowId = requireNonEmptyString(record, "windowId", channel);
+  if (!WINDOW_ID_RE.test(windowId)) {
+    throw new IpcProtocolError(
+      "INVALID_IDENTIFIER",
+      `Invalid floating windowId: "${windowId}".`,
+      channel,
+    );
+  }
+  const panel = requireNonEmptyString(record, "panel", channel);
+  if (!VALID_POPOUT_PANELS.has(panel)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Unsupported dock-back panel kind: "${panel}".`,
+      channel,
+    );
+  }
+  const title = requireNonEmptyString(record, "title", channel);
+  if (title.length > 160) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "Dock-back window title must not exceed 160 characters.",
+      channel,
+    );
+  }
+  const notePath = optionalNonEmptyString(record, "notePath", channel);
+  if (notePath !== undefined && hasParentTraversalSegment(notePath)) {
+    throw new IpcProtocolError(
+      "VAULT_SCOPE_VIOLATION",
+      `Dock-back notePath must not contain '..' traversal segments: "${notePath}".`,
+      channel,
+    );
+  }
+  const restoreToLayout = optionalBoolean(record, "restoreToLayout", channel);
+  return {
+    windowId,
+    panel: panel as PopoutPanelKind,
+    title,
+    ...(notePath !== undefined ? { notePath } : {}),
+    ...(restoreToLayout !== undefined ? { restoreToLayout } : {}),
+  };
 }
