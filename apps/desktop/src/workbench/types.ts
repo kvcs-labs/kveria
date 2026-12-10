@@ -142,6 +142,9 @@ export interface KveriaRendererBridge {
   readonly closePty?: (request: {
     readonly sessionId: string;
   }) => Promise<{ readonly sessionId: string; readonly closed: boolean }>;
+  readonly setPtyApproval?: (request: {
+    readonly approved: boolean;
+  }) => Promise<{ readonly approved: boolean }>;
   readonly onPtyData?: (
     listener: (event: {
       readonly sessionId: string;

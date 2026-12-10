@@ -38,6 +38,25 @@ e2e: deps
 build: deps
     bun run scripts/build-all.ts
 
+desktop: build
+    @electron_bin="$(command -v electron || true)"; \
+    if [ -z "$electron_bin" ] && command -v nix >/dev/null 2>&1; then \
+        electron_bin="$(nix path-info nixpkgs#electron 2>/dev/null || true)"; \
+        if [ -n "$electron_bin" ] && [ -x "$electron_bin/bin/electron" ]; then \
+            electron_bin="$electron_bin/bin/electron"; \
+        else \
+            electron_bin=""; \
+        fi; \
+    fi; \
+    if [ -z "$electron_bin" ]; then \
+        electron_bin="$(compgen -G '/nix/store/*-electron-*/bin/electron' | sort -V | tail -n1 || true)"; \
+    fi; \
+    if [ -z "$electron_bin" ] || [ ! -x "$electron_bin" ]; then \
+        echo "Electron binary not found on PATH or in /nix/store; install electron to launch Kveria Desktop." >&2; \
+        exit 1; \
+    fi; \
+    exec "$electron_bin" apps/desktop/dist/electron-main.mjs
+
 release-gate: check build e2e
     @if command -v gitleaks >/dev/null 2>&1; then gitleaks git --config .gitleaks.toml .; else echo "gitleaks not installed; skipping secret scan" >&2; fi
 

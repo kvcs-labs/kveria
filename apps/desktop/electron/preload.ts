@@ -1,30 +1,50 @@
-import {
-  IPC_CHANNELS,
-  IPC_EVENT_CHANNELS,
-  type CompleteOnboardingDiskInput,
-  type CompleteOnboardingDiskResult,
-  type DoctorRunRequest,
-  type DoctorRunResponse,
-  type PathsResolveResult,
-  type PluginInstallLocalRequest,
-  type PluginInstallLocalResult,
-  type PtyCloseRequest,
-  type PtyCloseResult,
-  type PtyDataEvent,
-  type PtyExitEvent,
-  type PtyOpenRequest,
-  type PtyOpenResult,
-  type PtyResizeRequest,
-  type PtyWriteRequest,
-  type QcceQueryRequest,
-  type QcceQueryResponse,
-  type QuickstartVaultRequest,
-  type ReconcileVaultResult,
-  type RelocateVaultSourceResult,
-  type VaultOpenRequest,
-  type VaultOpenResult,
-  type VaultReconcileRequest,
-  type VaultRelocateSourceRequest,
+import { IPC_CHANNELS, IPC_EVENT_CHANNELS } from "./ipc-channels.ts";
+import type {
+  CompleteOnboardingDiskInput,
+  CompleteOnboardingDiskResult,
+  DialogOpenPathRequest,
+  DialogOpenPathResult,
+  DoctorRunRequest,
+  DoctorRunResponse,
+  GpuStatusSummary,
+  PathsResolveResult,
+  PluginInstallLocalRequest,
+  PluginInstallLocalResult,
+  ProfileGetRequest,
+  ProfileGetResult,
+  ProfileUpdateRequest,
+  ProfileUpdateResult,
+  PtyCloseRequest,
+  PtyCloseResult,
+  PtyDataEvent,
+  PtyExitEvent,
+  PtyOpenRequest,
+  PtyOpenResult,
+  PtyResizeRequest,
+  PtySetApprovalRequest,
+  PtySetApprovalResult,
+  PtyWriteRequest,
+  QcceQueryRequest,
+  QcceQueryResponse,
+  QuickstartVaultRequest,
+  ReconcileVaultResult,
+  RelocateVaultSourceResult,
+  VaultCreateFolderRequest,
+  VaultCreateFolderResult,
+  VaultCreateNoteRequest,
+  VaultCreateNoteResult,
+  VaultCreateRequest,
+  VaultCreateResult,
+  VaultOpenRequest,
+  VaultOpenResult,
+  VaultReadNoteRequest,
+  VaultReadNoteResult,
+  VaultReconcileRequest,
+  VaultRelocateSourceRequest,
+  VaultSaveNoteRequest,
+  VaultSaveNoteResult,
+  VaultScanTreeRequest,
+  VaultScanTreeResult,
 } from "./ipc-protocol.ts";
 
 /** Listener signature accepted by `IpcRendererLike.on` and `removeListener`. */
@@ -55,19 +75,32 @@ export interface KveriaPreloadApi {
   createQuickstartVault(
     request?: QuickstartVaultRequest,
   ): Promise<VaultOpenResult>;
+  createVault(request: VaultCreateRequest): Promise<VaultCreateResult>;
   reconcileVault(request: VaultReconcileRequest): Promise<ReconcileVaultResult>;
   relocateVaultSource(
     request: VaultRelocateSourceRequest,
   ): Promise<RelocateVaultSourceResult>;
+  scanVaultTree(request?: VaultScanTreeRequest): Promise<VaultScanTreeResult>;
+  readNote(request: VaultReadNoteRequest): Promise<VaultReadNoteResult>;
+  saveNote(request: VaultSaveNoteRequest): Promise<VaultSaveNoteResult>;
+  createNote(request: VaultCreateNoteRequest): Promise<VaultCreateNoteResult>;
+  createFolder(
+    request: VaultCreateFolderRequest,
+  ): Promise<VaultCreateFolderResult>;
   queryQcce(request: QcceQueryRequest): Promise<QcceQueryResponse>;
   runDoctor(request: DoctorRunRequest): Promise<DoctorRunResponse>;
   installLocalPlugin(
     request: PluginInstallLocalRequest,
   ): Promise<PluginInstallLocalResult>;
+  openDialogPath(request: DialogOpenPathRequest): Promise<DialogOpenPathResult>;
+  getProfile(request?: ProfileGetRequest): Promise<ProfileGetResult>;
+  updateProfile(request: ProfileUpdateRequest): Promise<ProfileUpdateResult>;
   openPty(request: PtyOpenRequest): Promise<PtyOpenResult>;
   writePty(request: PtyWriteRequest): Promise<void>;
   resizePty(request: PtyResizeRequest): Promise<void>;
   closePty(request: PtyCloseRequest): Promise<PtyCloseResult>;
+  setPtyApproval(request: PtySetApprovalRequest): Promise<PtySetApprovalResult>;
+  getGpuStatus(): Promise<GpuStatusSummary>;
   onPtyData(listener: (event: PtyDataEvent) => void): () => void;
   onPtyExit(listener: (event: PtyExitEvent) => void): () => void;
 }
@@ -75,9 +108,9 @@ export interface KveriaPreloadApi {
 const VALID_GLOBAL_KEY_RE = /^[a-zA-Z_$][a-zA-Z0-9_$]{0,63}$/;
 
 /**
- * Creates a frozen, narrow preload bridge API exposing ONLY the 13 typed async
- * invoke methods and 2 PTY stream event subscribers with zero raw `ipcRenderer`,
- * `fs`, `child_process`, or `require` capabilities leaked to the renderer world.
+ * Creates a frozen, narrow preload bridge API exposing ONLY typed async invoke
+ * methods and PTY stream event subscribers with zero raw `ipcRenderer`, `fs`,
+ * `child_process`, or `require` capabilities leaked to the renderer world.
  *
  * @param ipcRenderer Sandboxed Electron `ipcRenderer` instance or test stub.
  * @returns Deep-frozen `KveriaPreloadApi` object.
@@ -136,11 +169,29 @@ export function createKveriaPreloadApi(
         IPC_CHANNELS.vaultCreateQuickstart,
         request,
       ),
+    createVault: (request) =>
+      invokeChannel<VaultCreateResult>(IPC_CHANNELS.vaultCreateVault, request),
     reconcileVault: (request) =>
       invokeChannel<ReconcileVaultResult>(IPC_CHANNELS.vaultReconcile, request),
     relocateVaultSource: (request) =>
       invokeChannel<RelocateVaultSourceResult>(
         IPC_CHANNELS.vaultRelocateSource,
+        request,
+      ),
+    scanVaultTree: (request) =>
+      invokeChannel<VaultScanTreeResult>(IPC_CHANNELS.vaultScanTree, request),
+    readNote: (request) =>
+      invokeChannel<VaultReadNoteResult>(IPC_CHANNELS.vaultReadNote, request),
+    saveNote: (request) =>
+      invokeChannel<VaultSaveNoteResult>(IPC_CHANNELS.vaultSaveNote, request),
+    createNote: (request) =>
+      invokeChannel<VaultCreateNoteResult>(
+        IPC_CHANNELS.vaultCreateNote,
+        request,
+      ),
+    createFolder: (request) =>
+      invokeChannel<VaultCreateFolderResult>(
+        IPC_CHANNELS.vaultCreateFolder,
         request,
       ),
     queryQcce: (request) =>
@@ -152,6 +203,12 @@ export function createKveriaPreloadApi(
         IPC_CHANNELS.pluginInstallLocal,
         request,
       ),
+    openDialogPath: (request) =>
+      invokeChannel<DialogOpenPathResult>(IPC_CHANNELS.dialogOpenPath, request),
+    getProfile: (request) =>
+      invokeChannel<ProfileGetResult>(IPC_CHANNELS.profileGet, request),
+    updateProfile: (request) =>
+      invokeChannel<ProfileUpdateResult>(IPC_CHANNELS.profileUpdate, request),
     openPty: (request) =>
       invokeChannel<PtyOpenResult>(IPC_CHANNELS.ptyOpen, request),
     writePty: (request) => invokeChannel<void>(IPC_CHANNELS.ptyWrite, request),
@@ -159,6 +216,10 @@ export function createKveriaPreloadApi(
       invokeChannel<void>(IPC_CHANNELS.ptyResize, request),
     closePty: (request) =>
       invokeChannel<PtyCloseResult>(IPC_CHANNELS.ptyClose, request),
+    setPtyApproval: (request) =>
+      invokeChannel<PtySetApprovalResult>(IPC_CHANNELS.ptySetApproval, request),
+    getGpuStatus: () =>
+      invokeChannel<GpuStatusSummary>(IPC_CHANNELS.appGetGpuStatus),
     onPtyData: (listener) =>
       subscribeChannel<PtyDataEvent>(IPC_EVENT_CHANNELS.ptyData, listener),
     onPtyExit: (listener) =>

@@ -180,11 +180,24 @@ export async function startDesktopE2eServer(
       target: "browser",
       format: "esm",
       minify: false,
-      naming: "app.[ext]",
+      naming: "main.[ext]",
     });
     if (!buildResult.success) {
       const messages = buildResult.logs.map((log) => log.message).join("\n");
       throw new Error(`Desktop E2E bundle build failed:\n${messages}`);
+    }
+
+    const themeInitBuild = await Bun.build({
+      entrypoints: [join(REPO_ROOT, "apps/desktop/src/theme-init.ts")],
+      outdir: distDir,
+      target: "browser",
+      format: "iife",
+      minify: false,
+      naming: "theme-init.[ext]",
+    });
+    if (!themeInitBuild.success) {
+      const messages = themeInitBuild.logs.map((log) => log.message).join("\n");
+      throw new Error(`Desktop E2E theme-init build failed:\n${messages}`);
     }
 
     ensureDesktopStylesheet(join(distDir, "styles.css"));

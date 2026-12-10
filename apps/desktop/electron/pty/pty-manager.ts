@@ -336,8 +336,12 @@ export function createPtySessionManager(
 
   const assertSpawnCapability = async (channel: string): Promise<void> => {
     const ctx = options.capabilityContext;
+    const optionGrantMode =
+      typeof options.profileGrantMode === "function"
+        ? options.profileGrantMode()
+        : options.profileGrantMode;
     const profileGrantMode: CapabilityGrantMode =
-      ctx?.profileGrantMode ?? options.profileGrantMode ?? "deny";
+      ctx?.profileGrantMode ?? optionGrantMode ?? "deny";
 
     const request: CapabilityAccessRequest = {
       pluginId: ctx?.pluginId ?? DEFAULT_PTY_PLUGIN_ID,

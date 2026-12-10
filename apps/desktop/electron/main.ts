@@ -1,12 +1,26 @@
-import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
-import { normalize, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
+import { extname, join, normalize, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  createDefaultProfile,
   createQuickstartVaultManifest,
+  DEFAULT_KEYBINDINGS,
+  detectKeybindingConflicts,
   KvpkgError,
+  normalizeProfileConfig,
   openKvcsVaultLedger,
   openVaultDatabase,
   reconcileVault,
+  resolveKeybindings,
   resolveVaultStoragePaths,
   runKvcsQcceQuery,
   SIDECAR_KVPKG_MAX_BYTES,
@@ -14,38 +28,70 @@ import {
   type EnvMap,
   type KvcsVaultLedger,
   type KveriaPaths,
+  type ProfileConfig,
+  type SourceRef,
   type VaultDatabase,
   type VaultManifest,
 } from "@kveria/core";
 import { validatePluginManifest } from "@kveria/plugin-sdk";
 import {
+  applyElectronHardwareAccelerationSwitches,
+  collectGpuStatusSummary,
+  resolveGpuAccelerationConfig,
+  type ElectronGpuAppLike,
+  type GpuAccelerationConfig,
+  type GpuStatusSummary,
+} from "./gpu-config.ts";
+import {
   IPC_CHANNELS,
   IPC_EVENT_CHANNELS,
   IpcProtocolError,
+  validateAppGetGpuStatusRequest,
+  validateDialogOpenPathRequest,
   validateDoctorRunRequest,
   validateOnboardingCompleteRequest,
   validatePathsResolveRequest,
   validatePluginInstallLocalRequest,
+  validateProfileGetRequest,
+  validateProfileUpdateRequest,
   validatePtyCloseRequest,
   validatePtyOpenRequest,
   validatePtyResizeRequest,
+  validatePtySetApprovalRequest,
   validatePtyWriteRequest,
   validateQcceQueryRequest,
   validateQuickstartVaultRequest,
+  validateVaultCreateFolderRequest,
+  validateVaultCreateNoteRequest,
+  validateVaultCreateRequest,
   validateVaultOpenRequest,
+  validateVaultReadNoteRequest,
   validateVaultReconcileRequest,
   validateVaultRelocateSourceRequest,
+  validateVaultSaveNoteRequest,
+  validateVaultScanTreeRequest,
   type CompleteOnboardingDiskResult,
+  type DialogOpenPathResult,
   type DoctorRunResponse,
   type IpcChannelName,
   type PathsResolveResult,
   type PluginInstallLocalResult,
+  type ProfileGetResult,
+  type ProfileUpdateResult,
   type PtyCloseResult,
   type PtyOpenResult,
+  type PtySetApprovalResult,
   type QcceQueryResponse,
   type ReconcileVaultResult,
   type RelocateVaultSourceResult,
+  type VaultCreateFolderResult,
+  type VaultCreateNoteResult,
+  type VaultCreateResult,
   type VaultOpenResult,
+  type VaultReadNoteResult,
+  type VaultSaveNoteResult,
+  type VaultScannedExplorerNode,
+  type VaultScanTreeResult,
 } from "./ipc-protocol.ts";
 import {
   createPtySessionManager,
@@ -59,10 +105,32 @@ import {
 } from "./security.ts";
 import {
   createXdgPersistenceStore,
+  writeFileAtomicallyClean,
+  type ProfileKeybindingsDocument,
   type XdgPersistenceStore,
 } from "./xdg-store.ts";
 
 const ELECTRON_SPECIFIER: string = "electron";
+const IGNORED_SCAN_DIRS: ReadonlySet<string> = new Set([
+  ".git",
+  "node_modules",
+  ".kveria",
+]);
+const MEDIA_EXTENSIONS: ReadonlySet<string> = new Set([
+  ".cbz",
+  ".cbr",
+  ".pdf",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".avif",
+  ".gif",
+  ".mp3",
+  ".mp4",
+  ".wav",
+  ".flac",
+]);
 
 /** Minimal Electron IPC invoke event shape decoupled from Electron types. */
 export interface IpcMainInvokeEventLike {
@@ -103,8 +171,32 @@ export type ElectronBrowserWindowConstructor = new (options: {
   readonly webPreferences: Record<string, unknown>;
 }) => ElectronBrowserWindowLike;
 
+/** Options passed to Electron's `dialog.showOpenDialog`. */
+export interface ElectronOpenDialogOptions {
+  readonly title?: string;
+  readonly defaultPath?: string;
+  readonly properties?: readonly string[];
+  readonly filters?: readonly {
+    readonly name: string;
+    readonly extensions: readonly string[];
+  }[];
+}
+
+/** Return shape of Electron's `dialog.showOpenDialog`. */
+export interface ElectronOpenDialogResult {
+  readonly canceled: boolean;
+  readonly filePaths: readonly string[];
+}
+
+/** Minimal Electron `dialog` surface for native file and folder pickers. */
+export interface ElectronDialogLike {
+  showOpenDialog(
+    options: ElectronOpenDialogOptions,
+  ): Promise<ElectronOpenDialogResult>;
+}
+
 /** Minimal Electron `app` surface. */
-export interface ElectronAppLike {
+export interface ElectronAppLike extends ElectronGpuAppLike {
   whenReady(): Promise<void>;
   on(event: string, listener: () => void): void;
   once?(event: string, listener: () => void): void;
@@ -116,6 +208,7 @@ export interface ElectronModuleLike {
   readonly app: ElectronAppLike;
   readonly BrowserWindow: ElectronBrowserWindowConstructor;
   readonly ipcMain: IpcMainLike;
+  readonly dialog?: ElectronDialogLike;
   readonly session?: {
     readonly defaultSession?: {
       readonly webRequest?: {
@@ -139,12 +232,15 @@ export interface KveriaMainHostOptions {
   readonly nowIso?: () => string;
   readonly ptyManager?: PtySessionManager;
   readonly ptyOptions?: PtyManagerOptions;
+  readonly dialog?: ElectronDialogLike;
+  readonly gpuStatusProvider?: () => GpuStatusSummary;
 }
 
 /** Stateful Electron main-process host orchestrating IPC, Vault scope, and XDG persistence. */
 export interface KveriaMainHost {
   readonly activeVaultManifest: VaultManifest | null;
   readonly activeVaultPath: string | null;
+  readonly interactivePtyApproved: boolean;
   readonly store: XdgPersistenceStore;
   readonly ptyManager: PtySessionManager;
   readonly handlers: Readonly<Record<IpcChannelName, IpcMainInvokeHandler>>;
@@ -153,6 +249,8 @@ export interface KveriaMainHost {
     manifest: VaultManifest | null,
     manifestPath?: string | null,
   ): void;
+  setDialog(dialog: ElectronDialogLike | null): void;
+  setGpuStatusProvider(provider: (() => GpuStatusSummary) | null): void;
   attachWebContents(webContents: ElectronWebContentsLike | null): void;
   dispose(): void;
 }
@@ -167,6 +265,8 @@ export interface LaunchElectronAppOptions {
   readonly webPreferences?: Record<string, unknown>;
   readonly width?: number;
   readonly height?: number;
+  readonly gpuConfig?: GpuAccelerationConfig;
+  readonly switchesApplied?: readonly string[];
   readonly electronImporter?: () => Promise<ElectronModuleLike>;
 }
 
@@ -174,7 +274,15 @@ export interface LaunchElectronAppOptions {
 export interface LaunchedElectronApp {
   readonly host: KveriaMainHost;
   readonly window: ElectronBrowserWindowLike;
+  readonly gpuConfig: GpuAccelerationConfig;
+  readonly switchesApplied: readonly string[];
   readonly unregister: () => void;
+}
+
+interface ScopedVaultRoot {
+  readonly sourceRef: SourceRef;
+  readonly rawDir: string;
+  readonly canonicalRoot: string;
 }
 
 function canonicalizeManifestPath(targetPath: string): string {
@@ -244,11 +352,195 @@ async function withVaultResources<T>(
   }
 }
 
+function seedQuickstartNotesIfEmpty(rootDir: string): boolean {
+  if (existsSync(rootDir)) {
+    const stat = lstatSync(rootDir);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      return false;
+    }
+    const existing = readdirSync(rootDir);
+    if (existing.length > 0) {
+      return false;
+    }
+  }
+
+  const notesDir = join(rootDir, "notes");
+  mkdirSync(notesDir, { recursive: true });
+
+  writeFileAtomicallyClean(
+    join(notesDir, "quickstart-note.md"),
+    [
+      "# Quickstart Knowledge Note",
+      "",
+      "Kveria preserves **exact UTF-8 offsets** for *KVCS K-5* `quoteSha256` citations.",
+      "",
+      "## Local-First Knowledge Ledger",
+      "",
+      "- Notes live directly in your local folder without lock-in.",
+      "- Every grounded claim records `charStart`, `charEnd`, and `quoteSha256`.",
+      "",
+    ].join("\n"),
+  );
+
+  writeFileAtomicallyClean(
+    join(notesDir, "k5-offsets-spec.md"),
+    [
+      "# KVCS K-5 Character Offset Specification",
+      "",
+      "Every evidence anchor resolves against normalized UTF-8 byte spans inside tracked documents.",
+      "",
+      "- Relocation updates `doc_locators` without re-running LLM extraction.",
+      "- `doctor --vault` verifies SQLite integrity and K-5 span digests.",
+      "",
+    ].join("\n"),
+  );
+
+  return true;
+}
+
+function hasSymlinkBetween(rootDir: string, targetPath: string): boolean {
+  const rel = relative(rootDir, targetPath);
+  if (rel.length === 0) {
+    return false;
+  }
+  const segments = rel.split(/[\\/]+/).filter((s) => s.length > 0);
+  let cursor = rootDir;
+  for (const segment of segments) {
+    cursor = join(cursor, segment);
+    if (!existsSync(cursor)) {
+      break;
+    }
+    if (lstatSync(cursor).isSymbolicLink()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isInsideCanonicalRoot(
+  candidatePath: string,
+  canonicalRoot: string,
+  allowEqual: boolean,
+): boolean {
+  if (allowEqual && candidatePath === canonicalRoot) {
+    return true;
+  }
+  return candidatePath.startsWith(`${canonicalRoot}${sep}`);
+}
+
+function normalizeNoteFileName(rawName: string): string {
+  const lower = rawName.toLowerCase();
+  if (
+    lower.endsWith(".md") ||
+    lower.endsWith(".markdown") ||
+    lower.endsWith(".txt")
+  ) {
+    return rawName;
+  }
+  return `${rawName}.md`;
+}
+
+function slugifyVaultName(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+}
+
+function scanDirectoryTree(
+  dirPath: string,
+  canonicalRoot: string,
+  sourceRefId: string,
+  parentId: string,
+  depth: number,
+  maxDepth: number,
+): VaultScannedExplorerNode[] {
+  if (depth >= maxDepth) {
+    return [];
+  }
+
+  let entries: string[];
+  try {
+    entries = readdirSync(dirPath);
+  } catch {
+    return [];
+  }
+
+  const folders: VaultScannedExplorerNode[] = [];
+  const files: VaultScannedExplorerNode[] = [];
+
+  for (const entryName of entries.sort((a, b) => a.localeCompare(b))) {
+    if (IGNORED_SCAN_DIRS.has(entryName)) {
+      continue;
+    }
+    const candidatePath = join(dirPath, entryName);
+    let stat: ReturnType<typeof lstatSync>;
+    try {
+      stat = lstatSync(candidatePath);
+    } catch {
+      continue;
+    }
+    if (stat.isSymbolicLink()) {
+      continue;
+    }
+
+    let realCandidate: string;
+    try {
+      realCandidate = realpathSync(candidatePath);
+    } catch {
+      continue;
+    }
+    if (!isInsideCanonicalRoot(realCandidate, canonicalRoot, false)) {
+      continue;
+    }
+
+    const relPosix = relative(canonicalRoot, realCandidate).replace(/\\/g, "/");
+    const nodeId = `node:${sourceRefId}:${relPosix}`;
+
+    if (stat.isDirectory()) {
+      const children = scanDirectoryTree(
+        realCandidate,
+        canonicalRoot,
+        sourceRefId,
+        nodeId,
+        depth + 1,
+        maxDepth,
+      );
+      folders.push({
+        id: nodeId,
+        parentId,
+        name: entryName,
+        path: realCandidate,
+        kind: "folder",
+        status: "synced",
+        sourceRefId,
+        expanded: depth === 0,
+        children,
+      });
+    } else if (stat.isFile()) {
+      const ext = extname(entryName).toLowerCase();
+      const kind = MEDIA_EXTENSIONS.has(ext) ? "media" : "note";
+      files.push({
+        id: nodeId,
+        parentId,
+        name: entryName,
+        path: realCandidate,
+        kind,
+        status: "synced",
+        sourceRefId,
+      });
+    }
+  }
+
+  return [...folders, ...files];
+}
+
 /**
  * Instantiates the Kveria Electron main-process host tracking active Vault
  * confinement and providing schema-validated handlers for all IPC channels.
  *
- * @param options Optional environment, store, PTY manager, and clock overrides.
+ * @param options Optional environment, store, PTY manager, dialog, and clock overrides.
  * @returns Stateful `KveriaMainHost` controller.
  */
 export function createKveriaMainHost(
@@ -257,11 +549,20 @@ export function createKveriaMainHost(
   const env = options.env ?? process.env;
   const store = options.store ?? createXdgPersistenceStore(env);
   const nowIso = options.nowIso;
+
+  let interactivePtyApproved = false;
+  let dialogProvider: ElectronDialogLike | null = options.dialog ?? null;
+  let gpuStatusProvider: (() => GpuStatusSummary) | null =
+    options.gpuStatusProvider ?? null;
+
   const ptyManager =
     options.ptyManager ??
     createPtySessionManager({
       env,
       nowIso,
+      profileGrantMode:
+        options.ptyOptions?.profileGrantMode ??
+        (() => (interactivePtyApproved ? "allow" : "deny")),
       ...options.ptyOptions,
     });
 
@@ -292,6 +593,16 @@ export function createKveriaMainHost(
     webContents: ElectronWebContentsLike | null,
   ): void => {
     attachedWebContents = webContents;
+  };
+
+  const setDialog = (dialog: ElectronDialogLike | null): void => {
+    dialogProvider = dialog;
+  };
+
+  const setGpuStatusProvider = (
+    provider: (() => GpuStatusSummary) | null,
+  ): void => {
+    gpuStatusProvider = provider;
   };
 
   const dispose = (): void => {
@@ -340,6 +651,204 @@ export function createKveriaMainHost(
     }
   };
 
+  const resolveActiveVaultAndRoots = (
+    requestedVaultId: string | undefined,
+    channel: string,
+  ): {
+    readonly manifest: VaultManifest;
+    readonly roots: readonly ScopedVaultRoot[];
+  } => {
+    let manifest: VaultManifest;
+    if (activeVaultManifest !== null) {
+      if (
+        requestedVaultId !== undefined &&
+        requestedVaultId !== activeVaultManifest.id
+      ) {
+        throw new IpcProtocolError(
+          "VAULT_SCOPE_VIOLATION",
+          `Requested Vault "${requestedVaultId}" violates active Vault scope "${activeVaultManifest.id}".`,
+          channel,
+        );
+      }
+      manifest = activeVaultManifest;
+    } else if (requestedVaultId !== undefined) {
+      manifest = resolveScopedVaultManifest(requestedVaultId, channel);
+    } else {
+      throw new IpcProtocolError(
+        "VAULT_SCOPE_VIOLATION",
+        "No active Vault is open for scoped disk access.",
+        channel,
+      );
+    }
+
+    const paths = store.resolvePaths();
+    const roots: ScopedVaultRoot[] = [];
+    for (const src of manifest.sources) {
+      const rawDir = resolveVaultRootUri(src.rootUri, env, paths);
+      if (!existsSync(rawDir)) {
+        continue;
+      }
+      const stat = lstatSync(rawDir);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        continue;
+      }
+      roots.push({
+        sourceRef: src,
+        rawDir,
+        canonicalRoot: realpathSync(rawDir),
+      });
+    }
+
+    return { manifest, roots };
+  };
+
+  const assertExistingNoteInsideVault = (
+    filePath: string,
+    roots: readonly ScopedVaultRoot[],
+    channel: string,
+  ): { readonly canonicalPath: string; readonly root: ScopedVaultRoot } => {
+    if (!existsSync(filePath)) {
+      throw new IpcProtocolError(
+        "FILE_NOT_FOUND",
+        `Note file does not exist: ${filePath}`,
+        channel,
+      );
+    }
+    const stat = lstatSync(filePath);
+    if (stat.isSymbolicLink()) {
+      throw new IpcProtocolError(
+        "VAULT_SCOPE_VIOLATION",
+        `Symbolic link note targets are outside Vault scope: ${filePath}`,
+        channel,
+      );
+    }
+    if (!stat.isFile()) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Target path is not a regular file: ${filePath}`,
+        channel,
+      );
+    }
+
+    const realTarget = realpathSync(filePath);
+    for (const root of roots) {
+      if (
+        isInsideCanonicalRoot(realTarget, root.canonicalRoot, false) &&
+        !hasSymlinkBetween(root.canonicalRoot, realTarget)
+      ) {
+        return { canonicalPath: realTarget, root };
+      }
+    }
+
+    throw new IpcProtocolError(
+      "VAULT_SCOPE_VIOLATION",
+      `Path "${filePath}" resides outside active Vault SourceRef roots.`,
+      channel,
+    );
+  };
+
+  const resolveWritablePathInsideVault = (
+    targetPath: string,
+    roots: readonly ScopedVaultRoot[],
+    channel: string,
+    allowRootEqual = false,
+  ): { readonly canonicalPath: string; readonly root: ScopedVaultRoot } => {
+    const resolvedTarget = resolve(targetPath);
+
+    if (existsSync(resolvedTarget)) {
+      const existingStat = lstatSync(resolvedTarget);
+      if (existingStat.isSymbolicLink()) {
+        throw new IpcProtocolError(
+          "VAULT_SCOPE_VIOLATION",
+          `Symbolic link target is forbidden inside Vault scope: ${targetPath}`,
+          channel,
+        );
+      }
+      const realExisting = realpathSync(resolvedTarget);
+      for (const root of roots) {
+        const inRoot = isInsideCanonicalRoot(
+          realExisting,
+          root.canonicalRoot,
+          allowRootEqual,
+        );
+        if (inRoot && !hasSymlinkBetween(root.canonicalRoot, realExisting)) {
+          return { canonicalPath: realExisting, root };
+        }
+      }
+      throw new IpcProtocolError(
+        "VAULT_SCOPE_VIOLATION",
+        `Target path "${targetPath}" resides outside active Vault SourceRef roots.`,
+        channel,
+      );
+    }
+
+    let cursor = resolvedTarget;
+    const missingSegments: string[] = [];
+    while (!existsSync(cursor)) {
+      const parent = resolve(cursor, "..");
+      if (parent === cursor) {
+        throw new IpcProtocolError(
+          "VAULT_SCOPE_VIOLATION",
+          `No existing ancestor directory for "${targetPath}".`,
+          channel,
+        );
+      }
+      missingSegments.unshift(relative(parent, cursor));
+      cursor = parent;
+    }
+
+    const ancestorStat = lstatSync(cursor);
+    if (ancestorStat.isSymbolicLink() || !ancestorStat.isDirectory()) {
+      throw new IpcProtocolError(
+        "VAULT_SCOPE_VIOLATION",
+        `Unsafe ancestor directory for "${targetPath}".`,
+        channel,
+      );
+    }
+
+    const canonicalAncestor = realpathSync(cursor);
+    const canonicalTarget =
+      missingSegments.length > 0
+        ? join(canonicalAncestor, ...missingSegments)
+        : canonicalAncestor;
+
+    for (const root of roots) {
+      const inRoot = isInsideCanonicalRoot(
+        canonicalTarget,
+        root.canonicalRoot,
+        allowRootEqual,
+      );
+      if (inRoot && !hasSymlinkBetween(root.canonicalRoot, canonicalAncestor)) {
+        return { canonicalPath: canonicalTarget, root };
+      }
+    }
+
+    throw new IpcProtocolError(
+      "VAULT_SCOPE_VIOLATION",
+      `Target path "${targetPath}" resides outside active Vault SourceRef roots.`,
+      channel,
+    );
+  };
+
+  const reconcileActiveVault = async (
+    manifest: VaultManifest,
+  ): Promise<ReconcileVaultResult> => {
+    const paths = store.resolvePaths();
+    return withVaultResources(
+      manifest.id,
+      env,
+      nowIso,
+      ({ database, ledger }) =>
+        reconcileVault({
+          manifest,
+          database,
+          ledger,
+          rootResolver: (uri) => resolveVaultRootUri(uri, env, paths),
+          nowIso,
+        }),
+    );
+  };
+
   const handlePathsResolve = (
     _event: IpcMainInvokeEventLike,
     payload?: unknown,
@@ -351,14 +860,24 @@ export function createKveriaMainHost(
     };
   };
 
-  const handleOnboardingComplete = (
+  const handleOnboardingComplete = async (
     _event: IpcMainInvokeEventLike,
     payload?: unknown,
-  ): CompleteOnboardingDiskResult => {
+  ): Promise<CompleteOnboardingDiskResult> => {
     const req = validateOnboardingCompleteRequest(payload);
     const result = store.completeOnboarding(req);
     if (result.quickstartVault !== null) {
       setActiveVault(result.quickstartVault, result.quickstartVaultFile);
+      const firstSource = result.quickstartVault.sources[0];
+      if (firstSource !== undefined) {
+        const rootDir = resolveVaultRootUri(
+          firstSource.rootUri,
+          env,
+          result.paths,
+        );
+        seedQuickstartNotesIfEmpty(rootDir);
+        await reconcileActiveVault(result.quickstartVault);
+      }
     }
     return result;
   };
@@ -391,10 +910,10 @@ export function createKveriaMainHost(
     }
   };
 
-  const handleVaultCreateQuickstart = (
+  const handleVaultCreateQuickstart = async (
     _event: IpcMainInvokeEventLike,
     payload?: unknown,
-  ): VaultOpenResult => {
+  ): Promise<VaultOpenResult> => {
     const channel = IPC_CHANNELS.vaultCreateQuickstart;
     const req = validateQuickstartVaultRequest(payload);
     const manifest = createQuickstartVaultManifest(
@@ -412,9 +931,108 @@ export function createKveriaMainHost(
     }
     const manifestPath = store.saveVaultManifest(manifest);
     setActiveVault(manifest, manifestPath);
+
+    if (req.seedIfEmpty === true) {
+      const firstSource = manifest.sources[0];
+      if (firstSource !== undefined) {
+        const paths = store.resolvePaths();
+        const rootDir = resolveVaultRootUri(firstSource.rootUri, env, paths);
+        seedQuickstartNotesIfEmpty(rootDir);
+        await reconcileActiveVault(manifest);
+      }
+    }
+
     return {
       manifest,
       manifestPath,
+    };
+  };
+
+  const handleVaultCreateVault = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<VaultCreateResult> => {
+    const channel = IPC_CHANNELS.vaultCreateVault;
+    const req = validateVaultCreateRequest(payload);
+    const paths = store.resolvePaths();
+
+    const vaultId = req.id ?? slugifyVaultName(req.name);
+    if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(vaultId)) {
+      throw new IpcProtocolError(
+        "INVALID_IDENTIFIER",
+        `Derived vault id "${vaultId}" is invalid.`,
+        channel,
+      );
+    }
+
+    const rootUri =
+      req.rootPath !== undefined
+        ? resolve(req.rootPath)
+        : `$KVERIA_VAULT_PATH/${vaultId}`;
+    const resolvedRootDir = resolveVaultRootUri(rootUri, env, paths);
+
+    if (existsSync(resolvedRootDir)) {
+      const stat = lstatSync(resolvedRootDir);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        throw new IpcProtocolError(
+          "VAULT_SCOPE_VIOLATION",
+          `Vault root directory must be a non-symlink directory: ${resolvedRootDir}`,
+          channel,
+        );
+      }
+    } else {
+      mkdirSync(resolvedRootDir, { recursive: true });
+    }
+
+    const canonicalRootDir = realpathSync(resolvedRootDir);
+    const manifest: VaultManifest = {
+      schemaVersion: 1,
+      id: vaultId,
+      name: req.name,
+      createdAt:
+        req.createdAt ?? (nowIso ? nowIso() : new Date().toISOString()),
+      relocationHint: "prompt",
+      sources: [
+        {
+          id: "primary-notes",
+          label: "Notes",
+          rootUri,
+          includeGlobs: ["**/*.md", "**/*.txt"],
+          excludeGlobs: ["**/.git/**", "**/node_modules/**"],
+        },
+      ],
+    };
+
+    const validation = validateVaultManifest(manifest);
+    if (!validation.valid) {
+      throw new IpcProtocolError(
+        "VAULT_MANIFEST_INVALID",
+        validation.errors.join("; "),
+        channel,
+      );
+    }
+
+    const manifestPath = store.saveVaultManifest(manifest);
+    setActiveVault(manifest, manifestPath);
+
+    const welcomeName = normalizeNoteFileName(
+      req.initialNoteName ?? "welcome.md",
+    );
+    const initialNotePath = join(canonicalRootDir, welcomeName);
+    if (!existsSync(initialNotePath)) {
+      const initialContent =
+        req.initialNoteContent ??
+        `# ${req.name}\n\nCreated in Kveria local-first Vault.\n`;
+      writeFileAtomicallyClean(initialNotePath, initialContent);
+    }
+
+    const reconcile = await reconcileActiveVault(manifest);
+    return {
+      manifest,
+      manifestPath,
+      rootDir: canonicalRootDir,
+      initialNotePath,
+      reconcile,
     };
   };
 
@@ -511,6 +1129,284 @@ export function createKveriaMainHost(
       setActiveVault(result.manifest, result.manifestPath);
     }
     return result;
+  };
+
+  const handleVaultScanTree = (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): VaultScanTreeResult => {
+    const channel = IPC_CHANNELS.vaultScanTree;
+    const req = validateVaultScanTreeRequest(payload);
+    const maxDepth = req.maxDepth ?? 16;
+
+    const { manifest } = resolveActiveVaultAndRoots(req.vaultId, channel);
+    const paths = store.resolvePaths();
+    const nodes: VaultScannedExplorerNode[] = [];
+
+    for (const src of manifest.sources) {
+      const rawDir = resolveVaultRootUri(src.rootUri, env, paths);
+      const rootNodeId = `src-${src.id}`;
+      if (!existsSync(rawDir)) {
+        nodes.push({
+          id: rootNodeId,
+          parentId: null,
+          name: src.label,
+          path: rawDir,
+          kind: "folder",
+          status: "missing",
+          sourceRefId: src.id,
+          expanded: false,
+          children: [],
+        });
+        continue;
+      }
+
+      const stat = lstatSync(rawDir);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        nodes.push({
+          id: rootNodeId,
+          parentId: null,
+          name: src.label,
+          path: rawDir,
+          kind: "folder",
+          status: "missing",
+          sourceRefId: src.id,
+          expanded: false,
+          children: [],
+        });
+        continue;
+      }
+
+      const canonicalRoot = realpathSync(rawDir);
+      const children = scanDirectoryTree(
+        canonicalRoot,
+        canonicalRoot,
+        src.id,
+        rootNodeId,
+        0,
+        maxDepth,
+      );
+      nodes.push({
+        id: rootNodeId,
+        parentId: null,
+        name: src.label,
+        path: canonicalRoot,
+        kind: "folder",
+        status: "synced",
+        sourceRefId: src.id,
+        expanded: true,
+        children,
+      });
+    }
+
+    return {
+      vaultId: manifest.id,
+      nodes,
+    };
+  };
+
+  const handleVaultReadNote = (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): VaultReadNoteResult => {
+    const channel = IPC_CHANNELS.vaultReadNote;
+    const req = validateVaultReadNoteRequest(payload);
+    const { manifest, roots } = resolveActiveVaultAndRoots(
+      req.vaultId,
+      channel,
+    );
+    const { canonicalPath } = assertExistingNoteInsideVault(
+      req.filePath,
+      roots,
+      channel,
+    );
+    const stat = statSync(canonicalPath);
+    const content = readFileSync(canonicalPath, "utf8");
+    return {
+      vaultId: manifest.id,
+      filePath: canonicalPath,
+      content,
+      byteSize: stat.size,
+      mtimeMs: stat.mtimeMs,
+    };
+  };
+
+  const handleVaultSaveNote = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<VaultSaveNoteResult> => {
+    const channel = IPC_CHANNELS.vaultSaveNote;
+    const req = validateVaultSaveNoteRequest(payload);
+    const { manifest, roots } = resolveActiveVaultAndRoots(
+      req.vaultId,
+      channel,
+    );
+    const { canonicalPath } = resolveWritablePathInsideVault(
+      req.filePath,
+      roots,
+      channel,
+      false,
+    );
+
+    writeFileAtomicallyClean(canonicalPath, req.content);
+    const byteSize = Buffer.byteLength(req.content, "utf8");
+    const sha256 = createHash("sha256")
+      .update(req.content, "utf8")
+      .digest("hex");
+
+    let reconciled = false;
+    if (req.reconcile !== false) {
+      await reconcileActiveVault(manifest);
+      reconciled = true;
+    }
+
+    return {
+      vaultId: manifest.id,
+      filePath: canonicalPath,
+      byteSize,
+      sha256,
+      reconciled,
+    };
+  };
+
+  const resolveTargetParentDir = (
+    manifest: VaultManifest,
+    roots: readonly ScopedVaultRoot[],
+    parentDir: string | undefined,
+    sourceRefId: string | undefined,
+    channel: string,
+  ): { readonly dirPath: string; readonly root: ScopedVaultRoot } => {
+    if (parentDir !== undefined) {
+      const checked = resolveWritablePathInsideVault(
+        parentDir,
+        roots,
+        channel,
+        true,
+      );
+      if (existsSync(checked.canonicalPath)) {
+        const stat = lstatSync(checked.canonicalPath);
+        if (!stat.isDirectory()) {
+          throw new IpcProtocolError(
+            "INVALID_PAYLOAD",
+            `parentDir is not a directory: ${parentDir}`,
+            channel,
+          );
+        }
+      }
+      return { dirPath: checked.canonicalPath, root: checked.root };
+    }
+
+    const targetRoot =
+      sourceRefId !== undefined
+        ? roots.find((r) => r.sourceRef.id === sourceRefId)
+        : roots[0];
+    if (targetRoot === undefined) {
+      throw new IpcProtocolError(
+        "SOURCE_NOT_FOUND",
+        sourceRefId !== undefined
+          ? `SourceRef "${sourceRefId}" is missing or offline in Vault "${manifest.id}".`
+          : `Vault "${manifest.id}" has no online SourceRef directory.`,
+        channel,
+      );
+    }
+    return { dirPath: targetRoot.canonicalRoot, root: targetRoot };
+  };
+
+  const handleVaultCreateNote = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<VaultCreateNoteResult> => {
+    const channel = IPC_CHANNELS.vaultCreateNote;
+    const req = validateVaultCreateNoteRequest(payload);
+    const { manifest, roots } = resolveActiveVaultAndRoots(
+      req.vaultId,
+      channel,
+    );
+    const { dirPath, root } = resolveTargetParentDir(
+      manifest,
+      roots,
+      req.parentDir,
+      req.sourceRefId,
+      channel,
+    );
+
+    const normalizedName = normalizeNoteFileName(req.fileName);
+    const targetFile = join(dirPath, normalizedName);
+    const { canonicalPath } = resolveWritablePathInsideVault(
+      targetFile,
+      roots,
+      channel,
+      false,
+    );
+
+    if (existsSync(canonicalPath) && req.overwrite !== true) {
+      throw new IpcProtocolError(
+        "FILE_EXISTS",
+        `Note already exists: ${canonicalPath}`,
+        channel,
+      );
+    }
+
+    const title = normalizedName.replace(/\.(md|markdown|txt)$/i, "");
+    const content = req.content ?? `# ${title}\n\n`;
+    writeFileAtomicallyClean(canonicalPath, content);
+    await reconcileActiveVault(manifest);
+
+    return {
+      vaultId: manifest.id,
+      filePath: canonicalPath,
+      sourceRefId: root.sourceRef.id,
+      relativePath: relative(root.canonicalRoot, canonicalPath).replace(
+        /\\/g,
+        "/",
+      ),
+    };
+  };
+
+  const handleVaultCreateFolder = (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): VaultCreateFolderResult => {
+    const channel = IPC_CHANNELS.vaultCreateFolder;
+    const req = validateVaultCreateFolderRequest(payload);
+    const { manifest, roots } = resolveActiveVaultAndRoots(
+      req.vaultId,
+      channel,
+    );
+    const { dirPath, root } = resolveTargetParentDir(
+      manifest,
+      roots,
+      req.parentDir,
+      req.sourceRefId,
+      channel,
+    );
+
+    const targetFolder = join(dirPath, req.folderName);
+    const { canonicalPath } = resolveWritablePathInsideVault(
+      targetFolder,
+      roots,
+      channel,
+      false,
+    );
+
+    if (existsSync(canonicalPath)) {
+      throw new IpcProtocolError(
+        "FILE_EXISTS",
+        `Folder or file already exists: ${canonicalPath}`,
+        channel,
+      );
+    }
+
+    mkdirSync(canonicalPath, { recursive: true });
+    return {
+      vaultId: manifest.id,
+      folderPath: canonicalPath,
+      sourceRefId: root.sourceRef.id,
+      relativePath: relative(root.canonicalRoot, canonicalPath).replace(
+        /\\/g,
+        "/",
+      ),
+    };
   };
 
   const handleQcceQuery = async (
@@ -641,6 +1537,174 @@ export function createKveriaMainHost(
     }
   };
 
+  const handleDialogOpenPath = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<DialogOpenPathResult> => {
+    const channel = IPC_CHANNELS.dialogOpenPath;
+    const req = validateDialogOpenPathRequest(payload);
+    if (typeof dialogProvider?.showOpenDialog !== "function") {
+      throw new IpcProtocolError(
+        "DIALOG_UNAVAILABLE",
+        "Native OS file dialog is unavailable in this host environment.",
+        channel,
+      );
+    }
+
+    const properties: string[] = [];
+    let filters:
+      | readonly {
+          readonly name: string;
+          readonly extensions: readonly string[];
+        }[]
+      | undefined;
+
+    if (req.mode === "open-folder") {
+      properties.push("openDirectory");
+    } else {
+      properties.push("openFile");
+    }
+    if (req.allowMultiple === true && req.mode !== "open-vault") {
+      properties.push("multiSelections");
+    }
+    if (req.mode === "open-vault") {
+      filters = [{ name: "Kveria Vault Manifest", extensions: ["jsonc"] }];
+    } else if (req.mode === "open-kvpkg") {
+      filters = [{ name: "Kveria Plugin Bundle", extensions: ["kvpkg"] }];
+    }
+
+    const result = await dialogProvider.showOpenDialog({
+      ...(req.title !== undefined ? { title: req.title } : {}),
+      ...(req.defaultPath !== undefined
+        ? { defaultPath: req.defaultPath }
+        : {}),
+      properties,
+      ...(filters !== undefined ? { filters } : {}),
+    });
+
+    return {
+      canceled: Boolean(result.canceled),
+      filePaths: [...(result.filePaths ?? [])],
+    };
+  };
+
+  const handleProfileGet = (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): ProfileGetResult => {
+    const req = validateProfileGetRequest(payload);
+    const profileId = req.profileId ?? "default";
+    const profile = store.readProfile(profileId);
+    const keybindings = store.readKeybindings(profileId);
+    const activeVault: VaultOpenResult | null =
+      activeVaultManifest !== null
+        ? {
+            manifest: activeVaultManifest,
+            manifestPath:
+              activeVaultPath ??
+              store.resolveVaultManifestPath(activeVaultManifest.id),
+          }
+        : null;
+
+    return {
+      profile,
+      keybindings,
+      activeVault,
+      paths: store.resolvePaths(),
+      isFirstLaunch: store.isFirstLaunch(),
+    };
+  };
+
+  const handleProfileUpdate = (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): ProfileUpdateResult => {
+    const channel = IPC_CHANNELS.profileUpdate;
+    const req = validateProfileUpdateRequest(payload);
+    const profileId = req.profileId ?? "default";
+
+    const existing = store.readProfile(profileId);
+    const baseProfile =
+      existing ??
+      createDefaultProfile({
+        locale: req.locale ?? "en",
+        theme: req.theme ?? "system",
+      });
+    const normalizedBase = normalizeProfileConfig({
+      ...baseProfile,
+      id: profileId,
+    });
+
+    const nextKeymapOverrides =
+      req.keymapOverrides !== undefined
+        ? req.keymapOverrides
+        : normalizedBase.keymapOverrides;
+    const effectiveBindings = resolveKeybindings(nextKeymapOverrides);
+    const conflicts = detectKeybindingConflicts(effectiveBindings);
+    if (conflicts.length > 0) {
+      throw new IpcProtocolError(
+        "KEYBINDING_CONFLICT",
+        `Keybinding conflict detected: ${conflicts
+          .map(
+            (c) =>
+              `${c.normalizedChord} (${c.when}: ${c.primaryCommandId} vs ${c.conflictingCommandId})`,
+          )
+          .join("; ")}`,
+        channel,
+      );
+    }
+
+    const nextProfile: ProfileConfig = normalizeProfileConfig({
+      ...normalizedBase,
+      id: profileId,
+      ...(req.locale !== undefined ? { locale: req.locale } : {}),
+      ...(req.theme !== undefined ? { theme: req.theme } : {}),
+      ...(req.vimPreviewEnabled !== undefined
+        ? { vimPreviewEnabled: req.vimPreviewEnabled }
+        : {}),
+      ...(req.appearance !== undefined
+        ? {
+            appearance: {
+              ...normalizedBase.appearance,
+              ...req.appearance,
+            },
+          }
+        : {}),
+      ...(req.editorBehavior !== undefined
+        ? {
+            editorBehavior: {
+              ...normalizedBase.editorBehavior,
+              ...req.editorBehavior,
+            },
+          }
+        : {}),
+      keymapOverrides: nextKeymapOverrides,
+      ...(req.hardwareAcceleration !== undefined
+        ? { hardwareAcceleration: req.hardwareAcceleration }
+        : {}),
+      ...(req.airGapped !== undefined ? { airGapped: req.airGapped } : {}),
+      ...(req.recentVaultIds !== undefined
+        ? { recentVaultIds: req.recentVaultIds }
+        : {}),
+    });
+
+    const profileFile = store.saveProfile(nextProfile);
+    const keybindings: ProfileKeybindingsDocument = {
+      schemaVersion: 1,
+      overrides: nextProfile.keymapOverrides,
+      bindings:
+        effectiveBindings.length > 0 ? effectiveBindings : DEFAULT_KEYBINDINGS,
+    };
+    const keybindingsFile = store.saveKeybindings(profileId, keybindings);
+
+    return {
+      profile: nextProfile,
+      profileFile,
+      keybindings,
+      keybindingsFile,
+    };
+  };
+
   const handlePtyOpen = async (
     _event: IpcMainInvokeEventLike,
     payload?: unknown,
@@ -676,20 +1740,52 @@ export function createKveriaMainHost(
     };
   };
 
+  const handlePtySetApproval = (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): PtySetApprovalResult => {
+    const req = validatePtySetApprovalRequest(payload);
+    interactivePtyApproved = req.approved;
+    return { approved: interactivePtyApproved };
+  };
+
+  const handleAppGetGpuStatus = (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): GpuStatusSummary => {
+    validateAppGetGpuStatusRequest(payload);
+    if (gpuStatusProvider !== null) {
+      return gpuStatusProvider();
+    }
+    const config = resolveGpuAccelerationConfig(env);
+    return collectGpuStatusSummary(undefined, config, []);
+  };
+
   const handlers: Readonly<Record<IpcChannelName, IpcMainInvokeHandler>> = {
     [IPC_CHANNELS.pathsResolve]: handlePathsResolve,
     [IPC_CHANNELS.onboardingComplete]: handleOnboardingComplete,
     [IPC_CHANNELS.vaultOpen]: handleVaultOpen,
     [IPC_CHANNELS.vaultCreateQuickstart]: handleVaultCreateQuickstart,
+    [IPC_CHANNELS.vaultCreateVault]: handleVaultCreateVault,
     [IPC_CHANNELS.vaultReconcile]: handleVaultReconcile,
     [IPC_CHANNELS.vaultRelocateSource]: handleVaultRelocateSource,
+    [IPC_CHANNELS.vaultScanTree]: handleVaultScanTree,
+    [IPC_CHANNELS.vaultReadNote]: handleVaultReadNote,
+    [IPC_CHANNELS.vaultSaveNote]: handleVaultSaveNote,
+    [IPC_CHANNELS.vaultCreateNote]: handleVaultCreateNote,
+    [IPC_CHANNELS.vaultCreateFolder]: handleVaultCreateFolder,
     [IPC_CHANNELS.qcceQuery]: handleQcceQuery,
     [IPC_CHANNELS.doctorRun]: handleDoctorRun,
     [IPC_CHANNELS.pluginInstallLocal]: handlePluginInstallLocal,
+    [IPC_CHANNELS.dialogOpenPath]: handleDialogOpenPath,
+    [IPC_CHANNELS.profileGet]: handleProfileGet,
+    [IPC_CHANNELS.profileUpdate]: handleProfileUpdate,
     [IPC_CHANNELS.ptyOpen]: handlePtyOpen,
     [IPC_CHANNELS.ptyWrite]: handlePtyWrite,
     [IPC_CHANNELS.ptyResize]: handlePtyResize,
     [IPC_CHANNELS.ptyClose]: handlePtyClose,
+    [IPC_CHANNELS.ptySetApproval]: handlePtySetApproval,
+    [IPC_CHANNELS.appGetGpuStatus]: handleAppGetGpuStatus,
   };
 
   return {
@@ -699,6 +1795,9 @@ export function createKveriaMainHost(
     get activeVaultPath(): string | null {
       return activeVaultPath;
     },
+    get interactivePtyApproved(): boolean {
+      return interactivePtyApproved;
+    },
     store,
     ptyManager,
     handlers,
@@ -707,13 +1806,15 @@ export function createKveriaMainHost(
       return await handler({}, payload);
     },
     setActiveVault,
+    setDialog,
+    setGpuStatusProvider,
     attachWebContents,
     dispose,
   };
 }
 
 /**
- * Registers all 13 schema-validated Kveria IPC handlers onto an Electron
+ * Registers all schema-validated Kveria IPC handlers onto an Electron
  * `ipcMain`-compatible dispatcher and returns a cleanup callback.
  *
  * @param ipcMain Electron `ipcMain` instance or in-memory test mock.
@@ -737,13 +1838,25 @@ export function registerIpcHandlers(
   };
 }
 
+function readPersistedHardwareAccelerationFlag(
+  store: XdgPersistenceStore,
+): boolean | undefined {
+  try {
+    const profile = store.readProfile("default");
+    return profile?.hardwareAcceleration;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Verifies renderer sandbox flags, dynamically imports Electron without static
- * bundler coupling, attaches `DEFAULT_DESKTOP_CSP` headers, registers all 13 IPC
+ * Verifies renderer sandbox flags, applies hardware acceleration switches before
+ * `app.whenReady()`, dynamically imports Electron without static bundler
+ * coupling, attaches `DEFAULT_DESKTOP_CSP` headers, registers all IPC
  * handlers, and launches the primary sandboxed `BrowserWindow`.
  *
  * @param options Window dimensions, preload path, renderer entry, and optional mocks.
- * @returns Running host, created window handle, and IPC unregister callback.
+ * @returns Running host, created window handle, GPU config, and IPC unregister callback.
  * @throws {Error} If sandbox `webPreferences` are weakened or Electron import fails.
  */
 export async function launchElectronApp(
@@ -763,9 +1876,27 @@ export async function launchElectronApp(
     (() => import(ELECTRON_SPECIFIER) as Promise<ElectronModuleLike>);
   const electron = await importElectron();
 
+  const env = options.hostOptions?.env ?? process.env;
+  const host = options.host ?? createKveriaMainHost(options.hostOptions);
+  const gpuConfig =
+    options.gpuConfig ??
+    resolveGpuAccelerationConfig(
+      env,
+      readPersistedHardwareAccelerationFlag(host.store),
+    );
+  const switchesApplied =
+    options.switchesApplied ??
+    applyElectronHardwareAccelerationSwitches(electron.app, gpuConfig);
+
   await electron.app.whenReady();
 
-  const host = options.host ?? createKveriaMainHost(options.hostOptions);
+  if (electron.dialog !== undefined) {
+    host.setDialog(electron.dialog);
+  }
+  host.setGpuStatusProvider(() =>
+    collectGpuStatusSummary(electron.app, gpuConfig, switchesApplied),
+  );
+
   const rawUnregister = registerIpcHandlers(electron.ipcMain, host);
   let unregistered = false;
   const unregister = (): void => {
@@ -828,6 +1959,8 @@ export async function launchElectronApp(
   return {
     host,
     window,
+    gpuConfig,
+    switchesApplied,
     unregister,
   };
 }

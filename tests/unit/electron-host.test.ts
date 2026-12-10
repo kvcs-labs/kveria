@@ -13,7 +13,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  createDefaultProfile,
   createQuickstartVaultManifest,
+  DEFAULT_PROFILE_APPEARANCE,
+  DEFAULT_PROFILE_EDITOR_BEHAVIOR,
+  normalizeProfileConfig,
   openKvcsVaultLedger,
   openVaultDatabase,
   packKvpkgFromEntries,
@@ -22,6 +26,7 @@ import {
 } from "@kveria/core";
 import { validatePluginManifest } from "@kveria/plugin-sdk";
 import {
+  applyElectronHardwareAccelerationSwitches,
   assertSandboxWebPreferences,
   createKveriaMainHost,
   createKveriaPreloadApi,
@@ -34,6 +39,7 @@ import {
   launchElectronApp,
   parseJsoncContent,
   registerIpcHandlers,
+  resolveGpuAccelerationConfig,
   writeFileAtomicallyWithBackup,
   type ContextBridgeLike,
   type ElectronModuleLike,
@@ -267,18 +273,29 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
     expect(Object.keys(api).sort()).toEqual([
       "closePty",
       "completeOnboarding",
+      "createFolder",
+      "createNote",
       "createQuickstartVault",
+      "createVault",
+      "getGpuStatus",
+      "getProfile",
       "installLocalPlugin",
       "onPtyData",
       "onPtyExit",
+      "openDialogPath",
       "openPty",
       "openVault",
       "queryQcce",
+      "readNote",
       "reconcileVault",
       "relocateVaultSource",
       "resizePty",
       "resolvePaths",
       "runDoctor",
+      "saveNote",
+      "scanVaultTree",
+      "setPtyApproval",
+      "updateProfile",
       "writePty",
     ]);
     const rawApiRecord = api as unknown as Record<string, unknown>;
@@ -870,5 +887,450 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
     const result = await api.reconcileVault({ vaultId: customManifest.id });
     expect(result.summary.addedCount).toBe(1);
     expect(result.offlineSourceIds).toEqual(["extra-token"]);
+  });
+
+  test("profile schema customization, normalization, and conflict-checked profile:get / profile:update", async () => {
+    const legacy = normalizeProfileConfig({
+      schemaVersion: 1,
+      id: "default",
+      locale: "zh-CN",
+      theme: "light",
+      vimPreviewEnabled: true,
+      recentVaultIds: ["v1"],
+      providers: [],
+      keymapOverrides: {},
+    });
+    expect(legacy.appearance).toEqual(DEFAULT_PROFILE_APPEARANCE);
+    expect(legacy.editorBehavior).toEqual(DEFAULT_PROFILE_EDITOR_BEHAVIOR);
+    expect(legacy.hardwareAcceleration).toBe(true);
+    expect(legacy.airGapped).toBe(false);
+
+    const defProfile = createDefaultProfile({ locale: "en", theme: "dark" });
+    expect(defProfile.appearance?.accentSeed).toBe("indigo");
+    expect(defProfile.hardwareAcceleration).toBe(true);
+
+    const tempDir = makeTempDir();
+    const env = makeIsolatedEnv(tempDir);
+    const host = createKveriaMainHost({ env });
+    const { ipcMain, ipcRenderer } = createInMemoryIpcPair();
+    registerIpcHandlers(ipcMain, host);
+    const api = createKveriaPreloadApi(ipcRenderer);
+
+    const beforeOnboarding = await api.getProfile();
+    expect(beforeOnboarding.isFirstLaunch).toBe(true);
+    expect(beforeOnboarding.profile).toBeNull();
+
+    await api.completeOnboarding({
+      locale: "en",
+      theme: "dark",
+      createQuickstart: false,
+    });
+
+    const updated = await api.updateProfile({
+      appearance: {
+        accentSeed: "emerald",
+        uiFontFamily: "IBM Plex Sans, sans-serif",
+        uiFontSizePx: 15,
+        editorFontSizePx: 16,
+        editorLineHeight: 1.75,
+        density: "compact",
+        readableLineWidth: "wide",
+        cornerStyle: "pill",
+      },
+      editorBehavior: {
+        showLineNumbers: true,
+        tabSize: 4,
+        defaultViewMode: "source",
+      },
+      hardwareAcceleration: false,
+      airGapped: true,
+      keymapOverrides: {
+        "workbench.quickOpen": "Mod+O",
+      },
+    });
+
+    expect(updated.profile.appearance?.accentSeed).toBe("emerald");
+    expect(updated.profile.appearance?.density).toBe("compact");
+    expect(updated.profile.editorBehavior?.tabSize).toBe(4);
+    expect(updated.profile.hardwareAcceleration).toBe(false);
+    expect(updated.profile.airGapped).toBe(true);
+    expect(updated.profile.keymapOverrides["workbench.quickOpen"]).toBe(
+      "Mod+O",
+    );
+
+    const fetched = await api.getProfile();
+    expect(fetched.profile?.appearance?.accentSeed).toBe("emerald");
+    expect(fetched.keybindings?.overrides["workbench.quickOpen"]).toBe("Mod+O");
+
+    // Colliding keybinding override must be rejected without corrupting saved keybindings.
+    await expectProtocolError(
+      api.updateProfile({
+        keymapOverrides: {
+          "workbench.quickOpen": "Mod+Shift+P",
+        },
+      }),
+      "KEYBINDING_CONFLICT",
+    );
+    const afterReject = await api.getProfile();
+    expect(afterReject.profile?.keymapOverrides["workbench.quickOpen"]).toBe(
+      "Mod+O",
+    );
+  });
+
+  test("GPU acceleration is enabled by default with Linux/Wayland switches and explicit opt-out", async () => {
+    const linuxWaylandCfg = resolveGpuAccelerationConfig(
+      { WAYLAND_DISPLAY: "wayland-0" },
+      undefined,
+      "linux",
+    );
+    expect(linuxWaylandCfg.hardwareAccelerationEnabled).toBe(true);
+    expect(linuxWaylandCfg.optOutReason).toBe("none");
+    expect(linuxWaylandCfg.waylandDetected).toBe(true);
+    expect(linuxWaylandCfg.switches).toEqual([
+      { name: "enable-gpu-rasterization" },
+      { name: "enable-zero-copy" },
+      { name: "ozone-platform-hint", value: "auto" },
+      {
+        name: "enable-features",
+        value: "UseOzonePlatform,WaylandWindowDecorations",
+      },
+    ]);
+
+    const envDisabled = resolveGpuAccelerationConfig(
+      {
+        KVERIA_DISABLE_HARDWARE_ACCELERATION: "1",
+        WAYLAND_DISPLAY: "wayland-0",
+      },
+      true,
+      "linux",
+    );
+    expect(envDisabled.hardwareAccelerationEnabled).toBe(false);
+    expect(envDisabled.optOutReason).toBe("env");
+    expect(envDisabled.switches).toEqual([]);
+
+    const profileDisabled = resolveGpuAccelerationConfig({}, false, "linux");
+    expect(profileDisabled.hardwareAccelerationEnabled).toBe(false);
+    expect(profileDisabled.optOutReason).toBe("profile");
+
+    const callOrder: string[] = [];
+    const appended: Array<[string, string | undefined]> = [];
+    let disableCalled = false;
+
+    const switchesApplied = applyElectronHardwareAccelerationSwitches(
+      {
+        commandLine: {
+          appendSwitch(name, value) {
+            callOrder.push(`switch:${name}`);
+            appended.push([name, value]);
+          },
+        },
+        disableHardwareAcceleration() {
+          disableCalled = true;
+        },
+      },
+      linuxWaylandCfg,
+    );
+    expect(disableCalled).toBe(false);
+    expect(appended).toHaveLength(4);
+    expect(switchesApplied).toContain("enable-gpu-rasterization");
+
+    const tempDir = makeTempDir();
+    const env = makeIsolatedEnv(tempDir);
+    const { ipcMain, ipcRenderer } = createInMemoryIpcPair();
+    const mockElectron: ElectronModuleLike = {
+      app: {
+        commandLine: {
+          appendSwitch(name, value) {
+            callOrder.push(`launch-switch:${name}=${value ?? ""}`);
+          },
+        },
+        disableHardwareAcceleration() {
+          disableCalled = true;
+        },
+        getGPUFeatureStatus() {
+          return {
+            gpu_compositing: "enabled",
+            webgl: "enabled",
+            video_decode: "enabled",
+            vulkan: "disabled_off",
+          };
+        },
+        whenReady() {
+          callOrder.push("whenReady");
+          return Promise.resolve();
+        },
+        on() {},
+        quit() {},
+      },
+      BrowserWindow: class {
+        loadFile() {
+          return Promise.resolve();
+        }
+        loadURL() {
+          return Promise.resolve();
+        }
+      },
+      ipcMain,
+    };
+
+    const launched = await launchElectronApp({
+      hostOptions: { env },
+      gpuConfig: linuxWaylandCfg,
+      electronImporter: () => Promise.resolve(mockElectron),
+    });
+    expect(disableCalled).toBe(false);
+    const firstSwitchIdx = callOrder.findIndex((item) =>
+      item.startsWith("launch-switch:"),
+    );
+    const readyIdx = callOrder.indexOf("whenReady");
+    expect(firstSwitchIdx).toBeGreaterThanOrEqual(0);
+    expect(firstSwitchIdx).toBeLessThan(readyIdx);
+
+    const api = createKveriaPreloadApi(ipcRenderer);
+    const gpuStatus = await api.getGpuStatus();
+    expect(gpuStatus.hardwareAccelerationEnabled).toBe(true);
+    expect(gpuStatus.compositing).toBe("enabled");
+    expect(gpuStatus.webgl).toBe("enabled");
+    expect(gpuStatus.switchesApplied).toContain("enable-gpu-rasterization");
+    launched.unregister();
+  });
+
+  test("dialog:openPath handles unavailable dialog and forwards open modes cleanly", async () => {
+    const tempDir = makeTempDir();
+    const env = makeIsolatedEnv(tempDir);
+    const headlessHost = createKveriaMainHost({ env });
+    const headlessPair = createInMemoryIpcPair();
+    registerIpcHandlers(headlessPair.ipcMain, headlessHost);
+    const headlessApi = createKveriaPreloadApi(headlessPair.ipcRenderer);
+
+    await expectProtocolError(
+      headlessApi.openDialogPath({ mode: "open-folder" }),
+      "DIALOG_UNAVAILABLE",
+    );
+
+    const capturedOptions: Array<Record<string, unknown>> = [];
+    const dialogHost = createKveriaMainHost({
+      env,
+      dialog: {
+        showOpenDialog(options) {
+          capturedOptions.push({ ...options });
+          return Promise.resolve({
+            canceled: false,
+            filePaths: [join(tempDir, "picked-vault.vault.jsonc")],
+          });
+        },
+      },
+    });
+    const dialogPair = createInMemoryIpcPair();
+    registerIpcHandlers(dialogPair.ipcMain, dialogHost);
+    const dialogApi = createKveriaPreloadApi(dialogPair.ipcRenderer);
+
+    const res = await dialogApi.openDialogPath({
+      mode: "open-vault",
+      title: "Select Vault Manifest",
+      defaultPath: tempDir,
+    });
+    expect(res.canceled).toBe(false);
+    expect(res.filePaths).toEqual([join(tempDir, "picked-vault.vault.jsonc")]);
+    expect(capturedOptions[0]?.properties).toEqual(["openFile"]);
+    expect(capturedOptions[0]?.filters).toEqual([
+      { name: "Kveria Vault Manifest", extensions: ["jsonc"] },
+    ]);
+
+    await expectProtocolError(
+      dialogApi.openDialogPath({
+        mode: "open-folder",
+        defaultPath: `${tempDir}/../escape`,
+      }),
+      "INVALID_PAYLOAD",
+    );
+  });
+
+  test("quickstart disk seeding, createVault, scanTree, note CRUD, and Vault confinement guards", async () => {
+    const tempDir = makeTempDir();
+    const env = makeIsolatedEnv(tempDir);
+    const host = createKveriaMainHost({
+      env,
+      nowIso: () => "2026-12-10T08:00:00.000Z",
+    });
+    const { ipcMain, ipcRenderer } = createInMemoryIpcPair();
+    registerIpcHandlers(ipcMain, host);
+    const api = createKveriaPreloadApi(ipcRenderer);
+
+    // 1. completeOnboarding({ createQuickstart: true }) seeds starter notes & reconciles immediately.
+    const onboarding = await api.completeOnboarding({
+      locale: "en",
+      theme: "dark",
+      createQuickstart: true,
+      createdAt: "2026-12-10T08:00:00.000Z",
+    });
+    expect(onboarding.quickstartVault?.id).toBe("quickstart-vault");
+    const quickstartRoot = join(
+      onboarding.paths.defaultVaultsDir,
+      "quickstart",
+    );
+    expect(
+      existsSync(join(quickstartRoot, "notes", "quickstart-note.md")),
+    ).toBe(true);
+    expect(
+      existsSync(join(quickstartRoot, "notes", "k5-offsets-spec.md")),
+    ).toBe(true);
+
+    const doctorOk = await api.runDoctor({
+      vaultId: "quickstart-vault",
+      checkHorizons: true,
+      checkCharCutoffs: true,
+    });
+    expect(doctorOk.ok).toBe(true);
+
+    const quickstartQuery = await api.queryQcce({
+      vaultId: "quickstart-vault",
+      question: "quoteSha256",
+    });
+    expect(quickstartQuery.ftsHits.length).toBeGreaterThanOrEqual(1);
+
+    // 2. createVault creates a new local vault + welcome note + ignores .git/symlinks in scanTree.
+    const customVaultDir = join(tempDir, "research-vault-dir");
+    const created = await api.createVault({
+      name: "Research Vault",
+      rootPath: customVaultDir,
+      initialNoteName: "index",
+      initialNoteContent: "# Research Index\n\nInitial note.\n",
+      createdAt: "2026-12-10T08:00:00.000Z",
+    });
+    expect(created.manifest.id).toBe("research-vault");
+    expect(existsSync(created.initialNotePath)).toBe(true);
+    expect(created.reconcile.summary.addedCount).toBe(1);
+
+    mkdirSync(join(customVaultDir, ".git"), { recursive: true });
+    writeFileSync(join(customVaultDir, ".git", "HEAD"), "ref: main\n", "utf8");
+    const outsideSecret = join(tempDir, "outside-secret.md");
+    writeFileSync(outsideSecret, "# Secret Outside Vault\n", "utf8");
+    symlinkSync(outsideSecret, join(customVaultDir, "escape-link.md"));
+
+    const folderRes = await api.createFolder({
+      folderName: "papers",
+    });
+    expect(folderRes.relativePath).toBe("papers");
+
+    const noteRes = await api.createNote({
+      parentDir: folderRes.folderPath,
+      fileName: "doyle-tms",
+      content: "# Doyle TMS\n\nNon-monotonic justifications.\n",
+    });
+    expect(noteRes.relativePath).toBe("papers/doyle-tms.md");
+
+    // Refuses overwrite unless overwrite: true.
+    await expectProtocolError(
+      api.createNote({
+        parentDir: folderRes.folderPath,
+        fileName: "doyle-tms.md",
+        content: "overwrite attempt",
+      }),
+      "FILE_EXISTS",
+    );
+
+    const tree = await api.scanVaultTree();
+    expect(tree.vaultId).toBe("research-vault");
+    const rootChildren = tree.nodes[0]?.children ?? [];
+    expect(rootChildren.some((n) => n.name === ".git")).toBe(false);
+    expect(rootChildren.some((n) => n.name === "escape-link.md")).toBe(false);
+    expect(rootChildren.some((n) => n.name === "papers")).toBe(true);
+
+    const readBack = await api.readNote({ filePath: noteRes.filePath });
+    expect(readBack.content).toContain("Non-monotonic justifications");
+
+    const saved = await api.saveNote({
+      filePath: noteRes.filePath,
+      content: "# Doyle TMS\n\nUpdated with grounded K-5 offsets.\n",
+    });
+    expect(saved.reconciled).toBe(true);
+    // Zero .bak or .tmp clutter inside user Markdown folder.
+    const papersEntries = readdirSync(folderRes.folderPath);
+    expect(papersEntries).toEqual(["doyle-tms.md"]);
+
+    const updatedRead = await api.readNote({ filePath: noteRes.filePath });
+    expect(updatedRead.content).toContain("Updated with grounded K-5 offsets");
+
+    // 3. Vault scope violations on out-of-vault files, symlinks, and '..' traversal.
+    await expectProtocolError(
+      api.readNote({ filePath: outsideSecret }),
+      "VAULT_SCOPE_VIOLATION",
+    );
+    await expectProtocolError(
+      api.readNote({ filePath: join(customVaultDir, "escape-link.md") }),
+      "VAULT_SCOPE_VIOLATION",
+    );
+    await expectProtocolError(
+      api.readNote({ filePath: `${customVaultDir}/../outside-secret.md` }),
+      "VAULT_SCOPE_VIOLATION",
+    );
+    await expectProtocolError(
+      api.saveNote({ filePath: outsideSecret, content: "pwned" }),
+      "VAULT_SCOPE_VIOLATION",
+    );
+    await expectProtocolError(
+      api.createNote({ parentDir: tempDir, fileName: "escape.md" }),
+      "VAULT_SCOPE_VIOLATION",
+    );
+    await expectProtocolError(
+      api.createFolder({ parentDir: tempDir, folderName: "escape-dir" }),
+      "VAULT_SCOPE_VIOLATION",
+    );
+  });
+
+  test("kveria:pty:setApproval fails closed at startup and unlocks/locks pty:open interactively", async () => {
+    const tempDir = makeTempDir();
+    const env = makeIsolatedEnv(tempDir);
+    const writes: string[] = [];
+    const host = createKveriaMainHost({
+      env,
+      ptyOptions: {
+        defaultCwd: tempDir,
+        allowedCwds: [tempDir],
+        ptyFactory(_command, _args, opts) {
+          return {
+            pid: 99123,
+            cols: opts.cols,
+            rows: opts.rows,
+            onData() {},
+            onExit() {},
+            write(data) {
+              writes.push(data);
+            },
+            resize() {},
+            kill() {},
+          };
+        },
+      },
+    });
+    const { ipcMain, ipcRenderer } = createInMemoryIpcPair();
+    registerIpcHandlers(ipcMain, host);
+    const api = createKveriaPreloadApi(ipcRenderer);
+
+    expect(host.interactivePtyApproved).toBe(false);
+    await expectProtocolError(
+      api.openPty({ command: "sh", cwd: tempDir }),
+      "PTY_CAPABILITY_DENIED",
+    );
+
+    const granted = await api.setPtyApproval({ approved: true });
+    expect(granted.approved).toBe(true);
+    expect(host.interactivePtyApproved).toBe(true);
+
+    const session = await api.openPty({ command: "sh", cwd: tempDir });
+    expect(session.pid).toBe(99123);
+    await api.writePty({ sessionId: session.sessionId, data: "pwd\n" });
+    expect(writes).toEqual(["pwd\n"]);
+
+    const revoked = await api.setPtyApproval({ approved: false });
+    expect(revoked.approved).toBe(false);
+    await expectProtocolError(
+      api.openPty({ command: "sh", cwd: tempDir }),
+      "PTY_CAPABILITY_DENIED",
+    );
+
+    await api.closePty({ sessionId: session.sessionId });
+    host.dispose();
   });
 });

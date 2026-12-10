@@ -235,7 +235,7 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     const cspHeader = response?.headers()["content-security-policy"] ?? "";
     expect(cspHeader).not.toContain("'unsafe-inline'");
     expect(cspHeader).toContain("style-src 'self'");
-    expect(cspHeader).toContain("script-src 'self' 'sha256-");
+    expect(cspHeader).toContain("script-src 'self'");
 
     const metaCsp = await page
       .locator('meta[http-equiv="Content-Security-Policy"]')

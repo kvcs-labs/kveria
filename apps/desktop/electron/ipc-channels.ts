@@ -1,0 +1,40 @@
+/** Canonical IPC channel names exposed across Kveria Electron preload/main. */
+export const IPC_CHANNELS = {
+  pathsResolve: "kveria:paths:resolve",
+  onboardingComplete: "kveria:onboarding:complete",
+  vaultOpen: "kveria:vault:open",
+  vaultCreateQuickstart: "kveria:vault:createQuickstart",
+  vaultCreateVault: "kveria:vault:createVault",
+  vaultReconcile: "kveria:vault:reconcile",
+  vaultRelocateSource: "kveria:vault:relocateSource",
+  vaultScanTree: "kveria:vault:scanTree",
+  vaultReadNote: "kveria:vault:readNote",
+  vaultSaveNote: "kveria:vault:saveNote",
+  vaultCreateNote: "kveria:vault:createNote",
+  vaultCreateFolder: "kveria:vault:createFolder",
+  qcceQuery: "kveria:qcce:query",
+  doctorRun: "kveria:doctor:run",
+  pluginInstallLocal: "kveria:plugin:installLocal",
+  dialogOpenPath: "kveria:dialog:openPath",
+  profileGet: "kveria:profile:get",
+  profileUpdate: "kveria:profile:update",
+  ptyOpen: "kveria:pty:open",
+  ptyWrite: "kveria:pty:write",
+  ptyResize: "kveria:pty:resize",
+  ptyClose: "kveria:pty:close",
+  ptySetApproval: "kveria:pty:setApproval",
+  appGetGpuStatus: "kveria:app:getGpuStatus",
+} as const;
+
+/** Union of all valid Kveria IPC channel strings. */
+export type IpcChannelName = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
+
+/** Canonical renderer push event channels emitted from Electron main to renderer. */
+export const IPC_EVENT_CHANNELS = {
+  ptyData: "kveria:pty:data",
+  ptyExit: "kveria:pty:exit",
+} as const;
+
+/** Union of all valid Kveria IPC push event channel strings. */
+export type IpcEventChannelName =
+  (typeof IPC_EVENT_CHANNELS)[keyof typeof IPC_EVENT_CHANNELS];
