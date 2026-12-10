@@ -28,5 +28,30 @@ describe("Desktop React 19 UI Surface", () => {
     expect(activeHtml).toContain("Quickstart Vault");
     expect(activeHtml).toContain("Vim Preview: Modal Active");
     expect(activeHtml).toContain("Agent Terminal Multiplexer");
+    expect(activeHtml).toContain('data-testid="kveria-open-command-palette"');
+    expect(activeHtml).toContain('data-testid="kveria-header-gpu-badge"');
+    expect(activeHtml).toContain('data-testid="kveria-header-save-note"');
+    expect(activeHtml).toContain('data-testid="kveria-context-inspector"');
+  });
+
+  test("renders onboarding browse folder button and empty workspace local folder actions", () => {
+    const onboardingStore = createWorkbenchStore({
+      isFirstLaunch: true,
+      locale: "en",
+    });
+    onboardingStore.getState().setOnboardingStep("finish");
+    const onboardingHtml = renderToStaticMarkup(
+      <KveriaApp store={onboardingStore} />,
+    );
+    expect(onboardingHtml).toContain(
+      'data-testid="kveria-onboarding-browse-folder"',
+    );
+
+    onboardingStore.getState().completeOnboarding({ createQuickstart: false });
+    const emptyHtml = renderToStaticMarkup(
+      <KveriaApp store={onboardingStore} />,
+    );
+    expect(emptyHtml).toContain('data-testid="kveria-empty-open-folder"');
+    expect(emptyHtml).toContain('data-testid="kveria-empty-create-vault"');
   });
 });

@@ -1,11 +1,27 @@
-import { useId, useState, type DragEvent, type FormEvent } from "react";
+import {
+  useId,
+  useState,
+  type DragEvent,
+  type FormEvent,
+  type MouseEvent,
+} from "react";
 import type { LocaleId } from "@kveria/core";
 import { getWorkbenchTranslations } from "./i18n.ts";
-import type {
-  DroppedFileEntry,
-  ExplorerNodeKind,
-  ExplorerSourceStatus,
-  VaultExplorerNode,
+import {
+  IconChevronDown,
+  IconChevronRight,
+  IconFileText,
+  IconFolder,
+  IconFolderOpen,
+  IconImage,
+  IconPlus,
+} from "./Icons.tsx";
+import {
+  getKveriaBridge,
+  type DroppedFileEntry,
+  type ExplorerNodeKind,
+  type ExplorerSourceStatus,
+  type VaultExplorerNode,
 } from "./types.ts";
 
 const MEDIA_EXTENSIONS: ReadonlySet<string> = new Set([
@@ -20,6 +36,8 @@ const MEDIA_EXTENSIONS: ReadonlySet<string> = new Set([
   "gif",
   "avif",
 ]);
+
+const MAX_BROWSER_READ_BYTES = 2 * 1024 * 1024;
 
 /**
  * Infers whether a file name represents visual reader media or a text/Markdown note
@@ -95,6 +113,9 @@ export interface VaultExplorerProps {
   readonly onSelectNode: (nodeId: string) => void;
   readonly onLocateMissingSource: (sourceNodeId: string) => void;
   readonly onIngestFiles: (files: readonly DroppedFileEntry[]) => void;
+  readonly onCreateNote?: (fileName: string) => Promise<boolean> | void;
+  readonly onCreateFolder?: (folderName: string) => Promise<boolean> | void;
+  readonly onOpenVault?: () => Promise<boolean> | void;
 }
 
 function getStatusBadgeLabel(
@@ -115,9 +136,10 @@ function getStatusBadgeLabel(
 }
 
 /**
- * Accessible multi-source Vault Explorer tree supporting search filtering,
- * collapsible folders, status badges (`Synced`, `Relocated`, `Missing`, `Stale`),
- * HTML5 drag-and-drop file/folder ingestion, and keyboard/pointer fallback input.
+ * Accessible multi-source Vault Explorer tree supporting `+ New Note`, `+ New Folder`,
+ * `Open Vault`, search filtering, collapsible folders, status badges
+ * (`Synced`, `Relocated`, `Missing`, `Stale`), HTML5 drag-and-drop, native Electron
+ * OS picker, and browser `File.text()` ingestion.
  *
  * @param props Explorer state and interaction callbacks.
  * @returns Accessible sidebar explorer panel.
@@ -133,15 +155,24 @@ export function VaultExplorer({
   onSelectNode,
   onLocateMissingSource,
   onIngestFiles,
+  onCreateNote,
+  onCreateFolder,
+  onOpenVault,
 }: VaultExplorerProps) {
   const t = getWorkbenchTranslations(locale);
   const searchInputId = useId();
   const manualPathInputId = useId();
   const filePickerInputId = useId();
+  const newNoteInputId = useId();
+  const newFolderInputId = useId();
 
   const [dragActive, setDragActive] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
   const [manualPath, setManualPath] = useState("");
+  const [createMode, setCreateMode] = useState<"none" | "note" | "folder">(
+    "none",
+  );
+  const [createName, setCreateName] = useState("");
 
   const visibleNodes = filterExplorerTree(nodes, searchQuery);
 
@@ -169,19 +200,36 @@ export function VaultExplorer({
     if (droppedFiles === undefined || droppedFiles.length === 0) {
       return;
     }
-    const entries: DroppedFileEntry[] = [];
-    for (let i = 0; i < droppedFiles.length; i += 1) {
-      const file = droppedFiles[i];
-      if (file !== undefined && file.name.trim().length > 0) {
-        entries.push({
-          name: file.name.trim(),
-          isDirectory: !file.name.includes(".") && file.size === 0,
-        });
+    void (async () => {
+      const entries: DroppedFileEntry[] = [];
+      for (let i = 0; i < droppedFiles.length; i += 1) {
+        const file = droppedFiles[i];
+        if (file !== undefined && file.name.trim().length > 0) {
+          const isDirectory = !file.name.includes(".") && file.size === 0;
+          let textContent: string | undefined;
+          if (
+            !isDirectory &&
+            inferExplorerKindFromName(file.name) === "note" &&
+            file.size <= MAX_BROWSER_READ_BYTES &&
+            typeof file.text === "function"
+          ) {
+            try {
+              textContent = await file.text();
+            } catch {
+              textContent = undefined;
+            }
+          }
+          entries.push({
+            name: file.name.trim(),
+            isDirectory,
+            ...(textContent !== undefined ? { textContent } : {}),
+          });
+        }
       }
-    }
-    if (entries.length > 0) {
-      onIngestFiles(entries);
-    }
+      if (entries.length > 0) {
+        onIngestFiles(entries);
+      }
+    })();
   };
 
   const handleManualSubmit = (event: FormEvent<HTMLFormElement>): void => {
@@ -203,6 +251,71 @@ export function VaultExplorer({
     setManualOpen(false);
   };
 
+  const handleCreateSubmit = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault();
+    const trimmed = createName.trim();
+    if (trimmed.length === 0) {
+      return;
+    }
+    if (createMode === "note") {
+      void onCreateNote?.(trimmed);
+    } else if (createMode === "folder") {
+      void onCreateFolder?.(trimmed);
+    }
+    setCreateName("");
+    setCreateMode("none");
+  };
+
+  const handleAddFolderOrFileClick = async (): Promise<void> => {
+    const bridge = getKveriaBridge();
+    if (bridge?.openDialogPath !== undefined) {
+      try {
+        const res = await bridge.openDialogPath({ mode: "open-folder" });
+        if (!res.canceled && res.filePaths.length > 0) {
+          const entries: DroppedFileEntry[] = res.filePaths.map((fp) => ({
+            name: fp.split(/[\\/]/).filter(Boolean).pop() ?? fp,
+            path: fp,
+            isDirectory: true,
+          }));
+          onIngestFiles(entries);
+          return;
+        }
+      } catch {
+        // Fall back cleanly to manual path entry form.
+      }
+    }
+    setManualOpen((prev) => !prev);
+  };
+
+  const handlePickerLabelClick = (
+    event: MouseEvent<HTMLLabelElement>,
+  ): void => {
+    const bridge = getKveriaBridge();
+    if (bridge?.openDialogPath === undefined) {
+      return;
+    }
+    event.preventDefault();
+    void (async () => {
+      try {
+        const res = await bridge.openDialogPath!({
+          mode: "open-files",
+          allowMultiple: true,
+        });
+        if (res.canceled || res.filePaths.length === 0) {
+          return;
+        }
+        const entries: DroppedFileEntry[] = res.filePaths.map((fp) => ({
+          name: fp.split(/[\\/]/).filter(Boolean).pop() ?? fp,
+          path: fp,
+          isDirectory: false,
+        }));
+        onIngestFiles(entries);
+      } catch {
+        // Ignore picker cancellation/unavailable.
+      }
+    })();
+  };
+
   const renderNode = (node: VaultExplorerNode, depth: number) => {
     const isFolder = node.kind === "folder";
     const isExpanded = Boolean(node.expanded);
@@ -213,12 +326,15 @@ export function VaultExplorer({
     return (
       <li key={node.id} className="space-y-1">
         <div
-          className="flex flex-wrap items-center justify-between gap-1 rounded px-1.5 py-1"
+          className="flex flex-wrap items-center justify-between gap-1 rounded-lg px-1.5 py-1 transition-colors"
           style={{
             paddingLeft: `${indentPx + 6}px`,
             backgroundColor: isSelected
-              ? "var(--surface-elevated)"
+              ? "var(--md-primary-container)"
               : "transparent",
+            color: isSelected
+              ? "var(--md-on-primary-container)"
+              : "var(--text-primary)",
           }}
         >
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -228,18 +344,25 @@ export function VaultExplorer({
                 aria-expanded={isExpanded}
                 aria-label={`${isExpanded ? t.explorerCollapseFolder : t.explorerExpandFolder}: ${node.name}`}
                 onClick={() => onToggleFolder(node.id)}
-                className="min-h-6 min-w-6 rounded border px-1 text-xs font-semibold"
-                style={{ borderColor: "var(--border-subtle)" }}
+                className="kveria-btn min-h-6 min-w-6 px-1 text-xs font-semibold"
               >
-                {isExpanded ? "-" : "+"}
+                {isExpanded ? (
+                  <IconChevronDown size={13} />
+                ) : (
+                  <IconChevronRight size={13} />
+                )}
               </button>
             ) : (
               <span
                 aria-hidden="true"
-                className="inline-block min-w-4 text-center text-[11px]"
+                className="inline-flex min-w-4 items-center justify-center"
                 style={{ color: "var(--text-muted)" }}
               >
-                {node.kind === "media" ? "[M]" : "[N]"}
+                {node.kind === "media" ? (
+                  <IconImage size={14} />
+                ) : (
+                  <IconFileText size={14} />
+                )}
               </span>
             )}
             <button
@@ -248,10 +371,19 @@ export function VaultExplorer({
               onClick={() =>
                 isFolder ? onToggleFolder(node.id) : onSelectNode(node.id)
               }
-              className="min-h-6 min-w-6 flex-1 truncate text-left text-xs font-medium"
+              className="inline-flex min-h-6 min-w-6 flex-1 items-center gap-1.5 truncate text-left text-xs font-medium"
               title={node.path}
             >
-              {node.name}
+              {isFolder && (
+                <span aria-hidden="true" className="inline-flex shrink-0">
+                  {isExpanded ? (
+                    <IconFolderOpen size={14} />
+                  ) : (
+                    <IconFolder size={14} />
+                  )}
+                </span>
+              )}
+              <span className="truncate">{node.name}</span>
             </button>
           </div>
           <span
@@ -268,9 +400,8 @@ export function VaultExplorer({
               type="button"
               aria-label={`${t.locateMovedFolder}: ${node.name}`}
               onClick={() => onLocateMissingSource(node.id)}
-              className="min-h-6 min-w-6 rounded border px-2 py-0.5 text-[11px] font-medium"
+              className="kveria-btn min-h-6 min-w-6 px-2 py-0.5 text-[11px] font-medium"
               style={{
-                backgroundColor: "var(--surface-elevated)",
                 borderColor: "var(--border-k5-highlight)",
               }}
             >
@@ -297,7 +428,107 @@ export function VaultExplorer({
       data-testid="kveria-vault-explorer"
       className="space-y-3 text-xs"
     >
-      <div className="font-semibold">{vaultName}</div>
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <div className="truncate font-semibold">{vaultName}</div>
+        {onOpenVault !== undefined && (
+          <button
+            type="button"
+            data-testid="kveria-explorer-open-vault"
+            onClick={() => void onOpenVault()}
+            className="kveria-btn px-2 py-0.5 text-[11px] font-medium"
+          >
+            {t.explorerOpenVaultButton}
+          </button>
+        )}
+      </div>
+
+      {(onCreateNote !== undefined || onCreateFolder !== undefined) && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {onCreateNote !== undefined && (
+            <button
+              type="button"
+              data-testid="kveria-explorer-new-note"
+              aria-expanded={createMode === "note"}
+              onClick={() => {
+                setCreateMode((prev) => (prev === "note" ? "none" : "note"));
+                setCreateName("");
+              }}
+              className="kveria-btn kveria-btn-tonal px-2.5 py-1 text-[11px] font-semibold"
+            >
+              <IconPlus size={12} />
+              <span>{t.explorerNewNoteButton}</span>
+            </button>
+          )}
+          {onCreateFolder !== undefined && (
+            <button
+              type="button"
+              data-testid="kveria-explorer-new-folder"
+              aria-expanded={createMode === "folder"}
+              onClick={() => {
+                setCreateMode((prev) =>
+                  prev === "folder" ? "none" : "folder",
+                );
+                setCreateName("");
+              }}
+              className="kveria-btn px-2.5 py-1 text-[11px] font-medium"
+            >
+              {t.explorerNewFolderButton}
+            </button>
+          )}
+        </div>
+      )}
+
+      {createMode !== "none" && (
+        <form
+          onSubmit={handleCreateSubmit}
+          data-testid="kveria-explorer-create-form"
+          className="space-y-1.5 rounded-lg border p-2"
+          style={{
+            backgroundColor: "var(--surface-elevated)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          <label
+            htmlFor={createMode === "note" ? newNoteInputId : newFolderInputId}
+            className="block text-[11px] font-medium"
+          >
+            {createMode === "note"
+              ? t.explorerNewNoteLabel
+              : t.explorerNewFolderLabel}
+          </label>
+          <input
+            id={createMode === "note" ? newNoteInputId : newFolderInputId}
+            type="text"
+            value={createName}
+            onChange={(event) => setCreateName(event.target.value)}
+            placeholder={
+              createMode === "note"
+                ? t.explorerNewNotePlaceholder
+                : t.explorerNewFolderPlaceholder
+            }
+            className="min-h-7 w-full rounded border px-2 py-1 text-xs"
+            style={{
+              backgroundColor: "var(--surface-canvas)",
+              borderColor: "var(--border-subtle)",
+            }}
+          />
+          <div className="flex gap-1.5">
+            <button
+              type="submit"
+              className="kveria-btn kveria-btn-primary px-2.5 py-1 text-[11px] font-semibold"
+            >
+              {t.explorerCreateSubmit}
+            </button>
+            <button
+              type="button"
+              onClick={() => setCreateMode("none")}
+              className="kveria-btn px-2 py-1 text-[11px]"
+            >
+              {t.explorerManualCancel}
+            </button>
+          </div>
+        </form>
+      )}
 
       <div>
         <label
@@ -313,7 +544,7 @@ export function VaultExplorer({
           value={searchQuery}
           onChange={(event) => onSearchChange(event.target.value)}
           placeholder={t.explorerSearchPlaceholder}
-          className="min-h-7 w-full rounded border px-2 py-1 text-xs"
+          className="min-h-7 w-full rounded-lg border px-2.5 py-1 text-xs"
           style={{
             backgroundColor: "var(--surface-elevated)",
             borderColor: "var(--border-subtle)",
@@ -330,7 +561,7 @@ export function VaultExplorer({
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
-        className="space-y-2 rounded-md border border-dashed p-2.5"
+        className="space-y-2 rounded-xl border border-dashed p-2.5"
         style={{
           borderColor: dragActive
             ? "var(--accent-primary)"
@@ -347,20 +578,18 @@ export function VaultExplorer({
           <button
             type="button"
             aria-expanded={manualOpen}
-            onClick={() => setManualOpen((prev) => !prev)}
-            className="min-h-6 min-w-6 rounded border px-2 py-1 text-[11px] font-semibold"
-            style={{
-              backgroundColor: "var(--surface-panel)",
-              borderColor: "var(--border-subtle)",
+            onClick={() => {
+              void handleAddFolderOrFileClick();
             }}
+            className="kveria-btn min-h-6 min-w-6 px-2.5 py-1 text-[11px] font-semibold"
           >
             {t.explorerAddButton}
           </button>
           <span className="kveria-file-picker-wrap inline-flex">
             <label
               htmlFor={filePickerInputId}
-              className="min-h-6 min-w-6 cursor-pointer rounded border px-2 py-1 text-[11px]"
-              style={{ borderColor: "var(--border-subtle)" }}
+              onClick={handlePickerLabelClick}
+              className="kveria-btn min-h-6 min-w-6 cursor-pointer px-2.5 py-1 text-[11px]"
             >
               {t.explorerFilePickerLabel}
             </label>
@@ -374,17 +603,33 @@ export function VaultExplorer({
                 if (fileList === null || fileList.length === 0) {
                   return;
                 }
-                const entries: DroppedFileEntry[] = [];
-                for (let i = 0; i < fileList.length; i += 1) {
-                  const file = fileList[i];
-                  if (file !== undefined) {
-                    entries.push({ name: file.name, isDirectory: false });
-                  }
-                }
-                if (entries.length > 0) {
-                  onIngestFiles(entries);
-                }
+                const pickedFiles = Array.from(fileList);
                 event.target.value = "";
+                void (async () => {
+                  const entries: DroppedFileEntry[] = [];
+                  for (const file of pickedFiles) {
+                    let textContent: string | undefined;
+                    if (
+                      inferExplorerKindFromName(file.name) === "note" &&
+                      file.size <= MAX_BROWSER_READ_BYTES &&
+                      typeof file.text === "function"
+                    ) {
+                      try {
+                        textContent = await file.text();
+                      } catch {
+                        textContent = undefined;
+                      }
+                    }
+                    entries.push({
+                      name: file.name,
+                      isDirectory: false,
+                      ...(textContent !== undefined ? { textContent } : {}),
+                    });
+                  }
+                  if (entries.length > 0) {
+                    onIngestFiles(entries);
+                  }
+                })();
               }}
             />
           </span>
@@ -413,16 +658,14 @@ export function VaultExplorer({
             <div className="flex gap-1.5">
               <button
                 type="submit"
-                className="min-h-6 min-w-6 rounded border px-2 py-1 text-[11px] font-semibold"
-                style={{ borderColor: "var(--accent-primary)" }}
+                className="kveria-btn kveria-btn-primary min-h-6 min-w-6 px-2.5 py-1 text-[11px] font-semibold"
               >
                 {t.explorerManualSubmit}
               </button>
               <button
                 type="button"
                 onClick={() => setManualOpen(false)}
-                className="min-h-6 min-w-6 rounded border px-2 py-1 text-[11px]"
-                style={{ borderColor: "var(--border-subtle)" }}
+                className="kveria-btn min-h-6 min-w-6 px-2 py-1 text-[11px]"
               >
                 {t.explorerManualCancel}
               </button>

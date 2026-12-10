@@ -26,6 +26,8 @@ interface RecordedBridgeState {
     readonly data: string;
   }>;
   readonly ptyCloses: Array<{ readonly sessionId: string }>;
+  readonly ptyApprovals: Array<{ readonly approved: boolean }>;
+  readonly profileUpdates: Array<Record<string, unknown>>;
 }
 
 interface AttachedErrorTracker {
@@ -69,6 +71,8 @@ async function installDeterministicKveriaBridge(page: Page): Promise<void> {
       ptyOpens: [],
       ptyWrites: [],
       ptyCloses: [],
+      ptyApprovals: [],
+      profileUpdates: [],
     };
 
     const bridge = {
@@ -150,6 +154,14 @@ async function installDeterministicKveriaBridge(page: Page): Promise<void> {
           }
         });
         return Promise.resolve({ sessionId: request.sessionId, closed: true });
+      },
+      setPtyApproval(request: { readonly approved: boolean }) {
+        mockLog.ptyApprovals.push(request);
+        return Promise.resolve({ approved: request.approved });
+      },
+      updateProfile(request: Record<string, unknown>) {
+        mockLog.profileUpdates.push(request);
+        return Promise.resolve({ profile: request });
       },
       onPtyData(
         listener: (event: {
@@ -694,6 +706,7 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     const mockLog = await readMockLog(page);
     expect(mockLog.ptyOpens).toHaveLength(1);
     expect(mockLog.ptyCloses).toHaveLength(1);
+    expect(mockLog.ptyApprovals.some((entry) => entry.approved)).toBe(true);
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });
@@ -805,6 +818,109 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     await page.keyboard.press("Escape");
     await expect(dialog).not.toBeVisible();
 
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
+
+  test("8. Material 3 accent/fonts, Command Palette Mod+Shift+P, New Note/Save, Hotkeys conflict, Right Inspector, and Hardware GPU pill work with zero CSP/console errors", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page);
+    await completeOnboardingToQuickstart(page);
+
+    // 1) Command Palette opens via Mod+Shift+P and switches tab / executes actions.
+    await page.keyboard.press("Control+Shift+P");
+    const palette = page.getByTestId("kveria-command-palette");
+    await expect(palette).toBeVisible();
+    await palette.getByRole("searchbox").fill("QCCE Evidence");
+    await page.keyboard.press("Enter");
+    await expect(palette).not.toBeVisible();
+    await expect(
+      page.getByRole("tab", { name: "QCCE Evidence" }),
+    ).toHaveAttribute("aria-selected", "true");
+
+    // 2) Clickable header QCCE badge & Vim chip & Save & New Note.
+    await page.getByRole("tab", { name: "Knowledge View" }).click();
+    await page.getByTestId("kveria-header-qcce-badge").click();
+    await expect(
+      page.getByRole("tab", { name: "QCCE Evidence" }),
+    ).toHaveAttribute("aria-selected", "true");
+    await page.getByRole("tab", { name: "Knowledge View" }).click();
+
+    await page.getByTestId("kveria-header-vim-chip").click();
+    await expect(page.getByTestId("kveria-vim-badge")).toHaveText("VIM NORMAL");
+    await page.getByTestId("kveria-header-vim-chip").click();
+    await expect(page.getByTestId("kveria-vim-badge")).toHaveText("Standard");
+
+    // Create New Note via VaultExplorer and Save via header button.
+    const explorer = page.getByTestId("kveria-vault-explorer");
+    await explorer.getByTestId("kveria-explorer-new-note").click();
+    const createForm = explorer.getByTestId("kveria-explorer-create-form");
+    await createForm.getByLabel("New note file name").fill("m3-design.md");
+    await createForm.getByRole("button", { name: "Create" }).click();
+    await expect(
+      explorer.getByRole("button", { name: "m3-design.md" }),
+    ).toBeVisible();
+    const saveBtn = page.getByTestId("kveria-header-save-note");
+    await expect(saveBtn).toHaveAttribute("data-dirty", "false");
+
+    // 3) Right Context Inspector shows outline + stats and toggles cleanly.
+    const inspector = page.getByTestId("kveria-context-inspector");
+    await expect(inspector).toBeVisible();
+    await expect(page.getByTestId("kveria-inspector-words")).toHaveText("2");
+    await page.getByTestId("kveria-toggle-inspector").click();
+    await expect(page.getByTestId("kveria-context-inspector")).toHaveCount(0);
+    await page.getByTestId("kveria-toggle-inspector").click();
+    await expect(page.getByTestId("kveria-context-inspector")).toBeVisible();
+
+    // 4) Clickable GPU pill opens Settings Hardware & Diagnostics, toggles GPU acceleration.
+    await page.getByTestId("kveria-header-gpu-badge").click();
+    const dialog = page.getByTestId("kveria-settings-dialog");
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByTestId("kveria-gpu-status-summary")).toBeVisible();
+    await dialog.getByTestId("kveria-hardware-accel-switch").click();
+    await expect(
+      dialog.getByTestId("kveria-hardware-restart-hint"),
+    ).toBeVisible();
+
+    // 5) Material 3 accent seed & line numbers & custom editor font apply CSP-safely.
+    await dialog.getByTestId("kveria-settings-nav-appearance").click();
+    await dialog.getByTestId("kveria-accent-seed-emerald").click();
+    await expect(page.locator('[data-accent="emerald"]')).toHaveCount(1);
+
+    await dialog.getByTestId("kveria-settings-nav-editor").click();
+    await dialog.getByTestId("kveria-switch-line-numbers").click();
+
+    // 6) Hotkey conflict detection + Reset Defaults.
+    await dialog.getByTestId("kveria-settings-nav-hotkeys").click();
+    const quickOpenInput = dialog.locator(
+      "#kveria-hotkey-workbench\\.quickOpen",
+    );
+    await quickOpenInput.fill("Mod+Shift+P");
+    await quickOpenInput.press("Enter");
+    await expect(
+      dialog.getByTestId("kveria-hotkeys-conflict-banner"),
+    ).toBeVisible();
+    await dialog.getByTestId("kveria-hotkeys-reset").click();
+    await expect(
+      dialog.getByTestId("kveria-hotkeys-conflict-banner"),
+    ).toHaveCount(0);
+
+    await page.keyboard.press("Escape");
+    await expect(dialog).not.toBeVisible();
+
+    // Verify zero inline <style> tags were injected in document and line numbers mounted.
+    const hostStyleCount = await page.evaluate(
+      () => document.querySelectorAll("style").length,
+    );
+    expect(hostStyleCount).toBe(0);
+    await expect(
+      page.locator(".kveria-editor-viewport .cm-gutters"),
+    ).toBeVisible();
+
+    const mockLog = await readMockLog(page);
+    expect(mockLog.profileUpdates.length).toBeGreaterThanOrEqual(2);
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });

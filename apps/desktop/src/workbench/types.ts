@@ -1,3 +1,11 @@
+import type {
+  LocaleId,
+  ProfileAppearanceConfig,
+  ProfileConfig,
+  ProfileEditorBehaviorConfig,
+  ThemeMode,
+  VaultManifest,
+} from "@kveria/core";
 import type { K5CitationSpan } from "../editor/index.ts";
 
 /** Kind of node rendered inside the Vault Explorer tree. */
@@ -97,8 +105,170 @@ export interface InstalledPluginEntry {
   readonly sourceBundleName?: string;
 }
 
+/** Six navigation sections rendered inside `SettingsDialog`. */
+export type SettingsSectionId =
+  "appearance" | "editor" | "hotkeys" | "privacy" | "plugins" | "hardware";
+
+/** Runtime GPU feature status summary returned by `kveria:app:getGpuStatus`. */
+export interface GpuStatusSummary {
+  readonly hardwareAccelerationEnabled: boolean;
+  readonly compositing: string;
+  readonly webgl: string;
+  readonly videoDecode: string;
+  readonly vulkan: string;
+  readonly platform: string;
+  readonly switchesApplied: readonly string[];
+}
+
+/** Parsed Markdown heading outline item shown in `ContextInspectorPanel`. */
+export interface NoteHeadingOutlineItem {
+  readonly level: number;
+  readonly text: string;
+  readonly lineNumber: number;
+  readonly utf16Offset: number;
+}
+
 /** Structural subset of the Electron preload bridge accessed safely in browser code. */
 export interface KveriaRendererBridge {
+  readonly resolvePaths?: () => Promise<{
+    readonly paths: {
+      readonly configHome: string;
+      readonly dataHome: string;
+      readonly stateHome: string;
+      readonly cacheHome: string;
+      readonly profilesDir: string;
+      readonly defaultVaultsDir: string;
+      readonly pluginsDir: string;
+      readonly logsDir: string;
+    };
+    readonly isFirstLaunch: boolean;
+  }>;
+  readonly completeOnboarding?: (input: {
+    readonly locale: LocaleId;
+    readonly theme: ThemeMode;
+    readonly createQuickstart: boolean;
+    readonly vaultName?: string;
+    readonly vaultRootUri?: string;
+    readonly createdAt?: string;
+  }) => Promise<{
+    readonly paths: { readonly profilesDir: string };
+    readonly profile: ProfileConfig;
+    readonly quickstartVault: VaultManifest | null;
+  }>;
+  readonly openVault?: (request: {
+    readonly vaultIdOrPath: string;
+  }) => Promise<{
+    readonly manifest: VaultManifest;
+    readonly manifestPath: string;
+  }>;
+  readonly createQuickstartVault?: (request?: {
+    readonly name?: string;
+    readonly rootUri?: string;
+    readonly createdAt?: string;
+    readonly seedIfEmpty?: boolean;
+  }) => Promise<{
+    readonly manifest: VaultManifest;
+    readonly manifestPath: string;
+  }>;
+  readonly createVault?: (request: {
+    readonly name: string;
+    readonly rootPath?: string;
+    readonly id?: string;
+    readonly initialNoteName?: string;
+    readonly initialNoteContent?: string;
+    readonly createdAt?: string;
+  }) => Promise<{
+    readonly manifest: VaultManifest;
+    readonly manifestPath: string;
+    readonly rootDir: string;
+    readonly initialNotePath: string;
+  }>;
+  readonly scanVaultTree?: (request?: {
+    readonly vaultId?: string;
+    readonly maxDepth?: number;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly nodes: readonly VaultExplorerNode[];
+  }>;
+  readonly readNote?: (request: {
+    readonly vaultId?: string;
+    readonly filePath: string;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly filePath: string;
+    readonly content: string;
+    readonly byteSize: number;
+    readonly mtimeMs: number;
+  }>;
+  readonly saveNote?: (request: {
+    readonly vaultId?: string;
+    readonly filePath: string;
+    readonly content: string;
+    readonly reconcile?: boolean;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly filePath: string;
+    readonly byteSize: number;
+    readonly sha256: string;
+    readonly reconciled: boolean;
+  }>;
+  readonly createNote?: (request: {
+    readonly vaultId?: string;
+    readonly parentDir?: string;
+    readonly sourceRefId?: string;
+    readonly fileName: string;
+    readonly content?: string;
+    readonly overwrite?: boolean;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly filePath: string;
+    readonly sourceRefId: string;
+    readonly relativePath: string;
+  }>;
+  readonly createFolder?: (request: {
+    readonly vaultId?: string;
+    readonly parentDir?: string;
+    readonly sourceRefId?: string;
+    readonly folderName: string;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly folderPath: string;
+    readonly sourceRefId: string;
+    readonly relativePath: string;
+  }>;
+  readonly openDialogPath?: (request: {
+    readonly mode: "open-folder" | "open-files" | "open-vault" | "open-kvpkg";
+    readonly title?: string;
+    readonly defaultPath?: string;
+    readonly allowMultiple?: boolean;
+  }) => Promise<{
+    readonly canceled: boolean;
+    readonly filePaths: readonly string[];
+  }>;
+  readonly getProfile?: (request?: { readonly profileId?: string }) => Promise<{
+    readonly profile: ProfileConfig | null;
+    readonly activeVault: {
+      readonly manifest: VaultManifest;
+      readonly manifestPath: string;
+    } | null;
+    readonly paths: { readonly profilesDir: string };
+    readonly isFirstLaunch: boolean;
+  }>;
+  readonly updateProfile?: (request: {
+    readonly profileId?: string;
+    readonly locale?: LocaleId;
+    readonly theme?: ThemeMode;
+    readonly vimPreviewEnabled?: boolean;
+    readonly appearance?: Partial<ProfileAppearanceConfig>;
+    readonly editorBehavior?: Partial<ProfileEditorBehaviorConfig>;
+    readonly keymapOverrides?: Readonly<Record<string, string>>;
+    readonly hardwareAcceleration?: boolean;
+    readonly airGapped?: boolean;
+    readonly recentVaultIds?: readonly string[];
+  }) => Promise<{
+    readonly profile: ProfileConfig;
+  }>;
+  readonly getGpuStatus?: () => Promise<GpuStatusSummary>;
   readonly relocateVaultSource?: (request: {
     readonly vaultIdOrPath: string;
     readonly sourceRefId: string;
@@ -158,4 +328,18 @@ export interface KveriaRendererBridge {
       readonly signal?: number;
     }) => void,
   ) => () => void;
+}
+
+/**
+ * Safely reads the sandboxed Electron preload bridge (`window.kveria`) when
+ * running inside Chromium / Electron, returning `undefined` in pure Node/Bun.
+ *
+ * @returns Optional `KveriaRendererBridge` exposed via `contextBridge`.
+ */
+export function getKveriaBridge(): KveriaRendererBridge | undefined {
+  return (
+    globalThis as {
+      readonly window?: { readonly kveria?: KveriaRendererBridge };
+    }
+  ).window?.kveria;
 }

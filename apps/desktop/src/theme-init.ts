@@ -4,9 +4,46 @@
  */
 (() => {
   try {
-    const saved = localStorage.getItem("kveria.theme");
-    if (saved === "light" || saved === "dark") {
-      document.documentElement.dataset.theme = saved;
+    const savedTheme = localStorage.getItem("kveria.theme");
+    if (
+      savedTheme === "light" ||
+      savedTheme === "dark" ||
+      savedTheme === "system"
+    ) {
+      document.documentElement.dataset.theme = savedTheme;
+    }
+    const savedAccent = localStorage.getItem("kveria.accent");
+    if (
+      savedAccent === "indigo" ||
+      savedAccent === "blue" ||
+      savedAccent === "teal" ||
+      savedAccent === "emerald" ||
+      savedAccent === "rose" ||
+      savedAccent === "amber" ||
+      savedAccent === "slate"
+    ) {
+      document.documentElement.dataset.accent = savedAccent;
+    }
+    const savedDensity = localStorage.getItem("kveria.density");
+    if (savedDensity === "comfortable" || savedDensity === "compact") {
+      document.documentElement.dataset.density = savedDensity;
+    }
+    const savedCorner = localStorage.getItem("kveria.cornerStyle");
+    if (
+      savedCorner === "sharp" ||
+      savedCorner === "m3" ||
+      savedCorner === "pill"
+    ) {
+      document.documentElement.dataset.cornerStyle = savedCorner;
+    }
+    const savedMotion = localStorage.getItem("kveria.motionSpeed");
+    if (
+      savedMotion === "snappy" ||
+      savedMotion === "standard" ||
+      savedMotion === "slow" ||
+      savedMotion === "reduced"
+    ) {
+      document.documentElement.dataset.motion = savedMotion;
     }
   } catch {
     // Ignore storage unavailability under restricted contexts.
