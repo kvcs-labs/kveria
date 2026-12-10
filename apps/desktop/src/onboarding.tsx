@@ -1,5 +1,9 @@
+import { useState } from "react";
 import { createTranslator, type LocaleId, type ThemeMode } from "@kveria/core";
 import type { OnboardingStep, WorkbenchState } from "./store.ts";
+import { getWorkbenchTranslations } from "./workbench/i18n.ts";
+import { IconCheck, IconFolderOpen, IconPalette } from "./workbench/Icons.tsx";
+import { getKveriaBridge } from "./workbench/types.ts";
 
 /** Props accepted by `OnboardingWizard`. */
 export interface OnboardingWizardProps {
@@ -15,7 +19,8 @@ const STEP_SEQUENCE: readonly OnboardingStep[] = [
 
 /**
  * Zero-config first-launch setup wizard guiding the user through language
- * selection, theme selection, Vault concepts, and Default Profile initialization.
+ * selection, theme selection, Vault concepts, and Default Profile initialization
+ * with Material Design 3 expressive selection cards and Electron folder picker.
  *
  * @param props Current Zustand workbench state snapshot.
  * @returns Accessible onboarding dialog surface.
@@ -27,6 +32,12 @@ export function OnboardingWizard({
 }) {
   const { state } = props;
   const t = createTranslator(state.locale);
+  const uxT = getWorkbenchTranslations(state.locale);
+  const [manualVaultDirOpen, setManualVaultDirOpen] = useState(false);
+  const [manualVaultDirInput, setManualVaultDirInput] = useState(
+    state.onboardingSelectedVaultDir ?? "",
+  );
+
   const currentIdx = STEP_SEQUENCE.indexOf(state.onboardingStep);
   const prevStep = STEP_SEQUENCE[Math.max(0, currentIdx - 1)] ?? "locale";
   const nextStep =
@@ -46,20 +57,39 @@ export function OnboardingWizard({
       { id: "dark", label: t("onboardingThemeDark") },
     ];
 
+  const handleBrowseFolder = async (): Promise<void> => {
+    const picked = await state.browseOnboardingVaultFolder();
+    if (picked !== null) {
+      setManualVaultDirInput(picked);
+      setManualVaultDirOpen(false);
+      return;
+    }
+    const bridgeAvailable = getKveriaBridge()?.openDialogPath !== undefined;
+    if (!bridgeAvailable) {
+      setManualVaultDirOpen((prev) => !prev);
+    }
+  };
+
   return (
     <dialog
       open
       aria-label={t("onboardingDialogLabel")}
-      className="mx-auto my-8 w-full max-w-2xl rounded-xl border p-6 shadow-lg"
+      className="kveria-card mx-auto my-8 w-full max-w-2xl p-6"
       style={{
         backgroundColor: "var(--surface-elevated)",
         borderColor: "var(--border-subtle)",
         color: "var(--text-primary)",
       }}
     >
-      <header className="mb-4 flex items-center justify-between">
-        <span className="text-sm font-semibold">{t("appTitle")}</span>
-        <span className="text-xs" style={{ color: "var(--text-muted)" }}>
+      <header className="mb-5 flex items-center justify-between">
+        <span className="inline-flex items-center gap-2 text-sm font-semibold">
+          <IconPalette size={16} />
+          <span>{t("appTitle")}</span>
+        </span>
+        <span
+          className="kveria-pill-chip text-xs font-medium"
+          style={{ color: "var(--text-muted)" }}
+        >
           {currentIdx + 1} / {STEP_SEQUENCE.length}
         </span>
       </header>
@@ -73,17 +103,25 @@ export function OnboardingWizard({
             {t("onboardingStepLanguageBody")}
           </p>
           <div className="grid grid-cols-2 gap-3" role="radiogroup">
-            {locales.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                aria-pressed={state.locale === item.id}
-                onClick={() => state.selectLocale(item.id)}
-                className="rounded-lg border px-4 py-3 text-left text-sm font-medium"
-              >
-                {item.label}
-              </button>
-            ))}
+            {locales.map((item) => {
+              const selected = state.locale === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => state.selectLocale(item.id)}
+                  className="kveria-choice-card px-4 py-3 text-left text-sm font-medium"
+                >
+                  <span>{item.label}</span>
+                  {selected && (
+                    <span className="inline-flex shrink-0">
+                      <IconCheck size={16} />
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
         </section>
       )}
@@ -95,17 +133,25 @@ export function OnboardingWizard({
             {t("onboardingStepThemeBody")}
           </p>
           <div className="grid grid-cols-3 gap-3" role="radiogroup">
-            {themes.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                aria-pressed={state.theme === item.id}
-                onClick={() => state.selectTheme(item.id)}
-                className="rounded-lg border px-3 py-2 text-sm font-medium"
-              >
-                {item.label}
-              </button>
-            ))}
+            {themes.map((item) => {
+              const selected = state.theme === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => state.selectTheme(item.id)}
+                  className="kveria-choice-card px-3.5 py-2.5 text-sm font-medium"
+                >
+                  <span>{item.label}</span>
+                  {selected && (
+                    <span className="inline-flex shrink-0">
+                      <IconCheck size={15} />
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
         </section>
       )}
@@ -134,23 +180,89 @@ export function OnboardingWizard({
           <p className="text-sm" style={{ color: "var(--text-muted)" }}>
             {t("onboardingStepFinishBody")}
           </p>
+
+          <div
+            className="space-y-2 rounded-xl border p-3 text-xs"
+            style={{
+              backgroundColor: "var(--surface-panel)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                data-testid="kveria-onboarding-browse-folder"
+                onClick={() => {
+                  void handleBrowseFolder();
+                }}
+                className="kveria-btn kveria-btn-tonal px-3 py-1.5 text-xs font-medium"
+              >
+                <IconFolderOpen size={14} />
+                <span>{uxT.onboardingBrowseFolderButton}</span>
+              </button>
+              {state.onboardingSelectedVaultDir !== null && (
+                <span
+                  data-testid="kveria-onboarding-selected-folder"
+                  className="truncate font-mono text-[11px]"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  {uxT.onboardingSelectedFolderLabel}:{" "}
+                  {state.onboardingSelectedVaultDir}
+                </span>
+              )}
+            </div>
+
+            {manualVaultDirOpen && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <label
+                  htmlFor="kveria-onboarding-folder-input"
+                  className="sr-only"
+                >
+                  {uxT.onboardingSelectedFolderLabel}
+                </label>
+                <input
+                  id="kveria-onboarding-folder-input"
+                  type="text"
+                  value={manualVaultDirInput}
+                  onChange={(event) => {
+                    const val = event.target.value;
+                    setManualVaultDirInput(val);
+                    state.setOnboardingSelectedVaultDir(
+                      val.trim().length > 0 ? val.trim() : null,
+                    );
+                  }}
+                  placeholder="$KVERIA_VAULT_PATH/my-vault"
+                  className="min-h-7 flex-1 rounded-lg border px-2.5 py-1 text-xs"
+                  style={{
+                    backgroundColor: "var(--surface-canvas)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                />
+              </div>
+            )}
+          </div>
+
           <div className="flex flex-wrap gap-3">
             <button
               type="button"
               onClick={() =>
                 state.completeOnboarding({ createQuickstart: false })
               }
-              className="rounded-lg border px-4 py-2 text-sm font-medium"
+              className="kveria-btn px-4 py-2 text-sm font-medium"
             >
               {t("onboardingStartEmpty")}
             </button>
             <button
               type="button"
               onClick={() =>
-                state.completeOnboarding({ createQuickstart: true })
+                state.completeOnboarding({
+                  createQuickstart: true,
+                  ...(state.onboardingSelectedVaultDir !== null
+                    ? { vaultRootUri: state.onboardingSelectedVaultDir }
+                    : {}),
+                })
               }
-              className="rounded-lg border px-4 py-2 text-sm font-semibold"
-              style={{ borderColor: "var(--accent-primary)" }}
+              className="kveria-btn kveria-btn-primary px-5 py-2 text-sm font-semibold"
             >
               {t("onboardingCreateQuickstartVault")}
             </button>
@@ -158,12 +270,15 @@ export function OnboardingWizard({
         </section>
       )}
 
-      <footer className="mt-6 flex justify-between border-t pt-4">
+      <footer
+        className="mt-6 flex justify-between border-t pt-4"
+        style={{ borderColor: "var(--border-subtle)" }}
+      >
         <button
           type="button"
           disabled={currentIdx === 0}
           onClick={() => state.setOnboardingStep(prevStep)}
-          className="rounded border px-3 py-1.5 text-sm"
+          className="kveria-btn px-3.5 py-1.5 text-sm disabled:opacity-50"
         >
           {t("onboardingBackButton")}
         </button>
@@ -171,7 +286,7 @@ export function OnboardingWizard({
           <button
             type="button"
             onClick={() => state.setOnboardingStep(nextStep)}
-            className="rounded border px-4 py-1.5 text-sm font-semibold"
+            className="kveria-btn kveria-btn-primary px-5 py-1.5 text-sm font-semibold"
           >
             {t("onboardingNextButton")}
           </button>

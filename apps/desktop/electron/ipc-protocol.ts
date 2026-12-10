@@ -13,6 +13,7 @@ import {
   type KvpkgLockRecord,
   type LineWidthMode,
   type LocaleId,
+  type MotionSpeedMode,
   type ProfileAppearanceConfig,
   type ProfileConfig,
   type ProfileEditorBehaviorConfig,
@@ -464,6 +465,12 @@ const VALID_CORNER_STYLES: ReadonlySet<string> = new Set([
   "sharp",
   "m3",
   "pill",
+]);
+const VALID_MOTION_SPEEDS: ReadonlySet<string> = new Set([
+  "snappy",
+  "standard",
+  "slow",
+  "reduced",
 ]);
 const VALID_VIEW_MODES: ReadonlySet<string> = new Set([
   "live-preview",
@@ -1365,6 +1372,7 @@ function validateAppearanceUpdate(
     readableLineWidth?: LineWidthMode;
     density?: InterfaceDensity;
     cornerStyle?: CornerStyle;
+    motionSpeed?: MotionSpeedMode;
   } = {};
 
   if (rec.accentSeed !== undefined) {
@@ -1460,6 +1468,17 @@ function validateAppearanceUpdate(
       );
     }
     result.cornerStyle = corner as CornerStyle;
+  }
+  if (rec.motionSpeed !== undefined) {
+    const motion = requireNonEmptyString(rec, "motionSpeed", channel);
+    if (!VALID_MOTION_SPEEDS.has(motion)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Unsupported motionSpeed: "${motion}".`,
+        channel,
+      );
+    }
+    result.motionSpeed = motion as MotionSpeedMode;
   }
   return result;
 }

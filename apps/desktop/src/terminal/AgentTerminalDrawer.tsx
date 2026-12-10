@@ -13,6 +13,8 @@ import type { OpenPtySessionInput, PtySessionRecord } from "./types.ts";
 export interface AgentTerminalDrawerProps {
   readonly locale: LocaleId;
   readonly theme: ThemeMode;
+  readonly monoFontFamily?: string;
+  readonly monoFontSizePx?: number;
   readonly capabilityApproved: boolean;
   readonly sessions: readonly PtySessionRecord[];
   readonly activeSessionId: string | null;
@@ -114,7 +116,7 @@ const XTERM_SHADOW_STYLES = `
   pointer-events: none;
 }
 .xterm .xterm-accessibility-tree {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--kveria-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   user-select: text;
   white-space: pre;
 }
@@ -152,6 +154,36 @@ function resolveXtermTheme(theme: ThemeMode): ITheme {
   };
 }
 
+function resolveMonoFontConfig(
+  propFamily?: string,
+  propSizePx?: number,
+): { readonly fontFamily: string; readonly fontSize: number } {
+  let fontFamily =
+    propFamily?.trim() || "ui-monospace, SFMono-Regular, Menlo, monospace";
+  let fontSize =
+    propSizePx !== undefined && Number.isFinite(propSizePx)
+      ? Math.max(10, Math.min(28, Math.round(propSizePx)))
+      : 12;
+
+  if (typeof window !== "undefined" && typeof getComputedStyle === "function") {
+    const computed = getComputedStyle(document.documentElement);
+    const cssFamily = computed.getPropertyValue("--kveria-font-mono").trim();
+    if (propFamily === undefined && cssFamily.length > 0) {
+      fontFamily = cssFamily;
+    }
+    const cssSizeRaw = computed
+      .getPropertyValue("--kveria-font-mono-size")
+      .trim();
+    if (propSizePx === undefined && cssSizeRaw.length > 0) {
+      const parsed = Number.parseFloat(cssSizeRaw);
+      if (Number.isFinite(parsed)) {
+        fontSize = Math.max(10, Math.min(28, Math.round(parsed)));
+      }
+    }
+  }
+  return { fontFamily, fontSize };
+}
+
 /**
  * Collapsible Layer-2 Agent PTY Multiplexer drawer rendered inside a CSP-safe
  * `ShadowRoot` with `adoptedStyleSheets` and gated behind explicit `pty:spawn`
@@ -163,6 +195,8 @@ function resolveXtermTheme(theme: ThemeMode): ITheme {
 export function AgentTerminalDrawer({
   locale,
   theme,
+  monoFontFamily,
+  monoFontSizePx,
   capabilityApproved,
   sessions,
   activeSessionId,
@@ -195,8 +229,10 @@ export function AgentTerminalDrawer({
   const currentSessionId = activeSession?.sessionId ?? null;
   const currentOutputBuffer = activeSession?.outputBuffer ?? "";
   const initialThemeRef = useRef(theme);
+  const initialFontRef = useRef({ monoFontFamily, monoFontSizePx });
   if (!hasActiveSession) {
     initialThemeRef.current = theme;
+    initialFontRef.current = { monoFontFamily, monoFontSizePx };
   }
 
   const callbacksRef = useRef({
@@ -248,13 +284,18 @@ export function AgentTerminalDrawer({
       cspDoc = createCspSafeXtermDocument(document, shadowRoot);
     }
 
+    const initialFont = resolveMonoFontConfig(
+      initialFontRef.current.monoFontFamily,
+      initialFontRef.current.monoFontSizePx,
+    );
+
     const terminal = new Terminal({
       allowProposedApi: false,
       convertEol: true,
       cursorBlink: false,
       ...(cspDoc !== null ? { documentOverride: cspDoc.documentProxy } : {}),
-      fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-      fontSize: 12,
+      fontFamily: initialFont.fontFamily,
+      fontSize: initialFont.fontSize,
       scrollback: 2000,
       theme: resolveXtermTheme(initialThemeRef.current),
     });
@@ -328,6 +369,21 @@ export function AgentTerminalDrawer({
 
   useEffect(() => {
     const terminal = terminalRef.current;
+    if (terminal === null) {
+      return;
+    }
+    const fontConfig = resolveMonoFontConfig(monoFontFamily, monoFontSizePx);
+    terminal.options.fontFamily = fontConfig.fontFamily;
+    terminal.options.fontSize = fontConfig.fontSize;
+    try {
+      fitAddonRef.current?.fit();
+    } catch {
+      // Ignore layout error in headless environments.
+    }
+  }, [monoFontFamily, monoFontSizePx]);
+
+  useEffect(() => {
+    const terminal = terminalRef.current;
     if (terminal === null || currentSessionId === null) {
       return;
     }
@@ -394,7 +450,7 @@ export function AgentTerminalDrawer({
     <section
       data-testid="kveria-agent-terminal-drawer"
       aria-label={t.drawerRegionLabel}
-      className="kveria-terminal-drawer mt-4 space-y-3 rounded-lg border p-3 text-xs"
+      className="kveria-terminal-drawer kveria-card mt-4 space-y-3 p-3 text-xs"
       style={{
         backgroundColor: "var(--surface-panel)",
         borderColor: "var(--border-subtle)",
@@ -424,9 +480,8 @@ export function AgentTerminalDrawer({
             aria-pressed={capabilityApproved}
             aria-description={t.capabilityToggleAriaLabel}
             onClick={() => onToggleCapabilityApproval(!capabilityApproved)}
-            className="min-h-6 min-w-6 rounded border px-2.5 py-1 font-medium"
+            className="kveria-btn min-h-6 min-w-6 px-2.5 py-1 font-medium"
             style={{
-              backgroundColor: "var(--surface-elevated)",
               borderColor: capabilityApproved
                 ? "var(--status-success)"
                 : "var(--border-subtle)",
@@ -440,11 +495,7 @@ export function AgentTerminalDrawer({
             type="button"
             data-testid="kveria-terminal-hide-button"
             onClick={onHideDrawer}
-            className="min-h-6 min-w-6 rounded border px-2.5 py-1 font-medium"
-            style={{
-              backgroundColor: "var(--surface-elevated)",
-              borderColor: "var(--border-subtle)",
-            }}
+            className="kveria-btn min-h-6 min-w-6 px-2.5 py-1 font-medium"
           >
             {t.hideDrawerButton}
           </button>
@@ -471,11 +522,8 @@ export function AgentTerminalDrawer({
           type="button"
           data-testid="kveria-terminal-start-button"
           onClick={handleStartSession}
-          className="min-h-6 min-w-6 rounded border px-2.5 py-1 font-semibold"
-          style={{
-            backgroundColor: "var(--surface-elevated)",
-            borderColor: "var(--accent-primary)",
-          }}
+          className="kveria-btn min-h-6 min-w-6 px-2.5 py-1 font-semibold"
+          style={{ borderColor: "var(--accent-primary)" }}
         >
           {t.startSessionButton}
         </button>
@@ -484,11 +532,7 @@ export function AgentTerminalDrawer({
           data-testid="kveria-terminal-clear-button"
           disabled={activeSession === null}
           onClick={handleClearActiveSession}
-          className="min-h-6 min-w-6 rounded border px-2.5 py-1 font-medium disabled:opacity-50"
-          style={{
-            backgroundColor: "var(--surface-elevated)",
-            borderColor: "var(--border-subtle)",
-          }}
+          className="kveria-btn min-h-6 min-w-6 px-2.5 py-1 font-medium disabled:opacity-50"
         >
           {t.clearButton}
         </button>
@@ -501,11 +545,7 @@ export function AgentTerminalDrawer({
               void onCloseSession(activeSession.sessionId);
             }
           }}
-          className="min-h-6 min-w-6 rounded border px-2.5 py-1 font-medium disabled:opacity-50"
-          style={{
-            backgroundColor: "var(--surface-elevated)",
-            borderColor: "var(--border-subtle)",
-          }}
+          className="kveria-btn min-h-6 min-w-6 px-2.5 py-1 font-medium disabled:opacity-50"
         >
           {t.closeSessionButton}
         </button>
@@ -526,8 +566,7 @@ export function AgentTerminalDrawer({
           <button
             type="button"
             onClick={onDismissBanner}
-            className="min-h-6 min-w-6 rounded border px-2 py-0.5 text-[11px]"
-            style={{ borderColor: "var(--border-subtle)" }}
+            className="kveria-btn min-h-6 min-w-6 px-2 py-0.5 text-[11px]"
           >
             {t.dismissNoticeButton}
           </button>

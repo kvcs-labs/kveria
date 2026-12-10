@@ -3,11 +3,12 @@ import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import {
   defaultHighlightStyle,
+  indentUnit,
   syntaxHighlighting,
 } from "@codemirror/language";
 import { search, searchKeymap } from "@codemirror/search";
-import { Compartment, EditorState } from "@codemirror/state";
-import { EditorView, keymap } from "@codemirror/view";
+import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import { EditorView, keymap, lineNumbers } from "@codemirror/view";
 import type { LocaleId } from "@kveria/core";
 import { getEditorTranslations } from "./i18n.ts";
 import {
@@ -47,6 +48,16 @@ export interface MarkdownEditorProps {
   readonly locale: LocaleId;
   readonly livePreviewEnabled?: boolean;
   readonly vimEnabled?: boolean;
+  readonly showLineNumbers?: boolean;
+  readonly spellcheck?: boolean;
+  readonly autoPairBrackets?: boolean;
+  readonly tabSize?: number;
+  readonly showInlineTitle?: boolean;
+  readonly noteTitle?: string;
+  readonly jumpToRequest?: {
+    readonly offset: number;
+    readonly seq: number;
+  } | null;
   readonly activeCitation?: K5CitationSpan | null;
   readonly onChange?: (nextValue: string) => void;
   readonly onToggleLivePreview?: (nextEnabled: boolean) => void;
@@ -55,23 +66,64 @@ export interface MarkdownEditorProps {
   readonly onViewReady?: (view: EditorView | null) => void;
 }
 
+const AUTO_PAIR_MAP: Readonly<Record<string, string>> = {
+  "(": ")",
+  "[": "]",
+  "{": "}",
+  '"': '"',
+  "'": "'",
+  "`": "`",
+};
+
+function createAutoPairExtension(enabled: boolean): Extension {
+  if (!enabled) {
+    return [];
+  }
+  return EditorView.inputHandler.of((view, from, to, text) => {
+    const close = AUTO_PAIR_MAP[text];
+    if (close === undefined) {
+      return false;
+    }
+    const selected = view.state.sliceDoc(from, to);
+    view.dispatch({
+      changes: { from, to, insert: `${text}${selected}${close}` },
+      selection:
+        from === to
+          ? { anchor: from + 1, head: from + 1 }
+          : { anchor: from + 1, head: from + 1 + selected.length },
+    });
+    return true;
+  });
+}
+
 const KVERIA_CODEMIRROR_THEME = EditorView.theme({
   "&": {
     backgroundColor: "transparent",
     color: "var(--text-primary)",
-    fontSize: "0.9375rem",
-    lineHeight: "1.65",
-    minHeight: "14rem",
+    fontSize: "var(--kveria-font-editor-size, 0.9375rem)",
+    lineHeight: "var(--kveria-editor-line-height, 1.65)",
+    minHeight: "16rem",
   },
   "&.cm-focused": {
     outline: "2px solid var(--accent-primary)",
     outlineOffset: "2px",
   },
   ".cm-scroller": {
-    fontFamily: "ui-sans-serif, system-ui, -apple-system, sans-serif",
+    fontFamily:
+      "var(--kveria-font-editor, ui-sans-serif, system-ui, -apple-system, sans-serif)",
   },
   ".cm-content": {
     caretColor: "var(--accent-primary)",
+    maxWidth: "var(--kveria-editor-max-width, 56rem)",
+    marginInline: "auto",
+  },
+  ".cm-gutters": {
+    backgroundColor: "transparent",
+    color: "var(--text-muted)",
+    borderRight: "1px solid var(--border-subtle)",
+    fontFamily:
+      "var(--kveria-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+    fontSize: "var(--kveria-font-mono-size, 12px)",
   },
   ".cm-widgetBuffer": {
     display: "inline",
@@ -92,7 +144,8 @@ const KVERIA_CODEMIRROR_THEME = EditorView.theme({
   ".cm-kv-strong": { fontWeight: "700" },
   ".cm-kv-emphasis": { fontStyle: "italic" },
   ".cm-kv-code": {
-    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+    fontFamily:
+      "var(--kveria-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
     fontSize: "0.875em",
     backgroundColor: "var(--surface-code)",
     borderRadius: "0.25rem",
@@ -359,7 +412,8 @@ export function dispatchMarkdownFormat(
 /**
  * Accessible React 19 Markdown editor powered by CodeMirror 6 with Live Preview
  * delimiter hiding, exact KVCS K-5 UTF-8 byte offset tracking, citation span
- * verification, and opt-in Vim modal preview (disabled by default).
+ * verification, dynamic Obsidian-style font/width/gutter/spellcheck settings,
+ * and opt-in Vim modal preview (disabled by default).
  *
  * @param props Component properties.
  * @returns Accessible toolbar, editor viewport, and K-5/Vim status bar.
@@ -369,6 +423,13 @@ export function MarkdownEditor({
   locale,
   livePreviewEnabled = true,
   vimEnabled = false,
+  showLineNumbers = false,
+  spellcheck = false,
+  autoPairBrackets = true,
+  tabSize = 2,
+  showInlineTitle = false,
+  noteTitle,
+  jumpToRequest = null,
   activeCitation = null,
   onChange,
   onToggleLivePreview,
@@ -382,6 +443,10 @@ export function MarkdownEditor({
   const livePreviewCompartmentRef = useRef(new Compartment());
   const vimCompartmentRef = useRef(new Compartment());
   const ariaCompartmentRef = useRef(new Compartment());
+  const lineNumbersCompartmentRef = useRef(new Compartment());
+  const tabSizeCompartmentRef = useRef(new Compartment());
+  const autoPairCompartmentRef = useRef(new Compartment());
+
   const callbacksRef = useRef({
     onChange,
     onToggleVim,
@@ -407,6 +472,10 @@ export function MarkdownEditor({
     livePreview: effectiveLivePreview,
     vimEnabled,
     ariaLabel: t.editorAriaLabel,
+    showLineNumbers,
+    spellcheck,
+    autoPairBrackets,
+    tabSize,
   });
 
   const citationVerification = useMemo(() => {
@@ -428,6 +497,9 @@ export function MarkdownEditor({
     const livePreviewCompartment = livePreviewCompartmentRef.current;
     const vimCompartment = vimCompartmentRef.current;
     const ariaCompartment = ariaCompartmentRef.current;
+    const lineNumbersCompartment = lineNumbersCompartmentRef.current;
+    const tabSizeCompartment = tabSizeCompartmentRef.current;
+    const autoPairCompartment = autoPairCompartmentRef.current;
     const initialConfig = initialMountConfigRef.current;
 
     const state = EditorState.create({
@@ -439,9 +511,20 @@ export function MarkdownEditor({
         markdown(),
         EditorView.lineWrapping,
         KVERIA_CODEMIRROR_THEME,
+        lineNumbersCompartment.of(
+          initialConfig.showLineNumbers ? lineNumbers() : [],
+        ),
+        tabSizeCompartment.of([
+          EditorState.tabSize.of(initialConfig.tabSize),
+          indentUnit.of(" ".repeat(initialConfig.tabSize)),
+        ]),
+        autoPairCompartment.of(
+          createAutoPairExtension(initialConfig.autoPairBrackets),
+        ),
         ariaCompartment.of(
           EditorView.contentAttributes.of({
             "aria-label": initialConfig.ariaLabel,
+            spellcheck: initialConfig.spellcheck ? "true" : "false",
           }),
         ),
         keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
@@ -543,6 +626,39 @@ export function MarkdownEditor({
     if (view === null) {
       return;
     }
+    view.dispatch({
+      effects: [
+        lineNumbersCompartmentRef.current.reconfigure(
+          showLineNumbers ? lineNumbers() : [],
+        ),
+        tabSizeCompartmentRef.current.reconfigure([
+          EditorState.tabSize.of(tabSize),
+          indentUnit.of(" ".repeat(Math.max(1, Math.min(8, tabSize)))),
+        ]),
+        autoPairCompartmentRef.current.reconfigure(
+          createAutoPairExtension(autoPairBrackets),
+        ),
+        ariaCompartmentRef.current.reconfigure(
+          EditorView.contentAttributes.of({
+            "aria-label": t.editorAriaLabel,
+            spellcheck: spellcheck ? "true" : "false",
+          }),
+        ),
+      ],
+    });
+  }, [
+    showLineNumbers,
+    tabSize,
+    autoPairBrackets,
+    spellcheck,
+    t.editorAriaLabel,
+  ]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (view === null) {
+      return;
+    }
     if (activeCitation === null || activeCitation === undefined) {
       view.dispatch({
         effects: setK5CitationHighlights.of([]),
@@ -554,17 +670,19 @@ export function MarkdownEditor({
 
   useEffect(() => {
     const view = viewRef.current;
-    if (view === null) {
+    if (view === null || jumpToRequest === null) {
       return;
     }
+    const clamped = Math.max(
+      0,
+      Math.min(view.state.doc.length, jumpToRequest.offset),
+    );
     view.dispatch({
-      effects: ariaCompartmentRef.current.reconfigure(
-        EditorView.contentAttributes.of({
-          "aria-label": t.editorAriaLabel,
-        }),
-      ),
+      selection: { anchor: clamped, head: clamped },
+      effects: EditorView.scrollIntoView(clamped, { y: "start" }),
     });
-  }, [t.editorAriaLabel]);
+    view.focus();
+  }, [jumpToRequest]);
 
   const handleToolbarAction = (action: MarkdownFormatAction): void => {
     if (viewRef.current !== null) {
@@ -612,7 +730,7 @@ export function MarkdownEditor({
 
   return (
     <div
-      className="kveria-editor-shell rounded-lg border"
+      className="kveria-editor-shell kveria-card overflow-hidden"
       style={{
         backgroundColor: "var(--surface-elevated)",
         borderColor: "var(--border-subtle)",
@@ -633,7 +751,7 @@ export function MarkdownEditor({
             key={btn.action}
             type="button"
             onClick={() => handleToolbarAction(btn.action)}
-            className="rounded border px-2 py-1 font-medium"
+            className="kveria-btn px-2 py-1 font-medium"
           >
             {btn.label}
           </button>
@@ -642,11 +760,24 @@ export function MarkdownEditor({
           type="button"
           aria-pressed={effectiveLivePreview}
           onClick={handleToggleLivePreview}
-          className="ml-auto rounded border px-2 py-1 font-semibold"
+          className="kveria-btn ml-auto px-2.5 py-1 font-semibold"
         >
           {t.actionLivePreview}
         </button>
       </div>
+
+      {showInlineTitle && noteTitle !== undefined && noteTitle.length > 0 && (
+        <div
+          data-testid="kveria-editor-inline-title"
+          className="border-b px-4 py-2 text-sm font-semibold"
+          style={{
+            borderColor: "var(--border-subtle)",
+            color: "var(--text-muted)",
+          }}
+        >
+          {noteTitle}
+        </div>
+      )}
 
       <div ref={hostRef} className="kveria-editor-viewport min-h-48 px-3 py-2">
         {typeof window === "undefined" && (

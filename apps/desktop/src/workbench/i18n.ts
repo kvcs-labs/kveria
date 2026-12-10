@@ -16,6 +16,14 @@ export interface WorkbenchTranslationCatalog {
   readonly explorerNoMatches: string;
   readonly explorerExpandFolder: string;
   readonly explorerCollapseFolder: string;
+  readonly explorerNewNoteButton: string;
+  readonly explorerNewFolderButton: string;
+  readonly explorerOpenVaultButton: string;
+  readonly explorerNewNoteLabel: string;
+  readonly explorerNewNotePlaceholder: string;
+  readonly explorerNewFolderLabel: string;
+  readonly explorerNewFolderPlaceholder: string;
+  readonly explorerCreateSubmit: string;
   readonly statusSynced: string;
   readonly statusRelocated: string;
   readonly statusMissing: string;
@@ -55,12 +63,71 @@ export interface WorkbenchTranslationCatalog {
   readonly settingsAirGapHeaderBadge: string;
   readonly settingsDialogTitle: string;
   readonly settingsCloseButton: string;
+  readonly settingsNavAriaLabel: string;
+  readonly settingsNavAppearance: string;
+  readonly settingsNavEditor: string;
+  readonly settingsNavHotkeys: string;
+  readonly settingsNavPrivacy: string;
+  readonly settingsNavPlugins: string;
+  readonly settingsNavHardware: string;
   readonly settingsAppearanceSection: string;
   readonly settingsLocaleLabel: string;
   readonly settingsThemeLabel: string;
   readonly settingsThemeSystem: string;
   readonly settingsThemeLight: string;
   readonly settingsThemeDark: string;
+  readonly settingsAccentSeedLabel: string;
+  readonly settingsAccentIndigo: string;
+  readonly settingsAccentBlue: string;
+  readonly settingsAccentTeal: string;
+  readonly settingsAccentEmerald: string;
+  readonly settingsAccentRose: string;
+  readonly settingsAccentAmber: string;
+  readonly settingsAccentSlate: string;
+  readonly settingsUiFontPresetLabel: string;
+  readonly settingsUiFontCustomLabel: string;
+  readonly settingsUiFontSizeLabel: string;
+  readonly settingsEditorFontPresetLabel: string;
+  readonly settingsEditorFontCustomLabel: string;
+  readonly settingsEditorFontSizeLabel: string;
+  readonly settingsEditorLineHeightLabel: string;
+  readonly settingsEditorWidthLabel: string;
+  readonly settingsEditorWidthNarrow: string;
+  readonly settingsEditorWidthMedium: string;
+  readonly settingsEditorWidthWide: string;
+  readonly settingsMonoFontPresetLabel: string;
+  readonly settingsMonoFontCustomLabel: string;
+  readonly settingsMonoFontSizeLabel: string;
+  readonly settingsDensityLabel: string;
+  readonly settingsDensityComfortable: string;
+  readonly settingsDensityCompact: string;
+  readonly settingsCornerStyleLabel: string;
+  readonly settingsCornerSharp: string;
+  readonly settingsCornerM3: string;
+  readonly settingsCornerPill: string;
+  readonly settingsMotionSpeedLabel: string;
+  readonly settingsMotionSnappy: string;
+  readonly settingsMotionStandard: string;
+  readonly settingsMotionSlow: string;
+  readonly settingsMotionReduced: string;
+  readonly settingsEditorSection: string;
+  readonly settingsDefaultViewModeLabel: string;
+  readonly settingsViewModeLivePreview: string;
+  readonly settingsViewModeSource: string;
+  readonly settingsViewModeReading: string;
+  readonly settingsAutoSaveLabel: string;
+  readonly settingsShowInlineTitleLabel: string;
+  readonly settingsShowLineNumbersLabel: string;
+  readonly settingsAutoPairBracketsLabel: string;
+  readonly settingsSpellcheckLabel: string;
+  readonly settingsVimModeLabel: string;
+  readonly settingsHotkeysSection: string;
+  readonly settingsHotkeysDescription: string;
+  readonly settingsHotkeysResetButton: string;
+  readonly settingsHotkeysConflictAlert: string;
+  readonly settingsHotkeysCommandLabel: string;
+  readonly settingsHotkeysWhenLabel: string;
+  readonly settingsHotkeysChordLabel: string;
   readonly settingsPrivacySection: string;
   readonly settingsAirGapLabel: string;
   readonly settingsAirGapDescription: string;
@@ -84,7 +151,82 @@ export interface WorkbenchTranslationCatalog {
   readonly settingsImportKvpkgPathPlaceholder: string;
   readonly settingsImportKvpkgButton: string;
   readonly settingsImportKvpkgPickerLabel: string;
+  readonly settingsImportKvpkgBrowseNative: string;
   readonly settingsImportKvpkgSuccess: string;
+  readonly settingsHardwareSection: string;
+  readonly settingsHardwareToggleLabel: string;
+  readonly settingsHardwareToggleDescription: string;
+  readonly settingsHardwareRestartHint: string;
+  readonly settingsGpuCompositingLabel: string;
+  readonly settingsGpuWebglLabel: string;
+  readonly settingsGpuVideoDecodeLabel: string;
+  readonly settingsGpuVulkanLabel: string;
+  readonly settingsGpuEnabledLabel: string;
+  readonly settingsGpuDisabledLabel: string;
+  readonly settingsDoctorButton: string;
+  readonly settingsDoctorHint: string;
+  readonly headerToggleSidebar: string;
+  readonly headerToggleInspector: string;
+  readonly headerSaveButton: string;
+  readonly headerSavedBadge: string;
+  readonly headerUnsavedBadge: string;
+  readonly headerGpuPillEnabled: string;
+  readonly headerGpuPillDisabled: string;
+  readonly headerNewNoteButton: string;
+  readonly headerOpenFolderButton: string;
+  readonly emptyOpenLocalFolderButton: string;
+  readonly emptyCreateVaultButton: string;
+  readonly emptyCreateVaultPlaceholder: string;
+  readonly emptyCreateVaultSubmit: string;
+  readonly onboardingBrowseFolderButton: string;
+  readonly onboardingSelectedFolderLabel: string;
+  readonly inspectorPanelTitle: string;
+  readonly inspectorOutlineHeading: string;
+  readonly inspectorOutlineEmpty: string;
+  readonly inspectorStatsHeading: string;
+  readonly inspectorStatsWords: string;
+  readonly inspectorStatsChars: string;
+  readonly inspectorStatsBytes: string;
+  readonly inspectorStatsLines: string;
+  readonly inspectorGroundHeading: string;
+  readonly inspectorGroundEmpty: string;
+  readonly inspectorVaultHeading: string;
+  readonly inspectorVaultSourcesCount: string;
+  readonly inspectorNoVault: string;
+  readonly commandPaletteTitle: string;
+  readonly commandPaletteQuickOpenTitle: string;
+  readonly commandPaletteSearchLabel: string;
+  readonly commandPaletteSearchPlaceholder: string;
+  readonly commandPaletteQuickOpenPlaceholder: string;
+  readonly commandPaletteEmpty: string;
+  readonly commandPaletteCategoryAction: string;
+  readonly commandPaletteCategoryNote: string;
+  readonly commandPaletteCategoryTab: string;
+  readonly emptyOpenFolderPlaceholder: string;
+  readonly emptyOpenFolderSubmit: string;
+  readonly emptyOpenManifestPlaceholder: string;
+  readonly emptyOpenManifestSubmit: string;
+  readonly settingsOptionCustom: string;
+  readonly settingsStateOn: string;
+  readonly settingsStateOff: string;
+  readonly settingsGpuStateEnabled: string;
+  readonly settingsGpuStateDisabled: string;
+  readonly settingsGpuStateUnavailable: string;
+  readonly editorReadingModeBadge: string;
+  readonly commandCmdSwitchNotes: string;
+  readonly commandCmdSwitchReader: string;
+  readonly commandCmdSwitchEvidence: string;
+  readonly commandCmdSwitchAgents: string;
+  readonly commandCmdNewNote: string;
+  readonly commandCmdSaveNote: string;
+  readonly commandCmdOpenFolderVault: string;
+  readonly commandCmdToggleTheme: string;
+  readonly commandCmdToggleSidebar: string;
+  readonly commandCmdToggleInspector: string;
+  readonly commandCmdToggleVim: string;
+  readonly commandCmdToggleLivePreview: string;
+  readonly commandCmdToggleTerminal: string;
+  readonly commandCmdOpenSettings: string;
   readonly agentsTabTitle: string;
   readonly agentsTabBody: string;
   readonly agentsRuntimeLabel: string;
@@ -120,6 +262,14 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     explorerNoMatches: "No Vault items match your filter.",
     explorerExpandFolder: "Expand folder",
     explorerCollapseFolder: "Collapse folder",
+    explorerNewNoteButton: "+ New Note",
+    explorerNewFolderButton: "+ New Folder",
+    explorerOpenVaultButton: "Open Vault",
+    explorerNewNoteLabel: "New note file name",
+    explorerNewNotePlaceholder: "daily-research.md",
+    explorerNewFolderLabel: "New folder name",
+    explorerNewFolderPlaceholder: "literature-notes",
+    explorerCreateSubmit: "Create",
     statusSynced: "Synced",
     statusRelocated: "Relocated",
     statusMissing: "Missing",
@@ -166,12 +316,72 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsAirGapHeaderBadge: "Air-Gapped",
     settingsDialogTitle: "Workbench Settings & Plugins",
     settingsCloseButton: "Close",
-    settingsAppearanceSection: "Language & Appearance",
+    settingsNavAriaLabel: "Settings sections",
+    settingsNavAppearance: "Appearance & Fonts",
+    settingsNavEditor: "Editor & Files",
+    settingsNavHotkeys: "Hotkeys",
+    settingsNavPrivacy: "Privacy, Cost & AI",
+    settingsNavPlugins: "Plugins (.kvpkg)",
+    settingsNavHardware: "Hardware & Diagnostics",
+    settingsAppearanceSection: "Appearance & Fonts",
     settingsLocaleLabel: "Interface Language",
     settingsThemeLabel: "Color Theme",
     settingsThemeSystem: "Follow System",
     settingsThemeLight: "Light Paper",
     settingsThemeDark: "Dark Graphite",
+    settingsAccentSeedLabel: "Material 3 Accent Seed",
+    settingsAccentIndigo: "Indigo",
+    settingsAccentBlue: "Blue",
+    settingsAccentTeal: "Teal",
+    settingsAccentEmerald: "Emerald",
+    settingsAccentRose: "Rose",
+    settingsAccentAmber: "Amber",
+    settingsAccentSlate: "Slate",
+    settingsUiFontPresetLabel: "UI Font Preset",
+    settingsUiFontCustomLabel: "Custom UI Font Stack",
+    settingsUiFontSizeLabel: "UI Font Size",
+    settingsEditorFontPresetLabel: "Editor Font Preset",
+    settingsEditorFontCustomLabel: "Custom Editor Font Stack",
+    settingsEditorFontSizeLabel: "Editor Font Size",
+    settingsEditorLineHeightLabel: "Editor Line Height",
+    settingsEditorWidthLabel: "Readable Line Width",
+    settingsEditorWidthNarrow: "Narrow",
+    settingsEditorWidthMedium: "Medium",
+    settingsEditorWidthWide: "Wide",
+    settingsMonoFontPresetLabel: "Monospace / Terminal Font",
+    settingsMonoFontCustomLabel: "Custom Monospace Font Stack",
+    settingsMonoFontSizeLabel: "Monospace Font Size",
+    settingsDensityLabel: "Interface Density",
+    settingsDensityComfortable: "Comfortable",
+    settingsDensityCompact: "Compact",
+    settingsCornerStyleLabel: "Corner Style",
+    settingsCornerSharp: "Sharp",
+    settingsCornerM3: "Material 3",
+    settingsCornerPill: "Pill",
+    settingsMotionSpeedLabel: "Animation & Motion Speed",
+    settingsMotionSnappy: "Snappy (Fast)",
+    settingsMotionStandard: "Standard",
+    settingsMotionSlow: "Expressive (Slow)",
+    settingsMotionReduced: "Reduced Motion",
+    settingsEditorSection: "Editor & Files",
+    settingsDefaultViewModeLabel: "Default View Mode",
+    settingsViewModeLivePreview: "Live Preview",
+    settingsViewModeSource: "Source Mode",
+    settingsViewModeReading: "Reading View",
+    settingsAutoSaveLabel: "Auto-Save Notes",
+    settingsShowInlineTitleLabel: "Show Inline Note Title",
+    settingsShowLineNumbersLabel: "Show Line Numbers",
+    settingsAutoPairBracketsLabel: "Auto-Pair Brackets & Quotes",
+    settingsSpellcheckLabel: "Enable Spellcheck",
+    settingsVimModeLabel: "Vim Modal Preview",
+    settingsHotkeysSection: "Hotkeys",
+    settingsHotkeysDescription:
+      "Customize workbench shortcuts. Collisions across global or overlapping scopes are highlighted immediately.",
+    settingsHotkeysResetButton: "Reset Defaults",
+    settingsHotkeysConflictAlert: "Shortcut conflict detected",
+    settingsHotkeysCommandLabel: "Command",
+    settingsHotkeysWhenLabel: "Scope",
+    settingsHotkeysChordLabel: "Shortcut Chord",
     settingsPrivacySection: "Privacy & Cost Governance",
     settingsAirGapLabel: "Air-Gapped / Intranet-Only Mode",
     settingsAirGapDescription:
@@ -198,8 +408,86 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsImportKvpkgPathPlaceholder: "my-reader-addon.kvpkg",
     settingsImportKvpkgButton: "Import Local .kvpkg",
     settingsImportKvpkgPickerLabel: "Choose .kvpkg plugin package",
+    settingsImportKvpkgBrowseNative: "Browse .kvpkg...",
     settingsImportKvpkgSuccess:
       "Local .kvpkg plugin bundle registered in sandboxed list.",
+    settingsHardwareSection: "Hardware & Diagnostics",
+    settingsHardwareToggleLabel: "GPU Hardware Acceleration",
+    settingsHardwareToggleDescription:
+      "Uses Vulkan/Wayland/GPU rasterization for crisp scrolling and PDF/canvas rendering.",
+    settingsHardwareRestartHint:
+      "Preference saved. Restart Kveria Desktop to apply Chromium GPU flags.",
+    settingsGpuCompositingLabel: "Compositing",
+    settingsGpuWebglLabel: "WebGL",
+    settingsGpuVideoDecodeLabel: "Video Decode",
+    settingsGpuVulkanLabel: "Vulkan",
+    settingsGpuEnabledLabel: "GPU Accelerated",
+    settingsGpuDisabledLabel: "Software Fallback",
+    settingsDoctorButton: "Run Vault Doctor",
+    settingsDoctorHint:
+      "Checks SQLite ledger integrity, KVCS horizons, and UTF-8 K-5 citation offsets.",
+    headerToggleSidebar: "Toggle Explorer Sidebar",
+    headerToggleInspector: "Toggle Context Inspector",
+    headerSaveButton: "Save",
+    headerSavedBadge: "Saved",
+    headerUnsavedBadge: "Unsaved",
+    headerGpuPillEnabled: "GPU: Accelerated",
+    headerGpuPillDisabled: "GPU: Software",
+    headerNewNoteButton: "New Note",
+    headerOpenFolderButton: "Open Vault Folder",
+    emptyOpenLocalFolderButton: "Open Local Folder as Vault",
+    emptyCreateVaultButton: "Create New Vault",
+    emptyCreateVaultPlaceholder: "research-vault",
+    emptyCreateVaultSubmit: "Create Vault",
+    onboardingBrowseFolderButton: "Browse Vault Folder",
+    onboardingSelectedFolderLabel: "Selected Vault folder",
+    inspectorPanelTitle: "Context Inspector",
+    inspectorOutlineHeading: "Note Outline",
+    inspectorOutlineEmpty: "Add Markdown headings (#) to build an outline.",
+    inspectorStatsHeading: "Note Statistics",
+    inspectorStatsWords: "Words",
+    inspectorStatsChars: "Characters",
+    inspectorStatsBytes: "UTF-8 Bytes",
+    inspectorStatsLines: "Lines",
+    inspectorGroundHeading: "Active K-5 Grounding",
+    inspectorGroundEmpty: "No grounded K-5 evidence cards yet.",
+    inspectorVaultHeading: "Active Vault",
+    inspectorVaultSourcesCount: "Source folders",
+    inspectorNoVault: "Open a Vault to inspect outlines and evidence.",
+    commandPaletteTitle: "Command Palette",
+    commandPaletteQuickOpenTitle: "Quick Open Vault Note",
+    commandPaletteSearchLabel: "Search commands or Vault notes",
+    commandPaletteSearchPlaceholder: "Type a command, setting, or note name...",
+    commandPaletteQuickOpenPlaceholder: "Search notes by title or path...",
+    commandPaletteEmpty: "No matching commands or notes.",
+    commandPaletteCategoryAction: "Action",
+    commandPaletteCategoryNote: "Note",
+    commandPaletteCategoryTab: "View",
+    emptyOpenFolderPlaceholder: "/path/to/local/notes-folder",
+    emptyOpenFolderSubmit: "Open Folder",
+    emptyOpenManifestPlaceholder: "/path/to/my-vault.vault.jsonc",
+    emptyOpenManifestSubmit: "Open Vault",
+    settingsOptionCustom: "Custom",
+    settingsStateOn: "ON",
+    settingsStateOff: "OFF",
+    settingsGpuStateEnabled: "enabled",
+    settingsGpuStateDisabled: "disabled",
+    settingsGpuStateUnavailable: "unavailable",
+    editorReadingModeBadge: "Reading Mode",
+    commandCmdSwitchNotes: "Switch to Knowledge View",
+    commandCmdSwitchReader: "Switch to Multimodal Reader",
+    commandCmdSwitchEvidence: "Switch to QCCE Evidence",
+    commandCmdSwitchAgents: "Switch to Agent Multiplexer",
+    commandCmdNewNote: "Create New Note",
+    commandCmdSaveNote: "Save Active Note",
+    commandCmdOpenFolderVault: "Open Local Folder as Vault",
+    commandCmdToggleTheme: "Cycle Color Theme (System / Light / Dark)",
+    commandCmdToggleSidebar: "Toggle Vault Explorer Sidebar",
+    commandCmdToggleInspector: "Toggle Context Inspector Panel",
+    commandCmdToggleVim: "Toggle Vim Preview Mode",
+    commandCmdToggleLivePreview: "Toggle Markdown Live Preview",
+    commandCmdToggleTerminal: "Toggle Agent PTY Drawer",
+    commandCmdOpenSettings: "Open Workbench Settings & Plugins",
     agentsTabTitle: "Agent Multiplexer & Governance",
     agentsTabBody:
       "Coordinate isolated agent terminals while enforcing per-turn budget caps and Air-Gap boundaries.",
@@ -238,6 +526,14 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     explorerNoMatches: "没有匹配筛选条件的 Vault 项目。",
     explorerExpandFolder: "展开文件夹",
     explorerCollapseFolder: "折叠文件夹",
+    explorerNewNoteButton: "+ 新建笔记",
+    explorerNewFolderButton: "+ 新建文件夹",
+    explorerOpenVaultButton: "打开 Vault",
+    explorerNewNoteLabel: "新笔记文件名",
+    explorerNewNotePlaceholder: "daily-research.md",
+    explorerNewFolderLabel: "新文件夹名称",
+    explorerNewFolderPlaceholder: "literature-notes",
+    explorerCreateSubmit: "创建",
     statusSynced: "已同步",
     statusRelocated: "已重定位",
     statusMissing: "缺失",
@@ -283,12 +579,72 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsAirGapHeaderBadge: "离线隔离",
     settingsDialogTitle: "工作台设置与插件管理",
     settingsCloseButton: "关闭",
-    settingsAppearanceSection: "语言与外观",
+    settingsNavAriaLabel: "设置分类导航",
+    settingsNavAppearance: "外观与字体",
+    settingsNavEditor: "编辑器与文件",
+    settingsNavHotkeys: "快捷键",
+    settingsNavPrivacy: "隐私、费用与 AI",
+    settingsNavPlugins: "插件 (.kvpkg)",
+    settingsNavHardware: "硬件与诊断",
+    settingsAppearanceSection: "外观与字体",
     settingsLocaleLabel: "界面语言",
     settingsThemeLabel: "配色主题",
     settingsThemeSystem: "跟随系统",
     settingsThemeLight: "浅色纸张",
     settingsThemeDark: "深色石墨",
+    settingsAccentSeedLabel: "Material 3 主题色种子",
+    settingsAccentIndigo: "靛蓝",
+    settingsAccentBlue: "晴蓝",
+    settingsAccentTeal: "青碧",
+    settingsAccentEmerald: "翡翠",
+    settingsAccentRose: "玫瑰",
+    settingsAccentAmber: "琥珀",
+    settingsAccentSlate: "岩灰",
+    settingsUiFontPresetLabel: "界面字体预设",
+    settingsUiFontCustomLabel: "自定义界面字体栈",
+    settingsUiFontSizeLabel: "界面字号",
+    settingsEditorFontPresetLabel: "编辑器字体预设",
+    settingsEditorFontCustomLabel: "自定义编辑器字体栈",
+    settingsEditorFontSizeLabel: "编辑器字号",
+    settingsEditorLineHeightLabel: "编辑器行高",
+    settingsEditorWidthLabel: "阅读行宽",
+    settingsEditorWidthNarrow: "窄版",
+    settingsEditorWidthMedium: "适中",
+    settingsEditorWidthWide: "宽版",
+    settingsMonoFontPresetLabel: "等宽 / 终端字体",
+    settingsMonoFontCustomLabel: "自定义等宽字体栈",
+    settingsMonoFontSizeLabel: "等宽字号",
+    settingsDensityLabel: "界面紧凑度",
+    settingsDensityComfortable: "舒适",
+    settingsDensityCompact: "紧凑",
+    settingsCornerStyleLabel: "圆角风格",
+    settingsCornerSharp: "直角",
+    settingsCornerM3: "Material 3",
+    settingsCornerPill: "胶囊圆角",
+    settingsMotionSpeedLabel: "界面动画与过渡速度",
+    settingsMotionSnappy: "敏捷快速",
+    settingsMotionStandard: "标准",
+    settingsMotionSlow: "舒缓优雅",
+    settingsMotionReduced: "减弱动态效果",
+    settingsEditorSection: "编辑器与文件",
+    settingsDefaultViewModeLabel: "默认视图模式",
+    settingsViewModeLivePreview: "实时预览",
+    settingsViewModeSource: "源码模式",
+    settingsViewModeReading: "阅读模式",
+    settingsAutoSaveLabel: "自动保存笔记",
+    settingsShowInlineTitleLabel: "显示内联笔记标题",
+    settingsShowLineNumbersLabel: "显示行号",
+    settingsAutoPairBracketsLabel: "自动补全括号与引号",
+    settingsSpellcheckLabel: "启用拼写检查",
+    settingsVimModeLabel: "Vim 键盘模态预览",
+    settingsHotkeysSection: "快捷键",
+    settingsHotkeysDescription:
+      "自定义工作台快捷键。全局或同作用域冲突会立即高亮提示。",
+    settingsHotkeysResetButton: "恢复默认快捷键",
+    settingsHotkeysConflictAlert: "检测到快捷键冲突",
+    settingsHotkeysCommandLabel: "命令",
+    settingsHotkeysWhenLabel: "作用域",
+    settingsHotkeysChordLabel: "按键组合",
     settingsPrivacySection: "隐私与费用治理",
     settingsAirGapLabel: "离线 / 仅内网隔离模式",
     settingsAirGapDescription: "禁用外部云端模型提供商与远程云端 ACP 节点。",
@@ -313,8 +669,86 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsImportKvpkgPathPlaceholder: "my-reader-addon.kvpkg",
     settingsImportKvpkgButton: "导入本地 .kvpkg",
     settingsImportKvpkgPickerLabel: "选择 .kvpkg 插件包",
+    settingsImportKvpkgBrowseNative: "浏览 .kvpkg...",
     settingsImportKvpkgSuccess: "已将本地 .kvpkg 插件包安全注册到沙箱列表。",
-    agentsTabTitle: "代理多路复用器与治理策略",
+    settingsHardwareSection: "硬件与诊断",
+    settingsHardwareToggleLabel: "GPU 硬件加速",
+    settingsHardwareToggleDescription:
+      "启用 Vulkan / Wayland / GPU 光栅化以流畅渲染滚动与 PDF 画布。",
+    settingsHardwareRestartHint:
+      "偏好已保存。重启 Kveria Desktop 后新的 Chromium GPU 标志将生效。",
+    settingsGpuCompositingLabel: "合成器",
+    settingsGpuWebglLabel: "WebGL",
+    settingsGpuVideoDecodeLabel: "视频解码",
+    settingsGpuVulkanLabel: "Vulkan",
+    settingsGpuEnabledLabel: "GPU 硬件加速",
+    settingsGpuDisabledLabel: "软件回退",
+    settingsDoctorButton: "运行 Vault 诊断",
+    settingsDoctorHint:
+      "检查 SQLite 账本完整性、KVCS 提交边界以及 K-5 UTF-8 引用偏移。",
+    headerToggleSidebar: "切换左侧浏览器",
+    headerToggleInspector: "切换右侧上下文检查器",
+    headerSaveButton: "保存",
+    headerSavedBadge: "已保存",
+    headerUnsavedBadge: "未保存",
+    headerGpuPillEnabled: "GPU: 已加速",
+    headerGpuPillDisabled: "GPU: 软件模式",
+    headerNewNoteButton: "新建笔记",
+    headerOpenFolderButton: "打开 Vault 文件夹",
+    emptyOpenLocalFolderButton: "打开本地文件夹作为 Vault",
+    emptyCreateVaultButton: "创建新 Vault",
+    emptyCreateVaultPlaceholder: "research-vault",
+    emptyCreateVaultSubmit: "创建 Vault",
+    onboardingBrowseFolderButton: "浏览 Vault 文件夹",
+    onboardingSelectedFolderLabel: "已选 Vault 文件夹",
+    inspectorPanelTitle: "上下文检查器",
+    inspectorOutlineHeading: "笔记大纲",
+    inspectorOutlineEmpty: "添加 Markdown 标题 (#) 以生成大纲。",
+    inspectorStatsHeading: "笔记统计",
+    inspectorStatsWords: "词数",
+    inspectorStatsChars: "字符数",
+    inspectorStatsBytes: "UTF-8 字节",
+    inspectorStatsLines: "行数",
+    inspectorGroundHeading: "当前 K-5 可信引用",
+    inspectorGroundEmpty: "暂无已落地的 K-5 证据卡。",
+    inspectorVaultHeading: "当前 Vault",
+    inspectorVaultSourcesCount: "源文件夹数",
+    inspectorNoVault: "打开 Vault 以查看大纲与可信证据。",
+    commandPaletteTitle: "命令面板",
+    commandPaletteQuickOpenTitle: "快速打开 Vault 笔记",
+    commandPaletteSearchLabel: "搜索命令或 Vault 笔记",
+    commandPaletteSearchPlaceholder: "输入命令、设置或笔记名称...",
+    commandPaletteQuickOpenPlaceholder: "按名称或路径快速搜索 Vault 笔记...",
+    commandPaletteEmpty: "没有匹配的命令或笔记。",
+    commandPaletteCategoryAction: "操作",
+    commandPaletteCategoryNote: "笔记",
+    commandPaletteCategoryTab: "视图",
+    emptyOpenFolderPlaceholder: "/path/to/local/notes-folder",
+    emptyOpenFolderSubmit: "打开文件夹",
+    emptyOpenManifestPlaceholder: "/path/to/my-vault.vault.jsonc",
+    emptyOpenManifestSubmit: "打开 Vault",
+    settingsOptionCustom: "自定义",
+    settingsStateOn: "已开启",
+    settingsStateOff: "已关闭",
+    settingsGpuStateEnabled: "已启用",
+    settingsGpuStateDisabled: "已禁用",
+    settingsGpuStateUnavailable: "不可用",
+    editorReadingModeBadge: "阅读视图",
+    commandCmdSwitchNotes: "切换到知识视图",
+    commandCmdSwitchReader: "切换到多模态阅读器",
+    commandCmdSwitchEvidence: "切换到 QCCE 证据链",
+    commandCmdSwitchAgents: "切换到 Agent 终端监控",
+    commandCmdNewNote: "新建笔记",
+    commandCmdSaveNote: "保存当前笔记",
+    commandCmdOpenFolderVault: "打开本地文件夹作为 Vault",
+    commandCmdToggleTheme: "切换配色主题（跟随系统 / 浅色 / 深色）",
+    commandCmdToggleSidebar: "切换 Vault 浏览器侧边栏",
+    commandCmdToggleInspector: "切换右侧上下文检查器",
+    commandCmdToggleVim: "切换 Vim 文本预览模式",
+    commandCmdToggleLivePreview: "切换 Markdown 实时预览",
+    commandCmdToggleTerminal: "切换 Agent PTY 面板",
+    commandCmdOpenSettings: "打开工作台设置与插件",
+    agentsTabTitle: "Agent 多路复用器与治理策略",
     agentsTabBody:
       "在强制执行单轮费用上限和离线隔离边界的前提下协同管理隔离的代理终端。",
     agentsRuntimeLabel: "当前运行时",

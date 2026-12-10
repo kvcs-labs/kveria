@@ -16,6 +16,9 @@ export type LineWidthMode = "narrow" | "medium" | "wide";
 /** Supported component corner radius profiles. */
 export type CornerStyle = "sharp" | "m3" | "pill";
 
+/** Supported workbench animation / transition speed presets. */
+export type MotionSpeedMode = "snappy" | "standard" | "slow" | "reduced";
+
 /** Supported default editor view modes when opening a Markdown note. */
 export type EditorDefaultViewMode = "live-preview" | "source" | "reading";
 
@@ -32,6 +35,7 @@ export interface ProfileAppearanceConfig {
   readonly readableLineWidth: LineWidthMode;
   readonly density: InterfaceDensity;
   readonly cornerStyle?: CornerStyle;
+  readonly motionSpeed?: MotionSpeedMode;
 }
 
 /** Markdown editor interaction and view defaults stored in a user profile. */
@@ -58,6 +62,7 @@ export const DEFAULT_PROFILE_APPEARANCE: ProfileAppearanceConfig = {
   readableLineWidth: "medium",
   density: "comfortable",
   cornerStyle: "m3",
+  motionSpeed: "standard",
 };
 
 /** Baseline editor behavior defaults applied to new or legacy profiles. */
@@ -153,6 +158,12 @@ const VALID_CORNER_STYLES: ReadonlySet<string> = new Set([
   "m3",
   "pill",
 ]);
+const VALID_MOTION_SPEEDS: ReadonlySet<string> = new Set([
+  "snappy",
+  "standard",
+  "slow",
+  "reduced",
+]);
 const VALID_VIEW_MODES: ReadonlySet<string> = new Set([
   "live-preview",
   "source",
@@ -200,6 +211,12 @@ function normalizeAppearanceConfig(raw: unknown): ProfileAppearanceConfig {
     VALID_CORNER_STYLES.has(cornerCandidate)
       ? (cornerCandidate as CornerStyle)
       : (DEFAULT_PROFILE_APPEARANCE.cornerStyle ?? "m3");
+  const motionCandidate = rec.motionSpeed;
+  const motionSpeed: MotionSpeedMode =
+    typeof motionCandidate === "string" &&
+    VALID_MOTION_SPEEDS.has(motionCandidate)
+      ? (motionCandidate as MotionSpeedMode)
+      : (DEFAULT_PROFILE_APPEARANCE.motionSpeed ?? "standard");
 
   return {
     accentSeed:
@@ -254,6 +271,7 @@ function normalizeAppearanceConfig(raw: unknown): ProfileAppearanceConfig {
         ? (rec.density as InterfaceDensity)
         : DEFAULT_PROFILE_APPEARANCE.density,
     cornerStyle,
+    motionSpeed,
   };
 }
 

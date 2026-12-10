@@ -4,9 +4,12 @@ import { KveriaApp } from "../../apps/desktop/src/app.tsx";
 import { verifyK5CitationSpan } from "../../apps/desktop/src/editor/index.ts";
 import { DEMO_READER_ANCHORS } from "../../apps/desktop/src/reader/index.ts";
 import { createWorkbenchStore } from "../../apps/desktop/src/store.ts";
+import { applyProfileAppearanceToDocument } from "../../apps/desktop/src/theme-applier.ts";
 import {
   DEFAULT_WORKBENCH_DOCUMENT,
   WORKBENCH_I18N_DICTIONARY,
+  computeNoteStatistics,
+  extractMarkdownHeadingOutline,
   filterExplorerTree,
   getWorkbenchTranslations,
   inferExplorerKindFromName,
@@ -371,5 +374,368 @@ describe("Workbench UX (VaultExplorer, EvidenceInspector, RecoveryBar, SettingsD
     expect(store.getState().groundedCardCount).toBe(prevCount);
     expect(store.getState().recoveryNotice).toBeNull();
     expect(store.getState().recoveryError).toContain("could not be found");
+  });
+
+  test("8. ContextInspector outline/stats, CommandPalette, Hotkeys conflict detection, and CSP-safe theme-applier work cleanly", async () => {
+    const md = [
+      "# Main Heading",
+      "Some intro words here.",
+      "```ts",
+      "# Not a heading inside code",
+      "```",
+      "## Sub Section",
+      "### Deep Detail",
+    ].join("\n");
+    const outline = extractMarkdownHeadingOutline(md);
+    expect(outline).toHaveLength(3);
+    expect(outline.map((item) => [item.level, item.text])).toEqual([
+      [1, "Main Heading"],
+      [2, "Sub Section"],
+      [3, "Deep Detail"],
+    ]);
+
+    const stats = computeNoteStatistics(md);
+    expect(stats.words).toBe(21);
+    expect(stats.lines).toBe(7);
+    expect(stats.utf8Bytes).toBe(md.length);
+
+    // CSP-safe applyProfileAppearanceToDocument sets only dataset + CSSOM custom properties.
+    const props = new Map<string, string>();
+    const fakeDoc = {
+      documentElement: {
+        dataset: {} as Record<string, string>,
+        style: {
+          setProperty(name: string, val: string) {
+            props.set(name, val);
+          },
+        },
+      },
+    } as unknown as Document;
+
+    applyProfileAppearanceToDocument(
+      {
+        theme: "dark",
+        appearance: {
+          accentSeed: "emerald",
+          uiFontFamily: "Inter, sans-serif",
+          uiFontSizePx: 15,
+          editorFontFamily: "Georgia, serif",
+          editorFontSizePx: 18,
+          editorLineHeight: 1.8,
+          monoFontFamily: "JetBrains Mono, monospace",
+          monoFontSizePx: 14,
+          readableLineWidth: "wide",
+          density: "compact",
+          cornerStyle: "pill",
+        },
+      },
+      fakeDoc,
+    );
+    expect(fakeDoc.documentElement.dataset.theme).toBe("dark");
+    expect(fakeDoc.documentElement.dataset.accent).toBe("emerald");
+    expect(fakeDoc.documentElement.dataset.density).toBe("compact");
+    expect(fakeDoc.documentElement.dataset.cornerStyle).toBe("pill");
+    expect(props.get("--kveria-font-editor")).toBe("Georgia, serif");
+    expect(props.get("--kveria-font-editor-size")).toBe("18px");
+    expect(props.get("--kveria-editor-line-height")).toBe("1.8");
+    expect(props.get("--kveria-editor-max-width")).toBe("72rem");
+    expect(props.get("--kveria-font-mono")).toBe("JetBrains Mono, monospace");
+    expect(props.get("--kveria-font-mono-size")).toBe("14px");
+
+    // Hotkey conflict detection + SettingsDialog & CommandPalette SSR rendering.
+    const store = createWorkbenchStore({
+      isFirstLaunch: false,
+      locale: "en",
+      settingsOpen: true,
+    });
+    store.getState().openQuickstartVault("$KVERIA_VAULT_PATH/quickstart");
+    const okNoConflict = await store
+      .getState()
+      .updateKeymapOverrides({ "workbench.quickOpen": "Mod+O" });
+    expect(okNoConflict).toBe(true);
+
+    const hasConflict = await store
+      .getState()
+      .updateKeymapOverrides({ "workbench.quickOpen": "Mod+Shift+P" });
+    expect(hasConflict).toBe(false);
+
+    store.getState().setCommandPaletteOpen(true);
+    const html = renderToStaticMarkup(<KveriaApp store={store} />);
+    expect(html).toContain('data-testid="kveria-context-inspector"');
+    expect(html).toContain('data-testid="kveria-command-palette"');
+    expect(html).toContain('data-testid="kveria-hotkeys-conflict-banner"');
+    expect(html).toContain('data-testid="kveria-gpu-status-summary"');
+  });
+
+  test("9. hydrateFromBridge, createNewNote, saveActiveNote, and setPtyCapabilityApproved integrate with Electron bridge and handle failures", async () => {
+    const savedCalls: Array<{
+      vaultId?: string;
+      filePath: string;
+      content: string;
+      reconcile?: boolean;
+    }> = [];
+    const approvalCalls: boolean[] = [];
+
+    (globalThis as { window?: unknown }).window = {
+      kveria: {
+        getProfile: () =>
+          Promise.resolve({
+            isFirstLaunch: false,
+            paths: { profilesDir: "/tmp/profiles" },
+            profile: {
+              schemaVersion: 1,
+              id: "default",
+              locale: "zh-CN",
+              theme: "dark",
+              vimPreviewEnabled: true,
+              recentVaultIds: ["vault-1"],
+              providers: [],
+              keymapOverrides: {},
+              hardwareAcceleration: false,
+              airGapped: true,
+              appearance: {
+                accentSeed: "teal",
+                uiFontFamily: "Inter, sans-serif",
+                uiFontSizePx: 15,
+                editorFontFamily: "Georgia, serif",
+                editorFontSizePx: 17,
+                editorLineHeight: 1.75,
+                monoFontFamily: "JetBrains Mono, monospace",
+                monoFontSizePx: 13,
+                readableLineWidth: "narrow",
+                density: "compact",
+                cornerStyle: "sharp",
+              },
+              editorBehavior: {
+                autoSave: true,
+                spellcheck: true,
+                showLineNumbers: true,
+                showInlineTitle: false,
+                tabSize: 4,
+                autoPairBrackets: true,
+                defaultViewMode: "source",
+              },
+            },
+            activeVault: {
+              manifest: {
+                schemaVersion: 1,
+                id: "vault-1",
+                name: "Hydrated Vault",
+                createdAt: "2026-12-10T00:00:00.000Z",
+                relocationHint: "prompt",
+                sources: [
+                  {
+                    id: "primary-notes",
+                    label: "Notes",
+                    rootUri: "/tmp/vault-1",
+                    includeGlobs: ["**/*.md"],
+                    excludeGlobs: [],
+                  },
+                ],
+              },
+              manifestPath: "/tmp/vault-1.vault.jsonc",
+            },
+          }),
+        getGpuStatus: () =>
+          Promise.resolve({
+            hardwareAccelerationEnabled: false,
+            compositing: "disabled_off",
+            webgl: "disabled_off",
+            videoDecode: "disabled_off",
+            vulkan: "unavailable",
+            platform: "linux",
+            switchesApplied: [],
+          }),
+        scanVaultTree: () =>
+          Promise.resolve({
+            vaultId: "vault-1",
+            nodes: [
+              {
+                id: "note-disk-1",
+                parentId: null,
+                name: "disk-note.md",
+                path: "/tmp/vault-1/disk-note.md",
+                kind: "note",
+                status: "synced",
+                sourceRefId: "primary-notes",
+              },
+            ],
+          }),
+        readNote: () =>
+          Promise.resolve({
+            vaultId: "vault-1",
+            filePath: "/tmp/vault-1/disk-note.md",
+            content: "# From Disk\nHydrated cleanly.",
+            byteSize: 28,
+            mtimeMs: 1,
+          }),
+        saveNote: (req: { filePath: string; content: string }) => {
+          savedCalls.push(req);
+          return Promise.resolve({
+            vaultId: "vault-1",
+            filePath: req.filePath,
+            byteSize: req.content.length,
+            sha256: "a".repeat(64),
+            reconciled: true,
+          });
+        },
+        setPtyApproval: (req: { approved: boolean }) => {
+          approvalCalls.push(req.approved);
+          return Promise.resolve({ approved: req.approved });
+        },
+      },
+    };
+
+    const store = createWorkbenchStore({ isFirstLaunch: true });
+    await store.getState().hydrateFromBridge();
+    expect(store.getState().isFirstLaunch).toBe(false);
+    expect(store.getState().locale).toBe("zh-CN");
+    expect(store.getState().theme).toBe("dark");
+    expect(store.getState().appearance.accentSeed).toBe("teal");
+    expect(store.getState().editorBehavior.showLineNumbers).toBe(true);
+    expect(store.getState().livePreviewEnabled).toBe(false);
+    expect(store.getState().vimPreviewEnabled).toBe(true);
+    expect(store.getState().hardwareAcceleration).toBe(false);
+    expect(store.getState().privacyCostSettings.airGapped).toBe(true);
+    expect(store.getState().activeVault?.name).toBe("Hydrated Vault");
+    expect(store.getState().activeDocumentText).toBe(
+      "# From Disk\nHydrated cleanly.",
+    );
+    expect(store.getState().gpuStatus?.compositing).toBe("disabled_off");
+
+    store.getState().setActiveDocumentText("# Edited Disk Note");
+    expect(store.getState().noteDirty).toBe(true);
+    const saved = await store.getState().saveActiveNote();
+    expect(saved).toBe(true);
+    expect(store.getState().noteDirty).toBe(false);
+    expect(savedCalls).toEqual([
+      {
+        vaultId: "vault-1",
+        filePath: "/tmp/vault-1/disk-note.md",
+        content: "# Edited Disk Note",
+        reconcile: true,
+      },
+    ]);
+
+    store.getState().setPtyCapabilityApproved(true);
+    expect(approvalCalls).toEqual([true]);
+
+    // Resilience when bridge rejects during hydration.
+    (globalThis as { window?: unknown }).window = {
+      kveria: {
+        getProfile: () => Promise.reject(new Error("OFFLINE")),
+        getGpuStatus: () => Promise.reject(new Error("GPU_ERR")),
+      },
+    };
+    const fallbackStore = createWorkbenchStore({ isFirstLaunch: true });
+    await fallbackStore.getState().hydrateFromBridge();
+    expect(fallbackStore.getState().hydrated).toBe(true);
+    expect(fallbackStore.getState().isFirstLaunch).toBe(true);
+  });
+
+  test("10. Electron .kvpkg install omits fake path hash, uses lockRecord, motionSpeed updates --kveria-motion-scale, and Quick Open filters notes", async () => {
+    const installRequests: Array<{
+      bundlePath: string;
+      expectedBundleSha256?: string;
+    }> = [];
+    const profilePatches: unknown[] = [];
+
+    (globalThis as { window?: unknown }).window = {
+      kveria: {
+        installLocalPlugin: (req: {
+          bundlePath: string;
+          expectedBundleSha256?: string;
+        }) => {
+          installRequests.push(req);
+          return Promise.resolve({
+            lockRecord: {
+              id: "org.kveria.real-kvpkg",
+              version: "1.4.2",
+              runtime: "wasm",
+              bundleSha256: "f".repeat(64),
+              capabilities: ["reader.archive", "net.local"],
+            },
+            installDir: "/tmp/plugins/org.kveria.real-kvpkg",
+            lockFilePath: "/tmp/plugins/plugins.lock.json",
+          });
+        },
+        updateProfile: (req: unknown) => {
+          profilePatches.push(req);
+          return Promise.resolve({
+            profile: { schemaVersion: 1, id: "default" },
+          });
+        },
+      },
+    };
+
+    const store = createWorkbenchStore({
+      isFirstLaunch: false,
+    });
+    store.getState().completeOnboarding({ createQuickstart: true });
+    const ok = await store
+      .getState()
+      .importLocalKvpkgPlugin("/tmp/bundles/real-addon.kvpkg");
+    expect(ok).toBe(true);
+    expect(installRequests).toHaveLength(1);
+    expect(installRequests[0]?.bundlePath).toBe(
+      "/tmp/bundles/real-addon.kvpkg",
+    );
+    expect(installRequests[0]?.expectedBundleSha256).toBeUndefined();
+    const installed = store
+      .getState()
+      .installedPlugins.find((p) => p.id === "org.kveria.real-kvpkg");
+    expect(installed?.version).toBe("1.4.2");
+    expect(installed?.runtime).toBe("wasm");
+    expect(installed?.sha256).toBe("f".repeat(64));
+
+    store.getState().updateAppearance({ motionSpeed: "snappy" });
+    expect(store.getState().appearance.motionSpeed).toBe("snappy");
+    expect(profilePatches.length).toBeGreaterThan(0);
+
+    const mockStyles = new Map<string, string>();
+    const fakeRoot = {
+      dataset: {} as Record<string, string>,
+      style: {
+        setProperty(name: string, val: string) {
+          mockStyles.set(name, val);
+        },
+      },
+    };
+    const { applyProfileAppearanceToDocument } =
+      await import("../../apps/desktop/src/theme-applier.ts");
+    applyProfileAppearanceToDocument(
+      { theme: "light", appearance: store.getState().appearance },
+      { documentElement: fakeRoot } as unknown as Document,
+    );
+    expect(fakeRoot.dataset.motion).toBe("snappy");
+    expect(mockStyles.get("--kveria-motion-scale")).toBe("0.55");
+
+    const { CommandPaletteDialog } =
+      await import("../../apps/desktop/src/workbench/index.ts");
+    const quickOpenHtml = renderToStaticMarkup(
+      <CommandPaletteDialog
+        open
+        locale="en"
+        mode="quick-open"
+        items={[
+          {
+            id: "cmd-a",
+            label: "Run Action",
+            category: "action",
+            onExecute: () => undefined,
+          },
+          {
+            id: "note-a",
+            label: "research-notes.md",
+            category: "note",
+            onExecute: () => undefined,
+          },
+        ]}
+        onClose={() => undefined}
+      />,
+    );
+    expect(quickOpenHtml).toContain("Quick Open Vault Note");
+    expect(quickOpenHtml).toContain("research-notes.md");
+    expect(quickOpenHtml).not.toContain("Run Action");
   });
 });

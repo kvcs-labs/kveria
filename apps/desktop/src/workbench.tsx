@@ -1,5 +1,16 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { createTranslator } from "@kveria/core";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
+import {
+  createTranslator,
+  resolveKeybindings,
+  type ThemeMode,
+} from "@kveria/core";
 import { MarkdownEditor } from "./editor/index.ts";
 import { MultimodalReader, getReaderTranslations } from "./reader/index.ts";
 import type { WorkbenchState, WorkbenchTabId } from "./store.ts";
@@ -8,24 +19,118 @@ import {
   getTerminalTranslations,
 } from "./terminal/index.ts";
 import {
+  CommandPaletteDialog,
+  ContextInspectorPanel,
   EvidenceInspector,
+  IconCommand,
+  IconCpu,
+  IconEdit,
+  IconFolderOpen,
+  IconInspector,
+  IconPlus,
+  IconSave,
+  IconSettings,
+  IconShield,
+  IconSidebar,
+  IconTerminal,
   RecoveryBar,
   SettingsDialog,
   VaultExplorer,
+  getKveriaBridge,
   getWorkbenchTranslations,
+  type CommandPaletteActionItem,
+  type VaultExplorerNode,
 } from "./workbench/index.ts";
-import type { KveriaRendererBridge } from "./workbench/types.ts";
 
 /** Props accepted by `WorkbenchShell`. */
 export interface WorkbenchShellProps {
   readonly state: WorkbenchState;
 }
 
+function matchesShortcutChord(
+  event: globalThis.KeyboardEvent,
+  chord: string,
+): boolean {
+  const parts = chord
+    .split("+")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length === 0) {
+    return false;
+  }
+
+  let needMod = false;
+  let needCtrl = false;
+  let needAlt = false;
+  let needShift = false;
+  let needMeta = false;
+  let keyToken = "";
+
+  for (const part of parts) {
+    const lower = part.toLowerCase();
+    if (lower === "mod" || lower === "cmdorctrl") {
+      needMod = true;
+    } else if (lower === "ctrl" || lower === "control") {
+      needCtrl = true;
+    } else if (lower === "alt" || lower === "option") {
+      needAlt = true;
+    } else if (lower === "shift") {
+      needShift = true;
+    } else if (lower === "meta" || lower === "cmd" || lower === "super") {
+      needMeta = true;
+    } else {
+      keyToken = part.toLowerCase();
+    }
+  }
+
+  if (keyToken.length === 0) {
+    return false;
+  }
+
+  const hasMod = event.ctrlKey || event.metaKey;
+  if (needMod && !hasMod) {
+    return false;
+  }
+  if (!needMod && !needCtrl && !needMeta && (event.ctrlKey || event.metaKey)) {
+    return false;
+  }
+  if (needCtrl && !event.ctrlKey) {
+    return false;
+  }
+  if (needMeta && !event.metaKey) {
+    return false;
+  }
+  if (event.altKey !== needAlt) {
+    return false;
+  }
+  if (event.shiftKey !== needShift) {
+    return false;
+  }
+
+  return event.key.toLowerCase() === keyToken;
+}
+
+function flattenLeafNodes(
+  nodes: readonly VaultExplorerNode[],
+): readonly VaultExplorerNode[] {
+  const out: VaultExplorerNode[] = [];
+  for (const node of nodes) {
+    if (node.kind !== "folder") {
+      out.push(node);
+    }
+    if (node.children !== undefined) {
+      out.push(...flattenLeafNodes(node.children));
+    }
+  }
+  return out;
+}
+
 /**
- * Main Kveria desktop shell rendering WAI-ARIA tabs with keyboard arrow navigation,
- * multi-source `VaultExplorer`, `RecoveryBar`, `EvidenceInspector`,
- * `SettingsDialog`, Obsidian-style Vim preview ex-command input, QCCE grounding
- * summary badge, and collapsible Agent Multiplexer Terminal drawer.
+ * Main Kveria desktop shell rendering Material Design 3 Top App Bar with
+ * clickable status chips, collapsible Left Vault Explorer & Right Context
+ * Inspector sidebars, WAI-ARIA segmented tabs, `CommandPaletteDialog`,
+ * `SettingsDialog`, `MarkdownEditor`, `MultimodalReader`, `EvidenceInspector`,
+ * `RecoveryBar`, and `AgentTerminalDrawer`.
  *
  * @param props Current Zustand workbench state snapshot.
  * @returns Accessible multi-pane React workbench tree.
@@ -36,6 +141,15 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
   const uxT = getWorkbenchTranslations(state.locale);
   const termT = getTerminalTranslations(state.locale);
   const [vimInput, setVimInput] = useState("");
+  const [jumpToRequest, setJumpToRequest] = useState<{
+    readonly offset: number;
+    readonly seq: number;
+  } | null>(null);
+  const [emptyActionMode, setEmptyActionMode] = useState<
+    "none" | "create-vault" | "open-folder" | "open-manifest"
+  >("none");
+  const [emptyInputValue, setEmptyInputValue] = useState("");
+
   const tabRefs = useRef<
     Partial<Record<WorkbenchTabId, HTMLButtonElement | null>>
   >({});
@@ -52,11 +166,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
     if (typeof window === "undefined") {
       return;
     }
-    const bridge = (
-      globalThis as {
-        readonly window?: { readonly kveria?: KveriaRendererBridge };
-      }
-    ).window?.kveria;
+    const bridge = getKveriaBridge();
     if (bridge === undefined) {
       return;
     }
@@ -76,6 +186,86 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
     };
   }, []);
 
+  const resolvedBindings = useMemo(() => {
+    try {
+      return resolveKeybindings(state.keymapOverrides);
+    } catch {
+      return resolveKeybindings({});
+    }
+  }, [state.keymapOverrides]);
+
+  const shortcutForCommand = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const entry of resolvedBindings) {
+      map.set(entry.commandId, entry.chord);
+    }
+    return map;
+  }, [resolvedBindings]);
+
+  const commandPaletteShortcut =
+    shortcutForCommand.get("workbench.commandPalette") ?? "Mod+Shift+P";
+
+  const stateActionsRef = useRef(state);
+  stateActionsRef.current = state;
+
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return;
+    }
+    const onWindowKeyDown = (event: globalThis.KeyboardEvent): void => {
+      const current = stateActionsRef.current;
+      if (
+        current.settingsOpen ||
+        current.commandPaletteOpen ||
+        current.isFirstLaunch
+      ) {
+        return;
+      }
+      const paletteChord =
+        shortcutForCommand.get("workbench.commandPalette") ?? "Mod+Shift+P";
+      const quickOpenChord =
+        shortcutForCommand.get("workbench.quickOpen") ?? "Mod+P";
+      const sidebarChord =
+        shortcutForCommand.get("workbench.toggleSidebar") ?? "Mod+B";
+      const terminalChord =
+        shortcutForCommand.get("workbench.toggleAgentTerminal") ?? "Mod+`";
+
+      if (matchesShortcutChord(event, paletteChord)) {
+        event.preventDefault();
+        current.setCommandPaletteOpen(true, "commands");
+        return;
+      }
+      if (matchesShortcutChord(event, quickOpenChord)) {
+        event.preventDefault();
+        current.setCommandPaletteOpen(true, "quick-open");
+        return;
+      }
+      if (matchesShortcutChord(event, sidebarChord)) {
+        event.preventDefault();
+        current.toggleSidebar();
+        return;
+      }
+      if (matchesShortcutChord(event, terminalChord)) {
+        event.preventDefault();
+        current.toggleAgentTerminal();
+        return;
+      }
+      if (matchesShortcutChord(event, "Mod+S")) {
+        if (current.activeVault !== null) {
+          event.preventDefault();
+          void current.saveActiveNote();
+        }
+        return;
+      }
+      if (matchesShortcutChord(event, "Mod+,")) {
+        event.preventDefault();
+        current.setSettingsOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onWindowKeyDown);
+    return () => window.removeEventListener("keydown", onWindowKeyDown);
+  }, [shortcutForCommand]);
+
   const tabs: readonly {
     readonly id: WorkbenchTabId;
     readonly label: string;
@@ -87,7 +277,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
   ];
 
   const handleTabKeyDown = (
-    event: KeyboardEvent<HTMLButtonElement>,
+    event: ReactKeyboardEvent<HTMLButtonElement>,
     index: number,
   ): void => {
     let nextIndex: number | null = null;
@@ -112,9 +302,226 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
     tabRefs.current[nextTab.id]?.focus();
   };
 
+  const commandPaletteItems = useMemo<
+    readonly CommandPaletteActionItem[]
+  >(() => {
+    const cycleTheme = () => {
+      const order: readonly ThemeMode[] = ["system", "light", "dark"];
+      const idx = order.indexOf(state.theme);
+      const next = order[(idx + 1) % order.length] ?? "system";
+      state.selectTheme(next);
+    };
+
+    const actions: CommandPaletteActionItem[] = [
+      {
+        id: "cmd-tab-notes",
+        label: uxT.commandCmdSwitchNotes,
+        category: "tab",
+        keywords: "notes markdown knowledge",
+        onExecute: () => state.setActiveTab("notes"),
+      },
+      {
+        id: "cmd-tab-reader",
+        label: uxT.commandCmdSwitchReader,
+        category: "tab",
+        keywords: "reader cbz pdf comic",
+        onExecute: () => state.setActiveTab("reader"),
+      },
+      {
+        id: "cmd-tab-evidence",
+        label: uxT.commandCmdSwitchEvidence,
+        category: "tab",
+        keywords: "qcce evidence citations k5",
+        onExecute: () => state.setActiveTab("evidence"),
+      },
+      {
+        id: "cmd-tab-agents",
+        label: uxT.commandCmdSwitchAgents,
+        category: "tab",
+        keywords: "agents acp multiplexer",
+        onExecute: () => state.setActiveTab("agents"),
+      },
+      {
+        id: "cmd-new-note",
+        label: uxT.commandCmdNewNote,
+        category: "action",
+        keywords: "create note markdown",
+        onExecute: () => {
+          void (async () => {
+            if (state.activeVault === null) {
+              await state.openQuickstartVaultAsync();
+            }
+            await state.createNewNote(`note-${Date.now().toString(36)}.md`);
+          })();
+        },
+      },
+      {
+        id: "cmd-save-note",
+        label: uxT.commandCmdSaveNote,
+        category: "action",
+        shortcut: "Mod+S",
+        keywords: "save write disk",
+        onExecute: () => {
+          void state.saveActiveNote();
+        },
+      },
+      {
+        id: "cmd-open-folder",
+        label: uxT.commandCmdOpenFolderVault,
+        category: "action",
+        keywords: "open vault folder",
+        onExecute: () => {
+          void state.openFolderAsVault();
+        },
+      },
+      {
+        id: "cmd-toggle-theme",
+        label: uxT.commandCmdToggleTheme,
+        category: "action",
+        keywords: "theme light dark system appearance",
+        onExecute: cycleTheme,
+      },
+      {
+        id: "cmd-toggle-sidebar",
+        label: uxT.commandCmdToggleSidebar,
+        category: "action",
+        shortcut: shortcutForCommand.get("workbench.toggleSidebar") ?? "Mod+B",
+        keywords: "sidebar explorer left",
+        onExecute: () => state.toggleSidebar(),
+      },
+      {
+        id: "cmd-toggle-inspector",
+        label: uxT.commandCmdToggleInspector,
+        category: "action",
+        keywords: "inspector outline right sidebar",
+        onExecute: () => state.toggleInspector(),
+      },
+      {
+        id: "cmd-toggle-vim",
+        label: uxT.commandCmdToggleVim,
+        category: "action",
+        keywords: "vim modal editor",
+        onExecute: () => state.setVimPreviewEnabled(!state.vimPreviewEnabled),
+      },
+      {
+        id: "cmd-toggle-live-preview",
+        label: uxT.commandCmdToggleLivePreview,
+        category: "action",
+        keywords: "live preview markdown",
+        onExecute: () => state.toggleLivePreview(),
+      },
+      {
+        id: "cmd-toggle-terminal",
+        label: uxT.commandCmdToggleTerminal,
+        category: "action",
+        shortcut:
+          shortcutForCommand.get("workbench.toggleAgentTerminal") ?? "Mod+`",
+        keywords: "terminal pty drawer",
+        onExecute: () => state.toggleAgentTerminal(),
+      },
+      {
+        id: "cmd-open-settings",
+        label: uxT.commandCmdOpenSettings,
+        category: "action",
+        shortcut: "Mod+,",
+        keywords: "settings plugins fonts hotkeys",
+        onExecute: () => state.setSettingsOpen(true),
+      },
+    ];
+
+    const leafNodes = flattenLeafNodes(state.explorerSources);
+    for (const node of leafNodes) {
+      actions.push({
+        id: `note-${node.id}`,
+        label: node.name,
+        category: "note",
+        keywords: `${node.path} ${node.kind}`,
+        onExecute: () => state.selectExplorerNode(node.id),
+      });
+    }
+
+    return actions;
+  }, [state, uxT, shortcutForCommand]);
+
+  const activeNoteTitle = useMemo(() => {
+    if (state.activeNotePath === null) {
+      return undefined;
+    }
+    return state.activeNotePath.split(/[\\/]/).pop();
+  }, [state.activeNotePath]);
+
+  const gpuAccelerated =
+    state.gpuStatus?.hardwareAccelerationEnabled ?? state.hardwareAcceleration;
+
+  useEffect(() => {
+    if (
+      !state.editorBehavior.autoSave ||
+      !state.noteDirty ||
+      state.activeVault === null ||
+      getKveriaBridge()?.saveNote === undefined
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      void stateActionsRef.current.saveActiveNote();
+    }, 900);
+    return () => clearTimeout(timer);
+  }, [
+    state.editorBehavior.autoSave,
+    state.noteDirty,
+    state.activeDocumentText,
+    state.activeNotePath,
+    state.activeVault,
+  ]);
+
+  const handleEmptyFolderAction = async (): Promise<void> => {
+    const bridge = getKveriaBridge();
+    if (bridge?.openDialogPath !== undefined) {
+      await state.openFolderAsVault();
+      return;
+    }
+    setEmptyActionMode((prev) =>
+      prev === "open-folder" ? "none" : "open-folder",
+    );
+    setEmptyInputValue("$KVERIA_VAULT_PATH/research-notes");
+  };
+
+  const handleEmptyOpenManifestAction = async (): Promise<void> => {
+    const bridge = getKveriaBridge();
+    if (bridge?.openDialogPath !== undefined) {
+      await state.openVaultFromDisk();
+      return;
+    }
+    setEmptyActionMode((prev) =>
+      prev === "open-manifest" ? "none" : "open-manifest",
+    );
+    setEmptyInputValue("quickstart");
+  };
+
+  const handleEmptyFormSubmit = async (
+    event: FormEvent<HTMLFormElement>,
+  ): Promise<void> => {
+    event.preventDefault();
+    const trimmed = emptyInputValue.trim();
+    if (trimmed.length === 0) {
+      return;
+    }
+    if (emptyActionMode === "create-vault") {
+      await state.createNewVault(trimmed);
+    } else if (emptyActionMode === "open-folder") {
+      await state.openFolderAsVault(trimmed);
+    } else if (emptyActionMode === "open-manifest") {
+      const opened = await state.openVaultFromDisk(trimmed);
+      if (!opened) {
+        await state.openQuickstartVaultAsync(trimmed);
+      }
+    }
+    setEmptyActionMode("none");
+    setEmptyInputValue("");
+  };
+
   return (
     <div
-      data-theme={state.theme}
       className="flex min-h-screen flex-col"
       style={{
         backgroundColor: "var(--surface-canvas)",
@@ -122,104 +529,225 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
       }}
     >
       <header
-        className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs"
+        className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 text-xs"
         style={{
           backgroundColor: "var(--surface-panel)",
           borderColor: "var(--border-subtle)",
         }}
       >
-        <div className="flex flex-wrap items-center gap-3">
-          <strong>{t("appTitle")}</strong>
-          <span>
-            {t("workbenchCommandPaletteHint", { shortcut: "Mod+Shift+P" })}
-          </span>
-          <span>
-            {t("workbenchQcceBadge", { count: state.groundedCardCount })}
-          </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="kveria-toggle-sidebar"
+            aria-label={uxT.headerToggleSidebar}
+            aria-expanded={state.sidebarOpen}
+            onClick={() => state.toggleSidebar()}
+            className="kveria-btn min-h-7 min-w-7 px-2 py-1"
+          >
+            <IconSidebar size={15} />
+          </button>
+
+          <strong className="px-1 text-sm font-semibold">
+            {t("appTitle")}
+          </strong>
+
+          <button
+            type="button"
+            data-testid="kveria-open-command-palette"
+            onClick={() => state.setCommandPaletteOpen(true, "commands")}
+            className="kveria-pill-chip font-medium"
+          >
+            <IconCommand size={13} />
+            <span>
+              {t("workbenchCommandPaletteHint", {
+                shortcut: commandPaletteShortcut,
+              })}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="kveria-header-qcce-badge"
+            onClick={() => state.setActiveTab("evidence")}
+            className="kveria-pill-chip font-medium"
+            data-active={state.activeTabId === "evidence" ? "true" : "false"}
+          >
+            <IconShield size={13} />
+            <span>
+              {t("workbenchQcceBadge", { count: state.groundedCardCount })}
+            </span>
+          </button>
+
           {state.privacyCostSettings.airGapped && (
-            <span
+            <button
+              type="button"
               data-testid="kveria-header-airgap-badge"
-              className="rounded border px-2 py-0.5 text-[11px] font-semibold"
+              onClick={() => state.setSettingsOpen(true, "privacy")}
+              className="kveria-pill-chip text-[11px] font-semibold"
               style={{
                 backgroundColor: "var(--surface-k5-highlight)",
                 borderColor: "var(--border-k5-highlight)",
               }}
             >
-              {uxT.settingsAirGapHeaderBadge}
-            </span>
+              <IconShield size={12} />
+              <span>{uxT.settingsAirGapHeaderBadge}</span>
+            </button>
           )}
+
+          <button
+            type="button"
+            data-testid="kveria-header-gpu-badge"
+            onClick={() => state.setSettingsOpen(true, "hardware")}
+            className="kveria-pill-chip text-[11px] font-medium"
+            data-active={gpuAccelerated ? "true" : "false"}
+          >
+            <IconCpu size={12} />
+            <span>
+              {gpuAccelerated
+                ? uxT.headerGpuPillEnabled
+                : uxT.headerGpuPillDisabled}
+            </span>
+          </button>
         </div>
+
         <div className="flex flex-wrap items-center gap-2">
-          <span>
-            {state.vimPreviewEnabled
-              ? t("workbenchVimActive")
-              : t("workbenchVimInactive")}
-          </span>
+          {state.activeVault !== null && (
+            <>
+              <button
+                type="button"
+                data-testid="kveria-header-new-note"
+                onClick={() => {
+                  void state.createNewNote(
+                    `note-${Date.now().toString(36)}.md`,
+                  );
+                }}
+                className="kveria-btn kveria-btn-tonal min-h-7 px-2.5 py-1 font-medium"
+              >
+                <IconPlus size={13} />
+                <span>{uxT.headerNewNoteButton}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="kveria-header-save-note"
+                data-dirty={state.noteDirty ? "true" : "false"}
+                onClick={() => {
+                  void state.saveActiveNote();
+                }}
+                className="kveria-btn min-h-7 px-2.5 py-1 font-medium"
+                style={{
+                  borderColor: state.noteDirty
+                    ? "var(--accent-primary)"
+                    : "var(--border-subtle)",
+                }}
+              >
+                <IconSave size={13} />
+                <span>
+                  {uxT.headerSaveButton} ·{" "}
+                  {state.noteDirty
+                    ? uxT.headerUnsavedBadge
+                    : uxT.headerSavedBadge}
+                </span>
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            data-testid="kveria-header-vim-chip"
+            aria-pressed={state.vimPreviewEnabled}
+            onClick={() => state.setVimPreviewEnabled(!state.vimPreviewEnabled)}
+            className="kveria-pill-chip font-medium"
+            data-active={state.vimPreviewEnabled ? "true" : "false"}
+          >
+            <IconEdit size={13} />
+            <span>
+              {state.vimPreviewEnabled
+                ? t("workbenchVimActive")
+                : t("workbenchVimInactive")}
+            </span>
+          </button>
+
           <button
             type="button"
             aria-expanded={state.agentTerminalOpen}
             onClick={() => state.toggleAgentTerminal()}
-            className="min-h-6 min-w-6 rounded border px-2 py-1"
-            style={{ borderColor: "var(--border-subtle)" }}
+            className="kveria-btn min-h-7 min-w-6 px-2.5 py-1 font-medium"
           >
-            {t("workbenchAgentTerminalToggle")}
+            <IconTerminal size={13} />
+            <span>{t("workbenchAgentTerminalToggle")}</span>
           </button>
+
           <button
             type="button"
             aria-haspopup="dialog"
             onClick={() => state.setSettingsOpen(true)}
-            className="min-h-6 min-w-6 rounded border px-2.5 py-1 font-medium"
-            style={{
-              backgroundColor: "var(--surface-elevated)",
-              borderColor: "var(--border-subtle)",
-            }}
+            className="kveria-btn min-h-7 min-w-6 px-2.5 py-1 font-medium"
           >
-            {uxT.settingsOpenButton}
+            <IconSettings size={13} />
+            <span>{uxT.settingsOpenButton}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="kveria-toggle-inspector"
+            aria-label={uxT.headerToggleInspector}
+            aria-expanded={state.inspectorOpen}
+            onClick={() => state.toggleInspector()}
+            className="kveria-btn min-h-7 min-w-7 px-2 py-1"
+          >
+            <IconInspector size={15} />
           </button>
         </div>
       </header>
 
-      <div className="flex flex-1">
-        <aside
-          aria-label={t("workbenchSidebarTitle")}
-          className="w-72 border-r p-3 text-sm"
-          style={{
-            backgroundColor: "var(--surface-panel)",
-            borderColor: "var(--border-subtle)",
-          }}
-        >
-          <h2 className="mb-2 font-semibold">{t("workbenchSidebarTitle")}</h2>
-          {state.activeVault === null ? (
-            <p className="text-xs" style={{ color: "var(--text-muted)" }}>
-              {t("workbenchEmptyTitle")}
-            </p>
-          ) : (
-            <VaultExplorer
-              locale={state.locale}
-              vaultName={state.activeVault.name}
-              nodes={state.explorerSources}
-              searchQuery={state.explorerSearchQuery}
-              activeNodeId={state.activeExplorerNodeId}
-              onSearchChange={(query) => state.setExplorerSearchQuery(query)}
-              onToggleFolder={(folderId) =>
-                state.toggleExplorerFolder(folderId)
-              }
-              onSelectNode={(nodeId) => state.selectExplorerNode(nodeId)}
-              onLocateMissingSource={(sourceNodeId) => {
-                void state.runRecoveryAction("locate-moved-folder", {
-                  sourceNodeId,
-                });
-              }}
-              onIngestFiles={(files) => state.ingestDroppedFiles(files)}
-            />
-          )}
-        </aside>
+      <div className="flex min-h-0 flex-1">
+        {state.sidebarOpen && (
+          <aside
+            aria-label={t("workbenchSidebarTitle")}
+            className="w-72 shrink-0 border-r p-3 text-sm"
+            style={{
+              backgroundColor: "var(--surface-panel)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <h2 className="mb-2 font-semibold">{t("workbenchSidebarTitle")}</h2>
+            {state.activeVault === null ? (
+              <p className="text-xs" style={{ color: "var(--text-muted)" }}>
+                {t("workbenchEmptyTitle")}
+              </p>
+            ) : (
+              <VaultExplorer
+                locale={state.locale}
+                vaultName={state.activeVault.name}
+                nodes={state.explorerSources}
+                searchQuery={state.explorerSearchQuery}
+                activeNodeId={state.activeExplorerNodeId}
+                onSearchChange={(query) => state.setExplorerSearchQuery(query)}
+                onToggleFolder={(folderId) =>
+                  state.toggleExplorerFolder(folderId)
+                }
+                onSelectNode={(nodeId) => state.selectExplorerNode(nodeId)}
+                onLocateMissingSource={(sourceNodeId) => {
+                  void state.runRecoveryAction("locate-moved-folder", {
+                    sourceNodeId,
+                  });
+                }}
+                onIngestFiles={(files) => state.ingestDroppedFiles(files)}
+                onCreateNote={(fileName) => state.createNewNote(fileName)}
+                onCreateFolder={(folderName) =>
+                  state.createNewFolder(folderName)
+                }
+                onOpenVault={() => state.openVaultFromDisk()}
+              />
+            )}
+          </aside>
+        )}
 
-        <main className="flex flex-1 flex-col p-4">
+        <main className="flex min-w-0 flex-1 flex-col p-4">
           <div
             role="tablist"
             aria-label={t("appTitle")}
-            className="flex gap-2 border-b pb-2"
+            className="kveria-segmented-tabs"
           >
             {tabs.map((tab, index) => {
               const selected = state.activeTabId === tab.id;
@@ -237,8 +765,15 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                   tabIndex={selected ? 0 : -1}
                   onClick={() => state.setActiveTab(tab.id)}
                   onKeyDown={(event) => handleTabKeyDown(event, index)}
-                  className="min-h-7 min-w-6 rounded border px-3 py-1 text-sm"
-                  style={{ borderColor: "var(--border-subtle)" }}
+                  className="min-h-7 min-w-6 rounded-lg px-3.5 py-1 text-sm font-medium transition-colors"
+                  style={{
+                    backgroundColor: selected
+                      ? "var(--md-surface-container-lowest)"
+                      : "transparent",
+                    color: selected
+                      ? "var(--md-on-surface)"
+                      : "var(--md-on-surface-variant)",
+                  }}
                 >
                   {tab.label}
                 </button>
@@ -253,7 +788,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
             className="mt-4 flex-1"
           >
             {state.activeVault === null ? (
-              <div className="rounded-lg border p-6">
+              <div className="kveria-card p-6">
                 <h1 className="text-lg font-bold">
                   {t("workbenchEmptyTitle")}
                 </h1>
@@ -263,28 +798,114 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                 >
                   {t("workbenchEmptyBody", { profileDir: state.profileDir })}
                 </p>
-                <div className="mt-4 flex gap-3">
+                <div className="mt-4 flex flex-wrap gap-3">
                   <button
                     type="button"
                     onClick={() => state.openQuickstartVault()}
-                    className="min-h-8 min-w-6 rounded border px-3 py-1.5 text-sm font-semibold"
-                    style={{ borderColor: "var(--accent-primary)" }}
+                    className="kveria-btn kveria-btn-primary min-h-8 min-w-6 px-4 py-1.5 text-sm font-semibold"
                   >
                     {t("workbenchCreateQuickstartButton")}
                   </button>
                   <button
                     type="button"
-                    onClick={() => state.setSettingsOpen(true)}
-                    className="min-h-8 min-w-6 rounded border px-3 py-1.5 text-sm"
-                    style={{ borderColor: "var(--border-subtle)" }}
+                    data-testid="kveria-empty-open-folder"
+                    onClick={() => {
+                      void handleEmptyFolderAction();
+                    }}
+                    className="kveria-btn kveria-btn-tonal min-h-8 min-w-6 px-3.5 py-1.5 text-sm font-medium"
+                  >
+                    <IconFolderOpen size={15} />
+                    <span>{uxT.emptyOpenLocalFolderButton}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="kveria-empty-create-vault"
+                    onClick={() => {
+                      setEmptyActionMode((prev) =>
+                        prev === "create-vault" ? "none" : "create-vault",
+                      );
+                      setEmptyInputValue("");
+                    }}
+                    className="kveria-btn min-h-8 min-w-6 px-3.5 py-1.5 text-sm"
+                  >
+                    {uxT.emptyCreateVaultButton}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void handleEmptyOpenManifestAction();
+                    }}
+                    className="kveria-btn min-h-8 min-w-6 px-3.5 py-1.5 text-sm"
                   >
                     {t("workbenchOpenVaultButton")}
                   </button>
                 </div>
+
+                {emptyActionMode !== "none" && (
+                  <form
+                    onSubmit={(event) => {
+                      void handleEmptyFormSubmit(event);
+                    }}
+                    data-testid="kveria-empty-action-form"
+                    className="mt-4 flex flex-wrap items-center gap-2 rounded-lg border p-3 text-xs"
+                    style={{
+                      backgroundColor: "var(--surface-panel)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  >
+                    <label
+                      htmlFor="kveria-empty-action-input"
+                      className="sr-only"
+                    >
+                      {emptyActionMode === "open-folder"
+                        ? uxT.emptyOpenFolderPlaceholder
+                        : emptyActionMode === "open-manifest"
+                          ? uxT.emptyOpenManifestPlaceholder
+                          : uxT.emptyCreateVaultPlaceholder}
+                    </label>
+                    <input
+                      id="kveria-empty-action-input"
+                      type="text"
+                      value={emptyInputValue}
+                      onChange={(event) =>
+                        setEmptyInputValue(event.target.value)
+                      }
+                      placeholder={
+                        emptyActionMode === "open-folder"
+                          ? uxT.emptyOpenFolderPlaceholder
+                          : emptyActionMode === "open-manifest"
+                            ? uxT.emptyOpenManifestPlaceholder
+                            : uxT.emptyCreateVaultPlaceholder
+                      }
+                      className="min-h-8 min-w-56 flex-1 rounded-lg border px-2.5 py-1 text-xs"
+                      style={{
+                        backgroundColor: "var(--surface-canvas)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    />
+                    <button
+                      type="submit"
+                      className="kveria-btn kveria-btn-primary px-3.5 py-1.5 text-xs font-semibold"
+                    >
+                      {emptyActionMode === "open-folder"
+                        ? uxT.emptyOpenFolderSubmit
+                        : emptyActionMode === "open-manifest"
+                          ? uxT.emptyOpenManifestSubmit
+                          : uxT.emptyCreateVaultSubmit}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEmptyActionMode("none")}
+                      className="kveria-btn px-3 py-1.5 text-xs"
+                    >
+                      {uxT.explorerManualCancel}
+                    </button>
+                  </form>
+                )}
               </div>
             ) : (
               <div className="space-y-4">
-                <div className="rounded-lg border p-4">
+                <div className="kveria-card p-4">
                   <h1 className="text-base font-semibold">
                     {state.activeVault.name}
                   </h1>
@@ -307,11 +928,15 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                       value={vimInput}
                       onChange={(event) => setVimInput(event.target.value)}
                       placeholder={t("workbenchVimPromptPlaceholder")}
-                      className="min-h-7 flex-1 rounded border px-2 py-1 text-xs"
+                      className="min-h-7 flex-1 rounded-lg border px-2.5 py-1 text-xs"
+                      style={{
+                        backgroundColor: "var(--surface-canvas)",
+                        borderColor: "var(--border-subtle)",
+                      }}
                     />
                     <button
                       type="submit"
-                      className="min-h-7 min-w-6 rounded border px-3 py-1 text-xs"
+                      className="kveria-btn min-h-7 min-w-6 px-3 py-1 text-xs font-medium"
                     >
                       {t("workbenchVimActivateButton")}
                     </button>
@@ -337,25 +962,60 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                 />
 
                 {state.activeTabId === "notes" && (
-                  <MarkdownEditor
-                    value={state.activeDocumentText}
-                    locale={state.locale}
-                    livePreviewEnabled={state.livePreviewEnabled}
-                    vimEnabled={state.vimPreviewEnabled}
-                    activeCitation={state.activeCitationSpan}
-                    onChange={(nextText) =>
-                      state.setActiveDocumentText(nextText)
-                    }
-                    onToggleLivePreview={(enabled) =>
-                      state.setLivePreviewEnabled(enabled)
-                    }
-                    onToggleVim={(enabled) =>
-                      state.setVimPreviewEnabled(enabled)
-                    }
-                    onCursorUtf8OffsetChange={(offset) =>
-                      state.setCursorUtf8Offset(offset)
-                    }
-                  />
+                  <div className="space-y-2">
+                    {state.editorBehavior.defaultViewMode === "reading" && (
+                      <div
+                        data-testid="kveria-reading-mode-banner"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-xs"
+                        style={{
+                          backgroundColor: "var(--md-secondary-container)",
+                          borderColor: "var(--border-subtle)",
+                          color: "var(--md-on-secondary-container)",
+                        }}
+                      >
+                        <span className="font-medium">
+                          {uxT.editorReadingModeBadge}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            state.updateEditorBehavior({
+                              defaultViewMode: "live-preview",
+                            })
+                          }
+                          className="kveria-btn px-2.5 py-0.5 text-[11px] font-medium"
+                        >
+                          {t("workbenchTabNotes")}
+                        </button>
+                      </div>
+                    )}
+                    <MarkdownEditor
+                      value={state.activeDocumentText}
+                      locale={state.locale}
+                      livePreviewEnabled={state.livePreviewEnabled}
+                      vimEnabled={state.vimPreviewEnabled}
+                      showLineNumbers={state.editorBehavior.showLineNumbers}
+                      spellcheck={state.editorBehavior.spellcheck}
+                      autoPairBrackets={state.editorBehavior.autoPairBrackets}
+                      tabSize={state.editorBehavior.tabSize}
+                      showInlineTitle={state.editorBehavior.showInlineTitle}
+                      noteTitle={activeNoteTitle}
+                      jumpToRequest={jumpToRequest}
+                      activeCitation={state.activeCitationSpan}
+                      onChange={(nextText) =>
+                        state.setActiveDocumentText(nextText)
+                      }
+                      onToggleLivePreview={(enabled) =>
+                        state.setLivePreviewEnabled(enabled)
+                      }
+                      onToggleVim={(enabled) =>
+                        state.setVimPreviewEnabled(enabled)
+                      }
+                      onCursorUtf8OffsetChange={(offset) =>
+                        state.setCursorUtf8Offset(offset)
+                      }
+                    />
+                  </div>
                 )}
                 {state.activeTabId === "reader" && (
                   <MultimodalReader
@@ -401,11 +1061,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                   <section
                     aria-label={uxT.agentsTabTitle}
                     data-testid="kveria-agents-panel"
-                    className="space-y-3 rounded-lg border p-4 text-xs"
-                    style={{
-                      backgroundColor: "var(--surface-panel)",
-                      borderColor: "var(--border-subtle)",
-                    }}
+                    className="kveria-card space-y-3 p-4 text-xs"
                   >
                     <h2 className="text-base font-bold">
                       {uxT.agentsTabTitle}
@@ -415,9 +1071,9 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                     </p>
                     <div className="flex flex-wrap gap-2">
                       <span
-                        className="rounded border px-2 py-1 font-medium"
+                        className="rounded-lg border px-2.5 py-1 font-medium"
                         style={{
-                          backgroundColor: "var(--surface-elevated)",
+                          backgroundColor: "var(--surface-panel)",
                           borderColor: "var(--border-subtle)",
                         }}
                       >
@@ -428,9 +1084,9 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                         ({state.privacyCostSettings.agentRuntime})
                       </span>
                       <span
-                        className="rounded border px-2 py-1 font-medium"
+                        className="rounded-lg border px-2.5 py-1 font-medium"
                         style={{
-                          backgroundColor: "var(--surface-elevated)",
+                          backgroundColor: "var(--surface-panel)",
                           borderColor: "var(--border-subtle)",
                         }}
                       >
@@ -439,9 +1095,9 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                           : uxT.agentsAirGapStatusOff}
                       </span>
                       <span
-                        className="rounded border px-2 py-1 font-medium"
+                        className="rounded-lg border px-2.5 py-1 font-medium"
                         style={{
-                          backgroundColor: "var(--surface-elevated)",
+                          backgroundColor: "var(--surface-panel)",
                           borderColor: "var(--border-subtle)",
                         }}
                       >
@@ -455,11 +1111,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                         type="button"
                         aria-expanded={state.agentTerminalOpen}
                         onClick={() => state.toggleAgentTerminal()}
-                        className="min-h-6 min-w-6 rounded border px-2.5 py-1 font-medium"
-                        style={{
-                          backgroundColor: "var(--surface-elevated)",
-                          borderColor: "var(--border-subtle)",
-                        }}
+                        className="kveria-btn min-h-6 min-w-6 px-2.5 py-1 font-medium"
                       >
                         {t("workbenchAgentTerminalToggle")}
                       </button>
@@ -474,6 +1126,8 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
             <AgentTerminalDrawer
               locale={state.locale}
               theme={state.theme}
+              monoFontFamily={state.appearance.monoFontFamily}
+              monoFontSizePx={state.appearance.monoFontSizePx}
               capabilityApproved={state.ptyCapabilityApproved}
               sessions={state.ptySessions}
               activeSessionId={state.activePtySessionId}
@@ -499,19 +1153,70 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
             />
           )}
         </main>
+
+        {state.inspectorOpen && (
+          <ContextInspectorPanel
+            locale={state.locale}
+            activeVault={state.activeVault}
+            activeTabId={state.activeTabId}
+            documentText={state.activeDocumentText}
+            activeNotePath={state.activeNotePath}
+            evidenceCards={state.evidenceCards}
+            groundedCardCount={state.groundedCardCount}
+            onSelectHeading={(offset) => {
+              state.setActiveTab("notes");
+              setJumpToRequest((prev) => ({
+                offset,
+                seq: (prev?.seq ?? 0) + 1,
+              }));
+            }}
+            onJumpToEvidenceCard={(cardId) => state.jumpToEvidenceCard(cardId)}
+          />
+        )}
       </div>
+
+      <CommandPaletteDialog
+        open={state.commandPaletteOpen}
+        locale={state.locale}
+        mode={state.commandPaletteMode}
+        items={commandPaletteItems}
+        onClose={() => state.setCommandPaletteOpen(false)}
+      />
 
       <SettingsDialog
         open={state.settingsOpen}
+        activeSection={state.settingsSection}
         locale={state.locale}
         theme={state.theme}
+        appearance={state.appearance}
+        editorBehavior={state.editorBehavior}
+        vimPreviewEnabled={state.vimPreviewEnabled}
+        keymapOverrides={state.keymapOverrides}
+        hardwareAcceleration={state.hardwareAcceleration}
+        hardwareAccelerationRestartRequired={
+          state.hardwareAccelerationRestartRequired
+        }
+        gpuStatus={state.gpuStatus}
         privacyCost={state.privacyCostSettings}
         plugins={state.installedPlugins}
         pluginNotice={state.pluginNotice}
         pluginError={state.pluginError}
         onClose={() => state.setSettingsOpen(false)}
+        onSelectSection={(section) => state.setSettingsSection(section)}
         onSelectLocale={(locale) => state.selectLocale(locale)}
         onSelectTheme={(theme) => state.selectTheme(theme)}
+        onUpdateAppearance={(patch) => state.updateAppearance(patch)}
+        onUpdateEditorBehavior={(patch) => state.updateEditorBehavior(patch)}
+        onToggleVimPreview={(enabled) => state.setVimPreviewEnabled(enabled)}
+        onUpdateKeymapOverrides={(overrides) =>
+          state.updateKeymapOverrides(overrides)
+        }
+        onToggleHardwareAcceleration={(enabled) => {
+          void state.setHardwareAcceleration(enabled);
+        }}
+        onRunVaultDoctor={() => {
+          void state.runRecoveryAction("verify-citations");
+        }}
         onUpdatePrivacyCost={(patch) => state.updatePrivacyCostSettings(patch)}
         onTogglePlugin={(pluginId) => state.togglePluginEnabled(pluginId)}
         onImportKvpkg={(bundlePathOrName) => {
