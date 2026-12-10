@@ -7,6 +7,7 @@ import {
   type FormEvent,
 } from "react";
 import {
+  DEFAULT_PROFILE_AVATAR,
   DEFAULT_WORKSPACE_WM_CONFIG,
   detectKeybindingConflicts,
   normalizeChord,
@@ -19,11 +20,13 @@ import {
   type LocaleId,
   type MotionSpeedMode,
   type ProfileAppearanceConfig,
+  type ProfileAvatarConfig,
   type ProfileEditorBehaviorConfig,
   type ProfileWorkspaceModKey,
   type ThemeMode,
   type WorkspaceWmConfig,
 } from "@kveria/core";
+import { EmojiAvatarPicker, ProfileAvatarBadge } from "./EmojiAvatarPicker.tsx";
 import { getWorkbenchTranslations } from "./i18n.ts";
 import {
   IconCheck,
@@ -51,6 +54,7 @@ export interface SettingsDialogProps {
   readonly locale: LocaleId;
   readonly theme: ThemeMode;
   readonly appearance: ProfileAppearanceConfig;
+  readonly avatar?: ProfileAvatarConfig;
   readonly editorBehavior: ProfileEditorBehaviorConfig;
   readonly vimPreviewEnabled: boolean;
   readonly keymapOverrides: Readonly<Record<string, string>>;
@@ -69,6 +73,7 @@ export interface SettingsDialogProps {
   readonly onUpdateAppearance: (
     patch: Partial<ProfileAppearanceConfig>,
   ) => void;
+  readonly onUpdateAvatar?: (avatar: ProfileAvatarConfig) => void;
   readonly onUpdateEditorBehavior: (
     patch: Partial<ProfileEditorBehaviorConfig>,
   ) => void;
@@ -189,6 +194,7 @@ export function SettingsDialog({
   locale,
   theme,
   appearance,
+  avatar = DEFAULT_PROFILE_AVATAR,
   editorBehavior,
   vimPreviewEnabled,
   keymapOverrides,
@@ -205,6 +211,7 @@ export function SettingsDialog({
   onSelectLocale,
   onSelectTheme,
   onUpdateAppearance,
+  onUpdateAvatar,
   onUpdateEditorBehavior,
   onToggleVimPreview,
   onUpdateKeymapOverrides,
@@ -588,6 +595,60 @@ export function SettingsDialog({
                   <option value="dark">{t.settingsThemeDark}</option>
                 </select>
               </div>
+            </div>
+
+            <div
+              className="space-y-2"
+              data-testid="kveria-settings-avatar-block"
+            >
+              <div className="flex items-center gap-2 font-medium">
+                <ProfileAvatarBadge avatar={avatar} size="md" />
+                <span>{t.profileAvatarSectionLabel}</span>
+              </div>
+              {onUpdateAvatar !== undefined && (
+                <EmojiAvatarPicker
+                  locale={locale}
+                  mode="avatar"
+                  selectedEmoji={
+                    avatar.kind === "emoji" ? avatar.value : undefined
+                  }
+                  selectedImageDataUrl={
+                    avatar.kind === "image" ? avatar.value : undefined
+                  }
+                  initialsValue={
+                    avatar.kind === "initials" ? avatar.value : "KV"
+                  }
+                  accentSeed={avatar.accentSeed ?? "indigo"}
+                  onSelectEmoji={(emoji) =>
+                    onUpdateAvatar({
+                      kind: "emoji",
+                      value: emoji,
+                      accentSeed: avatar.accentSeed ?? "indigo",
+                    })
+                  }
+                  onSelectImage={(dataUrl) =>
+                    onUpdateAvatar({
+                      kind: "image",
+                      value: dataUrl,
+                      accentSeed: avatar.accentSeed ?? "indigo",
+                    })
+                  }
+                  onChangeInitials={(initials) =>
+                    onUpdateAvatar({
+                      kind: "initials",
+                      value: initials.trim().length > 0 ? initials : "KV",
+                      accentSeed: avatar.accentSeed ?? "indigo",
+                    })
+                  }
+                  onSelectAccent={(accent) =>
+                    onUpdateAvatar({
+                      ...avatar,
+                      accentSeed: accent === "default" ? "indigo" : accent,
+                    })
+                  }
+                  onReset={() => onUpdateAvatar({ ...DEFAULT_PROFILE_AVATAR })}
+                />
+              )}
             </div>
 
             <div className="space-y-1.5">

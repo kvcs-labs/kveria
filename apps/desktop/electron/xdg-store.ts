@@ -26,6 +26,7 @@ import {
   type KeybindingEntry,
   type KveriaPaths,
   type LocaleId,
+  type ProfileAvatarConfig,
   type ProfileConfig,
   type SourceRef,
   type ThemeMode,
@@ -40,6 +41,7 @@ export interface CompleteOnboardingDiskInput {
   readonly vaultName?: string;
   readonly vaultRootUri?: string;
   readonly createdAt?: string;
+  readonly avatar?: ProfileAvatarConfig;
 }
 
 /** Result returned by `XdgPersistenceStore.completeOnboarding`. */
@@ -675,6 +677,7 @@ export function createXdgPersistenceStore(
       locale: input.locale,
       theme: input.theme,
       createdAt: input.createdAt,
+      ...(input.avatar !== undefined ? { avatar: input.avatar } : {}),
     });
     const profile: ProfileConfig =
       quickstartVault !== null

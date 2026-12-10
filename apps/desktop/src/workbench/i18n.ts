@@ -273,6 +273,49 @@ export interface WorkbenchTranslationCatalog {
   readonly errorCodeRateLimited: string;
   readonly errorCodeOffline: string;
   readonly errorFallbackGeneric: string;
+  readonly profileAvatarButtonLabel: string;
+  readonly profileAvatarSectionLabel: string;
+  readonly profileAvatarInitialsLabel: string;
+  readonly profileAvatarAccentLabel: string;
+  readonly emojiPickerSearchLabel: string;
+  readonly emojiPickerSearchPlaceholder: string;
+  readonly emojiPickerQuickPicksLabel: string;
+  readonly emojiPickerEmpty: string;
+  readonly emojiPickerUploadImage: string;
+  readonly emojiPickerInvalidImageError: string;
+  readonly emojiPickerReset: string;
+  readonly explorerModeTabsLabel: string;
+  readonly explorerModeTree: string;
+  readonly explorerModeClusters: string;
+  readonly explorerModeGraph: string;
+  readonly explorerCustomizeItem: string;
+  readonly explorerCustomizeTitle: string;
+  readonly explorerAccentTagLabel: string;
+  readonly explorerAccentDefault: string;
+  readonly explorerAssignGroups: string;
+  readonly explorerAssignGroupsTitle: string;
+  readonly explorerNoGroupsYet: string;
+  readonly clustersNewGroupButton: string;
+  readonly clustersGroupNameLabel: string;
+  readonly clustersGroupNamePlaceholder: string;
+  readonly clustersGroupEmojiLabel: string;
+  readonly clustersGroupColorLabel: string;
+  readonly clustersGroupCreateSubmit: string;
+  readonly clustersDeleteGroup: string;
+  readonly clustersUnassignItem: string;
+  readonly clustersUngroupedHeading: string;
+  readonly clustersAssignToGroupLabel: string;
+  readonly clustersEmptyGroup: string;
+  readonly graphRegionLabel: string;
+  readonly graphMode2d: string;
+  readonly graphMode3d: string;
+  readonly graphWebglFallbackNotice: string;
+  readonly graphStatsFormat: string;
+  readonly graphEmpty: string;
+  readonly graphNodeListLabel: string;
+  readonly editorReadingModeSwitchToReading: string;
+  readonly editorReadingModeEmpty: string;
+  readonly editorMathRenderError: string;
 }
 
 /** Explicit `en` / `zh-CN` dictionary with 100% key parity for workbench UX. */
@@ -577,6 +620,53 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
       "Network access is unavailable or blocked by Air-Gapped mode. Local Vault operations remain available.",
     errorFallbackGeneric:
       "The operation could not be completed. Review your Vault sources and try again.",
+    profileAvatarButtonLabel: "Profile Avatar & Appearance",
+    profileAvatarSectionLabel: "Profile Avatar",
+    profileAvatarInitialsLabel: "Initials",
+    profileAvatarAccentLabel: "Avatar Accent",
+    emojiPickerSearchLabel: "Search emojis offline",
+    emojiPickerSearchPlaceholder:
+      "Search by name or slug (e.g. rocket, book)...",
+    emojiPickerQuickPicksLabel: "Quick picks",
+    emojiPickerEmpty: "No emojis match your search.",
+    emojiPickerUploadImage: "Upload PNG / JPEG / WEBP / GIF",
+    emojiPickerInvalidImageError:
+      "Image must be a PNG, JPEG, WEBP, or GIF file under 180 KB (SVG is disabled).",
+    emojiPickerReset: "Reset to Default",
+    explorerModeTabsLabel: "Vault Explorer views",
+    explorerModeTree: "Tree",
+    explorerModeClusters: "Clusters",
+    explorerModeGraph: "Knowledge Graph",
+    explorerCustomizeItem: "Customize",
+    explorerCustomizeTitle: "Customize icon & accent",
+    explorerAccentTagLabel: "Accent tag",
+    explorerAccentDefault: "Default",
+    explorerAssignGroups: "Groups",
+    explorerAssignGroupsTitle: "Assign to virtual groups",
+    explorerNoGroupsYet: "No virtual groups yet. Create one in Clusters mode.",
+    clustersNewGroupButton: "+ New Group",
+    clustersGroupNameLabel: "Group name",
+    clustersGroupNamePlaceholder: "Reading List",
+    clustersGroupEmojiLabel: "Group emoji",
+    clustersGroupColorLabel: "Group color",
+    clustersGroupCreateSubmit: "Create Group",
+    clustersDeleteGroup: "Delete group",
+    clustersUnassignItem: "Remove from group",
+    clustersUngroupedHeading: "Ungrouped items",
+    clustersAssignToGroupLabel: "Assign to group",
+    clustersEmptyGroup: "No items assigned to this group yet.",
+    graphRegionLabel: "Vault Knowledge Graph",
+    graphMode2d: "2D",
+    graphMode3d: "3D",
+    graphWebglFallbackNotice:
+      "3D WebGL unavailable here; showing interactive 2D graph.",
+    graphStatsFormat: "{nodes} nodes · {edges} links",
+    graphEmpty:
+      "Open a Vault with notes or groups to render the knowledge graph.",
+    graphNodeListLabel: "Graph nodes",
+    editorReadingModeSwitchToReading: "Reading View",
+    editorReadingModeEmpty: "This note is empty.",
+    editorMathRenderError: "TeX formula fallback",
   },
   "zh-CN": {
     explorerSectionLabel: "Vault 源文件与文件夹",
@@ -868,6 +958,51 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     errorCodeOffline:
       "网络不可用或已被离线隔离模式阻断，本地 Vault 功能仍可正常使用。",
     errorFallbackGeneric: "无法完成该操作，请检查 Vault 源文件后重试。",
+    profileAvatarButtonLabel: "个人头像与外观",
+    profileAvatarSectionLabel: "个人资料头像",
+    profileAvatarInitialsLabel: "缩写字符",
+    profileAvatarAccentLabel: "头像强调色",
+    emojiPickerSearchLabel: "离线搜索表情",
+    emojiPickerSearchPlaceholder: "按名称搜索表情（如 rocket、book）...",
+    emojiPickerQuickPicksLabel: "常用精选",
+    emojiPickerEmpty: "没有匹配的表情。",
+    emojiPickerUploadImage: "上传 PNG / JPEG / WEBP / GIF",
+    emojiPickerInvalidImageError:
+      "图片必须为 180 KB 以内的 PNG、JPEG、WEBP 或 GIF（已禁用 SVG）。",
+    emojiPickerReset: "恢复默认",
+    explorerModeTabsLabel: "Vault 浏览器视图",
+    explorerModeTree: "目录树",
+    explorerModeClusters: "虚拟分组",
+    explorerModeGraph: "知识图谱",
+    explorerCustomizeItem: "自定义",
+    explorerCustomizeTitle: "自定义图标与颜色",
+    explorerAccentTagLabel: "强调色标签",
+    explorerAccentDefault: "默认",
+    explorerAssignGroups: "分组",
+    explorerAssignGroupsTitle: "分配到虚拟分组",
+    explorerNoGroupsYet: "暂无虚拟分组，请在“虚拟分组”视图中创建。",
+    clustersNewGroupButton: "+ 新建分组",
+    clustersGroupNameLabel: "分组名称",
+    clustersGroupNamePlaceholder: "精读专题",
+    clustersGroupEmojiLabel: "分组表情",
+    clustersGroupColorLabel: "分组配色",
+    clustersGroupCreateSubmit: "创建分组",
+    clustersDeleteGroup: "删除分组",
+    clustersUnassignItem: "移出分组",
+    clustersUngroupedHeading: "未分组项目",
+    clustersAssignToGroupLabel: "添加到分组",
+    clustersEmptyGroup: "该分组下暂无文件。",
+    graphRegionLabel: "Vault 知识图谱",
+    graphMode2d: "2D 平面",
+    graphMode3d: "3D 空间",
+    graphWebglFallbackNotice:
+      "当前环境不支持 3D WebGL，已切换为交互式 2D 图谱。",
+    graphStatsFormat: "{nodes} 节点 · {edges} 关系",
+    graphEmpty: "打开包含笔记或分组的 Vault 以查看知识图谱。",
+    graphNodeListLabel: "图谱节点",
+    editorReadingModeSwitchToReading: "阅读视图",
+    editorReadingModeEmpty: "当前笔记为空。",
+    editorMathRenderError: "TeX 公式降级显示",
   },
 };
 

@@ -1007,3 +1007,127 @@ dialog.kveria-palette-dialog[open] {
     }
   }
 }
+
+/* Explorer Customization Tints, Avatar Badges, Scoped Transitions & Reading Prose */
+[data-kveria-tint="indigo"] {
+  --kveria-tint-color: oklch(54% 0.17 262);
+}
+[data-kveria-tint="blue"] {
+  --kveria-tint-color: oklch(54% 0.17 245);
+}
+[data-kveria-tint="teal"] {
+  --kveria-tint-color: oklch(54% 0.14 185);
+}
+[data-kveria-tint="emerald"] {
+  --kveria-tint-color: oklch(54% 0.15 155);
+}
+[data-kveria-tint="rose"] {
+  --kveria-tint-color: oklch(56% 0.18 12);
+}
+[data-kveria-tint="amber"] {
+  --kveria-tint-color: oklch(64% 0.16 75);
+}
+[data-kveria-tint="slate"] {
+  --kveria-tint-color: oklch(52% 0.04 250);
+}
+
+.kveria-avatar-badge {
+  border-color: color-mix(
+    in oklab,
+    var(--kveria-tint-color, var(--md-primary)) 55%,
+    var(--md-outline-variant)
+  );
+  background-color: color-mix(
+    in oklab,
+    var(--md-surface-container-low) 78%,
+    var(--kveria-tint-color, var(--md-primary))
+  );
+  color: var(--md-on-surface);
+}
+
+.kveria-explorer-row {
+  transition:
+    background-color calc(140ms * var(--kveria-motion-scale, 1)) ease,
+    border-color calc(140ms * var(--kveria-motion-scale, 1)) ease;
+}
+
+.kveria-explorer-row[data-kveria-tint] {
+  background-color: color-mix(
+    in oklab,
+    var(--md-surface-container-low) 88%,
+    var(--kveria-tint-color, var(--md-primary))
+  );
+  border-inline-start: 2px solid var(--kveria-tint-color, var(--md-primary));
+}
+
+.kveria-pill-chip[data-kveria-tint]:not([data-kveria-tint="default"]) {
+  border-color: color-mix(
+    in oklab,
+    var(--kveria-tint-color, var(--md-primary)) 45%,
+    var(--md-outline-variant)
+  );
+}
+
+.kveria-explorer-view-body {
+  view-transition-scope: all;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}
+
+:root[data-motion="reduced"] ::view-transition-group(*),
+:root[data-motion="reduced"] ::view-transition-old(*),
+:root[data-motion="reduced"] ::view-transition-new(*) {
+  animation: none !important;
+}
+
+.kveria-reading-prose h1 {
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.kveria-reading-prose h2 {
+  font-size: 1.25rem;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.kveria-reading-prose h3 {
+  font-size: 1.1rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.kveria-reading-prose ul {
+  list-style: disc;
+  padding-inline-start: 1.4rem;
+}
+
+.kveria-reading-prose ol {
+  list-style: decimal;
+  padding-inline-start: 1.4rem;
+}
+
+.kveria-reading-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875em;
+}
+
+.kveria-reading-prose th,
+.kveria-reading-prose td {
+  border: 1px solid var(--md-outline-variant);
+  padding: 0.4rem 0.6rem;
+  text-align: start;
+}
+
+.kveria-reading-prose th {
+  background-color: var(--md-surface-container-low);
+  font-weight: 600;
+}

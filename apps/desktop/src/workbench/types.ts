@@ -1,9 +1,13 @@
 import type {
+  ExplorerViewMode,
   LocaleId,
   ProfileAppearanceConfig,
+  ProfileAvatarConfig,
   ProfileConfig,
   ProfileEditorBehaviorConfig,
   ThemeMode,
+  VaultFileGroup,
+  VaultItemCustomization,
   VaultManifest,
   WorkspaceWmConfig,
 } from "@kveria/core";
@@ -151,6 +155,7 @@ export interface KveriaRendererBridge {
     readonly vaultName?: string;
     readonly vaultRootUri?: string;
     readonly createdAt?: string;
+    readonly avatar?: ProfileAvatarConfig;
   }) => Promise<{
     readonly paths: { readonly profilesDir: string };
     readonly profile: ProfileConfig;
@@ -263,6 +268,12 @@ export interface KveriaRendererBridge {
     readonly appearance?: Partial<ProfileAppearanceConfig>;
     readonly editorBehavior?: Partial<ProfileEditorBehaviorConfig>;
     readonly workspaceWm?: Partial<WorkspaceWmConfig>;
+    readonly avatar?: ProfileAvatarConfig;
+    readonly itemCustomizations?: Readonly<
+      Record<string, VaultItemCustomization>
+    >;
+    readonly fileGroups?: readonly VaultFileGroup[];
+    readonly explorerViewMode?: ExplorerViewMode;
     readonly keymapOverrides?: Readonly<Record<string, string>>;
     readonly hardwareAcceleration?: boolean;
     readonly airGapped?: boolean;

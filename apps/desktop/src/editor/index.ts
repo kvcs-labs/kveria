@@ -36,6 +36,12 @@ export {
   type MarkdownFormatTransaction,
 } from "./MarkdownEditor.tsx";
 export {
+  StreamdownMathView,
+  renderTexToSvgDataUrl,
+  type StreamdownMathViewProps,
+  type TexRenderResult,
+} from "./StreamdownMathView.tsx";
+export {
   createInitialVimState,
   createVimPreviewExtension,
   executeVimExCommand,

@@ -1718,6 +1718,14 @@ export function createKveriaMainHost(
             },
           }
         : {}),
+      ...(req.avatar !== undefined ? { avatar: req.avatar } : {}),
+      ...(req.itemCustomizations !== undefined
+        ? { itemCustomizations: req.itemCustomizations }
+        : {}),
+      ...(req.fileGroups !== undefined ? { fileGroups: req.fileGroups } : {}),
+      ...(req.explorerViewMode !== undefined
+        ? { explorerViewMode: req.explorerViewMode }
+        : {}),
       keymapOverrides: nextKeymapOverrides,
       ...(req.hardwareAcceleration !== undefined
         ? { hardwareAcceleration: req.hardwareAcceleration }

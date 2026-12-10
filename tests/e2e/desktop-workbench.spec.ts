@@ -1072,4 +1072,134 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });
+
+  test("10. Explorer Tree/Clusters/Graph modes, Notion customization, Profile Avatar, and Streamdown + TeX Reading Mode work with zero CSP/console errors", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page);
+    await completeOnboardingToQuickstart(page);
+
+    // 1) Top App Bar Profile Avatar opens Settings -> Appearance and picks offline emoji via unicode-emoji-json.
+    const headerAvatar = page.getByTestId("kveria-header-profile-avatar");
+    await expect(headerAvatar).toBeVisible();
+    await headerAvatar.click();
+    const dialog = page.getByTestId("kveria-settings-dialog");
+    await expect(dialog).toBeVisible();
+    const avatarBlock = dialog.getByTestId("kveria-settings-avatar-block");
+    await avatarBlock.getByTestId("kveria-emoji-search-input").fill("rocket");
+    await avatarBlock.getByTestId("kveria-emoji-option-rocket").click();
+    await expect(headerAvatar).toContainText("🚀");
+    await page.keyboard.press("Escape");
+    await expect(dialog).not.toBeVisible();
+
+    // 2) Tree mode Notion customization (emoji + accent tag) on quickstart-guide.md.
+    const explorer = page.getByTestId("kveria-vault-explorer");
+    const treeTab = explorer.getByTestId("kveria-explorer-mode-tree");
+    await expect(treeTab).toHaveAttribute("aria-selected", "true");
+
+    await explorer
+      .getByTestId("kveria-explorer-customize-note-quickstart-guide")
+      .click();
+    const itemPicker = explorer.getByTestId("kveria-item-customization-picker");
+    await itemPicker.getByTestId("kveria-emoji-search-input").fill("brain");
+    await itemPicker.getByTestId("kveria-emoji-option-brain").click();
+    await itemPicker.getByTestId("kveria-picker-accent-emerald").click();
+    const customizedRow = explorer.getByTestId(
+      "kveria-explorer-row-note-quickstart-guide",
+    );
+    await expect(customizedRow).toContainText("🧠");
+    await expect(customizedRow).toHaveAttribute("data-kveria-tint", "emerald");
+
+    // 3) Clusters mode: create Virtual Group and assign notes & media across SourceRefs.
+    const clustersTab = explorer.getByTestId("kveria-explorer-mode-clusters");
+    await clustersTab.click();
+    await expect(clustersTab).toHaveAttribute("aria-selected", "true");
+    await explorer.getByTestId("kveria-clusters-new-group").click();
+    await explorer
+      .getByTestId("kveria-clusters-name-input")
+      .fill("Cross Study");
+    await explorer.getByTestId("kveria-clusters-create-submit").click();
+
+    const groupCard = explorer.getByTestId("kveria-cluster-group-cross-study");
+    await expect(groupCard).toBeVisible();
+    await explorer
+      .getByLabel("Assign to group: quickstart-note.md")
+      .selectOption("cross-study");
+    await explorer
+      .getByLabel("Assign to group: kvcs-chronicles-ch1.cbz")
+      .selectOption("cross-study");
+    await expect(groupCard).toContainText("quickstart-note.md");
+    await expect(groupCard).toContainText("kvcs-chronicles-ch1.cbz");
+
+    // 4) Knowledge Graph mode: renders SVG + node buttons, node click opens target note/media, 3D toggle safe.
+    const graphTab = explorer.getByTestId("kveria-explorer-mode-graph");
+    await graphTab.click();
+    await expect(graphTab).toHaveAttribute("aria-selected", "true");
+    await expect(explorer.getByTestId("kveria-vault-graph-svg")).toBeVisible();
+    await expect(explorer.getByTestId("kveria-graph-stats")).toContainText(
+      "nodes",
+    );
+
+    await explorer
+      .getByTestId("kveria-graph-node-btn-item:media-kvcs-chronicles")
+      .click();
+    await expect(page.getByRole("tab", { name: "Reader" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await explorer
+      .getByTestId("kveria-graph-node-btn-item:note-quickstart-guide")
+      .click();
+    await expect(
+      page.getByRole("tab", { name: "Knowledge View" }),
+    ).toHaveAttribute("aria-selected", "true");
+
+    await explorer.getByTestId("kveria-graph-mode-3d").click();
+    await explorer.getByTestId("kveria-graph-mode-2d").click();
+    await expect(explorer.getByTestId("kveria-vault-graph-svg")).toBeVisible();
+
+    // 5) Reading Mode with Streamdown + @vectojs/tex math SVG <img> rendering.
+    const cmContent = page.locator(".kveria-editor-viewport .cm-content");
+    await cmContent.click();
+    await page.keyboard.insertText(
+      "\n\n# Math Reading\n\nInline $E = mc^2$ formula.\n\n$$\n\\frac{a}{b} = c\n$$\n",
+    );
+    await page.getByTestId("kveria-notes-reading-toggle").click();
+
+    const readingView = page.getByTestId("kveria-streamdown-reading-view");
+    await expect(readingView).toBeVisible();
+    const inlineMathImg = readingView
+      .getByTestId("kveria-tex-inline-img")
+      .first();
+    const blockMathImg = readingView
+      .getByTestId("kveria-tex-block-img")
+      .first();
+    await expect(inlineMathImg).toBeVisible();
+    await expect(blockMathImg).toBeVisible();
+    expect(
+      (await inlineMathImg.getAttribute("src"))?.startsWith(
+        "data:image/svg+xml;charset=utf-8,",
+      ),
+    ).toBe(true);
+    expect(
+      (await blockMathImg.getAttribute("src"))?.startsWith(
+        "data:image/svg+xml;charset=utf-8,",
+      ),
+    ).toBe(true);
+
+    // Exit Reading Mode back to Live Preview cleanly.
+    await page.getByTestId("kveria-reading-exit-button").click();
+    await expect(page.locator(".kveria-editor-viewport")).toBeVisible();
+
+    const hostStyleCount = await page.evaluate(
+      () => document.querySelectorAll("style").length,
+    );
+    expect(hostStyleCount).toBe(0);
+
+    const mockLog = await readMockLog(page);
+    expect(mockLog.profileUpdates.length).toBeGreaterThanOrEqual(4);
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
 });
