@@ -39,6 +39,9 @@ const MEDIA_EXTENSIONS: ReadonlySet<string> = new Set([
 
 const MAX_BROWSER_READ_BYTES = 2 * 1024 * 1024;
 
+/** MIME type carrying internal Kveria panel/explorer drag-to-dock descriptors. */
+export const KVERIA_PANEL_DRAG_MIME = "application/x-kveria-panel-tab";
+
 /**
  * Infers whether a file name represents visual reader media or a text/Markdown note
  * using pure string extension inspection (zero `node:path` imports).
@@ -177,6 +180,9 @@ export function VaultExplorer({
   const visibleNodes = filterExplorerTree(nodes, searchQuery);
 
   const handleDragOver = (event: DragEvent<HTMLDivElement>): void => {
+    if (event.dataTransfer?.types?.includes(KVERIA_PANEL_DRAG_MIME)) {
+      return;
+    }
     event.preventDefault();
     if (!dragActive) {
       setDragActive(true);
@@ -184,6 +190,9 @@ export function VaultExplorer({
   };
 
   const handleDragEnter = (event: DragEvent<HTMLDivElement>): void => {
+    if (event.dataTransfer?.types?.includes(KVERIA_PANEL_DRAG_MIME)) {
+      return;
+    }
     event.preventDefault();
     setDragActive(true);
   };
@@ -367,7 +376,24 @@ export function VaultExplorer({
             )}
             <button
               type="button"
+              draggable={!isFolder}
+              data-explorer-node-id={node.id}
               aria-current={isSelected ? "true" : undefined}
+              onDragStart={(event) => {
+                if (isFolder) {
+                  return;
+                }
+                const dragPayload = JSON.stringify({
+                  source: "explorer",
+                  nodeId: node.id,
+                  kind: node.kind === "media" ? "reader" : "notes",
+                  title: node.name,
+                  notePath: node.path,
+                });
+                event.dataTransfer.effectAllowed = "copyMove";
+                event.dataTransfer.setData(KVERIA_PANEL_DRAG_MIME, dragPayload);
+                event.dataTransfer.setData("text/plain", dragPayload);
+              }}
               onClick={() =>
                 isFolder ? onToggleFolder(node.id) : onSelectNode(node.id)
               }

@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import type { StoreApi } from "zustand/vanilla";
+import { parseFloatingWindowQuery } from "./layout/index.ts";
 import { OnboardingWizard } from "./onboarding.tsx";
 import {
   useWorkbenchSlice,
@@ -7,28 +8,38 @@ import {
   type WorkbenchState,
 } from "./store.ts";
 import { applyProfileAppearanceToDocument } from "./theme-applier.ts";
-import { WorkbenchShell } from "./workbench.tsx";
+import { FloatingWindowShell, WorkbenchShell } from "./workbench.tsx";
 
 /** Props accepted by `KveriaApp`. */
 export interface KveriaAppProps {
   readonly store?: StoreApi<WorkbenchState>;
+  readonly locationSearch?: string;
 }
 
 /**
  * Top-level Kveria desktop application component switching cleanly between
- * zero-config first-launch onboarding and the main workbench shell, hydrating
- * saved profile/vault state from the Electron bridge on mount and applying
- * Material Design 3 appearance CSS custom properties CSP-safely.
+ * detached floating panel windows (`?floating=1&panel=...`), zero-config
+ * first-launch onboarding, and the main workbench shell, hydrating saved
+ * profile/vault state from the Electron bridge on mount and applying Material
+ * Design 3 appearance CSS custom properties CSP-safely.
  *
- * @param props Optional Zustand store override for SSR tests.
+ * @param props Optional Zustand store and query-string overrides for SSR tests.
  * @returns Rendered React 19 UI tree.
  */
-export function KveriaApp({ store = workbenchStore }: KveriaAppProps = {}) {
+export function KveriaApp({
+  store = workbenchStore,
+  locationSearch,
+}: KveriaAppProps = {}) {
   const state = useWorkbenchSlice(store, (s) => s);
 
+  const effectiveSearch =
+    locationSearch ??
+    (typeof window !== "undefined" ? (window.location?.search ?? "") : "");
+  const floatingParams = parseFloatingWindowQuery(effectiveSearch);
+
   useEffect(() => {
-    void store.getState().hydrateFromBridge();
-  }, [store]);
+    void store.getState().hydrateFromBridge(floatingParams?.notePath);
+  }, [store, floatingParams?.notePath]);
 
   useEffect(() => {
     applyProfileAppearanceToDocument({
@@ -36,6 +47,10 @@ export function KveriaApp({ store = workbenchStore }: KveriaAppProps = {}) {
       appearance: state.appearance,
     });
   }, [state.theme, state.appearance]);
+
+  if (floatingParams !== null) {
+    return <FloatingWindowShell state={state} params={floatingParams} />;
+  }
 
   if (state.isFirstLaunch) {
     return <OnboardingWizard props={{ state }} />;

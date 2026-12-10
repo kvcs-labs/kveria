@@ -9,7 +9,7 @@ import {
   statSync,
 } from "node:fs";
 import { extname, join, normalize, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   createDefaultProfile,
   createQuickstartVaultManifest,
@@ -70,12 +70,15 @@ import {
   validateVaultRelocateSourceRequest,
   validateVaultSaveNoteRequest,
   validateVaultScanTreeRequest,
+  validateWindowDockBackPanelRequest,
+  validateWindowPopoutPanelRequest,
   type CompleteOnboardingDiskResult,
   type DialogOpenPathResult,
   type DoctorRunResponse,
   type IpcChannelName,
   type PathsResolveResult,
   type PluginInstallLocalResult,
+  type PopoutPanelKind,
   type ProfileGetResult,
   type ProfileUpdateResult,
   type PtyCloseResult,
@@ -92,6 +95,9 @@ import {
   type VaultSaveNoteResult,
   type VaultScannedExplorerNode,
   type VaultScanTreeResult,
+  type WindowDockBackPanelResult,
+  type WindowPanelDockedBackEvent,
+  type WindowPopoutPanelResult,
 } from "./ipc-protocol.ts";
 import {
   createPtySessionManager,
@@ -225,6 +231,21 @@ export interface ElectronModuleLike {
   };
 }
 
+/** Descriptor passed to `FloatingWindowFactory` when spawning a detached panel window. */
+export interface SpawnFloatingWindowInput {
+  readonly windowId: string;
+  readonly panel: PopoutPanelKind;
+  readonly title: string;
+  readonly notePath?: string;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** Factory invoked by `kveria:window:popoutPanel` when native Electron windows are supported. */
+export type FloatingWindowFactory = (
+  input: SpawnFloatingWindowInput,
+) => Promise<void> | void;
+
 /** Configuration options accepted by `createKveriaMainHost`. */
 export interface KveriaMainHostOptions {
   readonly env?: EnvMap;
@@ -234,6 +255,7 @@ export interface KveriaMainHostOptions {
   readonly ptyOptions?: PtyManagerOptions;
   readonly dialog?: ElectronDialogLike;
   readonly gpuStatusProvider?: () => GpuStatusSummary;
+  readonly floatingWindowFactory?: FloatingWindowFactory;
 }
 
 /** Stateful Electron main-process host orchestrating IPC, Vault scope, and XDG persistence. */
@@ -251,6 +273,7 @@ export interface KveriaMainHost {
   ): void;
   setDialog(dialog: ElectronDialogLike | null): void;
   setGpuStatusProvider(provider: (() => GpuStatusSummary) | null): void;
+  setFloatingWindowFactory(factory: FloatingWindowFactory | null): void;
   attachWebContents(webContents: ElectronWebContentsLike | null): void;
   dispose(): void;
 }
@@ -554,6 +577,9 @@ export function createKveriaMainHost(
   let dialogProvider: ElectronDialogLike | null = options.dialog ?? null;
   let gpuStatusProvider: (() => GpuStatusSummary) | null =
     options.gpuStatusProvider ?? null;
+  let floatingWindowFactory: FloatingWindowFactory | null =
+    options.floatingWindowFactory ?? null;
+  let nextFloatingWindowSeq = 1;
 
   const ptyManager =
     options.ptyManager ??
@@ -603,6 +629,12 @@ export function createKveriaMainHost(
     provider: (() => GpuStatusSummary) | null,
   ): void => {
     gpuStatusProvider = provider;
+  };
+
+  const setFloatingWindowFactory = (
+    factory: FloatingWindowFactory | null,
+  ): void => {
+    floatingWindowFactory = factory;
   };
 
   const dispose = (): void => {
@@ -1678,6 +1710,14 @@ export function createKveriaMainHost(
             },
           }
         : {}),
+      ...(req.workspaceWm !== undefined
+        ? {
+            workspaceWm: {
+              ...normalizedBase.workspaceWm,
+              ...req.workspaceWm,
+            },
+          }
+        : {}),
       keymapOverrides: nextKeymapOverrides,
       ...(req.hardwareAcceleration !== undefined
         ? { hardwareAcceleration: req.hardwareAcceleration }
@@ -1761,6 +1801,55 @@ export function createKveriaMainHost(
     return collectGpuStatusSummary(undefined, config, []);
   };
 
+  const handleWindowPopoutPanel = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<WindowPopoutPanelResult> => {
+    const req = validateWindowPopoutPanelRequest(payload);
+    const windowId = `kveria-float-${nextFloatingWindowSeq}`;
+    nextFloatingWindowSeq += 1;
+
+    if (floatingWindowFactory === null) {
+      return {
+        windowId,
+        nativeWindowed: false,
+      };
+    }
+
+    await floatingWindowFactory({
+      windowId,
+      panel: req.panel,
+      title: req.title,
+      ...(req.notePath !== undefined ? { notePath: req.notePath } : {}),
+      width: req.width ?? 760,
+      height: req.height ?? 560,
+    });
+
+    return {
+      windowId,
+      nativeWindowed: true,
+    };
+  };
+
+  const handleWindowDockBackPanel = (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): WindowDockBackPanelResult => {
+    const req = validateWindowDockBackPanelRequest(payload);
+    const eventPayload: WindowPanelDockedBackEvent = {
+      windowId: req.windowId,
+      panel: req.panel,
+      title: req.title,
+      ...(req.notePath !== undefined ? { notePath: req.notePath } : {}),
+      restoreToLayout: req.restoreToLayout ?? true,
+    };
+    pushToWebContents(IPC_EVENT_CHANNELS.windowPanelDockedBack, eventPayload);
+    return {
+      windowId: req.windowId,
+      dockedBack: true,
+    };
+  };
+
   const handlers: Readonly<Record<IpcChannelName, IpcMainInvokeHandler>> = {
     [IPC_CHANNELS.pathsResolve]: handlePathsResolve,
     [IPC_CHANNELS.onboardingComplete]: handleOnboardingComplete,
@@ -1786,6 +1875,8 @@ export function createKveriaMainHost(
     [IPC_CHANNELS.ptyClose]: handlePtyClose,
     [IPC_CHANNELS.ptySetApproval]: handlePtySetApproval,
     [IPC_CHANNELS.appGetGpuStatus]: handleAppGetGpuStatus,
+    [IPC_CHANNELS.windowPopoutPanel]: handleWindowPopoutPanel,
+    [IPC_CHANNELS.windowDockBackPanel]: handleWindowDockBackPanel,
   };
 
   return {
@@ -1808,6 +1899,7 @@ export function createKveriaMainHost(
     setActiveVault,
     setDialog,
     setGpuStatusProvider,
+    setFloatingWindowFactory,
     attachWebContents,
     dispose,
   };
@@ -1896,6 +1988,40 @@ export async function launchElectronApp(
   host.setGpuStatusProvider(() =>
     collectGpuStatusSummary(electron.app, gpuConfig, switchesApplied),
   );
+  host.setFloatingWindowFactory(async (input) => {
+    const floatingWebPreferences: Record<string, unknown> = {
+      ...ELECTRON_SANDBOX_WEB_PREFERENCES,
+      ...(options.preloadPath !== undefined
+        ? { preload: options.preloadPath }
+        : {}),
+    };
+    assertSandboxWebPreferences(floatingWebPreferences);
+
+    const popup = new electron.BrowserWindow({
+      width: input.width,
+      height: input.height,
+      show: true,
+      webPreferences: floatingWebPreferences,
+    });
+
+    const query = new URLSearchParams({
+      floating: "1",
+      windowId: input.windowId,
+      panel: input.panel,
+      title: input.title,
+    });
+    if (input.notePath !== undefined) {
+      query.set("notePath", input.notePath);
+    }
+
+    if (options.rendererUrl !== undefined) {
+      const sep = options.rendererUrl.includes("?") ? "&" : "?";
+      await popup.loadURL(`${options.rendererUrl}${sep}${query.toString()}`);
+    } else if (options.rendererEntryPath !== undefined) {
+      const targetUrl = `${pathToFileURL(options.rendererEntryPath).toString()}?${query.toString()}`;
+      await popup.loadURL(targetUrl);
+    }
+  });
 
   const rawUnregister = registerIpcHandlers(electron.ipcMain, host);
   let unregistered = false;

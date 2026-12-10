@@ -729,3 +729,281 @@ dialog.kveria-palette-dialog[open] {
   min-height: 13rem;
   overflow: hidden;
 }
+
+/* Workspace Window Manager & Split Compositor (KVR-0027) */
+.kveria-wm-divider {
+  position: relative;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: transparent;
+  touch-action: none;
+  user-select: none;
+  transition: background-color calc(140ms * var(--kveria-motion-scale, 1)) ease;
+}
+
+.kveria-wm-divider[aria-orientation="vertical"] {
+  width: 0.5rem;
+  min-width: 0.5rem;
+  cursor: col-resize;
+}
+
+.kveria-wm-divider[aria-orientation="horizontal"] {
+  height: 0.5rem;
+  min-height: 0.5rem;
+  cursor: row-resize;
+}
+
+.kveria-wm-divider::after {
+  content: "";
+  border-radius: var(--kveria-radius-pill);
+  background-color: var(--md-outline-variant);
+  transition: background-color calc(140ms * var(--kveria-motion-scale, 1)) ease;
+}
+
+.kveria-wm-divider[aria-orientation="vertical"]::after {
+  width: 2px;
+  height: 2.25rem;
+}
+
+.kveria-wm-divider[aria-orientation="horizontal"]::after {
+  height: 2px;
+  width: 2.25rem;
+}
+
+.kveria-wm-divider:hover,
+.kveria-wm-divider[data-dragging="true"] {
+  background-color: color-mix(
+    in oklab,
+    var(--md-surface-container) 78%,
+    var(--md-primary)
+  );
+}
+
+.kveria-wm-divider:hover::after,
+.kveria-wm-divider[data-dragging="true"]::after,
+.kveria-wm-divider:focus-visible::after {
+  background-color: var(--md-primary);
+}
+
+.kveria-wm-divider:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 1px;
+}
+
+.kveria-wm-leaf {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-radius: var(--kveria-radius-md);
+  border: 1px solid var(--md-outline-variant);
+  background-color: var(--md-surface-container-lowest);
+  transition: border-color calc(140ms * var(--kveria-motion-scale, 1)) ease;
+}
+
+.kveria-wm-leaf[data-focused="true"] {
+  border-color: color-mix(
+    in oklab,
+    var(--md-outline-variant) 40%,
+    var(--md-primary)
+  );
+}
+
+.kveria-wm-leaf-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.375rem;
+  padding: 0.25rem 0.5rem;
+  border-bottom: 1px solid var(--md-outline-variant);
+  background-color: var(--md-surface-container-low);
+  border-top-left-radius: var(--kveria-radius-md);
+  border-top-right-radius: var(--kveria-radius-md);
+}
+
+.kveria-wm-leaf-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 1.75rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: var(--kveria-radius-sm);
+  border: 1px solid transparent;
+  background-color: transparent;
+  color: var(--md-on-surface-variant);
+  font-size: 0.75rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color calc(130ms * var(--kveria-motion-scale, 1)) ease,
+    color calc(130ms * var(--kveria-motion-scale, 1)) ease;
+}
+
+.kveria-wm-leaf-tab:hover {
+  background-color: color-mix(
+    in oklab,
+    var(--md-surface-container) 86%,
+    var(--md-primary)
+  );
+  color: var(--md-on-surface);
+}
+
+.kveria-wm-leaf-tab[aria-selected="true"] {
+  background-color: var(--md-surface-container-lowest);
+  color: var(--md-on-surface);
+  font-weight: 600;
+}
+
+.kveria-wm-leaf-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0.25rem;
+  inset-block-end: 0;
+  border-block-end: 3px solid var(--accent-primary);
+}
+
+.kveria-wm-leaf-tab:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.kveria-wm-dock-overlay {
+  position: absolute;
+  inset: 0.25rem;
+  z-index: 20;
+  display: grid;
+  grid-template-columns: 1fr 1.6fr 1fr;
+  grid-template-rows: 1fr 1.6fr 1fr;
+  gap: 0.35rem;
+  padding: 0.35rem;
+  border-radius: var(--kveria-radius-md);
+  background-color: color-mix(
+    in oklab,
+    var(--md-surface-container-low) 82%,
+    transparent
+  );
+  pointer-events: none;
+}
+
+.kveria-wm-dock-zone {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--kveria-radius-sm);
+  border: 1px dashed var(--md-outline);
+  background-color: color-mix(
+    in oklab,
+    var(--md-surface-container) 70%,
+    transparent
+  );
+  color: var(--md-on-surface);
+  font-size: 0.7rem;
+  font-weight: 600;
+  transition:
+    background-color calc(120ms * var(--kveria-motion-scale, 1)) ease,
+    border-color calc(120ms * var(--kveria-motion-scale, 1)) ease;
+}
+
+.kveria-wm-dock-zone[data-active="true"] {
+  border-style: solid;
+  border-width: 2px;
+  border-color: var(--md-primary);
+  background-color: color-mix(
+    in oklab,
+    var(--md-primary-container) 78%,
+    transparent
+  );
+  color: var(--md-on-primary-container);
+}
+
+.kveria-wm-dock-zone[data-zone="top"] {
+  grid-column: 1 / -1;
+  grid-row: 1;
+}
+
+.kveria-wm-dock-zone[data-zone="left"] {
+  grid-column: 1;
+  grid-row: 2;
+}
+
+.kveria-wm-dock-zone[data-zone="center"] {
+  grid-column: 2;
+  grid-row: 2;
+}
+
+.kveria-wm-dock-zone[data-zone="right"] {
+  grid-column: 3;
+  grid-row: 2;
+}
+
+.kveria-wm-dock-zone[data-zone="bottom"] {
+  grid-column: 1 / -1;
+  grid-row: 3;
+}
+
+.kveria-floating-window {
+  position: fixed;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--kveria-radius-lg);
+  border: 1px solid var(--md-outline);
+  background-color: var(--md-surface-container-lowest);
+  box-shadow: var(--md-shadow-2);
+  overflow: hidden;
+}
+
+.kveria-scratchpad-drawer {
+  position: fixed;
+  inset-inline: 50%;
+  inset-block-start: 3.75rem;
+  z-index: 35;
+  width: min(46rem, calc(100vw - 2rem));
+  max-height: min(32rem, calc(100vh - 6rem));
+  transform: translateX(-50%);
+  display: none;
+  flex-direction: column;
+  border-radius: var(--kveria-radius-lg);
+  border: 1px solid var(--md-outline);
+  background-color: var(--md-surface-container-lowest);
+  box-shadow: var(--md-shadow-2);
+  opacity: 0;
+  transition-property: overlay, display, opacity, transform;
+  transition-duration: calc(180ms * var(--kveria-motion-scale, 1));
+  transition-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition-behavior: allow-discrete;
+}
+
+.kveria-scratchpad-drawer[data-open="true"] {
+  display: flex;
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduced"]) .kveria-scratchpad-drawer {
+    transform: translateX(-50%) translateY(-8px) scale(0.985);
+  }
+
+  :root:not([data-motion="reduced"])
+    .kveria-scratchpad-drawer[data-open="true"] {
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+}
+
+@starting-style {
+  .kveria-scratchpad-drawer[data-open="true"] {
+    opacity: 0;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    :root:not([data-motion="reduced"])
+      .kveria-scratchpad-drawer[data-open="true"] {
+      transform: translateX(-50%) translateY(-8px) scale(0.985);
+    }
+  }
+}

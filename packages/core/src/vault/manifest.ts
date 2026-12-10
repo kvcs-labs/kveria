@@ -22,6 +22,15 @@ export type MotionSpeedMode = "snappy" | "standard" | "slow" | "reduced";
 /** Supported default editor view modes when opening a Markdown note. */
 export type EditorDefaultViewMode = "live-preview" | "source" | "reading";
 
+/** Supported modifier key for Hyprland-style workspace pointer gestures. */
+export type ProfileWorkspaceModKey = "Alt" | "Meta";
+
+/** Workspace window-manager gesture and docking preferences stored in a profile. */
+export interface WorkspaceWmConfig {
+  readonly modKey: ProfileWorkspaceModKey;
+  readonly enableDragToDock: boolean;
+}
+
 /** Typography, layout density, and accent customization stored in a user profile. */
 export interface ProfileAppearanceConfig {
   readonly accentSeed: AccentSeedId;
@@ -76,6 +85,12 @@ export const DEFAULT_PROFILE_EDITOR_BEHAVIOR: ProfileEditorBehaviorConfig = {
   defaultViewMode: "live-preview",
 };
 
+/** Baseline workspace window-manager defaults applied to new or legacy profiles. */
+export const DEFAULT_WORKSPACE_WM_CONFIG: WorkspaceWmConfig = {
+  modKey: "Alt",
+  enableDragToDock: true,
+};
+
 /** External directory reference aggregated into a Vault without file duplication. */
 export interface SourceRef {
   readonly id: string;
@@ -118,6 +133,7 @@ export interface ProfileConfig {
   readonly keymapOverrides: Readonly<Record<string, string>>;
   readonly appearance?: ProfileAppearanceConfig;
   readonly editorBehavior?: ProfileEditorBehaviorConfig;
+  readonly workspaceWm?: WorkspaceWmConfig;
   readonly hardwareAcceleration?: boolean;
   readonly airGapped?: boolean;
 }
@@ -174,6 +190,7 @@ const VALID_THEME_MODES: ReadonlySet<string> = new Set([
   "light",
   "dark",
 ]);
+const VALID_WORKSPACE_MOD_KEYS: ReadonlySet<string> = new Set(["Alt", "Meta"]);
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -315,6 +332,20 @@ function normalizeEditorBehaviorConfig(
   };
 }
 
+function normalizeWorkspaceWmConfig(raw: unknown): WorkspaceWmConfig {
+  const rec = isPlainRecord(raw) ? raw : {};
+  return {
+    modKey:
+      typeof rec.modKey === "string" && VALID_WORKSPACE_MOD_KEYS.has(rec.modKey)
+        ? (rec.modKey as ProfileWorkspaceModKey)
+        : DEFAULT_WORKSPACE_WM_CONFIG.modKey,
+    enableDragToDock:
+      typeof rec.enableDragToDock === "boolean"
+        ? rec.enableDragToDock
+        : DEFAULT_WORKSPACE_WM_CONFIG.enableDragToDock,
+  };
+}
+
 /**
  * Normalizes a parsed or partial `ProfileConfig` object, backfilling default
  * appearance, editor behavior, hardware acceleration, and air-gap flags for
@@ -390,6 +421,7 @@ export function normalizeProfileConfig(raw: unknown): ProfileConfig {
     keymapOverrides,
     appearance: normalizeAppearanceConfig(raw.appearance),
     editorBehavior: normalizeEditorBehaviorConfig(raw.editorBehavior),
+    workspaceWm: normalizeWorkspaceWmConfig(raw.workspaceWm),
     hardwareAcceleration:
       typeof raw.hardwareAcceleration === "boolean"
         ? raw.hardwareAcceleration
@@ -419,6 +451,7 @@ export function createDefaultProfile(
     keymapOverrides: {},
     appearance: { ...DEFAULT_PROFILE_APPEARANCE },
     editorBehavior: { ...DEFAULT_PROFILE_EDITOR_BEHAVIOR },
+    workspaceWm: { ...DEFAULT_WORKSPACE_WM_CONFIG },
     hardwareAcceleration: true,
     airGapped: false,
   };

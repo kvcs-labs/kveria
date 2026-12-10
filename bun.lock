@@ -8,6 +8,7 @@
         "@changesets/cli": "3.1.0",
         "@kveria/cli": "workspace:*",
         "@kveria/core": "workspace:*",
+        "@kveria/panel-wm": "workspace:*",
         "@kveria/plugin-sdk": "workspace:*",
         "@playwright/test": "1.65.2",
         "@tailwindcss/cli": "4.3.5",
@@ -32,6 +33,7 @@
         "@codemirror/state": "6.7.6",
         "@codemirror/view": "6.44.2",
         "@kveria/core": "workspace:*",
+        "@kveria/panel-wm": "workspace:*",
         "@kveria/plugin-sdk": "workspace:*",
         "@lezer/highlight": "1.2.5",
         "@xterm/addon-fit": "0.11.0",
@@ -63,6 +65,10 @@
         "@modelcontextprotocol/sdk": "1.32.2",
         "zod": "4.6.7",
       },
+    },
+    "packages/panel-wm": {
+      "name": "@kveria/panel-wm",
+      "version": "0.0.1",
     },
     "packages/plugin-sdk": {
       "name": "@kveria/plugin-sdk",
@@ -152,6 +158,8 @@
     "@kveria/core": ["@kveria/core@workspace:packages/core"],
 
     "@kveria/desktop": ["@kveria/desktop@workspace:apps/desktop"],
+
+    "@kveria/panel-wm": ["@kveria/panel-wm@workspace:packages/panel-wm"],
 
     "@kveria/plugin-sdk": ["@kveria/plugin-sdk@workspace:packages/plugin-sdk"],
 
