@@ -23,6 +23,15 @@ export {
   type KnownUserErrorCode,
 } from "./error-sanitizer.ts";
 export {
+  ACCENT_SEED_LIST,
+  EmojiAvatarPicker,
+  ProfileAvatarBadge,
+  searchOfflineEmojis,
+  type EmojiAvatarPickerProps,
+  type OfflineEmojiEntry,
+  type ProfileAvatarBadgeProps,
+} from "./EmojiAvatarPicker.tsx";
+export {
   EvidenceInspector,
   type EvidenceInspectorProps,
 } from "./EvidenceInspector.tsx";
@@ -32,6 +41,8 @@ export {
   type WorkbenchTranslationCatalog,
 } from "./i18n.ts";
 export {
+  IconBookOpen,
+  IconBoxes,
   IconCheck,
   IconChevronDown,
   IconChevronRight,
@@ -47,8 +58,10 @@ export {
   IconInspector,
   IconKeyboard,
   IconLayers,
+  IconListTree,
   IconMaximize,
   IconMinimize,
+  IconNetwork,
   IconPalette,
   IconPlug,
   IconPlus,
@@ -57,10 +70,15 @@ export {
   IconSettings,
   IconShield,
   IconSidebar,
+  IconSmile,
+  IconSparkles,
   IconSplitHorizontal,
   IconSplitVertical,
+  IconTag,
   IconTerminal,
+  IconTrash,
   IconUndo,
+  IconUpload,
   type IconProps,
 } from "./Icons.tsx";
 export { RecoveryBar, type RecoveryBarProps } from "./RecoveryBar.tsx";
@@ -94,3 +112,14 @@ export {
   inferExplorerKindFromName,
   type VaultExplorerProps,
 } from "./VaultExplorer.tsx";
+export {
+  KnowledgeGraphModel,
+  MemoryDataSource,
+  VaultGraphView,
+  buildVaultKnowledgeGraphData,
+  computeDeterministic2dGraphLayout,
+  detectWebGLSupport,
+  type PositionedGraphEdge,
+  type PositionedGraphNode,
+  type VaultGraphViewProps,
+} from "./VaultGraphView.tsx";

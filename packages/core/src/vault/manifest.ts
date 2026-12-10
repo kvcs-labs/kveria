@@ -25,6 +25,33 @@ export type EditorDefaultViewMode = "live-preview" | "source" | "reading";
 /** Supported modifier key for Hyprland-style workspace pointer gestures. */
 export type ProfileWorkspaceModKey = "Alt" | "Meta";
 
+/** Supported left Vault Explorer display modes. */
+export type ExplorerViewMode = "tree" | "clusters" | "graph";
+
+/** Profile avatar configuration persisted in a user profile. */
+export interface ProfileAvatarConfig {
+  readonly kind: "initials" | "emoji" | "image";
+  readonly value: string;
+  readonly accentSeed?: AccentSeedId;
+}
+
+/** Per-file or per-folder Notion-style customization stored in a user profile. */
+export interface VaultItemCustomization {
+  readonly iconKind?: "emoji" | "image";
+  readonly iconValue?: string;
+  readonly colorToken?: AccentSeedId | "default";
+}
+
+/** Virtual cluster grouping files from arbitrary Vault directories/sources. */
+export interface VaultFileGroup {
+  readonly id: string;
+  readonly name: string;
+  readonly colorToken: AccentSeedId;
+  readonly iconEmoji?: string;
+  readonly collapsed?: boolean;
+  readonly memberPaths: readonly string[];
+}
+
 /** Workspace window-manager gesture and docking preferences stored in a profile. */
 export interface WorkspaceWmConfig {
   readonly modKey: ProfileWorkspaceModKey;
@@ -91,6 +118,16 @@ export const DEFAULT_WORKSPACE_WM_CONFIG: WorkspaceWmConfig = {
   enableDragToDock: true,
 };
 
+/** Baseline avatar defaults applied to new or legacy profiles. */
+export const DEFAULT_PROFILE_AVATAR: ProfileAvatarConfig = {
+  kind: "initials",
+  value: "KV",
+  accentSeed: "indigo",
+};
+
+/** Maximum allowed character length for base64 image data URLs (256 KB). */
+export const MAX_AVATAR_IMAGE_DATA_URL_LENGTH = 262_144;
+
 /** External directory reference aggregated into a Vault without file duplication. */
 export interface SourceRef {
   readonly id: string;
@@ -134,6 +171,12 @@ export interface ProfileConfig {
   readonly appearance?: ProfileAppearanceConfig;
   readonly editorBehavior?: ProfileEditorBehaviorConfig;
   readonly workspaceWm?: WorkspaceWmConfig;
+  readonly avatar?: ProfileAvatarConfig;
+  readonly itemCustomizations?: Readonly<
+    Record<string, VaultItemCustomization>
+  >;
+  readonly fileGroups?: readonly VaultFileGroup[];
+  readonly explorerViewMode?: ExplorerViewMode;
   readonly hardwareAcceleration?: boolean;
   readonly airGapped?: boolean;
 }
@@ -149,6 +192,7 @@ export interface CreateDefaultProfileOptions {
   readonly locale: LocaleId;
   readonly theme: ThemeMode;
   readonly createdAt?: string;
+  readonly avatar?: ProfileAvatarConfig;
 }
 
 const VALID_ACCENT_SEEDS: ReadonlySet<string> = new Set([
@@ -191,6 +235,228 @@ const VALID_THEME_MODES: ReadonlySet<string> = new Set([
   "dark",
 ]);
 const VALID_WORKSPACE_MOD_KEYS: ReadonlySet<string> = new Set(["Alt", "Meta"]);
+const VALID_EXPLORER_VIEW_MODES: ReadonlySet<string> = new Set([
+  "tree",
+  "clusters",
+  "graph",
+]);
+const SAFE_IMAGE_DATA_URL_RE =
+  /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+const SAFE_GROUP_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const FORBIDDEN_RECORD_KEYS: ReadonlySet<string> = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
+
+function hasControlCharsOrNul(raw: string): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function containsUnsafeMarkupOrUrl(raw: string): boolean {
+  const lower = raw.toLowerCase();
+  return (
+    lower.includes("<svg") ||
+    lower.includes("javascript:") ||
+    lower.includes("data:image/svg")
+  );
+}
+
+/**
+ * Checks whether `value` is a safe bounded raster `data:image/*` base64 URL
+ * (`png`, `jpeg`, `webp`, or `gif`), rejecting SVG, script URLs, and oversized payloads.
+ *
+ * @param value Candidate image data URL string.
+ * @returns `true` if `value` is a safe bounded raster image data URL.
+ */
+export function isSafeRasterImageDataUrl(value: unknown): value is string {
+  if (typeof value !== "string") {
+    return false;
+  }
+  if (
+    value.length === 0 ||
+    value.length > MAX_AVATAR_IMAGE_DATA_URL_LENGTH ||
+    hasControlCharsOrNul(value) ||
+    containsUnsafeMarkupOrUrl(value)
+  ) {
+    return false;
+  }
+  return SAFE_IMAGE_DATA_URL_RE.test(value);
+}
+
+/**
+ * Checks whether `value` is a valid Material 3 accent seed identifier.
+ *
+ * @param value Candidate accent seed string.
+ * @returns `true` when `value` belongs to `AccentSeedId`.
+ */
+export function isValidAccentSeed(value: unknown): value is AccentSeedId {
+  return typeof value === "string" && VALID_ACCENT_SEEDS.has(value);
+}
+
+function normalizeSafeEmojiOrInitials(
+  value: unknown,
+  maxLength: number,
+  fallback: string,
+): string {
+  if (typeof value !== "string") {
+    return fallback;
+  }
+  const trimmed = value.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > maxLength ||
+    hasControlCharsOrNul(trimmed) ||
+    containsUnsafeMarkupOrUrl(trimmed)
+  ) {
+    return fallback;
+  }
+  return trimmed;
+}
+
+function normalizeProfileAvatarConfig(raw: unknown): ProfileAvatarConfig {
+  if (!isPlainRecord(raw)) {
+    return { ...DEFAULT_PROFILE_AVATAR };
+  }
+  const kind = raw.kind;
+  const accentSeed: AccentSeedId = isValidAccentSeed(raw.accentSeed)
+    ? raw.accentSeed
+    : (DEFAULT_PROFILE_AVATAR.accentSeed ?? "indigo");
+
+  if (kind === "image") {
+    if (isSafeRasterImageDataUrl(raw.value)) {
+      return { kind: "image", value: raw.value, accentSeed };
+    }
+    return { ...DEFAULT_PROFILE_AVATAR, accentSeed };
+  }
+  if (kind === "emoji") {
+    const emoji = normalizeSafeEmojiOrInitials(raw.value, 32, "");
+    if (emoji.length > 0) {
+      return { kind: "emoji", value: emoji, accentSeed };
+    }
+    return { ...DEFAULT_PROFILE_AVATAR, accentSeed };
+  }
+  const initials = normalizeSafeEmojiOrInitials(
+    raw.value,
+    4,
+    DEFAULT_PROFILE_AVATAR.value,
+  );
+  return { kind: "initials", value: initials, accentSeed };
+}
+
+function normalizeItemCustomizations(
+  raw: unknown,
+): Readonly<Record<string, VaultItemCustomization>> {
+  if (!isPlainRecord(raw)) {
+    return {};
+  }
+  const out: Record<string, VaultItemCustomization> = {};
+  for (const [itemPath, entry] of Object.entries(raw)) {
+    const trimmedPath = itemPath.trim();
+    if (
+      FORBIDDEN_RECORD_KEYS.has(trimmedPath) ||
+      trimmedPath.length === 0 ||
+      hasControlCharsOrNul(itemPath) ||
+      !isPlainRecord(entry)
+    ) {
+      continue;
+    }
+    const iconKind =
+      entry.iconKind === "emoji" || entry.iconKind === "image"
+        ? entry.iconKind
+        : undefined;
+    let iconValue: string | undefined;
+    if (iconKind === "image") {
+      if (isSafeRasterImageDataUrl(entry.iconValue)) {
+        iconValue = entry.iconValue;
+      }
+    } else if (typeof entry.iconValue === "string") {
+      const candidate = normalizeSafeEmojiOrInitials(entry.iconValue, 32, "");
+      if (candidate.length > 0) {
+        iconValue = candidate;
+      }
+    }
+    const colorToken: AccentSeedId | "default" | undefined =
+      entry.colorToken === "default" || isValidAccentSeed(entry.colorToken)
+        ? entry.colorToken
+        : undefined;
+
+    if (
+      (iconKind !== undefined && iconValue !== undefined) ||
+      colorToken !== undefined
+    ) {
+      out[trimmedPath] = {
+        ...(iconKind !== undefined && iconValue !== undefined
+          ? { iconKind, iconValue }
+          : {}),
+        ...(colorToken !== undefined ? { colorToken } : {}),
+      };
+    }
+  }
+  return out;
+}
+
+function normalizeVaultFileGroups(raw: unknown): readonly VaultFileGroup[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const seenIds = new Set<string>();
+  const out: VaultFileGroup[] = [];
+  for (const entry of raw) {
+    if (!isPlainRecord(entry)) {
+      continue;
+    }
+    const id = typeof entry.id === "string" ? entry.id.trim() : "";
+    if (!SAFE_GROUP_ID_RE.test(id) || seenIds.has(id)) {
+      continue;
+    }
+    const name = normalizeSafeEmojiOrInitials(entry.name, 80, "");
+    if (name.length === 0) {
+      continue;
+    }
+    const colorToken: AccentSeedId = isValidAccentSeed(entry.colorToken)
+      ? entry.colorToken
+      : "indigo";
+    const iconEmoji =
+      typeof entry.iconEmoji === "string"
+        ? normalizeSafeEmojiOrInitials(entry.iconEmoji, 32, "")
+        : "";
+    const collapsed =
+      typeof entry.collapsed === "boolean" ? entry.collapsed : false;
+    const memberPaths: string[] = [];
+    const seenMembers = new Set<string>();
+    if (Array.isArray(entry.memberPaths)) {
+      for (const mp of entry.memberPaths) {
+        if (
+          typeof mp === "string" &&
+          mp.trim().length > 0 &&
+          !hasControlCharsOrNul(mp) &&
+          !seenMembers.has(mp.trim())
+        ) {
+          const cleanMember = mp.trim();
+          seenMembers.add(cleanMember);
+          memberPaths.push(cleanMember);
+        }
+      }
+    }
+    seenIds.add(id);
+    out.push({
+      id,
+      name,
+      colorToken,
+      ...(iconEmoji.length > 0 ? { iconEmoji } : {}),
+      collapsed,
+      memberPaths,
+    });
+  }
+  return out;
+}
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -387,15 +653,15 @@ export function normalizeProfileConfig(raw: unknown): ProfileConfig {
   const keymapOverrides: Record<string, string> = {};
   if (isPlainRecord(raw.keymapOverrides)) {
     for (const [cmd, chord] of Object.entries(raw.keymapOverrides)) {
+      const trimmedCmd = cmd.trim();
       if (
-        cmd !== "__proto__" &&
-        cmd !== "constructor" &&
-        cmd !== "prototype" &&
+        !FORBIDDEN_RECORD_KEYS.has(trimmedCmd) &&
+        trimmedCmd.length > 0 &&
         typeof chord === "string" &&
         chord.trim().length > 0 &&
         !chord.includes("\0")
       ) {
-        keymapOverrides[cmd] = chord.trim();
+        keymapOverrides[trimmedCmd] = chord.trim();
       }
     }
   }
@@ -405,6 +671,12 @@ export function normalizeProfileConfig(raw: unknown): ProfileConfig {
     raw.activeProviderId.trim().length > 0
       ? raw.activeProviderId.trim()
       : undefined;
+
+  const explorerViewMode: ExplorerViewMode =
+    typeof raw.explorerViewMode === "string" &&
+    VALID_EXPLORER_VIEW_MODES.has(raw.explorerViewMode)
+      ? (raw.explorerViewMode as ExplorerViewMode)
+      : "tree";
 
   return {
     schemaVersion: 1,
@@ -422,6 +694,10 @@ export function normalizeProfileConfig(raw: unknown): ProfileConfig {
     appearance: normalizeAppearanceConfig(raw.appearance),
     editorBehavior: normalizeEditorBehaviorConfig(raw.editorBehavior),
     workspaceWm: normalizeWorkspaceWmConfig(raw.workspaceWm),
+    avatar: normalizeProfileAvatarConfig(raw.avatar),
+    itemCustomizations: normalizeItemCustomizations(raw.itemCustomizations),
+    fileGroups: normalizeVaultFileGroups(raw.fileGroups),
+    explorerViewMode,
     hardwareAcceleration:
       typeof raw.hardwareAcceleration === "boolean"
         ? raw.hardwareAcceleration
@@ -452,6 +728,10 @@ export function createDefaultProfile(
     appearance: { ...DEFAULT_PROFILE_APPEARANCE },
     editorBehavior: { ...DEFAULT_PROFILE_EDITOR_BEHAVIOR },
     workspaceWm: { ...DEFAULT_WORKSPACE_WM_CONFIG },
+    avatar: normalizeProfileAvatarConfig(options.avatar),
+    itemCustomizations: {},
+    fileGroups: [],
+    explorerViewMode: "tree",
     hardwareAcceleration: true,
     airGapped: false,
   };

@@ -738,4 +738,52 @@ describe("Workbench UX (VaultExplorer, EvidenceInspector, RecoveryBar, SettingsD
     expect(quickOpenHtml).toContain("research-notes.md");
     expect(quickOpenHtml).not.toContain("Run Action");
   });
+
+  test("11. renders ProfileAvatar across Onboarding, Top App Bar, SettingsDialog, and StreamdownMathView in Reading Mode", () => {
+    const onboardingStore = createWorkbenchStore({
+      isFirstLaunch: true,
+      locale: "en",
+    });
+    onboardingStore.getState().setOnboardingStep("theme");
+    onboardingStore.getState().updateAvatar({
+      kind: "emoji",
+      value: "🦊",
+      accentSeed: "amber",
+    });
+    const onboardingHtml = renderToStaticMarkup(
+      <KveriaApp store={onboardingStore} />,
+    );
+    expect(onboardingHtml).toContain("🦊");
+    expect(onboardingHtml).toContain('data-testid="kveria-avatar-picker"');
+
+    onboardingStore.getState().completeOnboarding({ createQuickstart: true });
+    expect(onboardingStore.getState().profile?.avatar?.value).toBe("🦊");
+
+    onboardingStore
+      .getState()
+      .setActiveDocumentText(
+        "# Quantum Notes\n\nEnergy $E = mc^2$ in reading view.",
+      );
+    onboardingStore
+      .getState()
+      .updateEditorBehavior({ defaultViewMode: "reading" });
+    onboardingStore.getState().setSettingsOpen(true, "appearance");
+
+    const readingAndSettingsHtml = renderToStaticMarkup(
+      <KveriaApp store={onboardingStore} />,
+    );
+    expect(readingAndSettingsHtml).toContain(
+      'data-testid="kveria-header-profile-avatar"',
+    );
+    expect(readingAndSettingsHtml).toContain(
+      'data-testid="kveria-settings-avatar-block"',
+    );
+    expect(readingAndSettingsHtml).toContain(
+      'data-testid="kveria-streamdown-reading-view"',
+    );
+    expect(readingAndSettingsHtml).toContain(
+      'data-testid="kveria-tex-inline-img"',
+    );
+    expect(readingAndSettingsHtml).not.toContain("<style");
+  });
 });

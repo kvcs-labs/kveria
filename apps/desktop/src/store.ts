@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import {
   DEFAULT_PROFILE_APPEARANCE,
+  DEFAULT_PROFILE_AVATAR,
   DEFAULT_PROFILE_EDITOR_BEHAVIOR,
   DEFAULT_WORKSPACE_WM_CONFIG,
   createDefaultProfile,
@@ -10,11 +11,16 @@ import {
   normalizeProfileConfig,
   resolveKeybindings,
   verifyVimActivationCommand,
+  type AccentSeedId,
+  type ExplorerViewMode,
   type LocaleId,
   type ProfileAppearanceConfig,
+  type ProfileAvatarConfig,
   type ProfileConfig,
   type ProfileEditorBehaviorConfig,
   type ThemeMode,
+  type VaultFileGroup,
+  type VaultItemCustomization,
   type VaultManifest,
   type WorkspaceWmConfig,
 } from "@kveria/core";
@@ -127,6 +133,10 @@ export interface WorkbenchState {
   readonly appearance: ProfileAppearanceConfig;
   readonly editorBehavior: ProfileEditorBehaviorConfig;
   readonly workspaceWm: WorkspaceWmConfig;
+  readonly avatar: ProfileAvatarConfig;
+  readonly itemCustomizations: Readonly<Record<string, VaultItemCustomization>>;
+  readonly fileGroups: readonly VaultFileGroup[];
+  readonly explorerViewMode: ExplorerViewMode;
   readonly keymapOverrides: Readonly<Record<string, string>>;
   readonly workspaceLayout: WorkspaceLayoutState;
   readonly layoutHistory: DragHistoryState;
@@ -330,6 +340,20 @@ export interface WorkbenchState {
   setExplorerSearchQuery: (query: string) => void;
   selectExplorerNode: (nodeId: string) => void;
   ingestDroppedFiles: (files: readonly DroppedFileEntry[]) => void;
+  updateAvatar: (avatar: ProfileAvatarConfig) => void;
+  setExplorerViewMode: (mode: ExplorerViewMode) => void;
+  updateItemCustomization: (
+    itemPath: string,
+    next: VaultItemCustomization | null,
+  ) => void;
+  createFileGroup: (input: {
+    readonly name: string;
+    readonly colorToken: AccentSeedId;
+    readonly iconEmoji?: string;
+  }) => VaultFileGroup;
+  toggleFileGroupCollapsed: (groupId: string) => void;
+  toggleFileGroupMembership: (groupId: string, itemPath: string) => void;
+  deleteFileGroup: (groupId: string) => void;
   setEvidenceFilter: (filter: EvidenceFilter) => void;
   jumpToEvidenceCard: (cardId: string) => void;
   runRecoveryAction: (
@@ -356,6 +380,12 @@ export interface WorkbenchStoreOptions {
   readonly appearance?: ProfileAppearanceConfig;
   readonly editorBehavior?: ProfileEditorBehaviorConfig;
   readonly workspaceWm?: WorkspaceWmConfig;
+  readonly avatar?: ProfileAvatarConfig;
+  readonly itemCustomizations?: Readonly<
+    Record<string, VaultItemCustomization>
+  >;
+  readonly fileGroups?: readonly VaultFileGroup[];
+  readonly explorerViewMode?: ExplorerViewMode;
   readonly workspaceLayout?: WorkspaceLayoutState;
   readonly keymapOverrides?: Readonly<Record<string, string>>;
   readonly hardwareAcceleration?: boolean;
@@ -884,6 +914,10 @@ export function createWorkbenchStore(
       appearance,
       editorBehavior,
       workspaceWm,
+      avatar: initial.avatar ?? { ...DEFAULT_PROFILE_AVATAR },
+      itemCustomizations: initial.itemCustomizations ?? {},
+      fileGroups: initial.fileGroups ?? [],
+      explorerViewMode: initial.explorerViewMode ?? "tree",
       keymapOverrides,
       workspaceLayout: initialLayout,
       layoutHistory: initialLayoutHistory,
@@ -999,6 +1033,10 @@ export function createWorkbenchStore(
             appearance: nextAppearance,
             editorBehavior: nextEditorBehavior,
             workspaceWm: nextWorkspaceWm,
+            avatar: normalized.avatar ?? { ...DEFAULT_PROFILE_AVATAR },
+            itemCustomizations: normalized.itemCustomizations ?? {},
+            fileGroups: normalized.fileGroups ?? [],
+            explorerViewMode: normalized.explorerViewMode ?? "tree",
             livePreviewEnabled: nextEditorBehavior.defaultViewMode !== "source",
             keymapOverrides: normalized.keymapOverrides,
             vimPreviewEnabled: normalized.vimPreviewEnabled,
@@ -1763,6 +1801,7 @@ export function createWorkbenchStore(
         const profile = createDefaultProfile({
           locale: state.locale,
           theme: state.theme,
+          avatar: state.avatar,
         });
         const chosenRoot =
           vaultRootUri ??
@@ -1799,6 +1838,7 @@ export function createWorkbenchStore(
               locale: state.locale,
               theme: state.theme,
               createQuickstart,
+              avatar: state.avatar,
               ...(customRoot !== undefined ? { vaultRootUri: customRoot } : {}),
             })
             .then(async (result) => {
@@ -2926,6 +2966,173 @@ export function createWorkbenchStore(
               }
             : {}),
         });
+      },
+
+      updateAvatar: (nextAvatar) => {
+        const state = get();
+        set({
+          avatar: nextAvatar,
+          ...(state.profile !== null
+            ? { profile: { ...state.profile, avatar: nextAvatar } }
+            : {}),
+        });
+        if (state.profile !== null) {
+          persistProfilePatchSafely({ avatar: nextAvatar });
+        }
+      },
+
+      setExplorerViewMode: (mode) => {
+        const state = get();
+        set({
+          explorerViewMode: mode,
+          ...(state.profile !== null
+            ? { profile: { ...state.profile, explorerViewMode: mode } }
+            : {}),
+        });
+        if (state.profile !== null) {
+          persistProfilePatchSafely({ explorerViewMode: mode });
+        }
+      },
+
+      updateItemCustomization: (itemPath, next) => {
+        const cleanPath = itemPath.trim();
+        if (
+          cleanPath.length === 0 ||
+          cleanPath === "__proto__" ||
+          cleanPath === "constructor" ||
+          cleanPath === "prototype"
+        ) {
+          return;
+        }
+        const state = get();
+        const updatedMap: Record<string, VaultItemCustomization> = {
+          ...state.itemCustomizations,
+        };
+        if (next === null) {
+          delete updatedMap[cleanPath];
+        } else {
+          updatedMap[cleanPath] = next;
+        }
+        set({
+          itemCustomizations: updatedMap,
+          ...(state.profile !== null
+            ? {
+                profile: {
+                  ...state.profile,
+                  itemCustomizations: updatedMap,
+                },
+              }
+            : {}),
+        });
+        if (state.profile !== null) {
+          persistProfilePatchSafely({ itemCustomizations: updatedMap });
+        }
+      },
+
+      createFileGroup: ({ name, colorToken, iconEmoji }) => {
+        const state = get();
+        const baseSlug = name
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-|-$/g, "");
+        let candidateId = baseSlug.length > 0 ? baseSlug.slice(0, 48) : "group";
+        const existingIds = new Set(state.fileGroups.map((g) => g.id));
+        let suffix = 2;
+        while (existingIds.has(candidateId)) {
+          const prefix = (baseSlug.length > 0 ? baseSlug : "group").slice(
+            0,
+            48,
+          );
+          candidateId = `${prefix}-${suffix}`;
+          suffix += 1;
+        }
+        const cleanEmoji = iconEmoji?.trim();
+        const created: VaultFileGroup = {
+          id: candidateId,
+          name: name.trim(),
+          colorToken,
+          ...(cleanEmoji !== undefined && cleanEmoji.length > 0
+            ? { iconEmoji: cleanEmoji }
+            : {}),
+          collapsed: false,
+          memberPaths: [],
+        };
+        const nextGroups = [...state.fileGroups, created];
+        set({
+          fileGroups: nextGroups,
+          ...(state.profile !== null
+            ? { profile: { ...state.profile, fileGroups: nextGroups } }
+            : {}),
+        });
+        if (state.profile !== null) {
+          persistProfilePatchSafely({ fileGroups: nextGroups });
+        }
+        return created;
+      },
+
+      toggleFileGroupCollapsed: (groupId) => {
+        const state = get();
+        const nextGroups = state.fileGroups.map((group) =>
+          group.id === groupId
+            ? { ...group, collapsed: !(group.collapsed ?? false) }
+            : group,
+        );
+        set({
+          fileGroups: nextGroups,
+          ...(state.profile !== null
+            ? { profile: { ...state.profile, fileGroups: nextGroups } }
+            : {}),
+        });
+        if (state.profile !== null) {
+          persistProfilePatchSafely({ fileGroups: nextGroups });
+        }
+      },
+
+      toggleFileGroupMembership: (groupId, itemPath) => {
+        const cleanPath = itemPath.trim();
+        if (cleanPath.length === 0) {
+          return;
+        }
+        const state = get();
+        const nextGroups = state.fileGroups.map((group) => {
+          if (group.id !== groupId) {
+            return group;
+          }
+          const exists = group.memberPaths.includes(cleanPath);
+          const nextMembers = exists
+            ? group.memberPaths.filter((p) => p !== cleanPath)
+            : [...group.memberPaths, cleanPath];
+          return {
+            ...group,
+            memberPaths: nextMembers,
+          };
+        });
+        set({
+          fileGroups: nextGroups,
+          ...(state.profile !== null
+            ? { profile: { ...state.profile, fileGroups: nextGroups } }
+            : {}),
+        });
+        if (state.profile !== null) {
+          persistProfilePatchSafely({ fileGroups: nextGroups });
+        }
+      },
+
+      deleteFileGroup: (groupId) => {
+        const state = get();
+        const nextGroups = state.fileGroups.filter(
+          (group) => group.id !== groupId,
+        );
+        set({
+          fileGroups: nextGroups,
+          ...(state.profile !== null
+            ? { profile: { ...state.profile, fileGroups: nextGroups } }
+            : {}),
+        });
+        if (state.profile !== null) {
+          persistProfilePatchSafely({ fileGroups: nextGroups });
+        }
       },
 
       setEvidenceFilter: (filter) => {

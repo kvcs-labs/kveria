@@ -1,11 +1,13 @@
 import { isAbsolute } from "node:path";
 import {
+  isSafeRasterImageDataUrl,
   normalizeChord,
   SUPPORTED_LOCALES,
   type AccentSeedId,
   type CornerStyle,
   type DoctorReport,
   type EditorDefaultViewMode,
+  type ExplorerViewMode,
   type FtsChunkHit,
   type InterfaceDensity,
   type KveriaPaths,
@@ -15,11 +17,14 @@ import {
   type LocaleId,
   type MotionSpeedMode,
   type ProfileAppearanceConfig,
+  type ProfileAvatarConfig,
   type ProfileConfig,
   type ProfileEditorBehaviorConfig,
   type ReconcileVaultResult,
   type SqliteIntegrityReport,
   type ThemeMode,
+  type VaultFileGroup,
+  type VaultItemCustomization,
   type VaultManifest,
   type WorkspaceWmConfig,
 } from "@kveria/core";
@@ -152,6 +157,12 @@ export interface ProfileUpdateRequest {
   readonly appearance?: Partial<ProfileAppearanceConfig>;
   readonly editorBehavior?: Partial<ProfileEditorBehaviorConfig>;
   readonly workspaceWm?: Partial<WorkspaceWmConfig>;
+  readonly avatar?: ProfileAvatarConfig;
+  readonly itemCustomizations?: Readonly<
+    Record<string, VaultItemCustomization>
+  >;
+  readonly fileGroups?: readonly VaultFileGroup[];
+  readonly explorerViewMode?: ExplorerViewMode;
   readonly keymapOverrides?: Readonly<Record<string, string>>;
   readonly hardwareAcceleration?: boolean;
   readonly airGapped?: boolean;
@@ -528,6 +539,12 @@ const VALID_VIEW_MODES: ReadonlySet<string> = new Set([
   "source",
   "reading",
 ]);
+const VALID_EXPLORER_VIEW_MODES: ReadonlySet<string> = new Set([
+  "tree",
+  "clusters",
+  "graph",
+]);
+const SAFE_GROUP_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const MAX_NOTE_CONTENT_BYTES = 16 * 1024 * 1024;
 const FORBIDDEN_PROTO_KEYS: ReadonlySet<string> = new Set([
   "__proto__",
@@ -865,6 +882,10 @@ export function validateOnboardingCompleteRequest(
   const vaultName = optionalNonEmptyString(record, "vaultName", channel);
   const vaultRootUri = optionalNonEmptyString(record, "vaultRootUri", channel);
   const createdAt = optionalNonEmptyString(record, "createdAt", channel);
+  const avatar =
+    record.avatar !== undefined
+      ? validateProfileAvatar(record.avatar, channel)
+      : undefined;
 
   return {
     locale: locale as LocaleId,
@@ -873,6 +894,7 @@ export function validateOnboardingCompleteRequest(
     ...(vaultName !== undefined ? { vaultName } : {}),
     ...(vaultRootUri !== undefined ? { vaultRootUri } : {}),
     ...(createdAt !== undefined ? { createdAt } : {}),
+    ...(avatar !== undefined ? { avatar } : {}),
   };
 }
 
@@ -1590,6 +1612,311 @@ function validateEditorBehaviorUpdate(
   };
 }
 
+function assertNoUnsafeMarkupOrUrl(
+  raw: string,
+  field: string,
+  channel: string,
+): void {
+  const lower = raw.toLowerCase();
+  if (
+    lower.includes("<svg") ||
+    lower.includes("javascript:") ||
+    lower.includes("data:image/svg")
+  ) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${field} contains disallowed SVG or script URL content.`,
+      channel,
+    );
+  }
+}
+
+function validateProfileAvatar(
+  raw: unknown,
+  channel: string,
+): ProfileAvatarConfig {
+  const rec = assertPlainObject(raw, channel);
+  const kind = requireNonEmptyString(rec, "kind", channel);
+  if (kind !== "initials" && kind !== "emoji" && kind !== "image") {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Unsupported avatar.kind: "${kind}".`,
+      channel,
+    );
+  }
+  const value = requireNonEmptyString(rec, "value", channel);
+  assertNoUnsafeMarkupOrUrl(value, "avatar.value", channel);
+
+  if (kind === "image") {
+    if (!isSafeRasterImageDataUrl(value)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "avatar.value must be a bounded PNG, JPEG, WEBP, or GIF base64 data URL (<= 256 KB).",
+        channel,
+      );
+    }
+  } else if (kind === "emoji") {
+    if (value.length > 32) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "avatar.value emoji must not exceed 32 characters.",
+        channel,
+      );
+    }
+  } else if (value.length > 4) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "avatar.value initials must not exceed 4 characters.",
+      channel,
+    );
+  }
+
+  let accentSeed: AccentSeedId | undefined;
+  if (rec.accentSeed !== undefined) {
+    const seed = requireNonEmptyString(rec, "accentSeed", channel);
+    if (!VALID_ACCENT_SEEDS.has(seed)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Unsupported avatar.accentSeed: "${seed}".`,
+        channel,
+      );
+    }
+    accentSeed = seed as AccentSeedId;
+  }
+
+  return {
+    kind,
+    value,
+    ...(accentSeed !== undefined ? { accentSeed } : {}),
+  };
+}
+
+function validateItemCustomizations(
+  raw: unknown,
+  channel: string,
+): Readonly<Record<string, VaultItemCustomization>> {
+  const rec = assertPlainObject(raw, channel);
+  const entries = Object.entries(rec);
+  if (entries.length > 2048) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "itemCustomizations exceeds maximum entry limit (2048).",
+      channel,
+    );
+  }
+  const out: Record<string, VaultItemCustomization> = {};
+  for (const [rawKey, rawVal] of entries) {
+    assertNoControlOrNul(rawKey, "itemCustomizations key", channel);
+    const key = rawKey.trim();
+    if (FORBIDDEN_PROTO_KEYS.has(key)) {
+      throw new IpcProtocolError(
+        "PROTOTYPE_POLLUTION_REJECTED",
+        `Forbidden key "${key}" rejected in itemCustomizations.`,
+        channel,
+      );
+    }
+    if (key.length === 0) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "itemCustomizations key must be non-empty.",
+        channel,
+      );
+    }
+    const item = assertPlainObject(rawVal, channel);
+    let iconKind: "emoji" | "image" | undefined;
+    if (item.iconKind !== undefined) {
+      const kind = requireNonEmptyString(item, "iconKind", channel);
+      if (kind !== "emoji" && kind !== "image") {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          `Unsupported itemCustomizations["${key}"].iconKind: "${kind}".`,
+          channel,
+        );
+      }
+      iconKind = kind;
+    }
+
+    let iconValue: string | undefined;
+    if (item.iconValue !== undefined) {
+      if (iconKind === undefined) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          `itemCustomizations["${key}"].iconKind is required when iconValue is specified.`,
+          channel,
+        );
+      }
+      const val = requireNonEmptyString(item, "iconValue", channel);
+      assertNoUnsafeMarkupOrUrl(
+        val,
+        `itemCustomizations["${key}"].iconValue`,
+        channel,
+      );
+      if (iconKind === "image") {
+        if (!isSafeRasterImageDataUrl(val)) {
+          throw new IpcProtocolError(
+            "INVALID_PAYLOAD",
+            `itemCustomizations["${key}"].iconValue must be a bounded PNG/JPEG/WEBP/GIF base64 data URL.`,
+            channel,
+          );
+        }
+      } else {
+        if (val.length > 32) {
+          throw new IpcProtocolError(
+            "INVALID_PAYLOAD",
+            `itemCustomizations["${key}"].iconValue emoji must not exceed 32 characters.`,
+            channel,
+          );
+        }
+      }
+      iconValue = val;
+    } else if (iconKind !== undefined) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `itemCustomizations["${key}"].iconValue is required when iconKind is specified.`,
+        channel,
+      );
+    }
+
+    let colorToken: AccentSeedId | "default" | undefined;
+    if (item.colorToken !== undefined) {
+      const token = requireNonEmptyString(item, "colorToken", channel);
+      if (token !== "default" && !VALID_ACCENT_SEEDS.has(token)) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          `Unsupported itemCustomizations["${key}"].colorToken: "${token}".`,
+          channel,
+        );
+      }
+      colorToken = token as AccentSeedId | "default";
+    }
+
+    out[key] = {
+      ...(iconKind !== undefined ? { iconKind } : {}),
+      ...(iconValue !== undefined ? { iconValue } : {}),
+      ...(colorToken !== undefined ? { colorToken } : {}),
+    };
+  }
+  return out;
+}
+
+function validateFileGroups(
+  raw: unknown,
+  channel: string,
+): readonly VaultFileGroup[] {
+  if (!Array.isArray(raw) || raw.length > 128) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "fileGroups must be an array of at most 128 groups.",
+      channel,
+    );
+  }
+  const seenIds = new Set<string>();
+  const out: VaultFileGroup[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const entry = assertPlainObject(raw[i], channel);
+    const id = requireNonEmptyString(entry, "id", channel);
+    if (!SAFE_GROUP_ID_RE.test(id)) {
+      throw new IpcProtocolError(
+        "INVALID_IDENTIFIER",
+        `Invalid fileGroups[${i}].id: "${id}".`,
+        channel,
+      );
+    }
+    if (seenIds.has(id)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Duplicate fileGroups id: "${id}".`,
+        channel,
+      );
+    }
+    seenIds.add(id);
+
+    const name = requireNonEmptyString(entry, "name", channel);
+    assertNoUnsafeMarkupOrUrl(name, `fileGroups[${i}].name`, channel);
+    if (name.length > 80) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `fileGroups[${i}].name must not exceed 80 characters.`,
+        channel,
+      );
+    }
+
+    const colorToken = requireNonEmptyString(entry, "colorToken", channel);
+    if (!VALID_ACCENT_SEEDS.has(colorToken)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Unsupported fileGroups[${i}].colorToken: "${colorToken}".`,
+        channel,
+      );
+    }
+
+    let iconEmoji: string | undefined;
+    if (entry.iconEmoji !== undefined) {
+      const emoji = requireNonEmptyString(entry, "iconEmoji", channel);
+      assertNoUnsafeMarkupOrUrl(emoji, `fileGroups[${i}].iconEmoji`, channel);
+      if (emoji.length > 32) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          `fileGroups[${i}].iconEmoji must not exceed 32 characters.`,
+          channel,
+        );
+      }
+      iconEmoji = emoji;
+    }
+
+    const collapsed = optionalBoolean(entry, "collapsed", channel);
+
+    if (!Array.isArray(entry.memberPaths) || entry.memberPaths.length > 4096) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `fileGroups[${i}].memberPaths must be an array of at most 4096 paths.`,
+        channel,
+      );
+    }
+    const memberPaths: string[] = [];
+    const seenPaths = new Set<string>();
+    const rawMembers: unknown[] = entry.memberPaths;
+    for (let j = 0; j < rawMembers.length; j += 1) {
+      const mp = rawMembers[j];
+      if (typeof mp !== "string") {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          `fileGroups[${i}].memberPaths[${j}] must be a string.`,
+          channel,
+        );
+      }
+      assertNoControlOrNul(mp, `fileGroups[${i}].memberPaths[${j}]`, channel);
+      const trimmedPath = mp.trim();
+      if (trimmedPath.length === 0) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          `fileGroups[${i}].memberPaths[${j}] must be non-empty.`,
+          channel,
+        );
+      }
+      assertNoUnsafeMarkupOrUrl(
+        trimmedPath,
+        `fileGroups[${i}].memberPaths[${j}]`,
+        channel,
+      );
+      if (!seenPaths.has(trimmedPath)) {
+        seenPaths.add(trimmedPath);
+        memberPaths.push(trimmedPath);
+      }
+    }
+
+    out.push({
+      id,
+      name,
+      colorToken: colorToken as AccentSeedId,
+      ...(iconEmoji !== undefined ? { iconEmoji } : {}),
+      ...(collapsed !== undefined ? { collapsed } : {}),
+      memberPaths,
+    });
+  }
+  return out;
+}
+
 /**
  * Validates payload for `kveria:profile:update`.
  *
@@ -1698,7 +2025,15 @@ export function validateProfileUpdateRequest(
     keymapOverrides = {};
     for (const [cmdId, rawChord] of Object.entries(rawMap)) {
       assertNoControlOrNul(cmdId, "keymapOverrides key", channel);
-      if (cmdId.trim().length === 0) {
+      const cleanCmdId = cmdId.trim();
+      if (FORBIDDEN_PROTO_KEYS.has(cleanCmdId)) {
+        throw new IpcProtocolError(
+          "PROTOTYPE_POLLUTION_REJECTED",
+          `Forbidden key "${cleanCmdId}" rejected in keymapOverrides.`,
+          channel,
+        );
+      }
+      if (cleanCmdId.length === 0) {
         throw new IpcProtocolError(
           "INVALID_PAYLOAD",
           "keymapOverrides commandId must be non-empty.",
@@ -1708,13 +2043,17 @@ export function validateProfileUpdateRequest(
       if (typeof rawChord !== "string" || rawChord.trim().length === 0) {
         throw new IpcProtocolError(
           "INVALID_PAYLOAD",
-          `keymapOverrides["${cmdId}"] must be a non-empty chord string.`,
+          `keymapOverrides["${cleanCmdId}"] must be a non-empty chord string.`,
           channel,
         );
       }
-      assertNoControlOrNul(rawChord, `keymapOverrides["${cmdId}"]`, channel);
+      assertNoControlOrNul(
+        rawChord,
+        `keymapOverrides["${cleanCmdId}"]`,
+        channel,
+      );
       try {
-        keymapOverrides[cmdId.trim()] = normalizeChord(rawChord);
+        keymapOverrides[cleanCmdId] = normalizeChord(rawChord);
       } catch (error: unknown) {
         const msg = error instanceof Error ? error.message : String(error);
         throw new IpcProtocolError("INVALID_PAYLOAD", msg, channel);
@@ -1748,6 +2087,38 @@ export function validateProfileUpdateRequest(
     }
   }
 
+  let avatar: ProfileAvatarConfig | undefined;
+  if (record.avatar !== undefined) {
+    avatar = validateProfileAvatar(record.avatar, channel);
+  }
+
+  let itemCustomizations:
+    Readonly<Record<string, VaultItemCustomization>> | undefined;
+  if (record.itemCustomizations !== undefined) {
+    itemCustomizations = validateItemCustomizations(
+      record.itemCustomizations,
+      channel,
+    );
+  }
+
+  let fileGroups: readonly VaultFileGroup[] | undefined;
+  if (record.fileGroups !== undefined) {
+    fileGroups = validateFileGroups(record.fileGroups, channel);
+  }
+
+  let explorerViewMode: ExplorerViewMode | undefined;
+  if (record.explorerViewMode !== undefined) {
+    const mode = requireNonEmptyString(record, "explorerViewMode", channel);
+    if (!VALID_EXPLORER_VIEW_MODES.has(mode)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Unsupported explorerViewMode: "${mode}".`,
+        channel,
+      );
+    }
+    explorerViewMode = mode as ExplorerViewMode;
+  }
+
   return {
     ...(profileId !== undefined ? { profileId } : {}),
     ...(locale !== undefined ? { locale } : {}),
@@ -1756,6 +2127,10 @@ export function validateProfileUpdateRequest(
     ...(appearance !== undefined ? { appearance } : {}),
     ...(editorBehavior !== undefined ? { editorBehavior } : {}),
     ...(workspaceWm !== undefined ? { workspaceWm } : {}),
+    ...(avatar !== undefined ? { avatar } : {}),
+    ...(itemCustomizations !== undefined ? { itemCustomizations } : {}),
+    ...(fileGroups !== undefined ? { fileGroups } : {}),
+    ...(explorerViewMode !== undefined ? { explorerViewMode } : {}),
     ...(keymapOverrides !== undefined ? { keymapOverrides } : {}),
     ...(hardwareAcceleration !== undefined ? { hardwareAcceleration } : {}),
     ...(airGapped !== undefined ? { airGapped } : {}),

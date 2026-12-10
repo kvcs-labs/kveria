@@ -1,6 +1,15 @@
 import { useState } from "react";
-import { createTranslator, type LocaleId, type ThemeMode } from "@kveria/core";
+import {
+  DEFAULT_PROFILE_AVATAR,
+  createTranslator,
+  type LocaleId,
+  type ThemeMode,
+} from "@kveria/core";
 import type { OnboardingStep, WorkbenchState } from "./store.ts";
+import {
+  EmojiAvatarPicker,
+  ProfileAvatarBadge,
+} from "./workbench/EmojiAvatarPicker.tsx";
 import { getWorkbenchTranslations } from "./workbench/i18n.ts";
 import { IconCheck, IconFolderOpen, IconPalette } from "./workbench/Icons.tsx";
 import { getKveriaBridge } from "./workbench/types.ts";
@@ -83,6 +92,7 @@ export function OnboardingWizard({
     >
       <header className="mb-5 flex items-center justify-between">
         <span className="inline-flex items-center gap-2 text-sm font-semibold">
+          <ProfileAvatarBadge avatar={state.avatar} size="md" />
           <IconPalette size={16} />
           <span>{t("appTitle")}</span>
         </span>
@@ -152,6 +162,55 @@ export function OnboardingWizard({
                 </button>
               );
             })}
+          </div>
+
+          <div className="space-y-2 pt-2">
+            <div className="flex items-center gap-2 text-xs font-semibold">
+              <ProfileAvatarBadge avatar={state.avatar} size="sm" />
+              <span>{uxT.profileAvatarSectionLabel}</span>
+            </div>
+            <EmojiAvatarPicker
+              locale={state.locale}
+              mode="avatar"
+              selectedEmoji={
+                state.avatar.kind === "emoji" ? state.avatar.value : undefined
+              }
+              selectedImageDataUrl={
+                state.avatar.kind === "image" ? state.avatar.value : undefined
+              }
+              initialsValue={
+                state.avatar.kind === "initials" ? state.avatar.value : "KV"
+              }
+              accentSeed={state.avatar.accentSeed ?? "indigo"}
+              onSelectEmoji={(emoji) =>
+                state.updateAvatar({
+                  kind: "emoji",
+                  value: emoji,
+                  accentSeed: state.avatar.accentSeed ?? "indigo",
+                })
+              }
+              onSelectImage={(dataUrl) =>
+                state.updateAvatar({
+                  kind: "image",
+                  value: dataUrl,
+                  accentSeed: state.avatar.accentSeed ?? "indigo",
+                })
+              }
+              onChangeInitials={(initials) =>
+                state.updateAvatar({
+                  kind: "initials",
+                  value: initials.trim().length > 0 ? initials : "KV",
+                  accentSeed: state.avatar.accentSeed ?? "indigo",
+                })
+              }
+              onSelectAccent={(accent) =>
+                state.updateAvatar({
+                  ...state.avatar,
+                  accentSeed: accent === "default" ? "indigo" : accent,
+                })
+              }
+              onReset={() => state.updateAvatar({ ...DEFAULT_PROFILE_AVATAR })}
+            />
           </div>
         </section>
       )}

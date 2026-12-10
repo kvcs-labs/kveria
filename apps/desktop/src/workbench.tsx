@@ -13,7 +13,7 @@ import {
   type ThemeMode,
 } from "@kveria/core";
 import type { PanelTabItem } from "@kveria/panel-wm";
-import { MarkdownEditor } from "./editor/index.ts";
+import { MarkdownEditor, StreamdownMathView } from "./editor/index.ts";
 import {
   ResizeDivider,
   WorkspaceCompositor,
@@ -29,6 +29,7 @@ import {
   CommandPaletteDialog,
   ContextInspectorPanel,
   EvidenceInspector,
+  IconBookOpen,
   IconCommand,
   IconCpu,
   IconEdit,
@@ -41,6 +42,7 @@ import {
   IconShield,
   IconSidebar,
   IconTerminal,
+  ProfileAvatarBadge,
   RecoveryBar,
   SettingsDialog,
   VaultExplorer,
@@ -749,6 +751,17 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
 
           <button
             type="button"
+            data-testid="kveria-header-profile-avatar"
+            aria-label={uxT.profileAvatarButtonLabel}
+            aria-haspopup="dialog"
+            onClick={() => state.setSettingsOpen(true, "appearance")}
+            className="kveria-pill-chip min-h-7 px-1.5 py-0.5"
+          >
+            <ProfileAvatarBadge avatar={state.avatar} size="sm" />
+          </button>
+
+          <button
+            type="button"
             aria-haspopup="dialog"
             onClick={() => state.setSettingsOpen(true)}
             className="kveria-btn min-h-7 min-w-6 px-2.5 py-1 font-medium"
@@ -796,6 +809,12 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                   nodes={state.explorerSources}
                   searchQuery={state.explorerSearchQuery}
                   activeNodeId={state.activeExplorerNodeId}
+                  viewMode={state.explorerViewMode}
+                  itemCustomizations={state.itemCustomizations}
+                  fileGroups={state.fileGroups}
+                  evidenceCards={state.evidenceCards}
+                  activeNotePath={state.activeNotePath}
+                  activeDocumentText={state.activeDocumentText}
                   onSearchChange={(query) =>
                     state.setExplorerSearchQuery(query)
                   }
@@ -814,6 +833,23 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                     state.createNewFolder(folderName)
                   }
                   onOpenVault={() => state.openVaultFromDisk()}
+                  onChangeViewMode={(mode) => state.setExplorerViewMode(mode)}
+                  onUpdateItemCustomization={(itemPath, next) =>
+                    state.updateItemCustomization(itemPath, next)
+                  }
+                  onCreateFileGroup={(input) => state.createFileGroup(input)}
+                  onToggleFileGroupCollapsed={(groupId) =>
+                    state.toggleFileGroupCollapsed(groupId)
+                  }
+                  onToggleGroupMembership={(groupId, itemPath) =>
+                    state.toggleFileGroupMembership(groupId, itemPath)
+                  }
+                  onDeleteFileGroup={(groupId) =>
+                    state.deleteFileGroup(groupId)
+                  }
+                  onSelectEvidenceCard={(cardId) =>
+                    state.jumpToEvidenceCard(cardId)
+                  }
                 />
               )}
             </aside>
@@ -1144,74 +1180,107 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                         tab.notePath === undefined
                           ? state.activeDocumentText
                           : (explorerFallback ?? state.activeDocumentText));
+                      const resolvedTitle =
+                        tab.notePath?.split(/[\\/]/).pop() ?? activeNoteTitle;
+                      const isReadingMode =
+                        state.editorBehavior.defaultViewMode === "reading";
                       return (
                         <div className="space-y-2">
-                          {state.editorBehavior.defaultViewMode ===
-                            "reading" && (
-                            <div
-                              data-testid="kveria-reading-mode-banner"
-                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-xs"
-                              style={{
-                                backgroundColor:
-                                  "var(--md-secondary-container)",
-                                borderColor: "var(--border-subtle)",
-                                color: "var(--md-on-secondary-container)",
-                              }}
-                            >
-                              <span className="font-medium">
-                                {uxT.editorReadingModeBadge}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  state.updateEditorBehavior({
-                                    defaultViewMode: "live-preview",
-                                  })
-                                }
-                                className="kveria-btn px-2.5 py-0.5 text-[11px] font-medium"
+                          {isReadingMode ? (
+                            <>
+                              <div
+                                data-testid="kveria-reading-mode-banner"
+                                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-xs"
+                                style={{
+                                  backgroundColor:
+                                    "var(--md-secondary-container)",
+                                  borderColor: "var(--border-subtle)",
+                                  color: "var(--md-on-secondary-container)",
+                                }}
                               >
-                                {t("workbenchTabNotes")}
-                              </button>
-                            </div>
+                                <span className="inline-flex items-center gap-1.5 font-medium">
+                                  <IconBookOpen size={13} />
+                                  <span>{uxT.editorReadingModeBadge}</span>
+                                </span>
+                                <button
+                                  type="button"
+                                  data-testid="kveria-reading-exit-button"
+                                  onClick={() =>
+                                    state.updateEditorBehavior({
+                                      defaultViewMode: "live-preview",
+                                    })
+                                  }
+                                  className="kveria-btn px-2.5 py-0.5 text-[11px] font-medium"
+                                >
+                                  {t("workbenchTabNotes")}
+                                </button>
+                              </div>
+                              <StreamdownMathView
+                                markdown={tabDocumentText}
+                                locale={state.locale}
+                                theme={state.theme}
+                                noteTitle={resolvedTitle}
+                                showInlineTitle={
+                                  state.editorBehavior.showInlineTitle
+                                }
+                              />
+                            </>
+                          ) : (
+                            <>
+                              <div className="flex justify-end">
+                                <button
+                                  type="button"
+                                  data-testid="kveria-notes-reading-toggle"
+                                  onClick={() =>
+                                    state.updateEditorBehavior({
+                                      defaultViewMode: "reading",
+                                    })
+                                  }
+                                  className="kveria-btn px-2.5 py-0.5 text-[11px] font-medium"
+                                >
+                                  <IconBookOpen size={12} />
+                                  <span>
+                                    {uxT.editorReadingModeSwitchToReading}
+                                  </span>
+                                </button>
+                              </div>
+                              <MarkdownEditor
+                                value={tabDocumentText}
+                                locale={state.locale}
+                                livePreviewEnabled={state.livePreviewEnabled}
+                                vimEnabled={state.vimPreviewEnabled}
+                                showLineNumbers={
+                                  state.editorBehavior.showLineNumbers
+                                }
+                                spellcheck={state.editorBehavior.spellcheck}
+                                autoPairBrackets={
+                                  state.editorBehavior.autoPairBrackets
+                                }
+                                tabSize={state.editorBehavior.tabSize}
+                                showInlineTitle={
+                                  state.editorBehavior.showInlineTitle
+                                }
+                                noteTitle={resolvedTitle}
+                                jumpToRequest={jumpToRequest}
+                                activeCitation={state.activeCitationSpan}
+                                onChange={(nextText) =>
+                                  state.setNoteBufferText(
+                                    tab.notePath ?? state.activeNotePath,
+                                    nextText,
+                                  )
+                                }
+                                onToggleLivePreview={(enabled) =>
+                                  state.setLivePreviewEnabled(enabled)
+                                }
+                                onToggleVim={(enabled) =>
+                                  state.setVimPreviewEnabled(enabled)
+                                }
+                                onCursorUtf8OffsetChange={(offset) =>
+                                  state.setCursorUtf8Offset(offset)
+                                }
+                              />
+                            </>
                           )}
-                          <MarkdownEditor
-                            value={tabDocumentText}
-                            locale={state.locale}
-                            livePreviewEnabled={state.livePreviewEnabled}
-                            vimEnabled={state.vimPreviewEnabled}
-                            showLineNumbers={
-                              state.editorBehavior.showLineNumbers
-                            }
-                            spellcheck={state.editorBehavior.spellcheck}
-                            autoPairBrackets={
-                              state.editorBehavior.autoPairBrackets
-                            }
-                            tabSize={state.editorBehavior.tabSize}
-                            showInlineTitle={
-                              state.editorBehavior.showInlineTitle
-                            }
-                            noteTitle={
-                              tab.notePath?.split(/[\\/]/).pop() ??
-                              activeNoteTitle
-                            }
-                            jumpToRequest={jumpToRequest}
-                            activeCitation={state.activeCitationSpan}
-                            onChange={(nextText) =>
-                              state.setNoteBufferText(
-                                tab.notePath ?? state.activeNotePath,
-                                nextText,
-                              )
-                            }
-                            onToggleLivePreview={(enabled) =>
-                              state.setLivePreviewEnabled(enabled)
-                            }
-                            onToggleVim={(enabled) =>
-                              state.setVimPreviewEnabled(enabled)
-                            }
-                            onCursorUtf8OffsetChange={(offset) =>
-                              state.setCursorUtf8Offset(offset)
-                            }
-                          />
                         </div>
                       );
                     }
@@ -1524,6 +1593,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         locale={state.locale}
         theme={state.theme}
         appearance={state.appearance}
+        avatar={state.avatar}
         editorBehavior={state.editorBehavior}
         vimPreviewEnabled={state.vimPreviewEnabled}
         keymapOverrides={state.keymapOverrides}
@@ -1542,6 +1612,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         onSelectLocale={(locale) => state.selectLocale(locale)}
         onSelectTheme={(theme) => state.selectTheme(theme)}
         onUpdateAppearance={(patch) => state.updateAppearance(patch)}
+        onUpdateAvatar={(nextAvatar) => state.updateAvatar(nextAvatar)}
         onUpdateEditorBehavior={(patch) => state.updateEditorBehavior(patch)}
         onToggleVimPreview={(enabled) => state.setVimPreviewEnabled(enabled)}
         onUpdateKeymapOverrides={(overrides) =>
@@ -1687,31 +1758,40 @@ export function FloatingWindowShell({
       </header>
 
       <main className="flex min-h-0 flex-1 flex-col p-4">
-        {params.panel === "notes" && (
-          <MarkdownEditor
-            value={floatingBufferText}
-            locale={state.locale}
-            livePreviewEnabled={state.livePreviewEnabled}
-            vimEnabled={state.vimPreviewEnabled}
-            showLineNumbers={state.editorBehavior.showLineNumbers}
-            spellcheck={state.editorBehavior.spellcheck}
-            autoPairBrackets={state.editorBehavior.autoPairBrackets}
-            tabSize={state.editorBehavior.tabSize}
-            showInlineTitle={state.editorBehavior.showInlineTitle}
-            noteTitle={params.notePath?.split(/[\\/]/).pop() ?? params.title}
-            activeCitation={state.activeCitationSpan}
-            onChange={(nextText) =>
-              state.setNoteBufferText(floatingNotePath, nextText)
-            }
-            onToggleLivePreview={(enabled) =>
-              state.setLivePreviewEnabled(enabled)
-            }
-            onToggleVim={(enabled) => state.setVimPreviewEnabled(enabled)}
-            onCursorUtf8OffsetChange={(offset) =>
-              state.setCursorUtf8Offset(offset)
-            }
-          />
-        )}
+        {params.panel === "notes" &&
+          (state.editorBehavior.defaultViewMode === "reading" ? (
+            <StreamdownMathView
+              markdown={floatingBufferText}
+              locale={state.locale}
+              theme={state.theme}
+              noteTitle={params.notePath?.split(/[\\/]/).pop() ?? params.title}
+              showInlineTitle={state.editorBehavior.showInlineTitle}
+            />
+          ) : (
+            <MarkdownEditor
+              value={floatingBufferText}
+              locale={state.locale}
+              livePreviewEnabled={state.livePreviewEnabled}
+              vimEnabled={state.vimPreviewEnabled}
+              showLineNumbers={state.editorBehavior.showLineNumbers}
+              spellcheck={state.editorBehavior.spellcheck}
+              autoPairBrackets={state.editorBehavior.autoPairBrackets}
+              tabSize={state.editorBehavior.tabSize}
+              showInlineTitle={state.editorBehavior.showInlineTitle}
+              noteTitle={params.notePath?.split(/[\\/]/).pop() ?? params.title}
+              activeCitation={state.activeCitationSpan}
+              onChange={(nextText) =>
+                state.setNoteBufferText(floatingNotePath, nextText)
+              }
+              onToggleLivePreview={(enabled) =>
+                state.setLivePreviewEnabled(enabled)
+              }
+              onToggleVim={(enabled) => state.setVimPreviewEnabled(enabled)}
+              onCursorUtf8OffsetChange={(offset) =>
+                state.setCursorUtf8Offset(offset)
+              }
+            />
+          ))}
         {params.panel === "reader" && (
           <MultimodalReader
             locale={state.locale}
@@ -1817,6 +1897,12 @@ export function FloatingWindowShell({
             nodes={state.explorerSources}
             searchQuery={state.explorerSearchQuery}
             activeNodeId={state.activeExplorerNodeId}
+            viewMode={state.explorerViewMode}
+            itemCustomizations={state.itemCustomizations}
+            fileGroups={state.fileGroups}
+            evidenceCards={state.evidenceCards}
+            activeNotePath={state.activeNotePath}
+            activeDocumentText={state.activeDocumentText}
             onSearchChange={(query) => state.setExplorerSearchQuery(query)}
             onToggleFolder={(folderId) => state.toggleExplorerFolder(folderId)}
             onSelectNode={(nodeId) => state.selectExplorerNode(nodeId)}
@@ -1826,6 +1912,19 @@ export function FloatingWindowShell({
               });
             }}
             onIngestFiles={(files) => state.ingestDroppedFiles(files)}
+            onChangeViewMode={(mode) => state.setExplorerViewMode(mode)}
+            onUpdateItemCustomization={(itemPath, next) =>
+              state.updateItemCustomization(itemPath, next)
+            }
+            onCreateFileGroup={(input) => state.createFileGroup(input)}
+            onToggleFileGroupCollapsed={(groupId) =>
+              state.toggleFileGroupCollapsed(groupId)
+            }
+            onToggleGroupMembership={(groupId, itemPath) =>
+              state.toggleFileGroupMembership(groupId, itemPath)
+            }
+            onDeleteFileGroup={(groupId) => state.deleteFileGroup(groupId)}
+            onSelectEvidenceCard={(cardId) => state.jumpToEvidenceCard(cardId)}
           />
         )}
       </main>
