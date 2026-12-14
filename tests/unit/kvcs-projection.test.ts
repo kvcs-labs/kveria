@@ -147,7 +147,7 @@ describe("KVCS Typed Semantic Projection API & Rebuildable HEAD Cache", () => {
     });
 
     try {
-      expect(VAULT_SCHEMA_VERSION).toBe(3);
+      expect(VAULT_SCHEMA_VERSION).toBe(4);
 
       registerDocWithText(
         db,
