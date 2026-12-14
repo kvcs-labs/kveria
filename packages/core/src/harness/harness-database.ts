@@ -464,6 +464,22 @@ export interface HarnessDatabase {
   rewindSession(input: RewindSessionInput): HarnessSessionRecord;
 
   /**
+   * Updates `sessions.pinned_prompt_revision_sha256` for a session at a task or
+   * session boundary (or explicit immediate apply / rollback).
+   *
+   * @param sessionId Target session identifier.
+   * @param promptRevisionSha256 Approved revision SHA-256 to pin, or `null` to unpin.
+   * @param updatedAt Optional ISO-8601 update timestamp.
+   * @returns Updated `HarnessSessionRecord`.
+   * @throws {Error} If the session does not exist or `promptRevisionSha256` is invalid/missing.
+   */
+  pinSessionPromptRevision(
+    sessionId: string,
+    promptRevisionSha256: string | null,
+    updatedAt?: string,
+  ): HarnessSessionRecord;
+
+  /**
    * Persists a `ContextRef` pointer record linked to a session and turn.
    *
    * @param input `ContextRef` payload.
@@ -1748,6 +1764,40 @@ export async function openHarnessDatabase(
             .run(targetTurnId, updatedAt, sessionId);
 
           return getSession(sessionId)!;
+        });
+      },
+
+      pinSessionPromptRevision(
+        sessionId: string,
+        promptRevisionSha256: string | null,
+        updatedAt?: string,
+      ): HarnessSessionRecord {
+        const normalizedSessionId = assertNonEmpty(sessionId, "sessionId");
+        const pinnedSha = normalizeOptionalSha256(
+          promptRevisionSha256,
+          "promptRevisionSha256",
+        );
+        const timestamp = updatedAt ?? nowIso();
+
+        return adapter.transaction(() => {
+          const session = getSession(normalizedSessionId);
+          if (session === undefined) {
+            throw new Error(`Session not found: ${normalizedSessionId}`);
+          }
+          if (
+            pinnedSha !== null &&
+            getPromptRevision(pinnedSha) === undefined
+          ) {
+            throw new Error(`Prompt revision not found: ${pinnedSha}`);
+          }
+
+          adapter
+            .prepare(
+              "UPDATE sessions SET pinned_prompt_revision_sha256 = ?, updated_at = ? WHERE id = ?",
+            )
+            .run(pinnedSha, timestamp, normalizedSessionId);
+
+          return getSession(normalizedSessionId)!;
         });
       },
 

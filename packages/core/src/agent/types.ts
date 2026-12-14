@@ -4,6 +4,7 @@ import type {
   ObservationSpillCallback,
   PeerAgentContext,
   SnapshotFact,
+  Zone1ToolSchemaDescriptor,
 } from "../context/three-zone.ts";
 import type { VaultBlobStore } from "../harness/blob-store.ts";
 import type { HarnessDatabase } from "../harness/harness-database.ts";
@@ -23,6 +24,7 @@ import type {
   QcceCandidateRecord,
 } from "../retrieval/qcce-pipeline.ts";
 import type { VaultDatabase } from "../storage/vault-database.ts";
+import type { PromptRevisionManager } from "./prompt-revisions.ts";
 
 /** Capability flags advertised by a built-in or custom OpenAI-compatible provider. */
 export interface ProviderFeatureFlags {
@@ -340,6 +342,12 @@ export interface AgentTurnResult {
   readonly cumulativeSessionUsd: number;
   /** SHA-256 digest of Zone 1 frozen system rules for this turn. */
   readonly zone1Sha256: string;
+  /** Deterministic SHA-256 hex digest of Zone 1a (static protocol + tool schemas). */
+  readonly zone1aSha256?: string;
+  /** Deterministic SHA-256 hex digest of Zone 1b (versioned policy rules). */
+  readonly zone1bSha256?: string;
+  /** Task-start pinned Zone 1b prompt revision SHA-256, if active. */
+  readonly pinnedPromptRevisionSha256?: string;
   /** Whether Zone 1 prefix caching matched the prior successful turn. */
   readonly zone1CacheHit: boolean;
   /** Provider-reported token usage when available. */
@@ -366,8 +374,21 @@ export interface BuiltInAgentRuntimeOptions {
   readonly provider: AgentProviderConfig;
   /** Cost governance, confirmation threshold, and tool-loop budget policy. */
   readonly budgetPolicy: AgentBudgetPolicy;
-  /** Immutable Zone 1 system rules kept byte-identical across session turns. */
-  readonly frozenSystemRules: readonly string[];
+  /**
+   * Static Zone 1a protocol rules compiled when `zone1aProtocolRules` is omitted.
+   * Preserved for backward compatibility with single-array callers.
+   */
+  readonly frozenSystemRules?: readonly string[];
+  /** Explicit static Zone 1a protocol rules kept byte-identical across Zone 1b revisions. */
+  readonly zone1aProtocolRules?: readonly string[];
+  /** Optional deterministic tool schemas compiled into Zone 1a for cache sharing. */
+  readonly zone1aToolSchemas?: readonly Zone1ToolSchemaDescriptor[];
+  /** Optional versioned Zone 1b policy rules compiled immediately after Zone 1a. */
+  readonly zone1bPolicyRules?: readonly string[];
+  /** Optional task-start pinned Zone 1b prompt revision SHA-256. */
+  readonly pinnedPromptRevisionSha256?: string;
+  /** Optional `PromptRevisionManager` enforcing Option 2A proposals and Option 3A pinning. */
+  readonly promptRevisionManager?: PromptRevisionManager;
   /** Optional per-agent identity metadata emitted in the trailing user message rather than Zone 1. */
   readonly agentContext?: PeerAgentContext;
   /** Optional injectable fetch transport (`HostScopedFetchFn` or standard `fetch`). */

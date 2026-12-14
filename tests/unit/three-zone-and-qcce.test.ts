@@ -15,6 +15,7 @@ import {
   createVaultBlobStore,
   DEFAULT_OBSERVATION_SPILL_THRESHOLD_BYTES,
   extractAndStripThinkingBlocks,
+  formatZone1aToolSchemas,
   MAX_CONTEXT_REF_BYTES,
   parseStructuredObservation,
   resolveHarnessStoragePaths,
@@ -22,6 +23,7 @@ import {
   ThreeZoneInvariantError,
   validateZone1PeerInvariance,
   type DialogueEntry,
+  type Zone1ToolSchemaDescriptor,
 } from "@kveria/core";
 
 const tempDirs: string[] = [];
@@ -632,5 +634,133 @@ describe("Three-Zone Context Compiler & QCCE Retrieval", () => {
     const mixedResult = extractAndStripThinkingBlocks(mixed);
     expect(mixedResult.thinkingText).toBe("secret one\n\nsecret two");
     expect(mixedResult.cleanText).toBe("head  middle  tail <think>unclosed");
+  });
+
+  test("splits Zone 1 into deterministic Zone 1a (protocol + tool schemas) and Zone 1b (versioned policy) with peer invariance on both", () => {
+    const protocolRules = [
+      "You are Kveria.",
+      "Ground all answers in verified Vault citations.",
+    ];
+    const toolA: Zone1ToolSchemaDescriptor = {
+      name: "search_vault",
+      description: "Search Vault chunks via QCCE",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          query: { type: "string" },
+          topK: { type: "integer" },
+        },
+        required: ["query"],
+      },
+    };
+    const toolB: Zone1ToolSchemaDescriptor = {
+      name: "read_note",
+      description: "Read a Vault note span",
+      parametersSchema: {
+        type: "object",
+        required: ["docId"],
+        properties: {
+          docId: { type: "string" },
+          role: { type: "string" },
+        },
+      },
+    };
+    const toolAReorderedKeys: Zone1ToolSchemaDescriptor = {
+      name: "search_vault",
+      description: "Search Vault chunks via QCCE",
+      parametersSchema: {
+        required: ["query"],
+        properties: {
+          topK: { type: "integer" },
+          query: { type: "string" },
+        },
+        type: "object",
+      },
+    };
+
+    const compiledV1 = compileThreeZoneContext({
+      zone1aProtocolRules: protocolRules,
+      zone1aToolSchemas: [toolA, toolB],
+      zone1bPolicyRules: ["Prefer concise bullet summaries."],
+      semiStaticFacts: [{ key: "vault", value: "alpha" }],
+      dialogue: [{ id: "u1", role: "user", content: "Summarize ADR-0011" }],
+      dialogueBudgetBytes: 1024,
+      agentContext: { agentId: "worker-1", role: "worker-core" },
+    });
+
+    const compiledV2Peer = compileThreeZoneContext({
+      zone1aProtocolRules: protocolRules,
+      zone1aToolSchemas: [toolB, toolAReorderedKeys],
+      zone1bPolicyRules: [
+        "Prefer concise bullet summaries.",
+        "Always include commit sequence numbers.",
+      ],
+      zone1bRevisionSha256: "a".repeat(64),
+      semiStaticFacts: [{ key: "vault", value: "alpha" }],
+      dialogue: [{ id: "u1", role: "user", content: "Summarize ADR-0011" }],
+      dialogueBudgetBytes: 1024,
+      agentContext: { agentId: "reviewer-9", role: "reviewer" },
+    });
+
+    // Zone 1a bytes & digest stay 100% identical across Zone 1b policy updates and tool key/array orderings.
+    expect(compiledV1.zone1aProtocolPrefix).toBe(
+      compiledV2Peer.zone1aProtocolPrefix,
+    );
+    expect(compiledV1.zone1aSha256).toBe(compiledV2Peer.zone1aSha256);
+    expect(compiledV1.zone1aByteLength).toBe(compiledV2Peer.zone1aByteLength);
+    expect(formatZone1aToolSchemas([toolA, toolB])).toBe(
+      formatZone1aToolSchemas([toolB, toolAReorderedKeys]),
+    );
+
+    // Zone 1b changes independently while Zone 1 system prefix starts with exact Zone 1a bytes.
+    expect(compiledV1.zone1bSha256).not.toBe(compiledV2Peer.zone1bSha256);
+    expect(compiledV1.zone1Sha256).not.toBe(compiledV2Peer.zone1Sha256);
+    expect(compiledV2Peer.zone1bRevisionSha256).toBe("a".repeat(64));
+    expect(
+      compiledV1.zone1FrozenSystemPrefix.startsWith(
+        compiledV1.zone1aProtocolPrefix,
+      ),
+    ).toBe(true);
+    expect(
+      compiledV2Peer.zone1FrozenSystemPrefix.startsWith(
+        compiledV2Peer.zone1aProtocolPrefix,
+      ),
+    ).toBe(true);
+
+    // Peer invariance is enforced on BOTH Zone 1a and Zone 1b (and tool schema leaks).
+    expect(() =>
+      validateZone1PeerInvariance(
+        protocolRules,
+        { agentId: "worker-1", role: "worker-core" },
+        ["role: worker-core"],
+      ),
+    ).toThrow(ThreeZoneInvariantError);
+
+    expect(() =>
+      compileThreeZoneContext({
+        zone1aProtocolRules: protocolRules,
+        zone1bPolicyRules: ["Pinned at 2026-12-14T12:00:00Z"],
+        semiStaticFacts: [],
+        dialogue: [],
+        dialogueBudgetBytes: 512,
+      }),
+    ).toThrow(ThreeZoneInvariantError);
+
+    expect(() =>
+      compileThreeZoneContext({
+        zone1aProtocolRules: protocolRules,
+        zone1aToolSchemas: [
+          {
+            name: "leaky_tool",
+            description: "Runs for {{agentId}}",
+            parametersSchema: { type: "object" },
+          },
+        ],
+        zone1bPolicyRules: ["Clean policy"],
+        semiStaticFacts: [],
+        dialogue: [],
+        dialogueBudgetBytes: 512,
+      }),
+    ).toThrow(ThreeZoneInvariantError);
   });
 });

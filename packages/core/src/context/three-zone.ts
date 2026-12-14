@@ -204,10 +204,31 @@ export interface ThreeZoneProviderMessage {
   readonly content: string | null;
 }
 
+/** Deterministic tool schema descriptor compiled into Zone 1a for cache-pool sharing. */
+export interface Zone1ToolSchemaDescriptor {
+  /** Unique tool function identifier. */
+  readonly name: string;
+  /** Concise description guiding model invocation. */
+  readonly description: string;
+  /** JSON Schema describing accepted parameters. */
+  readonly parametersSchema: Record<string, unknown>;
+}
+
 /** Input structure accepted by the Wheel-TS Three-Zone context compiler. */
 export interface ThreeZoneCompileInput {
-  /** Immutable protocol and policy rules compiled into Zone 1. */
-  readonly frozenSystemRules: readonly string[];
+  /**
+   * Static protocol rules compiled into Zone 1a when `zone1aProtocolRules` is
+   * omitted. Preserved for backward compatibility with single-array callers.
+   */
+  readonly frozenSystemRules?: readonly string[];
+  /** Explicit static Zone 1a protocol rules (defaults to `frozenSystemRules`). */
+  readonly zone1aProtocolRules?: readonly string[];
+  /** Optional deterministic tool schemas compiled into Zone 1a after protocol rules. */
+  readonly zone1aToolSchemas?: readonly Zone1ToolSchemaDescriptor[];
+  /** Optional versioned Zone 1b policy rules compiled immediately after Zone 1a. */
+  readonly zone1bPolicyRules?: readonly string[];
+  /** Optional pinned revision SHA-256 associated with Zone 1b policy rules. */
+  readonly zone1bRevisionSha256?: string;
   /** Semi-static metadata facts compiled deterministically into ephemeral Zone 2. */
   readonly semiStaticFacts: readonly SnapshotFact[];
   /** Ordered append-only dialogue history (optionally ending with the current user turn). */
@@ -250,9 +271,23 @@ export interface DialogueCompactionResult {
   readonly contextRef?: ContextRef;
 }
 
-/** Compiled Three-Zone context output with deterministic Zone 1 prefix digest. */
+/** Compiled Three-Zone context output with deterministic Zone 1a/1b prefix digests. */
 export interface CompiledThreeZoneContext {
-  /** Immutable Zone 1 system prefix free of per-agent or wall-clock state. */
+  /** Immutable Zone 1a static protocol and tool-schema prefix. */
+  readonly zone1aProtocolPrefix: string;
+  /** Deterministic SHA-256 hex digest of `zone1aProtocolPrefix`. */
+  readonly zone1aSha256: string;
+  /** UTF-8 byte length of `zone1aProtocolPrefix`. */
+  readonly zone1aByteLength: number;
+  /** Versioned Zone 1b policy rules prefix serialized immediately after Zone 1a. */
+  readonly zone1bPolicyPrefix: string;
+  /** Deterministic SHA-256 hex digest of `zone1bPolicyPrefix`. */
+  readonly zone1bSha256: string;
+  /** UTF-8 byte length of `zone1bPolicyPrefix`. */
+  readonly zone1bByteLength: number;
+  /** Active Zone 1b prompt revision SHA-256 when versioned policy rules are pinned. */
+  readonly zone1bRevisionSha256?: string;
+  /** Immutable combined Zone 1 system prefix (`Zone 1a + "\n" + Zone 1b`). */
   readonly zone1FrozenSystemPrefix: string;
   /** Deterministic SHA-256 hex digest of `zone1FrozenSystemPrefix`. */
   readonly zone1Sha256: string;
@@ -392,68 +427,186 @@ function normalizeCacheTelemetry(
   };
 }
 
+function sortJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(sortJsonValue);
+  }
+  if (value !== null && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(record).sort((a, b) => a.localeCompare(b))) {
+      if (key === "__proto__" || key === "constructor" || key === "prototype") {
+        continue;
+      }
+      const entry = record[key];
+      if (entry !== undefined) {
+        Object.defineProperty(sorted, key, {
+          value: sortJsonValue(entry),
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        });
+      }
+    }
+    return sorted;
+  }
+  return value;
+}
+
+function canonicalJsonStringify(value: unknown): string {
+  return JSON.stringify(sortJsonValue(value));
+}
+
 /**
- * Validates that Zone 1 `frozenSystemRules` remain strictly peer-invariant and free of
- * per-agent identity (`agentId`, `role`, `sessionId`, `worktree`) or wall-clock timestamps.
+ * Serializes static tool schema descriptors into a deterministic, key-sorted
+ * Zone 1a block so peer agents sharing a cache pool emit identical bytes.
  *
- * Time Complexity: O(R), where R is total characters across `frozenSystemRules`.
- * Space Complexity: O(1).
+ * Time Complexity: O(T log T + S log S), where T is tool count and S is total schema keys.
+ * Space Complexity: O(S).
  *
- * @param frozenSystemRules Candidate Zone 1 rule lines.
+ * @param toolSchemas Static tool descriptors compiled into Zone 1a.
+ * @returns Deterministic multi-line `[Zone 1a Tool Schemas]` block, or `""` when empty.
+ */
+export function formatZone1aToolSchemas(
+  toolSchemas?: readonly Zone1ToolSchemaDescriptor[],
+): string {
+  if (toolSchemas === undefined || toolSchemas.length === 0) {
+    return "";
+  }
+  const sortedTools = [...toolSchemas].sort((a, b) =>
+    a.name.localeCompare(b.name),
+  );
+  const lines = sortedTools.map((tool) =>
+    canonicalJsonStringify({
+      name: tool.name,
+      description: tool.description,
+      parametersSchema: tool.parametersSchema,
+    }),
+  );
+  return `[Zone 1a Tool Schemas]\n${lines.join("\n")}`;
+}
+
+function collectDynamicAndAgentLeakViolations(
+  text: string,
+  segmentLabel: string,
+  agentContext: PeerAgentContext | undefined,
+  violations: string[],
+): void {
+  if (text.length === 0) {
+    return;
+  }
+  if (TEMPLATE_PLACEHOLDER_PATTERN.test(text)) {
+    violations.push(
+      `${segmentLabel}: forbidden dynamic agent or timestamp template placeholder detected`,
+    );
+  }
+  if (ISO_TIMESTAMP_PATTERN.test(text)) {
+    violations.push(`${segmentLabel}: wall-clock ISO-8601 timestamp detected`);
+  }
+  if (agentContext === undefined) {
+    return;
+  }
+  const literalFields: ReadonlyArray<readonly [string, string | undefined]> = [
+    ["agentId", agentContext.agentId],
+    ["sessionId", agentContext.sessionId],
+    ["worktree", agentContext.worktree],
+  ];
+  const lowerText = text.toLowerCase();
+  for (const [fieldName, rawValue] of literalFields) {
+    const trimmed = rawValue?.trim();
+    if (
+      trimmed !== undefined &&
+      trimmed.length >= 2 &&
+      lowerText.includes(trimmed.toLowerCase())
+    ) {
+      violations.push(
+        `${segmentLabel}: per-agent ${fieldName} value leaked into Zone 1`,
+      );
+    }
+  }
+  const role = agentContext.role?.trim();
+  if (
+    role !== undefined &&
+    role.length >= 2 &&
+    !GENERIC_CHAT_ROLES.has(role.toLowerCase()) &&
+    containsWholeTokenCaseInsensitive(text, role)
+  ) {
+    violations.push(`${segmentLabel}: per-agent role value leaked into Zone 1`);
+  }
+}
+
+function collectRuleSegmentViolations(
+  rules: readonly string[],
+  segmentLabel: string,
+  agentContext: PeerAgentContext | undefined,
+  violations: string[],
+): void {
+  if (rules.length === 0) {
+    return;
+  }
+  const joined = rules.join("\n");
+  if (STRUCTURED_FORBIDDEN_KEY_PATTERN.test(joined)) {
+    violations.push(
+      `${segmentLabel}: forbidden per-agent or timestamp key-value metadata detected`,
+    );
+  }
+  if (STRUCTURED_ROLE_KEY_PATTERN.test(joined)) {
+    violations.push(
+      `${segmentLabel}: forbidden per-agent role key-value metadata detected`,
+    );
+  }
+  collectDynamicAndAgentLeakViolations(
+    joined,
+    segmentLabel,
+    agentContext,
+    violations,
+  );
+}
+
+/**
+ * Validates that Zone 1 (`Zone 1a` protocol/tool schemas and `Zone 1b` policy rules)
+ * remains strictly peer-invariant and free of per-agent identity (`agentId`, `role`,
+ * `sessionId`, `worktree`) or wall-clock timestamps.
+ *
+ * Time Complexity: O(R + S), where R is characters across rules and S is serialized tool schema size.
+ * Space Complexity: O(S) when tool schemas are supplied, O(1) otherwise.
+ *
+ * @param frozenSystemRules Candidate Zone 1a protocol rule lines.
  * @param agentContext Optional peer-agent metadata checked against literal leakage into Zone 1.
- * @throws {ThreeZoneInvariantError} When per-agent state, template variables, or wall-clock timestamps appear in Zone 1.
+ * @param zone1bPolicyRules Optional Zone 1b versioned policy rule lines.
+ * @param zone1aToolSchemas Optional deterministic tool schemas compiled into Zone 1a.
+ * @throws {ThreeZoneInvariantError} When per-agent state, template variables, or wall-clock timestamps appear in Zone 1a or Zone 1b.
  */
 export function validateZone1PeerInvariance(
   frozenSystemRules: readonly string[],
   agentContext?: PeerAgentContext,
+  zone1bPolicyRules?: readonly string[],
+  zone1aToolSchemas?: readonly Zone1ToolSchemaDescriptor[],
 ): void {
-  const joined = frozenSystemRules.join("\n");
   const violations: string[] = [];
 
-  if (STRUCTURED_FORBIDDEN_KEY_PATTERN.test(joined)) {
-    violations.push(
-      "forbidden per-agent or timestamp key-value metadata detected",
+  collectRuleSegmentViolations(
+    frozenSystemRules,
+    "Zone 1a",
+    agentContext,
+    violations,
+  );
+  if (zone1bPolicyRules !== undefined && zone1bPolicyRules.length > 0) {
+    collectRuleSegmentViolations(
+      zone1bPolicyRules,
+      "Zone 1b",
+      agentContext,
+      violations,
     );
   }
-  if (STRUCTURED_ROLE_KEY_PATTERN.test(joined)) {
-    violations.push("forbidden per-agent role key-value metadata detected");
-  }
-  if (TEMPLATE_PLACEHOLDER_PATTERN.test(joined)) {
-    violations.push(
-      "forbidden dynamic agent or timestamp template placeholder detected",
+  if (zone1aToolSchemas !== undefined && zone1aToolSchemas.length > 0) {
+    const serializedTools = formatZone1aToolSchemas(zone1aToolSchemas);
+    collectDynamicAndAgentLeakViolations(
+      serializedTools,
+      "Zone 1a tool schemas",
+      agentContext,
+      violations,
     );
-  }
-  if (ISO_TIMESTAMP_PATTERN.test(joined)) {
-    violations.push("wall-clock ISO-8601 timestamp detected");
-  }
-
-  if (agentContext !== undefined) {
-    const literalFields: ReadonlyArray<readonly [string, string | undefined]> =
-      [
-        ["agentId", agentContext.agentId],
-        ["sessionId", agentContext.sessionId],
-        ["worktree", agentContext.worktree],
-      ];
-    const lowerJoined = joined.toLowerCase();
-    for (const [fieldName, rawValue] of literalFields) {
-      const trimmed = rawValue?.trim();
-      if (
-        trimmed !== undefined &&
-        trimmed.length >= 2 &&
-        lowerJoined.includes(trimmed.toLowerCase())
-      ) {
-        violations.push(`per-agent ${fieldName} value leaked into Zone 1`);
-      }
-    }
-    const role = agentContext.role?.trim();
-    if (
-      role !== undefined &&
-      role.length >= 2 &&
-      !GENERIC_CHAT_ROLES.has(role.toLowerCase()) &&
-      containsWholeTokenCaseInsensitive(joined, role)
-    ) {
-      violations.push("per-agent role value leaked into Zone 1");
-    }
   }
 
   if (violations.length > 0) {
@@ -1106,23 +1259,62 @@ export function compactDialogueZone(
 }
 
 /**
- * Compiles prompt state into Wheel-TS Three Zones for KV prefix cache reuse.
- * Zone 1 (`zone1FrozenSystemPrefix`) is validated to remain strictly peer-invariant and
- * byte-identical across turns and peer agents sharing identical protocol rules.
+ * Compiles prompt state into Wheel-TS Three Zones for KV prefix cache reuse,
+ * partitioning Zone 1 into static Zone 1a (protocol + deterministic tool schemas)
+ * followed by versioned Zone 1b (policy rules) so policy updates preserve the
+ * cached Zone 1a prefix bytes. Both Zone 1a and Zone 1b are validated to remain
+ * strictly peer-invariant.
  *
- * Time Complexity: O(R + F log F + N), linear in rules and dialogue, log-linear in Zone 2 facts.
- * Space Complexity: O(R + F + N).
+ * Time Complexity: O(R + S log S + F log F + N), linear in rules and dialogue,
+ * log-linear in tool schemas and Zone 2 facts.
+ * Space Complexity: O(R + S + F + N).
  *
  * @param input Three-Zone compilation inputs, Zone 3 budget, and optional trailing peer context.
- * @returns Deterministic Three-Zone prompt assembly.
- * @throws {ThreeZoneInvariantError} If `frozenSystemRules` embed per-agent or wall-clock state.
+ * @returns Deterministic Three-Zone prompt assembly with Zone 1a/1b split metadata.
+ * @throws {ThreeZoneInvariantError} If Zone 1a or Zone 1b embed per-agent or wall-clock state.
  */
 export function compileThreeZoneContext(
   input: ThreeZoneCompileInput,
 ): CompiledThreeZoneContext {
-  validateZone1PeerInvariance(input.frozenSystemRules, input.agentContext);
+  const zone1aRules =
+    input.zone1aProtocolRules ?? input.frozenSystemRules ?? [];
+  const zone1bRules = input.zone1bPolicyRules ?? [];
 
-  const zone1FrozenSystemPrefix = input.frozenSystemRules.join("\n");
+  validateZone1PeerInvariance(
+    zone1aRules,
+    input.agentContext,
+    zone1bRules,
+    input.zone1aToolSchemas,
+  );
+
+  const toolSchemasBlock = formatZone1aToolSchemas(input.zone1aToolSchemas);
+  const zone1aParts = [...zone1aRules];
+  if (toolSchemasBlock.length > 0) {
+    zone1aParts.push(toolSchemasBlock);
+  }
+  const zone1aProtocolPrefix = zone1aParts.join("\n");
+  const zone1aSha256 = createHash("sha256")
+    .update(zone1aProtocolPrefix, "utf8")
+    .digest("hex");
+  const zone1aByteLength = byteLen(zone1aProtocolPrefix);
+
+  const zone1bPolicyPrefix = zone1bRules.join("\n");
+  const zone1bSha256 = createHash("sha256")
+    .update(zone1bPolicyPrefix, "utf8")
+    .digest("hex");
+  const zone1bByteLength = byteLen(zone1bPolicyPrefix);
+  const zone1bRevisionSha256 =
+    input.zone1bRevisionSha256 ??
+    (input.zone1bPolicyRules !== undefined ? zone1bSha256 : undefined);
+
+  const zone1Segments: string[] = [];
+  if (zone1aProtocolPrefix.length > 0) {
+    zone1Segments.push(zone1aProtocolPrefix);
+  }
+  if (zone1bPolicyPrefix.length > 0) {
+    zone1Segments.push(zone1bPolicyPrefix);
+  }
+  const zone1FrozenSystemPrefix = zone1Segments.join("\n");
   const zone1Sha256 = createHash("sha256")
     .update(zone1FrozenSystemPrefix, "utf8")
     .digest("hex");
@@ -1155,6 +1347,13 @@ export function compileThreeZoneContext(
   );
 
   return {
+    zone1aProtocolPrefix,
+    zone1aSha256,
+    zone1aByteLength,
+    zone1bPolicyPrefix,
+    zone1bSha256,
+    zone1bByteLength,
+    ...(zone1bRevisionSha256 !== undefined ? { zone1bRevisionSha256 } : {}),
     zone1FrozenSystemPrefix,
     zone1Sha256,
     zone1ByteLength,
