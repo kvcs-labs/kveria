@@ -2,6 +2,10 @@ import {
   type CapabilityGrantMode,
   evaluateCapabilityAccess,
 } from "../../security/lattice.ts";
+import {
+  resolveStartupTimeoutMs,
+  runPromiseWithStartupTimeout,
+} from "./confinement.ts";
 import { JsUtilityRuntime } from "./js-utility-runtime.ts";
 import { RemoteRuntime } from "./remote-runtime.ts";
 import { SidecarRuntime } from "./sidecar-runtime.ts";
@@ -139,7 +143,51 @@ export class PluginHostDispatcher {
       entry.config.runtimeSandboxPassed ?? true,
     );
 
-    await entry.adapter.start();
+    const startupTimeoutMs = resolveStartupTimeoutMs(
+      entry.config.startupTimeoutMs,
+      this.options.defaultStartupTimeoutMs,
+    );
+    const deadlineMs = Date.now() + startupTimeoutMs;
+
+    let adapterStarted = false;
+    try {
+      await runPromiseWithStartupTimeout(
+        entry.adapter.start(),
+        startupTimeoutMs,
+        pluginId,
+      );
+      adapterStarted = true;
+
+      if (entry.config.handshakeMethod !== undefined) {
+        const remainingMs = deadlineMs - Date.now();
+        if (remainingMs <= 0) {
+          throw new PluginHostError(
+            "RUNTIME_TIMEOUT",
+            `Plugin "${pluginId}" startup/handshake exceeded ${startupTimeoutMs}ms.`,
+          );
+        }
+        await runPromiseWithStartupTimeout(
+          entry.adapter.invoke({
+            method: entry.config.handshakeMethod,
+            params: entry.config.handshakeParams,
+            timeoutMs: remainingMs,
+          }),
+          remainingMs,
+          pluginId,
+        );
+      }
+    } catch (error) {
+      const isTimeout =
+        error instanceof PluginHostError && error.code === "RUNTIME_TIMEOUT";
+      if (adapterStarted || isTimeout) {
+        try {
+          await entry.adapter.dispose();
+        } catch {
+          // Ignore teardown error after startup or handshake failure.
+        }
+      }
+      throw error;
+    }
   }
 
   /**
@@ -191,6 +239,7 @@ export class PluginHostDispatcher {
 
     const effectiveVaultId = entry.config.activeVaultId ?? request.vaultId;
     this.enforceVaultPresence(entry.config, effectiveVaultId);
+    this.enforceSourceRefConfinement(entry.config, request.sourceRefId);
 
     this.enforceCapabilities(
       entry.config,
@@ -339,6 +388,7 @@ export class PluginHostDispatcher {
           config,
           utilityProcessFactory: this.options.utilityProcessFactory,
           defaultTimeoutMs: this.options.defaultTimeoutMs,
+          defaultStartupTimeoutMs: this.options.defaultStartupTimeoutMs,
         });
       case "wasm":
         return new WasmRuntime({
@@ -349,6 +399,7 @@ export class PluginHostDispatcher {
         return new SidecarRuntime({
           config,
           defaultTimeoutMs: this.options.defaultTimeoutMs,
+          defaultStartupTimeoutMs: this.options.defaultStartupTimeoutMs,
           maxLineBytes: this.options.maxSidecarLineBytes,
         });
       case "remote":
@@ -373,6 +424,26 @@ export class PluginHostDispatcher {
         {
           blockingLayer: "vaultScopeAllowed",
           reasonCode: "VAULT_SCOPE_FORBIDDEN",
+        },
+      );
+    }
+  }
+
+  private enforceSourceRefConfinement(
+    config: RegisteredPluginConfig,
+    sourceRefId: string | undefined,
+  ): void {
+    if (
+      config.allowedSourceRefIds !== undefined &&
+      sourceRefId !== undefined &&
+      !config.allowedSourceRefIds.includes(sourceRefId)
+    ) {
+      throw new PluginHostError(
+        "CAPABILITY_DENIED",
+        `Plugin "${config.manifest.id}" is confined and cannot access SourceRef "${sourceRefId}".`,
+        {
+          blockingLayer: "vaultScopeAllowed",
+          reasonCode: "SOURCE_REF_FORBIDDEN",
         },
       );
     }

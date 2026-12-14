@@ -2,6 +2,7 @@ import {
   requireNodeBuiltinModule,
   resolveConfinedEntryPoint,
   resolveInvocationTimeoutMs,
+  resolveStartupTimeoutMs,
   toDiagnosticMessage,
 } from "./confinement.ts";
 import {
@@ -28,6 +29,8 @@ export interface JsUtilityRuntimeOptions {
   readonly utilityProcessFactory?: UtilityProcessFactory;
   /** Optional host-level default timeout in milliseconds. */
   readonly defaultTimeoutMs?: number;
+  /** Optional host-level startup timeout in milliseconds (defaults to 5000ms). */
+  readonly defaultStartupTimeoutMs?: number;
 }
 
 /**
@@ -42,6 +45,7 @@ export class JsUtilityRuntime implements PluginRuntimeAdapter {
   private readonly config: RegisteredPluginConfig;
   private readonly utilityProcessFactory?: UtilityProcessFactory;
   private readonly defaultTimeoutMs?: number;
+  private readonly defaultStartupTimeoutMs?: number;
   private readonly pending = new Map<string, PendingUtilityCall>();
   private handle: UtilityProcessLike | undefined;
   private health: PluginRuntimeHealth = "idle";
@@ -58,6 +62,7 @@ export class JsUtilityRuntime implements PluginRuntimeAdapter {
     this.config = options.config;
     this.utilityProcessFactory = options.utilityProcessFactory;
     this.defaultTimeoutMs = options.defaultTimeoutMs;
+    this.defaultStartupTimeoutMs = options.defaultStartupTimeoutMs;
   }
 
   /**
@@ -132,33 +137,28 @@ export class JsUtilityRuntime implements PluginRuntimeAdapter {
     const sanitizedEnv: Record<string, string> = {
       PATH: process.env.PATH ?? "",
       KVERIA_PLUGIN_ID: this.config.manifest.id,
+      ...(this.config.offlineMode === true ? { KVERIA_OFFLINE: "1" } : {}),
     };
+
+    const startupTimeoutMs = resolveStartupTimeoutMs(
+      this.config.startupTimeoutMs,
+      this.defaultStartupTimeoutMs,
+    );
 
     let spawned: UtilityProcessLike;
     try {
-      if (this.utilityProcessFactory !== undefined) {
-        spawned = await this.utilityProcessFactory(resolvedEntryPath, [], {
-          cwd: resolvedInstallDir,
-          env: sanitizedEnv,
-        });
-      } else {
-        const { Worker } = requireNodeBuiltinModule<
-          typeof import("node:worker_threads")
-        >("node:worker_threads");
-        const { pathToFileURL } =
-          requireNodeBuiltinModule<typeof import("node:url")>("node:url");
-        const workerScriptUrl = pathToFileURL(resolvedEntryPath);
-        spawned = new Worker(workerScriptUrl, {
-          workerData: {
-            pluginId: this.config.manifest.id,
-            installDir: resolvedInstallDir,
-          },
-          env: sanitizedEnv,
-        });
-      }
+      spawned = await this.spawnWithTimeout(
+        resolvedEntryPath,
+        resolvedInstallDir,
+        sanitizedEnv,
+        startupTimeoutMs,
+      );
     } catch (error) {
       if (!this.disposed) {
         this.health = "crashed";
+      }
+      if (error instanceof PluginHostError) {
+        throw error;
       }
       throw new PluginHostError(
         "RUNTIME_CRASHED",
@@ -195,6 +195,86 @@ export class JsUtilityRuntime implements PluginRuntimeAdapter {
       }
       this.handleCrash(
         `Worker exited unexpectedly for plugin "${this.config.manifest.id}" with code ${code}.`,
+      );
+    });
+  }
+
+  private spawnWithTimeout(
+    resolvedEntryPath: string,
+    resolvedInstallDir: string,
+    sanitizedEnv: Record<string, string>,
+    startupTimeoutMs: number,
+  ): Promise<UtilityProcessLike> {
+    if (this.utilityProcessFactory === undefined) {
+      const { Worker } = requireNodeBuiltinModule<
+        typeof import("node:worker_threads")
+      >("node:worker_threads");
+      const { pathToFileURL } =
+        requireNodeBuiltinModule<typeof import("node:url")>("node:url");
+      const workerScriptUrl = pathToFileURL(resolvedEntryPath);
+      return Promise.resolve(
+        new Worker(workerScriptUrl, {
+          workerData: {
+            pluginId: this.config.manifest.id,
+            installDir: resolvedInstallDir,
+          },
+          env: sanitizedEnv,
+        }),
+      );
+    }
+
+    const factory = this.utilityProcessFactory;
+    return new Promise<UtilityProcessLike>((resolveSpawn, rejectSpawn) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        rejectSpawn(
+          new PluginHostError(
+            "RUNTIME_TIMEOUT",
+            `js-utility plugin "${this.config.manifest.id}" startup timed out after ${startupTimeoutMs}ms.`,
+          ),
+        );
+      }, startupTimeoutMs);
+
+      Promise.resolve(
+        factory(resolvedEntryPath, [], {
+          cwd: resolvedInstallDir,
+          env: sanitizedEnv,
+        }),
+      ).then(
+        (handle) => {
+          clearTimeout(timer);
+          if (settled || this.disposed) {
+            void this.terminateHandleSafely(handle);
+            if (!settled) {
+              settled = true;
+              rejectSpawn(
+                new PluginHostError(
+                  "PLUGIN_UNHEALTHY",
+                  `Plugin "${this.config.manifest.id}" was disposed during startup.`,
+                ),
+              );
+            }
+            return;
+          }
+          settled = true;
+          resolveSpawn(handle);
+        },
+        (error: unknown) => {
+          clearTimeout(timer);
+          if (settled) {
+            return;
+          }
+          settled = true;
+          rejectSpawn(
+            error instanceof Error
+              ? error
+              : new Error(toDiagnosticMessage(error)),
+          );
+        },
       );
     });
   }
