@@ -1,10 +1,21 @@
 import {
   attachThreeZoneCacheTelemetry,
+  boundAndSpillZone3Observation,
+  boundZone3ObservationSync,
   buildOpenAiMessagesFromThreeZone,
   compileThreeZoneContext,
+  createTurnObservationBudget,
+  DEFAULT_OBSERVATION_PREVIEW_MAX_BYTES,
+  DEFAULT_OBSERVATION_SPILL_THRESHOLD_BYTES,
+  DEFAULT_PER_TURN_OBSERVATION_CAP_BYTES,
+  extractAndStripThinkingBlocks,
+  persistCompactionToHarness,
   ThreeZoneInvariantError,
+  truncateUtf8OnCharBoundary,
+  utf8ByteLength,
   validateZone1PeerInvariance,
   type CompiledThreeZoneContext,
+  type ContextRef,
   type DialogueEntry,
   type PeerAgentContext,
   type SnapshotFact,
@@ -52,6 +63,10 @@ export interface AgentSessionStats {
   readonly lastCachedTokens?: number;
   /** Measured cache read ratio (`[0, 1]`) from the most recent completed turn, if reported. */
   readonly lastCacheReadRatio?: number;
+  /** Active `<= 12 KiB` `ContextRef` summarizing compacted head turns, if any. */
+  readonly activeContextRef?: ContextRef;
+  /** Cumulative number of oversized payloads spilled to `VaultBlobStore` in this session. */
+  readonly spilledBlobCount?: number;
 }
 
 /** Built-in OpenAI-compatible / intranet agent runtime with stratified cost governance. */
@@ -105,26 +120,6 @@ function isAbortError(error: unknown, signal?: AbortSignal): boolean {
     return true;
   }
   return false;
-}
-
-function truncateUtf8OnCharBoundary(text: string, maxBytes: number): string {
-  if (maxBytes <= 0 || text.length === 0) {
-    return "";
-  }
-  if (Buffer.byteLength(text, "utf8") <= maxBytes) {
-    return text;
-  }
-  let out = "";
-  let usedBytes = 0;
-  for (const ch of text) {
-    const chBytes = Buffer.byteLength(ch, "utf8");
-    if (usedBytes + chBytes > maxBytes) {
-      break;
-    }
-    out += ch;
-    usedBytes += chBytes;
-  }
-  return out;
 }
 
 function boundEvidenceCards(
@@ -365,11 +360,34 @@ function buildExpandedWireEstimate(
   });
 }
 
-function serializeToolOutput(output: string | Record<string, unknown>): string {
-  if (typeof output === "string") {
-    return output;
+function validatePositiveOptionalBudget(
+  value: number | undefined,
+  label: string,
+): void {
+  if (value === undefined) {
+    return;
   }
-  return JSON.stringify(output);
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new AgentRuntimeError(
+      "INVALID_CONFIG",
+      `${label} must be a positive finite number.`,
+    );
+  }
+}
+
+function validateNonNegativeOptionalBudget(
+  value: number | undefined,
+  label: string,
+): void {
+  if (value === undefined) {
+    return;
+  }
+  if (!Number.isFinite(value) || value < 0) {
+    throw new AgentRuntimeError(
+      "INVALID_CONFIG",
+      `${label} must be a non-negative finite number.`,
+    );
+  }
 }
 
 function validateRuntimeOptions(options: BuiltInAgentRuntimeOptions): void {
@@ -401,6 +419,18 @@ function validateRuntimeOptions(options: BuiltInAgentRuntimeOptions): void {
       "budgetPolicy.dialogueBudgetBytes must be a positive finite number.",
     );
   }
+  validatePositiveOptionalBudget(
+    budgetPolicy.observationSpillThresholdBytes,
+    "budgetPolicy.observationSpillThresholdBytes",
+  );
+  validateNonNegativeOptionalBudget(
+    budgetPolicy.perTurnObservationCapBytes,
+    "budgetPolicy.perTurnObservationCapBytes",
+  );
+  validateNonNegativeOptionalBudget(
+    budgetPolicy.observationPreviewMaxBytes,
+    "budgetPolicy.observationPreviewMaxBytes",
+  );
   try {
     validateZone1PeerInvariance(
       options.frozenSystemRules,
@@ -418,14 +448,15 @@ function validateRuntimeOptions(options: BuiltInAgentRuntimeOptions): void {
 
 /**
  * Creates a built-in Kveria agent runtime integrating Wheel-TS Three-Zone prefix
- * caching, stratified cost estimation & budget caps, open-weight single-turn
- * evidence synthesis, and graceful `L0` + `FTS5` fallback on provider outages.
+ * caching, stratified cost estimation & budget caps, write-time 4 KiB blob spilling,
+ * zero thinking persistence, `<= 12 KiB` `ContextRef` compaction, open-weight
+ * single-turn synthesis, and graceful `L0` + `FTS5` fallback on provider outages.
  *
  * Time Complexity: O(R + F + N) per turn for Three-Zone context compilation,
  * plus bounded `O(maxToolLoopSteps)` provider/tool iterations.
  * Space Complexity: O(R + F + N) for bounded Zone 3 history.
  *
- * @param options Provider, budget policy, immutable Zone 1 rules, and optional retrievers.
+ * @param options Provider, budget policy, immutable Zone 1 rules, and optional stores.
  * @returns Stateful `BuiltInAgentRuntime` instance for the current session.
  * @throws {AgentRuntimeError} With `INVALID_CONFIG` if budget policy parameters are invalid.
  */
@@ -436,25 +467,47 @@ export function createBuiltInAgentRuntime(
 
   const frozenSystemRules = [...options.frozenSystemRules];
   const dialogueHistory: DialogueEntry[] = [];
+  const entryIdToDbTurnId = new Map<string, string>();
+  const spillThresholdBytes =
+    options.budgetPolicy.observationSpillThresholdBytes ??
+    DEFAULT_OBSERVATION_SPILL_THRESHOLD_BYTES;
+  const perTurnObservationCapBytes =
+    options.budgetPolicy.perTurnObservationCapBytes ??
+    DEFAULT_PER_TURN_OBSERVATION_CAP_BYTES;
+  const previewMaxBytes =
+    options.budgetPolicy.observationPreviewMaxBytes ??
+    DEFAULT_OBSERVATION_PREVIEW_MAX_BYTES;
+
   let previousZone1Sha256: string | undefined;
   let previousUsage: AgentTurnUsage | undefined;
   let cumulativeSessionUsd = 0;
   let turnCounter = 0;
+  let resetGeneration = 0;
+  let activeContextRef: ContextRef | undefined;
+  let spilledBlobCount = 0;
+
+  function resolveSessionId(
+    requestAgentContext?: PeerAgentContext,
+  ): string | undefined {
+    return (
+      options.sessionId ??
+      requestAgentContext?.sessionId ??
+      options.agentContext?.sessionId
+    );
+  }
 
   function compileTurnContext(
-    question: string,
-    turnId: number,
+    userEntry: DialogueEntry,
     semiStaticFacts: readonly SnapshotFact[] = [],
     agentContext: PeerAgentContext | undefined = options.agentContext,
+    request?: Pick<
+      AgentTurnRequest,
+      "touchedPaths" | "producedCommits" | "agentContext"
+    >,
   ): {
     readonly compiled: CompiledThreeZoneContext;
     readonly userEntry: DialogueEntry;
   } {
-    const userEntry: DialogueEntry = {
-      id: `turn-${turnId}-user`,
-      role: "user",
-      content: question,
-    };
     try {
       const compiled = compileThreeZoneContext({
         frozenSystemRules,
@@ -462,6 +515,10 @@ export function createBuiltInAgentRuntime(
         dialogue: [...dialogueHistory, userEntry],
         dialogueBudgetBytes: options.budgetPolicy.dialogueBudgetBytes,
         agentContext,
+        priorContextRef: activeContextRef,
+        sessionId: resolveSessionId(agentContext),
+        touchedDocs: request?.touchedPaths,
+        commitIds: request?.producedCommits,
       });
       return { compiled, userEntry };
     } catch (error) {
@@ -489,15 +546,95 @@ export function createBuiltInAgentRuntime(
     });
   }
 
+  function persistTurnToHarness(
+    sessionId: string | undefined,
+    compiled: CompiledThreeZoneContext,
+    entries: readonly DialogueEntry[],
+    usage: AgentTurnUsage | undefined,
+  ): void {
+    const harnessDb = options.harnessDatabase;
+    if (harnessDb === undefined || sessionId === undefined) {
+      return;
+    }
+    if (harnessDb.getSession(sessionId) === undefined) {
+      harnessDb.createSession({
+        id: sessionId,
+        vaultId: options.vaultId ?? "default",
+        runtimeKind: "builtin",
+      });
+    }
+
+    const genSuffix = resetGeneration > 0 ? `:r${resetGeneration}` : "";
+    for (const entry of entries) {
+      const dbTurnId = `${sessionId}:${entry.id}${genSuffix}`;
+      if (harnessDb.getTurn(dbTurnId) !== undefined) {
+        continue;
+      }
+      const preview =
+        entry.preview ?? truncateUtf8OnCharBoundary(entry.content, 512);
+      harnessDb.appendTurn({
+        id: dbTurnId,
+        sessionId,
+        role: entry.role,
+        contentPreview: preview,
+        contentBlobSha256: entry.blobSha256 ?? null,
+        contentByteLength: entry.byteLength ?? utf8ByteLength(entry.content),
+        zone2Snapshot:
+          entry.role === "user" && compiled.zone2SemiStaticSnapshot.length > 0
+            ? compiled.zone2SemiStaticSnapshot
+            : null,
+        touchedPaths: entry.touchedPaths,
+        producedCommits: entry.producedCommits,
+      });
+      entryIdToDbTurnId.set(entry.id, dbTurnId);
+    }
+
+    if (
+      compiled.appliedCompactionTier > 0 &&
+      compiled.contextRef !== undefined
+    ) {
+      const anchorEntry = entries[0];
+      const anchorTurnId =
+        anchorEntry !== undefined
+          ? entryIdToDbTurnId.get(anchorEntry.id)
+          : undefined;
+      if (anchorTurnId !== undefined) {
+        persistCompactionToHarness({
+          harnessDatabase: harnessDb,
+          sessionId,
+          turnId: anchorTurnId,
+          contextRef: compiled.contextRef,
+          zone1Bytes: compiled.zone1ByteLength,
+          zone2Bytes: utf8ByteLength(compiled.zone2SemiStaticSnapshot),
+          zone3Bytes: compiled.totalZone3Bytes,
+          droppedFromTurnId:
+            entryIdToDbTurnId.get(compiled.contextRef.span.fromEntryId) ?? null,
+          droppedToTurnId:
+            entryIdToDbTurnId.get(compiled.contextRef.span.toEntryId) ?? null,
+          cachedTokens: usage?.cachedPromptTokens ?? null,
+        });
+      }
+    }
+  }
+
   return {
     provider: options.provider,
 
     estimateTurnCost(request: AgentTurnRequest): StratifiedCostEstimate {
+      const boundUser = boundZone3ObservationSync({
+        id: `turn-${turnCounter + 1}-user`,
+        role: "user",
+        rawContent: request.question,
+        spillThresholdBytes,
+        previewMaxBytes,
+        touchedPaths: request.touchedPaths,
+        producedCommits: request.producedCommits,
+      });
       const { compiled } = compileTurnContext(
-        request.question,
-        turnCounter + 1,
+        boundUser.entry,
         request.semiStaticFacts ?? [],
         request.agentContext ?? options.agentContext,
+        request,
       );
       const effectiveMaxOutputTokens = resolveEffectiveMaxOutputTokens(
         request.maxOutputTokens,
@@ -533,6 +670,13 @@ export function createBuiltInAgentRuntime(
         request.maxOutputTokens,
         options.budgetPolicy.maxOutputTokens,
       );
+      const effectiveAgentContext =
+        request.agentContext ?? options.agentContext;
+      const effectiveSessionId = resolveSessionId(effectiveAgentContext);
+      const turnObservationBudget = createTurnObservationBudget(
+        perTurnObservationCapBytes,
+      );
+      const turnSpilledBlobHashes: string[] = [];
 
       // Open-weight degradation: retrieve local grounded evidence cards upfront and
       // embed into Zone 2 so Zone 1 remains frozen and no `tools` payload is sent.
@@ -552,11 +696,32 @@ export function createBuiltInAgentRuntime(
         });
       }
 
+      const boundUser = await boundAndSpillZone3Observation({
+        id: `turn-${nextTurnId}-user`,
+        role: "user",
+        rawContent: request.question,
+        spillThresholdBytes,
+        previewMaxBytes,
+        touchedPaths: request.touchedPaths,
+        producedCommits: request.producedCommits,
+        blobStore: options.blobStore,
+        onSpillBlob: options.onSpillBlob,
+      });
+      if (boundUser.strippedThinkingText.length > 0) {
+        request.onThinkingDelta?.(boundUser.strippedThinkingText);
+      }
+      if (boundUser.blobSha256 !== undefined) {
+        turnSpilledBlobHashes.push(boundUser.blobSha256);
+      }
+      if (boundUser.truncated) {
+        turnObservationBudget.consume(boundUser.writtenBytes);
+      }
+
       const { compiled, userEntry } = compileTurnContext(
-        request.question,
-        nextTurnId,
+        boundUser.entry,
         semiStaticFacts,
-        request.agentContext ?? options.agentContext,
+        effectiveAgentContext,
+        request,
       );
       const costEstimate = estimateAgentTurnCost({
         compiledContext: compiled,
@@ -696,8 +861,15 @@ export function createBuiltInAgentRuntime(
           });
           turnAccruedUsd = roundMicroUsd(turnAccruedUsd + stepCost.totalUsd);
 
+          const strippedStepContent = extractAndStripThinkingBlocks(
+            completion.content,
+          );
+          if (strippedStepContent.thinkingText.length > 0) {
+            request.onThinkingDelta?.(strippedStepContent.thinkingText);
+          }
+
           if (!canUseTools || completion.toolCalls.length === 0) {
-            finalAnswer = completion.content;
+            finalAnswer = strippedStepContent.cleanText;
             break;
           }
 
@@ -711,7 +883,10 @@ export function createBuiltInAgentRuntime(
           toolLoopSteps += 1;
           wireMessages.push({
             role: "assistant",
-            content: completion.content.length > 0 ? completion.content : null,
+            content:
+              strippedStepContent.cleanText.length > 0
+                ? strippedStepContent.cleanText
+                : null,
             tool_calls: completion.rawToolCalls,
           });
 
@@ -728,37 +903,62 @@ export function createBuiltInAgentRuntime(
                 },
               );
             }
+            const toolStartMs = performance.now();
             const toolDef = toolMap.get(toolCall.name);
-            let toolOutputText: string;
+            let rawToolResult: string | Record<string, unknown>;
+            let toolStatus: "ok" | "error" = "ok";
             if (toolDef === undefined) {
-              toolOutputText = JSON.stringify({
+              toolStatus = "error";
+              rawToolResult = {
                 error: "UNKNOWN_TOOL",
                 toolName: toolCall.name,
-              });
+              };
             } else if (toolCall.parsedArguments === undefined) {
-              toolOutputText = JSON.stringify({
+              toolStatus = "error";
+              rawToolResult = {
                 error: "INVALID_TOOL_ARGUMENTS",
                 toolName: toolCall.name,
-              });
+              };
             } else {
-              const rawResult = await toolDef.execute(
+              rawToolResult = await toolDef.execute(
                 toolCall.parsedArguments,
                 request.signal,
               );
-              toolOutputText = serializeToolOutput(rawResult);
+            }
+            const toolDurationMs = Math.max(
+              0,
+              Math.round(performance.now() - toolStartMs),
+            );
+
+            const boundTool = await boundAndSpillZone3Observation({
+              id: `turn-${nextTurnId}-tool-${toolCallsExecuted.length + 1}`,
+              role: "tool",
+              rawContent: rawToolResult,
+              toolName: toolCall.name,
+              callId: toolCall.id,
+              status: toolStatus,
+              durationMs: toolDurationMs,
+              spillThresholdBytes,
+              previewMaxBytes,
+              remainingTurnBytes: turnObservationBudget.remainingBytes,
+              blobStore: options.blobStore,
+              onSpillBlob: options.onSpillBlob,
+            });
+            turnObservationBudget.consume(boundTool.writtenBytes);
+            if (boundTool.strippedThinkingText.length > 0) {
+              request.onThinkingDelta?.(boundTool.strippedThinkingText);
+            }
+            if (boundTool.blobSha256 !== undefined) {
+              turnSpilledBlobHashes.push(boundTool.blobSha256);
             }
 
             toolCallsExecuted.push(toolCall);
             wireMessages.push({
               role: "tool",
               tool_call_id: toolCall.id,
-              content: toolOutputText,
+              content: boundTool.entry.content,
             });
-            newDialogueEntries.push({
-              id: `turn-${nextTurnId}-tool-${toolCallsExecuted.length}`,
-              role: "tool",
-              content: toolOutputText,
-            });
+            newDialogueEntries.push(boundTool.entry);
           }
         }
       } catch (error) {
@@ -828,18 +1028,52 @@ export function createBuiltInAgentRuntime(
             compiledWithTelemetry.cacheReadRatio ??
             accumulatedUsage?.cacheReadRatio,
           compiledContext: compiledWithTelemetry,
+          spilledBlobHashes:
+            turnSpilledBlobHashes.length > 0
+              ? turnSpilledBlobHashes
+              : undefined,
+          contextRef: compiledWithTelemetry.contextRef,
         };
       }
 
       commitTurnSpend();
       turnCounter = nextTurnId;
 
-      newDialogueEntries.push({
+      const boundAssistant = await boundAndSpillZone3Observation({
         id: `turn-${nextTurnId}-assistant`,
         role: "assistant",
-        content: finalAnswer,
+        rawContent: finalAnswer,
+        spillThresholdBytes,
+        previewMaxBytes,
+        touchedPaths: request.touchedPaths,
+        producedCommits: request.producedCommits,
+        blobStore: options.blobStore,
+        onSpillBlob: options.onSpillBlob,
       });
-      dialogueHistory.push(...newDialogueEntries);
+      if (boundAssistant.blobSha256 !== undefined) {
+        turnSpilledBlobHashes.push(boundAssistant.blobSha256);
+      }
+      newDialogueEntries.push(boundAssistant.entry);
+
+      if (compiled.appliedCompactionTier > 0) {
+        const survivingPrior =
+          compiled.zone3AppendOnlyDialogue.at(-1)?.id === userEntry.id
+            ? compiled.zone3AppendOnlyDialogue.slice(0, -1)
+            : compiled.zone3AppendOnlyDialogue;
+        dialogueHistory.length = 0;
+        dialogueHistory.push(...survivingPrior, ...newDialogueEntries);
+        activeContextRef = compiled.contextRef;
+      } else {
+        dialogueHistory.push(...newDialogueEntries);
+      }
+
+      spilledBlobCount += turnSpilledBlobHashes.length;
+      persistTurnToHarness(
+        effectiveSessionId,
+        compiled,
+        newDialogueEntries,
+        accumulatedUsage,
+      );
 
       const compiledWithTelemetry = finalizeCompiledTelemetry(
         compiled,
@@ -864,6 +1098,9 @@ export function createBuiltInAgentRuntime(
           compiledWithTelemetry.cacheReadRatio ??
           accumulatedUsage?.cacheReadRatio,
         compiledContext: compiledWithTelemetry,
+        spilledBlobHashes:
+          turnSpilledBlobHashes.length > 0 ? turnSpilledBlobHashes : undefined,
+        contextRef: compiledWithTelemetry.contextRef,
       };
     },
 
@@ -875,15 +1112,21 @@ export function createBuiltInAgentRuntime(
         dialogueLength: dialogueHistory.length,
         lastCachedTokens: previousUsage?.cachedPromptTokens,
         lastCacheReadRatio: previousUsage?.cacheReadRatio,
+        activeContextRef,
+        spilledBlobCount,
       };
     },
 
     resetSession(): void {
       dialogueHistory.length = 0;
+      entryIdToDbTurnId.clear();
       previousZone1Sha256 = undefined;
       previousUsage = undefined;
       cumulativeSessionUsd = 0;
       turnCounter = 0;
+      resetGeneration += 1;
+      activeContextRef = undefined;
+      spilledBlobCount = 0;
     },
   };
 }
