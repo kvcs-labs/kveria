@@ -44,6 +44,7 @@ import {
   invokeOpenAiCompatibleChat,
   type OpenAiChatMessage,
 } from "./openai-adapter.ts";
+import type { PromptRevisionSnapshot } from "./prompt-revisions.ts";
 import {
   AgentRuntimeError,
   type AgentFallbackReason,
@@ -67,6 +68,12 @@ export interface AgentSessionStats {
   readonly cumulativeSessionUsd: number;
   /** Zone 1 SHA-256 digest from the most recent completed turn, if any. */
   readonly previousZone1Sha256?: string;
+  /** Zone 1a static protocol + tool-schema SHA-256 digest from the most recent completed turn, if any. */
+  readonly previousZone1aSha256?: string;
+  /** Zone 1b policy SHA-256 digest from the most recent completed turn, if any. */
+  readonly previousZone1bSha256?: string;
+  /** Task-start pinned Zone 1b prompt revision SHA-256, if active. */
+  readonly pinnedPromptRevisionSha256?: string;
   /** Number of Zone 3 dialogue entries currently buffered in session history. */
   readonly dialogueLength: number;
   /** Measured cached prompt tokens from the most recent completed turn, if reported. */
@@ -109,11 +116,30 @@ export interface BuiltInAgentRuntime {
    */
   getSessionStats(): AgentSessionStats;
   /**
-   * Clears Zone 3 session history, prefix-cache digest, and cumulative spend.
+   * Clears Zone 3 session history, prefix-cache digest, and cumulative spend,
+   * promoting any boundary-queued prompt revision on `promptRevisionManager`.
    *
    * @returns Nothing.
    */
   resetSession(): void;
+  /**
+   * Advances to a new task boundary without clearing Zone 3 dialogue, promoting
+   * any queued approved Zone 1b revision (`pendingNextBoundaryRevisionSha256`)
+   * and pinning the updated hash in `sessions.pinned_prompt_revision_sha256`.
+   *
+   * @returns Newly pinned prompt revision SHA-256, if any.
+   */
+  advanceTaskBoundary(): string | undefined;
+  /**
+   * Immediately applies an approved Zone 1b prompt revision mid-session (user
+   * "Apply now" acknowledgment of one cold KV-cache write), updating both runtime
+   * state and `sessions.pinned_prompt_revision_sha256`.
+   *
+   * @param sha256 Optional approved revision SHA-256 (defaults to pending boundary or active revision).
+   * @returns Newly pinned prompt revision SHA-256, if any.
+   * @throws {AgentRuntimeError} With `INVALID_CONFIG` if `sha256` is missing or unapproved.
+   */
+  applyPromptRevisionNow(sha256?: string): string | undefined;
 }
 
 function isAbortError(error: unknown, signal?: AbortSignal): boolean {
@@ -448,8 +474,10 @@ function validateRuntimeOptions(options: BuiltInAgentRuntimeOptions): void {
   );
   try {
     validateZone1PeerInvariance(
-      options.frozenSystemRules,
+      options.zone1aProtocolRules ?? options.frozenSystemRules ?? [],
       options.agentContext,
+      options.zone1bPolicyRules,
+      options.zone1aToolSchemas,
     );
   } catch (error) {
     if (error instanceof ThreeZoneInvariantError) {
@@ -480,7 +508,13 @@ export function createBuiltInAgentRuntime(
 ): BuiltInAgentRuntime {
   validateRuntimeOptions(options);
 
-  const frozenSystemRules = [...options.frozenSystemRules];
+  const zone1aRules = [
+    ...(options.zone1aProtocolRules ?? options.frozenSystemRules ?? []),
+  ];
+  const zone1aToolSchemas = options.zone1aToolSchemas;
+  const revisionManager = options.promptRevisionManager;
+  const effectiveHarnessDb =
+    options.harnessDatabase ?? revisionManager?.harnessDatabase;
   const dialogueHistory: DialogueEntry[] = [];
   const entryIdToDbTurnId = new Map<string, string>();
   const spillThresholdBytes =
@@ -493,7 +527,15 @@ export function createBuiltInAgentRuntime(
     options.budgetPolicy.observationPreviewMaxBytes ??
     DEFAULT_OBSERVATION_PREVIEW_MAX_BYTES;
 
+  let activeZone1bRules: readonly string[] | undefined =
+    options.zone1bPolicyRules !== undefined
+      ? [...options.zone1bPolicyRules]
+      : undefined;
+  let pinnedPromptRevisionSha256: string | undefined =
+    options.pinnedPromptRevisionSha256;
   let previousZone1Sha256: string | undefined;
+  let previousZone1aSha256: string | undefined;
+  let previousZone1bSha256: string | undefined;
   let previousUsage: AgentTurnUsage | undefined;
   let cumulativeSessionUsd = 0;
   let turnCounter = 0;
@@ -511,6 +553,123 @@ export function createBuiltInAgentRuntime(
     );
   }
 
+  function validateZone1bRulesOrThrow(
+    rules: readonly string[] | undefined,
+  ): void {
+    try {
+      validateZone1PeerInvariance(
+        zone1aRules,
+        options.agentContext,
+        rules,
+        zone1aToolSchemas,
+      );
+    } catch (error) {
+      if (error instanceof ThreeZoneInvariantError) {
+        throw new AgentRuntimeError("INVALID_CONFIG", error.message, {
+          cause: error,
+        });
+      }
+      throw error;
+    }
+  }
+
+  function resolveApprovedRevisionOrThrow(
+    sha256: string,
+  ): PromptRevisionSnapshot {
+    if (revisionManager === undefined) {
+      throw new AgentRuntimeError(
+        "INVALID_CONFIG",
+        "Cannot resolve prompt revision without promptRevisionManager.",
+      );
+    }
+    const rev = revisionManager.getRevision(sha256);
+    if (rev === undefined) {
+      throw new AgentRuntimeError(
+        "INVALID_CONFIG",
+        `Prompt revision not found: ${sha256}`,
+      );
+    }
+    if (rev.status !== "approved") {
+      throw new AgentRuntimeError(
+        "INVALID_CONFIG",
+        `Prompt revision ${sha256} is not approved (status: ${rev.status}).`,
+      );
+    }
+    return rev;
+  }
+
+  function syncPinnedRevisionAtStartOrBoundary(
+    forceBoundarySwitch: boolean,
+  ): string | undefined {
+    const initSessionId = resolveSessionId();
+    if (revisionManager === undefined) {
+      if (
+        pinnedPromptRevisionSha256 !== undefined &&
+        effectiveHarnessDb !== undefined
+      ) {
+        const record = effectiveHarnessDb.getPromptRevision(
+          pinnedPromptRevisionSha256,
+        );
+        if (record !== undefined && record.approvedBy === null) {
+          throw new AgentRuntimeError(
+            "INVALID_CONFIG",
+            `Cannot pin unapproved prompt revision ${pinnedPromptRevisionSha256}.`,
+          );
+        }
+      }
+      return pinnedPromptRevisionSha256;
+    }
+
+    const existingSession =
+      initSessionId !== undefined
+        ? effectiveHarnessDb?.getSession(initSessionId)
+        : undefined;
+
+    if (
+      !forceBoundarySwitch &&
+      options.pinnedPromptRevisionSha256 === undefined &&
+      existingSession?.pinnedPromptRevisionSha256 !== null &&
+      existingSession?.pinnedPromptRevisionSha256 !== undefined
+    ) {
+      const pinnedRev = resolveApprovedRevisionOrThrow(
+        existingSession.pinnedPromptRevisionSha256,
+      );
+      validateZone1bRulesOrThrow(pinnedRev.rules);
+      activeZone1bRules = [...pinnedRev.rules];
+      pinnedPromptRevisionSha256 = pinnedRev.sha256;
+      return pinnedPromptRevisionSha256;
+    }
+
+    let targetRev: PromptRevisionSnapshot | undefined;
+    if (
+      !forceBoundarySwitch &&
+      options.pinnedPromptRevisionSha256 !== undefined
+    ) {
+      targetRev = resolveApprovedRevisionOrThrow(
+        options.pinnedPromptRevisionSha256,
+      );
+    } else {
+      revisionManager.applyPendingRevisionAtBoundary();
+      targetRev = revisionManager.getActiveRevision();
+    }
+
+    if (targetRev !== undefined) {
+      validateZone1bRulesOrThrow(targetRev.rules);
+      activeZone1bRules = [...targetRev.rules];
+      pinnedPromptRevisionSha256 = targetRev.sha256;
+      if (existingSession !== undefined && initSessionId !== undefined) {
+        revisionManager.pinRevisionForSession(initSessionId, {
+          revisionSha256: targetRev.sha256,
+          forceBoundarySwitch: true,
+        });
+      }
+    }
+
+    return pinnedPromptRevisionSha256;
+  }
+
+  syncPinnedRevisionAtStartOrBoundary(false);
+
   function compileTurnContext(
     userEntry: DialogueEntry,
     semiStaticFacts: readonly SnapshotFact[] = [],
@@ -525,7 +684,10 @@ export function createBuiltInAgentRuntime(
   } {
     try {
       const compiled = compileThreeZoneContext({
-        frozenSystemRules,
+        zone1aProtocolRules: zone1aRules,
+        zone1aToolSchemas,
+        zone1bPolicyRules: activeZone1bRules,
+        zone1bRevisionSha256: pinnedPromptRevisionSha256,
         semiStaticFacts,
         dialogue: [...dialogueHistory, userEntry],
         dialogueBudgetBytes: options.budgetPolicy.dialogueBudgetBytes,
@@ -567,16 +729,28 @@ export function createBuiltInAgentRuntime(
     entries: readonly DialogueEntry[],
     usage: AgentTurnUsage | undefined,
   ): void {
-    const harnessDb = options.harnessDatabase;
+    const harnessDb = effectiveHarnessDb;
     if (harnessDb === undefined || sessionId === undefined) {
       return;
     }
-    if (harnessDb.getSession(sessionId) === undefined) {
+    const fkSafePinnedSha =
+      pinnedPromptRevisionSha256 !== undefined &&
+      harnessDb.getPromptRevision(pinnedPromptRevisionSha256) !== undefined
+        ? pinnedPromptRevisionSha256
+        : null;
+    const existingSession = harnessDb.getSession(sessionId);
+    if (existingSession === undefined) {
       harnessDb.createSession({
         id: sessionId,
         vaultId: options.vaultId ?? "default",
         runtimeKind: "builtin",
+        pinnedPromptRevisionSha256: fkSafePinnedSha,
       });
+    } else if (
+      existingSession.pinnedPromptRevisionSha256 === null &&
+      fkSafePinnedSha !== null
+    ) {
+      harnessDb.pinSessionPromptRevision(sessionId, fkSafePinnedSha);
     }
 
     const genSuffix = resetGeneration > 0 ? `:r${resetGeneration}` : "";
@@ -598,6 +772,7 @@ export function createBuiltInAgentRuntime(
           entry.role === "user" && compiled.zone2SemiStaticSnapshot.length > 0
             ? compiled.zone2SemiStaticSnapshot
             : null,
+        promptRevisionSha256: fkSafePinnedSha,
         touchedPaths: entry.touchedPaths,
         producedCommits: entry.producedCommits,
       });
@@ -841,6 +1016,8 @@ export function createBuiltInAgentRuntime(
         }
         if (completedRemoteCalls > 0) {
           previousZone1Sha256 = compiled.zone1Sha256;
+          previousZone1aSha256 = compiled.zone1aSha256;
+          previousZone1bSha256 = compiled.zone1bSha256;
           if (accumulatedUsage !== undefined) {
             previousUsage = accumulatedUsage;
           }
@@ -1073,6 +1250,11 @@ export function createBuiltInAgentRuntime(
           estimatedActualUsd: turnAccruedUsd,
           cumulativeSessionUsd,
           zone1Sha256: compiled.zone1Sha256,
+          zone1aSha256: compiled.zone1aSha256,
+          zone1bSha256: compiled.zone1bSha256,
+          ...(pinnedPromptRevisionSha256 !== undefined
+            ? { pinnedPromptRevisionSha256 }
+            : {}),
           zone1CacheHit: costEstimate.zone1CacheHit,
           usage: accumulatedUsage,
           cachedTokens: compiledWithTelemetry.cachedTokens,
@@ -1147,6 +1329,11 @@ export function createBuiltInAgentRuntime(
         estimatedActualUsd: turnAccruedUsd,
         cumulativeSessionUsd,
         zone1Sha256: compiled.zone1Sha256,
+        zone1aSha256: compiled.zone1aSha256,
+        zone1bSha256: compiled.zone1bSha256,
+        ...(pinnedPromptRevisionSha256 !== undefined
+          ? { pinnedPromptRevisionSha256 }
+          : {}),
         zone1CacheHit: costEstimate.zone1CacheHit,
         usage: accumulatedUsage,
         cachedTokens: compiledWithTelemetry.cachedTokens,
@@ -1169,6 +1356,9 @@ export function createBuiltInAgentRuntime(
         turnCount: turnCounter,
         cumulativeSessionUsd,
         previousZone1Sha256,
+        previousZone1aSha256,
+        previousZone1bSha256,
+        pinnedPromptRevisionSha256,
         dialogueLength: dialogueHistory.length,
         lastCachedTokens: previousUsage?.cachedPromptTokens,
         lastCacheReadRatio: previousUsage?.cacheReadRatio,
@@ -1181,12 +1371,59 @@ export function createBuiltInAgentRuntime(
       dialogueHistory.length = 0;
       entryIdToDbTurnId.clear();
       previousZone1Sha256 = undefined;
+      previousZone1aSha256 = undefined;
+      previousZone1bSha256 = undefined;
       previousUsage = undefined;
       cumulativeSessionUsd = 0;
       turnCounter = 0;
       resetGeneration += 1;
       activeContextRef = undefined;
       spilledBlobCount = 0;
+      if (revisionManager !== undefined) {
+        syncPinnedRevisionAtStartOrBoundary(true);
+      }
+    },
+
+    advanceTaskBoundary(): string | undefined {
+      return syncPinnedRevisionAtStartOrBoundary(true);
+    },
+
+    applyPromptRevisionNow(sha256?: string): string | undefined {
+      if (revisionManager === undefined) {
+        throw new AgentRuntimeError(
+          "INVALID_CONFIG",
+          "applyPromptRevisionNow requires a promptRevisionManager.",
+        );
+      }
+      let targetRev: PromptRevisionSnapshot | undefined;
+      if (sha256 !== undefined) {
+        targetRev = resolveApprovedRevisionOrThrow(sha256);
+        revisionManager.rollbackToRevision(targetRev.sha256, {
+          applyImmediately: true,
+        });
+      } else {
+        targetRev =
+          revisionManager.applyPendingRevisionAtBoundary() ??
+          revisionManager.getActiveRevision();
+      }
+      if (targetRev === undefined) {
+        return pinnedPromptRevisionSha256;
+      }
+      validateZone1bRulesOrThrow(targetRev.rules);
+      activeZone1bRules = [...targetRev.rules];
+      pinnedPromptRevisionSha256 = targetRev.sha256;
+
+      const sessionId = resolveSessionId();
+      if (
+        sessionId !== undefined &&
+        effectiveHarnessDb?.getSession(sessionId) !== undefined
+      ) {
+        revisionManager.pinRevisionForSession(sessionId, {
+          revisionSha256: targetRev.sha256,
+          forceBoundarySwitch: true,
+        });
+      }
+      return pinnedPromptRevisionSha256;
     },
   };
 }
