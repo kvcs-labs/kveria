@@ -45,6 +45,12 @@ export const DEFAULT_KEYBINDINGS: readonly KeybindingEntry[] = [
     description: "Global Vault Grep Search",
   },
   {
+    commandId: "workbench.qcceSearch",
+    chord: "Mod+Shift+K",
+    when: "global",
+    description: "Ask Vault (QCCE Evidence Search)",
+  },
+  {
     commandId: "workbench.toggleSidebar",
     chord: "Mod+B",
     when: "global",

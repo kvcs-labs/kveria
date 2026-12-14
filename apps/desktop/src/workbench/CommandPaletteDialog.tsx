@@ -31,6 +31,8 @@ export interface CommandPaletteDialogProps {
   readonly initialQuery?: string;
   readonly items: readonly CommandPaletteActionItem[];
   readonly onClose: () => void;
+  readonly onSwitchToExactGrep?: (initialQuery: string) => void;
+  readonly onSwitchToAskVault?: (initialQuery: string) => void;
 }
 
 /**
@@ -48,6 +50,8 @@ export function CommandPaletteDialog({
   initialQuery = "",
   items,
   onClose,
+  onSwitchToExactGrep,
+  onSwitchToAskVault,
 }: CommandPaletteDialogProps) {
   const t = getWorkbenchTranslations(locale);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
@@ -234,7 +238,7 @@ export function CommandPaletteDialog({
       }}
     >
       <header
-        className="flex items-center justify-between border-b px-4 py-3"
+        className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3"
         style={{ borderColor: "var(--border-subtle)" }}
       >
         <h1
@@ -248,13 +252,61 @@ export function CommandPaletteDialog({
               : t.commandPaletteTitle}
           </span>
         </h1>
-        <button
-          type="button"
-          onClick={onClose}
-          className="kveria-btn px-2.5 py-1 text-xs font-medium"
-        >
-          {t.settingsCloseButton}
-        </button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {mode === "quick-open" &&
+            (onSwitchToExactGrep !== undefined ||
+              onSwitchToAskVault !== undefined) && (
+              <div
+                role="group"
+                aria-label={t.searchTierGroupLabel}
+                className="flex items-center gap-1 rounded-full border p-0.5"
+                style={{
+                  backgroundColor: "var(--surface-panel)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <span
+                  data-active="true"
+                  className="kveria-pill-chip px-2.5 py-0.5 text-[11px] font-medium"
+                >
+                  {t.searchTierQuickOpen}
+                </span>
+                {onSwitchToExactGrep !== undefined && (
+                  <button
+                    type="button"
+                    data-testid="kveria-palette-tier-grep"
+                    onClick={() => {
+                      onClose();
+                      onSwitchToExactGrep(query);
+                    }}
+                    className="kveria-pill-chip border-transparent px-2.5 py-0.5 text-[11px] font-medium"
+                  >
+                    {t.searchTierExactText}
+                  </button>
+                )}
+                {onSwitchToAskVault !== undefined && (
+                  <button
+                    type="button"
+                    data-testid="kveria-palette-tier-qcce"
+                    onClick={() => {
+                      onClose();
+                      onSwitchToAskVault(query);
+                    }}
+                    className="kveria-pill-chip border-transparent px-2.5 py-0.5 text-[11px] font-medium"
+                  >
+                    {t.searchTierAskVault}
+                  </button>
+                )}
+              </div>
+            )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="kveria-btn px-2.5 py-1 text-xs font-medium"
+          >
+            {t.settingsCloseButton}
+          </button>
+        </div>
       </header>
 
       <div

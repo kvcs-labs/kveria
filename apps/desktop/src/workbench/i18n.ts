@@ -244,6 +244,43 @@ export interface WorkbenchTranslationCatalog {
   readonly vaultGrepSkippedFormat: string;
   readonly vaultGrepOpenNewTab: string;
   readonly vaultGrepLocationLabel: string;
+  readonly searchTierQuickOpen: string;
+  readonly searchTierExactText: string;
+  readonly searchTierAskVault: string;
+  readonly searchTierGroupLabel: string;
+  readonly searchAskInsteadButton: string;
+  readonly qcceQueryLabel: string;
+  readonly qcceQueryPlaceholder: string;
+  readonly qcceQuerySubmitButton: string;
+  readonly qcceQuerySearching: string;
+  readonly qcceQueryResetButton: string;
+  readonly qcceLocalCostBadge: string;
+  readonly qcceLocalCostTooltip: string;
+  readonly qcceL0FallbackBanner: string;
+  readonly qcceL1PartialBanner: string;
+  readonly qcceCoverageL0Tag: string;
+  readonly qcceCoverageL1Tag: string;
+  readonly qcceFilterToggleButton: string;
+  readonly qcceFilterPopoverLabel: string;
+  readonly qcceFilterAsOfLabel: string;
+  readonly qcceFilterAsOfPlaceholder: string;
+  readonly qcceFilterAsOfHint: string;
+  readonly qcceFilterMaxResultsLabel: string;
+  readonly qcceFilterApplyButton: string;
+  readonly qcceFilterResetButton: string;
+  readonly qcceSynthesizeButton: string;
+  readonly qcceSynthesizeLocalEstimate: string;
+  readonly qcceSynthesizeCloudEstimate: string;
+  readonly qcceSynthesizeAirGappedNote: string;
+  readonly qcceSynthesizeHandoffNotice: string;
+  readonly qcceEmptyQueryResult: string;
+  readonly qcceEmptyQueryHint: string;
+  readonly qcceMetaSummaryFormat: string;
+  readonly commandCmdQcceSearch: string;
+  readonly agentsSynthesisQueueTitle: string;
+  readonly agentsSynthesisQueueSubtitle: string;
+  readonly agentsSynthesisQueueManualNote: string;
+  readonly agentsSynthesisQueueDismiss: string;
   readonly emptyOpenFolderPlaceholder: string;
   readonly emptyOpenFolderSubmit: string;
   readonly emptyOpenManifestPlaceholder: string;
@@ -722,6 +759,50 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     vaultGrepSkippedFormat: "Skipped {binary} binary · {oversize} >4 MiB",
     vaultGrepOpenNewTab: "New Tab",
     vaultGrepLocationLabel: "Line {line}, Col {col} · UTF-8 byte {byte}",
+    searchTierQuickOpen: "Quick Open",
+    searchTierExactText: "Exact Text",
+    searchTierAskVault: "Ask Vault",
+    searchTierGroupLabel: "Search modes",
+    searchAskInsteadButton: "Ask Your Vault Instead",
+    qcceQueryLabel: "Ask your vault a question",
+    qcceQueryPlaceholder:
+      "Ask a question or search concepts across your vault...",
+    qcceQuerySubmitButton: "Ask",
+    qcceQuerySearching: "Searching...",
+    qcceQueryResetButton: "Reset",
+    qcceLocalCostBadge: "$0 · Local Query",
+    qcceLocalCostTooltip: "Runs locally with zero AI model spend.",
+    qcceL0FallbackBanner:
+      "Keyword match only (semantic graph not extracted yet)",
+    qcceL1PartialBanner:
+      "Partial semantic extraction — some matching notes used keyword fallback",
+    qcceCoverageL0Tag: "L0 Keyword",
+    qcceCoverageL1Tag: "L1 Grounded",
+    qcceFilterToggleButton: "Filters",
+    qcceFilterPopoverLabel: "Evidence query options",
+    qcceFilterAsOfLabel: "Point in time (As-of)",
+    qcceFilterAsOfPlaceholder: "Latest (or YYYY-MM-DD / step #)",
+    qcceFilterAsOfHint: "Leave blank to query the latest state.",
+    qcceFilterMaxResultsLabel: "Max results",
+    qcceFilterApplyButton: "Apply",
+    qcceFilterResetButton: "Reset to latest (20)",
+    qcceSynthesizeButton: "Synthesize with AI",
+    qcceSynthesizeLocalEstimate: "Est. ~{tokens} tokens · $0 Local",
+    qcceSynthesizeCloudEstimate: "Est. ~{tokens} tokens · ~${cost}",
+    qcceSynthesizeAirGappedNote: "Air-Gapped · Local Queue Only",
+    qcceSynthesizeHandoffNotice:
+      "Prepared {count} grounded evidence cards for AI synthesis. Review and submit in Agent Multiplexer.",
+    qcceEmptyQueryResult: 'No matching evidence found for "{query}".',
+    qcceEmptyQueryHint:
+      "Try fewer keywords, clear the point-in-time filter, or switch to Exact Text.",
+    qcceMetaSummaryFormat: "{count} evidence cards · Point #{seq}",
+    commandCmdQcceSearch: "Search: Ask Vault (Evidence Search)",
+    agentsSynthesisQueueTitle: "Prepared Evidence Synthesis Prompt",
+    agentsSynthesisQueueSubtitle:
+      "Review the grounded evidence context below before invoking any model.",
+    agentsSynthesisQueueManualNote:
+      "No model was called automatically — explicit approval is required before sending.",
+    agentsSynthesisQueueDismiss: "Clear Context",
     emptyOpenFolderPlaceholder: "/path/to/local/notes-folder",
     emptyOpenFolderSubmit: "Open Folder",
     emptyOpenManifestPlaceholder: "/path/to/my-vault.vault.jsonc",
@@ -1204,6 +1285,46 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
       "已跳过 {binary} 个二进制 · {oversize} 个超过 4 MiB 文件",
     vaultGrepOpenNewTab: "新标签页",
     vaultGrepLocationLabel: "第 {line} 行，第 {col} 列 · UTF-8 字节 {byte}",
+    searchTierQuickOpen: "快速打开",
+    searchTierExactText: "精确文本",
+    searchTierAskVault: "提问检索",
+    searchTierGroupLabel: "搜索模式",
+    searchAskInsteadButton: "改为向 Vault 提问",
+    qcceQueryLabel: "向 Vault 提出问题",
+    qcceQueryPlaceholder: "输入问题或概念，检索带引文的证据卡片...",
+    qcceQuerySubmitButton: "查询",
+    qcceQuerySearching: "检索中...",
+    qcceQueryResetButton: "重置",
+    qcceLocalCostBadge: "$0 · 本地免费查询",
+    qcceLocalCostTooltip: "纯本地执行，不消耗任何模型费用。",
+    qcceL0FallbackBanner: "仅关键词匹配（语义图谱尚未提取）",
+    qcceL1PartialBanner: "部分语义已提取——部分匹配笔记使用了关键词回退",
+    qcceCoverageL0Tag: "L0 关键词",
+    qcceCoverageL1Tag: "L1 语义图谱",
+    qcceFilterToggleButton: "筛选条件",
+    qcceFilterPopoverLabel: "证据查询选项",
+    qcceFilterAsOfLabel: "时间点（截至）",
+    qcceFilterAsOfPlaceholder: "最新（或 YYYY-MM-DD / 步序号）",
+    qcceFilterAsOfHint: "留空以查询最新状态。",
+    qcceFilterMaxResultsLabel: "最大结果数",
+    qcceFilterApplyButton: "应用",
+    qcceFilterResetButton: "恢复默认（最新 · 20 条）",
+    qcceSynthesizeButton: "使用 AI 综合回答",
+    qcceSynthesizeLocalEstimate: "预计约 {tokens} tokens · $0 本地",
+    qcceSynthesizeCloudEstimate: "预计约 {tokens} tokens · 约 ${cost}",
+    qcceSynthesizeAirGappedNote: "离线隔离 · 仅本地排队",
+    qcceSynthesizeHandoffNotice:
+      "已将 {count} 条可信证据卡片加入 AI 综合队列，请在 Agent 多路复用器中确认提交。",
+    qcceEmptyQueryResult: "未找到与“{query}”相关的证据。",
+    qcceEmptyQueryHint:
+      "请尝试减少关键词、清除时间点筛选，或切换到精确文本搜索。",
+    qcceMetaSummaryFormat: "{count} 条证据卡片 · 时间点 #{seq}",
+    commandCmdQcceSearch: "搜索：向 Vault 提问（证据检索）",
+    agentsSynthesisQueueTitle: "待确认的证据综合提示词",
+    agentsSynthesisQueueSubtitle: "请在调用模型前检查以下可信证据上下文。",
+    agentsSynthesisQueueManualNote:
+      "尚未自动调用任何模型——发送前需要您的明确确认。",
+    agentsSynthesisQueueDismiss: "清除上下文",
     emptyOpenFolderPlaceholder: "/path/to/local/notes-folder",
     emptyOpenFolderSubmit: "打开文件夹",
     emptyOpenManifestPlaceholder: "/path/to/my-vault.vault.jsonc",

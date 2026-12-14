@@ -22,6 +22,7 @@ import {
   type ProfileConfig,
   type ProfileEditorBehaviorConfig,
   type ThemeMode,
+  type VaultCoverageTier,
   type VaultFileGroup,
   type VaultGrepMatch,
   type VaultGrepMode,
@@ -86,6 +87,7 @@ import {
   DEFAULT_PRIVACY_COST_SETTINGS,
   DEFAULT_WORKBENCH_DOCUMENT,
   DEMO_INSTALLED_PLUGINS,
+  buildK5SpanFromQuote,
   countGroundedEvidenceCards,
   createDemoEvidenceCards,
   createDemoExplorerSources,
@@ -96,6 +98,14 @@ import {
   getWorkbenchTranslations,
   type WorkbenchTranslationCatalog,
 } from "./workbench/i18n.ts";
+import {
+  DEFAULT_QCCE_MAX_CARDS,
+  buildSynthesisPromptPreview,
+  clampQcceMaxCards,
+  estimateEvidenceSynthesis,
+  parseAsOfInput,
+  parseVisualAnchorTarget,
+} from "./workbench/qcce-helpers.ts";
 import {
   getKveriaBridge,
   type BridgePluginListItem,
@@ -109,11 +119,14 @@ import {
   type GraphProvenanceTarget,
   type InstalledPluginEntry,
   type KveriaRendererBridge,
+  type PendingSynthesisContext,
   type PluginFaultStatus,
   type PrivacyCostSettings,
+  type QcceQueryResultSummary,
   type RecoveryActionId,
   type SettingsSectionId,
   type VaultExplorerNode,
+  type VaultSearchTier,
 } from "./workbench/types.ts";
 import { inferExplorerKindFromName } from "./workbench/VaultExplorer.tsx";
 
@@ -195,6 +208,22 @@ export interface WorkbenchState {
   readonly vaultGrepLoading: boolean;
   readonly vaultGrepError: string | null;
   readonly vaultGrepResult: VaultGrepResult | null;
+  readonly vaultSearchTier: VaultSearchTier;
+  readonly qcceQuery: string;
+  readonly qcceAsOfInput: string;
+  readonly qcceMaxCards: number;
+  readonly qcceLoading: boolean;
+  readonly qcceError: string | null;
+  readonly qcceLastQuery: string | null;
+  readonly qcceCoverageTier: VaultCoverageTier | null;
+  readonly qcceDegradedToL0KeywordOnly: boolean;
+  readonly qcceL0FallbackNotice: string | null;
+  readonly qcceLocalQueryCostUsd: number;
+  readonly qcceAsOfCommitSeq: number | null;
+  readonly qcceHeadCommitSeq: number | null;
+  readonly qcceHorizon: string | number | null;
+  readonly pendingSynthesisContext: PendingSynthesisContext | null;
+  readonly synthesisHandoffNotice: string | null;
   readonly pendingJumpLocation: PendingJumpLocation | null;
   readonly graphProjection: GraphProjectionSnapshot | null;
   readonly graphCommits: readonly GraphCommitSummary[];
@@ -363,6 +392,21 @@ export interface WorkbenchState {
     readonly maxMatches?: number;
   }) => Promise<VaultGrepResult | null>;
   jumpToVaultGrepMatch: (match: VaultGrepMatch, openInNewTab?: boolean) => void;
+  setVaultSearchTier: (tier: VaultSearchTier) => void;
+  openQcceSearchDialog: (initialQuery?: string) => void;
+  setQcceQuery: (query: string) => void;
+  setQcceAsOfInput: (asOf: string) => void;
+  setQcceMaxCards: (maxCards: number) => void;
+  resetQcceQuery: () => void;
+  runQcceQuery: (overrides?: {
+    readonly question?: string;
+    readonly asOfInput?: string;
+    readonly maxCards?: number;
+  }) => Promise<QcceQueryResultSummary | null>;
+  handoffEvidenceToAgentSynthesis: (options?: {
+    readonly cardIds?: readonly string[];
+  }) => PendingSynthesisContext | null;
+  clearPendingSynthesisContext: () => void;
   toggleAgentTerminal: () => void;
   setPtyCapabilityApproved: (approved: boolean) => void;
   openPtySession: (
@@ -961,6 +1005,145 @@ function findExplorerNodeForGrepMatch(
   );
 }
 
+function findExplorerNodeForEvidenceCard(
+  nodes: readonly VaultExplorerNode[],
+  card: EvidenceCard,
+): VaultExplorerNode | null {
+  const normalizedSourcePath = card.sourcePath.replace(/\\/g, "/");
+  const cleanRel = normalizedSourcePath.replace(/^\/+/, "");
+  const relSuffix = cleanRel.length > 0 ? `/${cleanRel}` : "";
+  const expectedNodeId =
+    card.sourceRefId !== undefined && cleanRel.length > 0
+      ? `node:${card.sourceRefId}:${cleanRel}`
+      : null;
+
+  const search = (
+    list: readonly VaultExplorerNode[],
+    predicate: (node: VaultExplorerNode) => boolean,
+  ): VaultExplorerNode | null => {
+    for (const node of list) {
+      if (node.kind !== "folder" && predicate(node)) {
+        return node;
+      }
+      if (node.children !== undefined) {
+        const child = search(node.children, predicate);
+        if (child !== null) {
+          return child;
+        }
+      }
+    }
+    return null;
+  };
+
+  return (
+    search(
+      nodes,
+      (node) => node.path.replace(/\\/g, "/") === normalizedSourcePath,
+    ) ??
+    search(nodes, (node) => node.id === card.sourceId) ??
+    (expectedNodeId !== null
+      ? search(nodes, (node) => node.id === expectedNodeId)
+      : null) ??
+    (card.sourceRefId !== undefined && relSuffix.length > 0
+      ? search(
+          nodes,
+          (node) =>
+            node.sourceRefId === card.sourceRefId &&
+            node.path.replace(/\\/g, "/").endsWith(relSuffix),
+        )
+      : null) ??
+    (relSuffix.length > 0
+      ? search(nodes, (node) =>
+          node.path.replace(/\\/g, "/").endsWith(relSuffix),
+        )
+      : null)
+  );
+}
+
+function buildInMemoryQcceFallbackCards(input: {
+  readonly question: string;
+  readonly maxCards: number;
+  readonly explorerSources: readonly VaultExplorerNode[];
+  readonly noteBuffersByPath: Readonly<Record<string, NoteBufferEntry>>;
+  readonly activeNotePath: string | null;
+  readonly activeDocumentText: string;
+  readonly existingCards: readonly EvidenceCard[];
+}): readonly EvidenceCard[] {
+  const tokens = [
+    ...new Set(
+      input.question
+        .toLowerCase()
+        .split(/[\s,.;:!?()[\]{}"'`]+/)
+        .map((token) => token.trim())
+        .filter((token) => token.length >= 2),
+    ),
+  ];
+  const effectiveTokens =
+    tokens.length > 0 ? tokens : [input.question.trim().toLowerCase()];
+
+  const results: EvidenceCard[] = [];
+  const seenIds = new Set<string>();
+
+  for (const card of input.existingCards) {
+    const haystack =
+      `${card.title}\n${card.quote}\n${card.sourcePath}`.toLowerCase();
+    if (effectiveTokens.some((tok) => haystack.includes(tok))) {
+      results.push(card);
+      seenIds.add(card.id);
+      if (results.length >= input.maxCards) {
+        return results;
+      }
+    }
+  }
+
+  const docs = collectInMemoryGrepDocs(
+    input.explorerSources,
+    input.noteBuffersByPath,
+    input.activeNotePath,
+    input.activeDocumentText,
+  );
+  for (const doc of docs) {
+    const lines = doc.text.split(/\r?\n/);
+    for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
+      const line = lines[lineIdx] ?? "";
+      const trimmed = line.trim();
+      if (trimmed.length === 0) {
+        continue;
+      }
+      const lower = trimmed.toLowerCase();
+      if (!effectiveTokens.some((tok) => lower.includes(tok))) {
+        continue;
+      }
+      const cardId = `l0-${doc.sourceRefId}-${doc.relativePath}-${lineIdx + 1}`;
+      if (seenIds.has(cardId)) {
+        continue;
+      }
+      seenIds.add(cardId);
+      const span = buildK5SpanFromQuote(doc.text, trimmed, doc.relativePath);
+      const docTitle =
+        doc.relativePath.split(/[\\/]/).pop() ?? doc.relativePath;
+      results.push({
+        id: cardId,
+        title: docTitle,
+        targetKind: "note",
+        status: "grounded",
+        sourceId: doc.sourceRefId,
+        sourcePath: doc.docPath,
+        quote: trimmed,
+        quoteSha256: span.quoteSha256,
+        k5Span: span,
+        docTitle,
+        origin: "l0-fts5",
+      });
+      if (results.length >= input.maxCards) {
+        return results;
+      }
+    }
+  }
+
+  return results;
+}
+
 function normalizeNoteNameInput(rawName: string): string {
   const trimmed = rawName.trim().split(/[\\/]/).pop()?.trim() ?? "";
   if (trimmed.length === 0) {
@@ -1110,6 +1293,8 @@ export function createWorkbenchStore(
   let nextJumpSeq = 0;
   let latestVaultGrepReqSeq = 0;
   let latestGraphProjectReqSeq = 0;
+  let latestQcceQueryReqSeq = 0;
+  let nextSynthesisSeq = 0;
 
   const clearedGraphState = () => {
     latestGraphProjectReqSeq += 1;
@@ -1309,6 +1494,22 @@ export function createWorkbenchStore(
       vaultGrepLoading: false,
       vaultGrepError: null,
       vaultGrepResult: null,
+      vaultSearchTier: "grep",
+      qcceQuery: "",
+      qcceAsOfInput: "",
+      qcceMaxCards: DEFAULT_QCCE_MAX_CARDS,
+      qcceLoading: false,
+      qcceError: null,
+      qcceLastQuery: null,
+      qcceCoverageTier: null,
+      qcceDegradedToL0KeywordOnly: false,
+      qcceL0FallbackNotice: null,
+      qcceLocalQueryCostUsd: 0,
+      qcceAsOfCommitSeq: null,
+      qcceHeadCommitSeq: null,
+      qcceHorizon: null,
+      pendingSynthesisContext: null,
+      synthesisHandoffNotice: null,
       pendingJumpLocation: null,
       graphProjection: null,
       graphCommits: [],
@@ -2709,6 +2910,9 @@ export function createWorkbenchStore(
                       activeDocumentText: res.content,
                       lastSavedDocumentText: res.content,
                       noteDirty: false,
+                      ...(prev.activeCitationSpan !== null
+                        ? { activeCitationSpan: { ...prev.activeCitationSpan } }
+                        : {}),
                     }
                   : {}),
                 ...(matchesPendingJump && prev.pendingJumpLocation !== null
@@ -3541,6 +3745,326 @@ export function createWorkbenchStore(
         void get().loadNotePathIntoBuffer(targetPath);
       },
 
+      setVaultSearchTier: (tier) => {
+        set({
+          vaultSearchTier: tier,
+          vaultGrepError: null,
+          qcceError: null,
+        });
+      },
+
+      openQcceSearchDialog: (initialQuery) => {
+        set({
+          vaultGrepOpen: true,
+          vaultSearchTier: "qcce",
+          qcceError: null,
+          ...(initialQuery !== undefined ? { qcceQuery: initialQuery } : {}),
+        });
+        if (initialQuery !== undefined && initialQuery.trim().length > 0) {
+          void get().runQcceQuery({ question: initialQuery });
+        }
+      },
+
+      setQcceQuery: (query) => {
+        set({ qcceQuery: query });
+      },
+
+      setQcceAsOfInput: (asOf) => {
+        set({ qcceAsOfInput: asOf });
+      },
+
+      setQcceMaxCards: (maxCards) => {
+        set({ qcceMaxCards: clampQcceMaxCards(maxCards) });
+      },
+
+      resetQcceQuery: () => {
+        latestQcceQueryReqSeq += 1;
+        const state = get();
+        const rootUri =
+          state.activeVault?.sources[0]?.rootUri ??
+          "$KVERIA_VAULT_PATH/quickstart";
+        const seededCards =
+          state.activeVault !== null
+            ? createDemoEvidenceCards(state.activeDocumentText, rootUri)
+            : [];
+        set({
+          qcceQuery: "",
+          qcceAsOfInput: "",
+          qcceMaxCards: DEFAULT_QCCE_MAX_CARDS,
+          qcceLoading: false,
+          qcceError: null,
+          qcceLastQuery: null,
+          qcceCoverageTier: null,
+          qcceDegradedToL0KeywordOnly: false,
+          qcceL0FallbackNotice: null,
+          qcceLocalQueryCostUsd: 0,
+          qcceAsOfCommitSeq: null,
+          qcceHeadCommitSeq: null,
+          qcceHorizon: null,
+          evidenceCards: seededCards,
+          groundedCardCount: countGroundedEvidenceCards(seededCards),
+        });
+      },
+
+      runQcceQuery: async (overrides) => {
+        const reqSeq = ++latestQcceQueryReqSeq;
+        const state = get();
+        const t = getWorkbenchTranslations(state.locale);
+        const rawQuery = overrides?.question ?? state.qcceQuery;
+        const question = rawQuery.trim();
+        const rawAsOf = overrides?.asOfInput ?? state.qcceAsOfInput;
+        const maxCards = clampQcceMaxCards(
+          overrides?.maxCards ?? state.qcceMaxCards,
+        );
+
+        if (question.length === 0) {
+          set({
+            qcceQuery: rawQuery,
+            qcceAsOfInput: rawAsOf,
+            qcceMaxCards: maxCards,
+            qcceLoading: false,
+            qcceError: null,
+            qcceLastQuery: null,
+            qcceCoverageTier: null,
+            qcceDegradedToL0KeywordOnly: false,
+            qcceL0FallbackNotice: null,
+          });
+          return null;
+        }
+
+        const { asOf, maxRevealOrdinal } = parseAsOfInput(rawAsOf);
+        set({
+          qcceQuery: rawQuery,
+          qcceAsOfInput: rawAsOf,
+          qcceMaxCards: maxCards,
+          qcceLoading: true,
+          qcceError: null,
+        });
+
+        try {
+          const bridge = getKveriaBridge();
+          if (bridge?.queryQcce !== undefined && state.activeVault !== null) {
+            const response = await bridge.queryQcce({
+              vaultId: state.activeVault.id,
+              question,
+              maxCards,
+              ...(maxRevealOrdinal !== null ? { maxRevealOrdinal } : {}),
+              ...(asOf !== null ? { asOf } : {}),
+              locale: state.locale,
+            });
+            if (reqSeq !== latestQcceQueryReqSeq) {
+              return null;
+            }
+
+            const mappedCards: EvidenceCard[] =
+              response.evidenceCards !== undefined
+                ? [...response.evidenceCards]
+                : (response.qcce?.cards ?? []).map((card) => ({
+                    id: card.assertionId,
+                    title: `${card.subjectLabel ?? card.subjectId} · ${card.predicate} · ${card.objectLabel ?? card.objectRef}`,
+                    targetKind: "note" as const,
+                    status: card.needsReview
+                      ? ("stale" as const)
+                      : ("grounded" as const),
+                    sourceId: card.docId,
+                    sourcePath: card.docId,
+                    quote: card.quote,
+                    quoteSha256: card.quoteSha256,
+                    k5Span: {
+                      charStart: card.charStart,
+                      charEnd: card.charEnd,
+                      quote: card.quote,
+                      quoteSha256: card.quoteSha256,
+                      docId: card.docId,
+                      blockId: card.blockId,
+                    },
+                    docTitle: card.docId,
+                    origin: "qcce-l1" as const,
+                    hopDistance: card.hopDistance,
+                    revealOrdinal: card.revealOrdinal,
+                    commitId: card.commitId,
+                  }));
+
+            const coverageTier: VaultCoverageTier =
+              response.coverageTier ??
+              response.qcce?.coverage?.tier ??
+              (mappedCards.some((c) => c.origin !== "l0-fts5")
+                ? "L1_PARTIAL"
+                : "L0_INDEXED");
+            const degraded =
+              response.degradedToL0KeywordOnly ??
+              (coverageTier === "L0_INDEXED" ||
+                ((response.qcce?.cards?.length ?? 0) === 0 &&
+                  (response.ftsHits?.length ?? 0) > 0));
+            const fallbackNotice =
+              response.l0FallbackNotice !== undefined
+                ? response.l0FallbackNotice
+                : degraded
+                  ? (response.qcce?.coverage?.disclosure?.message ??
+                    t.qcceL0FallbackBanner)
+                  : null;
+            const localCost = response.localQueryCostUsd ?? 0;
+            const asOfSeq = response.asOfCommitSeq ?? maxRevealOrdinal ?? 0;
+            const headSeq = response.headCommitSeq ?? asOfSeq;
+            const horizon =
+              response.horizon !== undefined
+                ? response.horizon
+                : (asOf ?? maxRevealOrdinal ?? null);
+
+            set({
+              qcceLoading: false,
+              qcceError: null,
+              qcceLastQuery: question,
+              qcceCoverageTier: coverageTier,
+              qcceDegradedToL0KeywordOnly: degraded,
+              qcceL0FallbackNotice: fallbackNotice,
+              qcceLocalQueryCostUsd: localCost,
+              qcceAsOfCommitSeq: asOfSeq,
+              qcceHeadCommitSeq: headSeq,
+              qcceHorizon: horizon,
+              evidenceCards: mappedCards,
+              groundedCardCount: countGroundedEvidenceCards(mappedCards),
+            });
+
+            return {
+              question,
+              cards: mappedCards,
+              coverageTier,
+              degradedToL0KeywordOnly: degraded,
+              l0FallbackNotice: fallbackNotice,
+              localQueryCostUsd: localCost,
+              asOfCommitSeq: asOfSeq,
+              headCommitSeq: headSeq,
+              horizon,
+            };
+          }
+
+          const fallbackCards = buildInMemoryQcceFallbackCards({
+            question,
+            maxCards,
+            explorerSources: state.explorerSources,
+            noteBuffersByPath: state.noteBuffersByPath,
+            activeNotePath: state.activeNotePath,
+            activeDocumentText: state.activeDocumentText,
+            existingCards: state.evidenceCards,
+          });
+          if (reqSeq !== latestQcceQueryReqSeq) {
+            return null;
+          }
+
+          const coverageTier: VaultCoverageTier = "L0_INDEXED";
+          const degraded = true;
+          const fallbackNotice = t.qcceL0FallbackBanner;
+          const asOfSeq = maxRevealOrdinal ?? 0;
+          const horizon = asOf ?? maxRevealOrdinal ?? null;
+
+          set({
+            qcceLoading: false,
+            qcceError: null,
+            qcceLastQuery: question,
+            qcceCoverageTier: coverageTier,
+            qcceDegradedToL0KeywordOnly: degraded,
+            qcceL0FallbackNotice: fallbackNotice,
+            qcceLocalQueryCostUsd: 0,
+            qcceAsOfCommitSeq: asOfSeq,
+            qcceHeadCommitSeq: 0,
+            qcceHorizon: horizon,
+            evidenceCards: fallbackCards,
+            groundedCardCount: countGroundedEvidenceCards(fallbackCards),
+          });
+
+          return {
+            question,
+            cards: fallbackCards,
+            coverageTier,
+            degradedToL0KeywordOnly: degraded,
+            l0FallbackNotice: fallbackNotice,
+            localQueryCostUsd: 0,
+            asOfCommitSeq: asOfSeq,
+            headCommitSeq: 0,
+            horizon,
+          };
+        } catch (error: unknown) {
+          if (reqSeq !== latestQcceQueryReqSeq) {
+            return null;
+          }
+          set({
+            qcceLoading: false,
+            qcceError: sanitizeUserErrorMessage(error, get().locale),
+          });
+          return null;
+        }
+      },
+
+      handoffEvidenceToAgentSynthesis: (options) => {
+        const state = get();
+        const t = getWorkbenchTranslations(state.locale);
+        const requestedIds = options?.cardIds;
+        const candidateCards =
+          requestedIds !== undefined
+            ? state.evidenceCards.filter((card) =>
+                requestedIds.includes(card.id),
+              )
+            : state.evidenceFilter === "all"
+              ? state.evidenceCards
+              : state.evidenceCards.filter(
+                  (card) => card.status === state.evidenceFilter,
+                );
+        const selectedCards = (
+          candidateCards.length > 0 ? candidateCards : state.evidenceCards
+        ).slice(0, DEFAULT_QCCE_MAX_CARDS);
+
+        if (selectedCards.length === 0) {
+          return null;
+        }
+
+        const queryText = (state.qcceLastQuery ?? state.qcceQuery).trim();
+        const estimate = estimateEvidenceSynthesis(
+          selectedCards,
+          state.profile,
+          state.privacyCostSettings.airGapped,
+        );
+        const context: PendingSynthesisContext = {
+          id: `synth-${++nextSynthesisSeq}`,
+          query: queryText,
+          createdAt: new Date().toISOString(),
+          cards: selectedCards,
+          coverageTier: state.qcceCoverageTier ?? "L0_INDEXED",
+          degradedToL0KeywordOnly: state.qcceDegradedToL0KeywordOnly,
+          asOfCommitSeq: state.qcceAsOfCommitSeq ?? 0,
+          estimatedTokens: estimate.estimatedTokens,
+          estimatedCostUsd: estimate.estimatedCostUsd,
+          isLocalProvider: estimate.isLocalProvider,
+          promptPreview: buildSynthesisPromptPreview(queryText, selectedCards),
+        };
+
+        const notice = t.qcceSynthesizeHandoffNotice.replace(
+          "{count}",
+          String(selectedCards.length),
+        );
+
+        set((prev) => {
+          const nextLayout = ensurePanelVisible(prev.workspaceLayout, "agents");
+          return {
+            pendingSynthesisContext: context,
+            synthesisHandoffNotice: notice,
+            vaultGrepOpen: false,
+            activeTabId: "agents",
+            workspaceLayout: nextLayout,
+            layoutHistory: { ...prev.layoutHistory, present: nextLayout },
+          };
+        });
+
+        return context;
+      },
+
+      clearPendingSynthesisContext: () => {
+        set({
+          pendingSynthesisContext: null,
+          synthesisHandoffNotice: null,
+        });
+      },
+
       toggleAgentTerminal: () => {
         set((prev) => ({ agentTerminalOpen: !prev.agentTerminalOpen }));
       },
@@ -4168,9 +4692,25 @@ export function createWorkbenchStore(
         if (card === undefined) {
           return;
         }
+        const matchingNode = findExplorerNodeForEvidenceCard(
+          state.explorerSources,
+          card,
+        );
         if (card.targetKind === "visual") {
+          const parsedUri =
+            card.visualAnchorUri !== undefined
+              ? parseVisualAnchorTarget(card.visualAnchorUri)
+              : null;
           const anchorId =
-            card.visualAnchorId ?? state.readerAnchors[0]?.id ?? null;
+            card.visualAnchorId ??
+            parsedUri?.anchorId ??
+            matchingNode?.readerAnchorId ??
+            state.readerAnchors[0]?.id ??
+            null;
+          const targetPage =
+            card.pageIndex ??
+            parsedUri?.pageIndex ??
+            matchingNode?.readerPageIndex;
           state.setActiveVisualAnchorId(anchorId);
           set((prev) => {
             const nextLayout = ensurePanelVisible(
@@ -4178,71 +4718,159 @@ export function createWorkbenchStore(
               "reader",
             );
             return {
+              vaultGrepOpen: false,
               activeTabId: "reader",
+              ...(matchingNode !== null
+                ? { activeExplorerNodeId: matchingNode.id }
+                : {}),
               workspaceLayout: nextLayout,
               layoutHistory: { ...prev.layoutHistory, present: nextLayout },
-              ...(card.pageIndex !== undefined && anchorId === null
-                ? { readerCurrentPage: card.pageIndex }
+              ...(targetPage !== undefined
+                ? { readerCurrentPage: targetPage }
                 : {}),
             };
           });
           return;
         }
 
+        const targetPath = matchingNode?.path ?? card.sourcePath;
+        const fileName =
+          matchingNode?.name ??
+          card.docTitle ??
+          targetPath.split(/[\\/]/).pop() ??
+          "Note";
+        const reuseActiveUnnamedBuffer =
+          state.activeNotePath === null &&
+          targetPath.endsWith("/quickstart-note.md");
+        const existingBuffer = state.noteBuffersByPath[targetPath];
+        const targetText = reuseActiveUnnamedBuffer
+          ? state.activeDocumentText
+          : (existingBuffer?.text ??
+            matchingNode?.documentText ??
+            (targetPath === state.activeNotePath
+              ? state.activeDocumentText
+              : undefined));
+        const targetLastSaved = reuseActiveUnnamedBuffer
+          ? state.lastSavedDocumentText
+          : (existingBuffer?.lastSavedText ??
+            matchingNode?.documentText ??
+            (targetPath === state.activeNotePath
+              ? state.lastSavedDocumentText
+              : undefined));
+        const targetDirty = reuseActiveUnnamedBuffer
+          ? state.noteDirty
+          : (existingBuffer?.dirty ?? false);
+        const switchingNote =
+          !reuseActiveUnnamedBuffer &&
+          targetPath.length > 0 &&
+          targetPath !== state.activeNotePath;
+
         if (card.k5Span !== undefined) {
-          const verification = verifyK5CitationSpan(
-            state.activeDocumentText,
-            card.k5Span,
-          );
-          if (!verification.valid) {
-            const nextCards = state.evidenceCards.map((item) =>
-              item.id === card.id
-                ? {
-                    ...item,
-                    status: "stale" as const,
-                    verificationReason: verification.reason,
-                  }
-                : item,
-            );
-            set((prev) => {
-              const nextLayout = ensurePanelVisible(
-                prev.workspaceLayout,
-                "notes",
-              );
-              return {
-                evidenceCards: nextCards,
-                groundedCardCount: countGroundedEvidenceCards(nextCards),
-                activeCitationSpan: card.k5Span,
-                activeTabId: "notes",
-                workspaceLayout: nextLayout,
-                layoutHistory: { ...prev.layoutHistory, present: nextLayout },
-              };
-            });
-            return;
-          }
+          const verification =
+            targetText !== undefined
+              ? verifyK5CitationSpan(targetText, card.k5Span)
+              : { valid: true as const, reason: "ok" as const };
+          const nextCards = !verification.valid
+            ? state.evidenceCards.map((item) =>
+                item.id === card.id
+                  ? {
+                      ...item,
+                      status: "stale" as const,
+                      verificationReason: verification.reason,
+                    }
+                  : item,
+              )
+            : state.evidenceCards;
+
           set((prev) => {
             const nextLayout = ensurePanelVisible(
               prev.workspaceLayout,
               "notes",
+              switchingNote
+                ? {
+                    title: fileName,
+                    notePath: targetPath,
+                  }
+                : undefined,
             );
             return {
-              activeCitationSpan: card.k5Span,
+              vaultGrepOpen: false,
+              ...(!verification.valid
+                ? {
+                    evidenceCards: nextCards,
+                    groundedCardCount: countGroundedEvidenceCards(nextCards),
+                  }
+                : {}),
+              activeCitationSpan: { ...card.k5Span! },
               activeTabId: "notes",
+              ...(switchingNote ? { activeNotePath: targetPath } : {}),
+              ...(matchingNode !== null
+                ? { activeExplorerNodeId: matchingNode.id }
+                : {}),
+              ...(switchingNote &&
+              targetText !== undefined &&
+              targetLastSaved !== undefined
+                ? {
+                    activeDocumentText: targetText,
+                    lastSavedDocumentText: targetLastSaved,
+                    noteDirty: targetDirty,
+                    noteBuffersByPath: {
+                      ...prev.noteBuffersByPath,
+                      [targetPath]: {
+                        text: targetText,
+                        lastSavedText: targetLastSaved,
+                        dirty: targetDirty,
+                        ...(existingBuffer?.lastSavedSha256 !== undefined
+                          ? { lastSavedSha256: existingBuffer.lastSavedSha256 }
+                          : {}),
+                      },
+                    },
+                  }
+                : {}),
               workspaceLayout: nextLayout,
               layoutHistory: { ...prev.layoutHistory, present: nextLayout },
             };
           });
+          if (switchingNote && existingBuffer === undefined) {
+            void get().loadNotePathIntoBuffer(targetPath);
+          }
           return;
         }
 
         set((prev) => {
-          const nextLayout = ensurePanelVisible(prev.workspaceLayout, "notes");
+          const nextLayout = ensurePanelVisible(
+            prev.workspaceLayout,
+            "notes",
+            switchingNote
+              ? {
+                  title: fileName,
+                  notePath: targetPath,
+                }
+              : undefined,
+          );
           return {
+            vaultGrepOpen: false,
             activeTabId: "notes",
+            ...(switchingNote ? { activeNotePath: targetPath } : {}),
+            ...(matchingNode !== null
+              ? { activeExplorerNodeId: matchingNode.id }
+              : {}),
+            ...(switchingNote &&
+            targetText !== undefined &&
+            targetLastSaved !== undefined
+              ? {
+                  activeDocumentText: targetText,
+                  lastSavedDocumentText: targetLastSaved,
+                  noteDirty: targetDirty,
+                }
+              : {}),
             workspaceLayout: nextLayout,
             layoutHistory: { ...prev.layoutHistory, present: nextLayout },
           };
         });
+        if (switchingNote && existingBuffer === undefined) {
+          void get().loadNotePathIntoBuffer(targetPath);
+        }
       },
 
       runRecoveryAction: async (action, options = {}) => {

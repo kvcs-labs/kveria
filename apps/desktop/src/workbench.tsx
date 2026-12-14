@@ -335,6 +335,8 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
 
   const vaultSearchShortcut =
     shortcutForCommand.get("workbench.vaultSearch") ?? "Mod+Shift+F";
+  const qcceSearchShortcut =
+    shortcutForCommand.get("workbench.qcceSearch") ?? "Mod+Shift+K";
 
   const stateActionsRef = useRef(state);
   stateActionsRef.current = state;
@@ -386,10 +388,17 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         shortcutForCommand.get("workbench.quickOpen") ?? "Mod+P";
       const vaultSearchChord =
         shortcutForCommand.get("workbench.vaultSearch") ?? "Mod+Shift+F";
+      const qcceSearchChord =
+        shortcutForCommand.get("workbench.qcceSearch") ?? "Mod+Shift+K";
       const sidebarChord =
         shortcutForCommand.get("workbench.toggleSidebar") ?? "Mod+B";
       const terminalChord =
         shortcutForCommand.get("workbench.toggleAgentTerminal") ?? "Mod+`";
+      const claimedNonTerminalChords = new Set(
+        resolvedBindings
+          .filter((binding) => binding.when !== "terminal")
+          .map((binding) => binding.chord),
+      );
 
       if (matchesShortcutChord(event, paletteChord)) {
         event.preventDefault();
@@ -403,7 +412,13 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
       }
       if (matchesShortcutChord(event, vaultSearchChord)) {
         event.preventDefault();
+        current.setVaultSearchTier("grep");
         current.setVaultGrepOpen(true);
+        return;
+      }
+      if (matchesShortcutChord(event, qcceSearchChord)) {
+        event.preventDefault();
+        current.openQcceSearchDialog();
         return;
       }
       if (matchesShortcutChord(event, sidebarChord)) {
@@ -414,6 +429,30 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
       if (matchesShortcutChord(event, terminalChord)) {
         event.preventDefault();
         current.toggleAgentTerminal();
+        return;
+      }
+      const targetEl = event.target as {
+        closest?: (sel: string) => unknown;
+      } | null;
+      const inTerminal =
+        typeof targetEl?.closest === "function" &&
+        targetEl.closest('[data-testid="kveria-agent-terminal"], .xterm') !==
+          null;
+      if (
+        !claimedNonTerminalChords.has("Mod+O") &&
+        matchesShortcutChord(event, "Mod+O")
+      ) {
+        event.preventDefault();
+        current.setCommandPaletteOpen(true, "quick-open");
+        return;
+      }
+      if (
+        !inTerminal &&
+        !claimedNonTerminalChords.has("Mod+K") &&
+        matchesShortcutChord(event, "Mod+K")
+      ) {
+        event.preventDefault();
+        current.openQcceSearchDialog();
         return;
       }
       if (matchesShortcutChord(event, "Mod+G")) {
@@ -442,7 +481,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
     };
     window.addEventListener("keydown", onWindowKeyDown);
     return () => window.removeEventListener("keydown", onWindowKeyDown);
-  }, [shortcutForCommand]);
+  }, [resolvedBindings, shortcutForCommand]);
 
   const commandPaletteItems = useMemo<
     readonly CommandPaletteActionItem[]
@@ -575,7 +614,18 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         category: "action",
         shortcut: vaultSearchShortcut,
         keywords: "grep search regex find vault",
-        onExecute: () => state.setVaultGrepOpen(true),
+        onExecute: () => {
+          state.setVaultSearchTier("grep");
+          state.setVaultGrepOpen(true);
+        },
+      },
+      {
+        id: "cmd-qcce-search",
+        label: uxT.commandCmdQcceSearch,
+        category: "action",
+        shortcut: qcceSearchShortcut,
+        keywords: "qcce evidence ask vault semantic search k5",
+        onExecute: () => state.openQcceSearchDialog(),
       },
       {
         id: "cmd-open-settings",
@@ -601,7 +651,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
     }
 
     return actions;
-  }, [state, uxT, shortcutForCommand, vaultSearchShortcut]);
+  }, [state, uxT, shortcutForCommand, vaultSearchShortcut, qcceSearchShortcut]);
 
   const activeNoteTitle = useMemo(() => {
     if (state.activeNotePath === null) {
@@ -1059,7 +1109,10 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
               data-testid="kveria-ribbon-search"
               aria-label={uxT.ribbonSearch}
               title={`${uxT.ribbonSearch} (${vaultSearchShortcut})`}
-              onClick={() => state.setVaultGrepOpen(true)}
+              onClick={() => {
+                state.setVaultSearchTier("grep");
+                state.setVaultGrepOpen(true);
+              }}
               className="kveria-ribbon-btn"
             >
               <IconSearch size={16} />
@@ -1670,6 +1723,35 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                           onRunRecovery={(action) => {
                             void state.runRecoveryAction(action);
                           }}
+                          qcceQuery={state.qcceQuery}
+                          qcceAsOfInput={state.qcceAsOfInput}
+                          qcceMaxCards={state.qcceMaxCards}
+                          qcceLoading={state.qcceLoading}
+                          qcceError={state.qcceError}
+                          qcceLastQuery={state.qcceLastQuery}
+                          qcceCoverageTier={state.qcceCoverageTier}
+                          qcceDegradedToL0KeywordOnly={
+                            state.qcceDegradedToL0KeywordOnly
+                          }
+                          qcceL0FallbackNotice={state.qcceL0FallbackNotice}
+                          qcceLocalQueryCostUsd={state.qcceLocalQueryCostUsd}
+                          qcceAsOfCommitSeq={state.qcceAsOfCommitSeq}
+                          profile={state.profile}
+                          airGapped={state.privacyCostSettings.airGapped}
+                          onQcceQueryChange={(q) => state.setQcceQuery(q)}
+                          onQcceAsOfInputChange={(asOf) =>
+                            state.setQcceAsOfInput(asOf)
+                          }
+                          onQcceMaxCardsChange={(max) =>
+                            state.setQcceMaxCards(max)
+                          }
+                          onRunQcceQuery={(overrides) =>
+                            state.runQcceQuery(overrides)
+                          }
+                          onResetQcceQuery={() => state.resetQcceQuery()}
+                          onSynthesizeWithAi={() =>
+                            state.handoffEvidenceToAgentSynthesis()
+                          }
                         />
                       </>
                     );
@@ -1852,6 +1934,86 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                           {t("workbenchAgentTerminalToggle")}
                         </button>
                       </div>
+                      {state.pendingSynthesisContext !== null && (
+                        <section
+                          aria-label={uxT.agentsSynthesisQueueTitle}
+                          data-testid="kveria-agents-synthesis-queue"
+                          className="kveria-card space-y-2 p-3 text-xs"
+                          style={{
+                            backgroundColor: "var(--surface-panel)",
+                            borderColor: "var(--accent-primary)",
+                          }}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <h3 className="text-xs font-bold">
+                                {uxT.agentsSynthesisQueueTitle}
+                              </h3>
+                              <p
+                                className="text-[11px]"
+                                style={{ color: "var(--text-muted)" }}
+                              >
+                                {state.synthesisHandoffNotice ??
+                                  uxT.agentsSynthesisQueueSubtitle}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              data-testid="kveria-agents-synthesis-dismiss"
+                              onClick={() =>
+                                state.clearPendingSynthesisContext()
+                              }
+                              className="kveria-btn px-2 py-1 text-[11px]"
+                            >
+                              {uxT.agentsSynthesisQueueDismiss}
+                            </button>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                            <span
+                              className="rounded-full border px-2 py-0.5 font-semibold"
+                              style={{
+                                borderColor: "var(--status-success)",
+                                color: "var(--status-success)",
+                              }}
+                            >
+                              {state.pendingSynthesisContext.isLocalProvider
+                                ? uxT.qcceSynthesizeLocalEstimate.replace(
+                                    "{tokens}",
+                                    String(
+                                      state.pendingSynthesisContext
+                                        .estimatedTokens,
+                                    ),
+                                  )
+                                : uxT.qcceSynthesizeCloudEstimate
+                                    .replace(
+                                      "{tokens}",
+                                      String(
+                                        state.pendingSynthesisContext
+                                          .estimatedTokens,
+                                      ),
+                                    )
+                                    .replace(
+                                      "{cost}",
+                                      state.pendingSynthesisContext.estimatedCostUsd.toFixed(
+                                        4,
+                                      ),
+                                    )}
+                            </span>
+                            <span style={{ color: "var(--text-muted)" }}>
+                              {uxT.agentsSynthesisQueueManualNote}
+                            </span>
+                          </div>
+                          <pre
+                            className="max-h-48 overflow-auto whitespace-pre-wrap rounded border p-2 font-mono text-[11px]"
+                            style={{
+                              backgroundColor: "var(--surface-canvas)",
+                              borderColor: "var(--border-subtle)",
+                            }}
+                          >
+                            {state.pendingSynthesisContext.promptPreview}
+                          </pre>
+                        </section>
+                      )}
                     </section>
                   );
                 }}
@@ -2081,6 +2243,12 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         mode={state.commandPaletteMode}
         items={commandPaletteItems}
         onClose={() => state.setCommandPaletteOpen(false)}
+        onSwitchToExactGrep={(q) => {
+          state.setVaultSearchTier("grep");
+          state.setVaultGrepQuery(q);
+          state.setVaultGrepOpen(true);
+        }}
+        onSwitchToAskVault={(q) => state.openQcceSearchDialog(q)}
       />
 
       <VaultGrepDialog
@@ -2100,6 +2268,29 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         onSelectMatch={(match, openInNewTab) =>
           state.jumpToVaultGrepMatch(match, openInNewTab)
         }
+        searchTier={state.vaultSearchTier}
+        onSearchTierChange={(tier) => state.setVaultSearchTier(tier)}
+        onOpenQuickOpen={() => state.setCommandPaletteOpen(true, "quick-open")}
+        qcceQuery={state.qcceQuery}
+        qcceAsOfInput={state.qcceAsOfInput}
+        qcceMaxCards={state.qcceMaxCards}
+        qcceLoading={state.qcceLoading}
+        qcceError={state.qcceError}
+        qcceLastQuery={state.qcceLastQuery}
+        qcceCoverageTier={state.qcceCoverageTier}
+        qcceDegradedToL0KeywordOnly={state.qcceDegradedToL0KeywordOnly}
+        qcceL0FallbackNotice={state.qcceL0FallbackNotice}
+        qcceLocalQueryCostUsd={state.qcceLocalQueryCostUsd}
+        qcceAsOfCommitSeq={state.qcceAsOfCommitSeq}
+        qcceCards={state.evidenceCards}
+        profile={state.profile}
+        airGapped={state.privacyCostSettings.airGapped}
+        onQcceQueryChange={(q) => state.setQcceQuery(q)}
+        onQcceAsOfInputChange={(asOf) => state.setQcceAsOfInput(asOf)}
+        onQcceMaxCardsChange={(max) => state.setQcceMaxCards(max)}
+        onRunQcceQuery={(overrides) => state.runQcceQuery(overrides)}
+        onJumpToEvidenceCard={(cardId) => state.jumpToEvidenceCard(cardId)}
+        onSynthesizeWithAi={() => state.handoffEvidenceToAgentSynthesis()}
       />
 
       <SettingsDialog
@@ -2389,6 +2580,25 @@ export function FloatingWindowShell({
             onRunRecovery={(action) => {
               void state.runRecoveryAction(action);
             }}
+            qcceQuery={state.qcceQuery}
+            qcceAsOfInput={state.qcceAsOfInput}
+            qcceMaxCards={state.qcceMaxCards}
+            qcceLoading={state.qcceLoading}
+            qcceError={state.qcceError}
+            qcceLastQuery={state.qcceLastQuery}
+            qcceCoverageTier={state.qcceCoverageTier}
+            qcceDegradedToL0KeywordOnly={state.qcceDegradedToL0KeywordOnly}
+            qcceL0FallbackNotice={state.qcceL0FallbackNotice}
+            qcceLocalQueryCostUsd={state.qcceLocalQueryCostUsd}
+            qcceAsOfCommitSeq={state.qcceAsOfCommitSeq}
+            profile={state.profile}
+            airGapped={state.privacyCostSettings.airGapped}
+            onQcceQueryChange={(q) => state.setQcceQuery(q)}
+            onQcceAsOfInputChange={(asOf) => state.setQcceAsOfInput(asOf)}
+            onQcceMaxCardsChange={(max) => state.setQcceMaxCards(max)}
+            onRunQcceQuery={(overrides) => state.runQcceQuery(overrides)}
+            onResetQcceQuery={() => state.resetQcceQuery()}
+            onSynthesizeWithAi={() => state.handoffEvidenceToAgentSynthesis()}
           />
         )}
         {params.panel === "terminal" && (

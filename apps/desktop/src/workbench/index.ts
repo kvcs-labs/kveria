@@ -44,9 +44,27 @@ export {
   type ProfileAvatarBadgeProps,
 } from "./EmojiAvatarPicker.tsx";
 export {
+  EvidenceCardListItem,
   EvidenceInspector,
+  type EvidenceCardListItemProps,
   type EvidenceInspectorProps,
 } from "./EvidenceInspector.tsx";
+export {
+  QcceEvidenceControls,
+  getEvidenceStatusLabel,
+  type QcceEvidenceControlsProps,
+} from "./QcceEvidenceControls.tsx";
+export {
+  DEFAULT_QCCE_MAX_CARDS,
+  MAX_QCCE_MAX_CARDS,
+  MIN_QCCE_MAX_CARDS,
+  buildSynthesisPromptPreview,
+  clampQcceMaxCards,
+  estimateEvidenceSynthesis,
+  isLocalProviderEndpoint,
+  parseAsOfInput,
+  parseVisualAnchorTarget,
+} from "./qcce-helpers.ts";
 export {
   WORKBENCH_I18N_DICTIONARY,
   describePluginCapabilityPlainLanguage,
@@ -122,6 +140,7 @@ export type {
   DroppedFileEntry,
   EvidenceCard,
   EvidenceFilter,
+  EvidenceOriginTier,
   EvidenceStatus,
   EvidenceTargetKind,
   ExplorerNodeKind,
@@ -147,6 +166,7 @@ export type {
   InstalledPluginEntry,
   KveriaRendererBridge,
   NoteHeadingOutlineItem,
+  PendingSynthesisContext,
   PluginActivationStatus,
   PluginCapabilityDiffUi,
   PluginConsentSummaryItemUi,
@@ -155,9 +175,11 @@ export type {
   PluginRuntimeErrorUi,
   PluginRuntimeKind,
   PrivacyCostSettings,
+  QcceQueryResultSummary,
   RecoveryActionId,
   SettingsSectionId,
   VaultExplorerNode,
+  VaultSearchTier,
 } from "./types.ts";
 export {
   KVERIA_PANEL_DRAG_MIME,
