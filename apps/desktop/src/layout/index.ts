@@ -1,6 +1,7 @@
 export {
   ResizeDivider,
   WorkspaceCompositor,
+  formatLeafTabDisplayTitle,
   parseFloatingWindowQuery,
   type FloatingWindowParams,
   type ResizeDividerProps,

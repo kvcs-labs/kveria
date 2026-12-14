@@ -47,11 +47,14 @@ import type {
   VaultSaveNoteResult,
   VaultScanTreeRequest,
   VaultScanTreeResult,
+  WindowControlActionResult,
   WindowDockBackPanelRequest,
   WindowDockBackPanelResult,
+  WindowMaximizeChangedEvent,
   WindowPanelDockedBackEvent,
   WindowPopoutPanelRequest,
   WindowPopoutPanelResult,
+  WindowStateResult,
 } from "./ipc-protocol.ts";
 
 /** Listener signature accepted by `IpcRendererLike.on` and `removeListener`. */
@@ -115,10 +118,17 @@ export interface KveriaPreloadApi {
   dockBackPanel(
     request: WindowDockBackPanelRequest,
   ): Promise<WindowDockBackPanelResult>;
+  minimizeWindow(): Promise<WindowControlActionResult>;
+  toggleMaximizeWindow(): Promise<WindowControlActionResult>;
+  closeWindow(): Promise<WindowControlActionResult>;
+  getWindowState(): Promise<WindowStateResult>;
   onPtyData(listener: (event: PtyDataEvent) => void): () => void;
   onPtyExit(listener: (event: PtyExitEvent) => void): () => void;
   onPanelDockedBack(
     listener: (event: WindowPanelDockedBackEvent) => void,
+  ): () => void;
+  onWindowMaximizeChanged(
+    listener: (event: WindowMaximizeChangedEvent) => void,
   ): () => void;
 }
 
@@ -249,6 +259,16 @@ export function createKveriaPreloadApi(
         IPC_CHANNELS.windowDockBackPanel,
         request,
       ),
+    minimizeWindow: () =>
+      invokeChannel<WindowControlActionResult>(IPC_CHANNELS.windowMinimize),
+    toggleMaximizeWindow: () =>
+      invokeChannel<WindowControlActionResult>(
+        IPC_CHANNELS.windowToggleMaximize,
+      ),
+    closeWindow: () =>
+      invokeChannel<WindowControlActionResult>(IPC_CHANNELS.windowClose),
+    getWindowState: () =>
+      invokeChannel<WindowStateResult>(IPC_CHANNELS.windowGetState),
     onPtyData: (listener) =>
       subscribeChannel<PtyDataEvent>(IPC_EVENT_CHANNELS.ptyData, listener),
     onPtyExit: (listener) =>
@@ -256,6 +276,11 @@ export function createKveriaPreloadApi(
     onPanelDockedBack: (listener) =>
       subscribeChannel<WindowPanelDockedBackEvent>(
         IPC_EVENT_CHANNELS.windowPanelDockedBack,
+        listener,
+      ),
+    onWindowMaximizeChanged: (listener) =>
+      subscribeChannel<WindowMaximizeChangedEvent>(
+        IPC_EVENT_CHANNELS.windowMaximizeChanged,
         listener,
       ),
   };

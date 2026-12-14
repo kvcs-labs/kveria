@@ -344,14 +344,58 @@ export interface WorkbenchTranslationCatalog {
   readonly clustersEmptyGroup: string;
   readonly graphRegionLabel: string;
   readonly graphMode2d: string;
-  readonly graphMode3d: string;
-  readonly graphWebglFallbackNotice: string;
   readonly graphStatsFormat: string;
   readonly graphEmpty: string;
-  readonly graphNodeListLabel: string;
+  readonly graphFilterPlaceholder: string;
+  readonly graphZoomIn: string;
+  readonly graphZoomOut: string;
+  readonly graphFitView: string;
+  readonly graphReheatLayout: string;
+  readonly graphShowOrphans: string;
+  readonly graphShowTags: string;
+  readonly graphInteractionLegend: string;
+  readonly graphClearFocus: string;
+  readonly graphFocusedNeighborsNotice: string;
+  readonly graphMenuLabel: string;
+  readonly graphMenuOpenTab: string;
+  readonly graphMenuSplitRight: string;
+  readonly graphMenuSplitDown: string;
+  readonly graphMenuPopOut: string;
+  readonly graphMenuCustomize: string;
+  readonly graphMenuAddToGroup: string;
+  readonly graphMenuFocusNeighbors: string;
+  readonly graphMenuPinPosition: string;
+  readonly graphMenuUnpinPosition: string;
   readonly editorReadingModeSwitchToReading: string;
   readonly editorReadingModeEmpty: string;
   readonly editorMathRenderError: string;
+  readonly editorSlashHint: string;
+  readonly editorSlashMenuLabel: string;
+  readonly windowMinimize: string;
+  readonly windowMaximize: string;
+  readonly windowRestore: string;
+  readonly windowClose: string;
+  readonly topbarNewTab: string;
+  readonly ribbonLabel: string;
+  readonly ribbonFiles: string;
+  readonly ribbonSearch: string;
+  readonly ribbonGraph: string;
+  readonly ribbonPalette: string;
+  readonly ribbonScratchpad: string;
+  readonly ribbonTerminal: string;
+  readonly ribbonSettings: string;
+  readonly explorerVaultSwitcherLabel: string;
+  readonly explorerDropOverlayTitle: string;
+  readonly explorerLinkPathButton: string;
+  readonly statusBarLabel: string;
+  readonly statusVaultReady: string;
+  readonly statusVaultWarningsFormat: string;
+  readonly statusBacklinksFormat: string;
+  readonly statusWordsFormat: string;
+  readonly statusCharsFormat: string;
+  readonly statusGpuOn: string;
+  readonly statusGpuOff: string;
+  readonly statusLocalMode: string;
 }
 
 /** Explicit `en` / `zh-CN` dictionary with 100% key parity for workbench UX. */
@@ -729,18 +773,62 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     clustersUngroupedHeading: "Ungrouped items",
     clustersAssignToGroupLabel: "Assign to group",
     clustersEmptyGroup: "No items assigned to this group yet.",
-    graphRegionLabel: "Vault Knowledge Graph",
+    graphRegionLabel: "2D Knowledge Graph",
     graphMode2d: "2D",
-    graphMode3d: "3D",
-    graphWebglFallbackNotice:
-      "3D WebGL unavailable here; showing interactive 2D graph.",
     graphStatsFormat: "{nodes} nodes · {edges} links",
     graphEmpty:
-      "Open a Vault with notes or groups to render the knowledge graph.",
-    graphNodeListLabel: "Graph nodes",
+      "Open a Vault with notes or groups to render the 2D knowledge graph.",
+    graphFilterPlaceholder: "Filter nodes or #tags...",
+    graphZoomIn: "Zoom in",
+    graphZoomOut: "Zoom out",
+    graphFitView: "Fit all nodes",
+    graphReheatLayout: "Re-heat 2D layout",
+    graphShowOrphans: "Orphans",
+    graphShowTags: "#Tags",
+    graphInteractionLegend:
+      "Left-drag node: move & pin · Drag background: pan · Wheel: zoom · Click: open · Right-click: menu",
+    graphClearFocus: "Show all",
+    graphFocusedNeighborsNotice: "Focused on 1-hop neighbors",
+    graphMenuLabel: "Graph node actions",
+    graphMenuOpenTab: "Open Tab",
+    graphMenuSplitRight: "Split Right",
+    graphMenuSplitDown: "Split Down",
+    graphMenuPopOut: "Pop Out Floating",
+    graphMenuCustomize: "Customize Icon/Color",
+    graphMenuAddToGroup: "Add to Group",
+    graphMenuFocusNeighbors: "Focus Neighbors",
+    graphMenuPinPosition: "Pin position",
+    graphMenuUnpinPosition: "Unpin position",
     editorReadingModeSwitchToReading: "Reading View",
     editorReadingModeEmpty: "This note is empty.",
     editorMathRenderError: "TeX formula fallback",
+    editorSlashHint: "Type / for headings, formatting, or lists",
+    editorSlashMenuLabel: "Markdown formatting menu",
+    windowMinimize: "Minimize window",
+    windowMaximize: "Maximize window",
+    windowRestore: "Restore window",
+    windowClose: "Close window",
+    topbarNewTab: "New tab",
+    ribbonLabel: "Primary workspace ribbon",
+    ribbonFiles: "Files & Clusters",
+    ribbonSearch: "Search & Grep",
+    ribbonGraph: "2D Knowledge Graph",
+    ribbonPalette: "Command Palette",
+    ribbonScratchpad: "Scratchpad",
+    ribbonTerminal: "Agent PTY Drawer",
+    ribbonSettings: "Settings & Plugins",
+    explorerVaultSwitcherLabel: "Switch or open Vault",
+    explorerDropOverlayTitle: "Drop files or folders to reference",
+    explorerLinkPathButton: "Link Path",
+    statusBarLabel: "Workspace status bar",
+    statusVaultReady: "Vault Ready",
+    statusVaultWarningsFormat: "{count} vault alert(s)",
+    statusBacklinksFormat: "{count} grounded",
+    statusWordsFormat: "{count} words",
+    statusCharsFormat: "{count} chars",
+    statusGpuOn: "GPU On",
+    statusGpuOff: "Software",
+    statusLocalMode: "Local",
   },
   "zh-CN": {
     explorerSectionLabel: "Vault 源文件与文件夹",
@@ -1104,17 +1192,61 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     clustersUngroupedHeading: "未分组项目",
     clustersAssignToGroupLabel: "添加到分组",
     clustersEmptyGroup: "该分组下暂无文件。",
-    graphRegionLabel: "Vault 知识图谱",
+    graphRegionLabel: "2D 知识图谱",
     graphMode2d: "2D 平面",
-    graphMode3d: "3D 空间",
-    graphWebglFallbackNotice:
-      "当前环境不支持 3D WebGL，已切换为交互式 2D 图谱。",
     graphStatsFormat: "{nodes} 节点 · {edges} 关系",
-    graphEmpty: "打开包含笔记或分组的 Vault 以查看知识图谱。",
-    graphNodeListLabel: "图谱节点",
+    graphEmpty: "打开包含笔记或分组的 Vault 以查看 2D 知识图谱。",
+    graphFilterPlaceholder: "筛选节点或 #标签...",
+    graphZoomIn: "放大",
+    graphZoomOut: "缩小",
+    graphFitView: "适应画布",
+    graphReheatLayout: "重新布局",
+    graphShowOrphans: "孤立节点",
+    graphShowTags: "#标签",
+    graphInteractionLegend:
+      "左键拖拽节点：移动并固定 · 拖拽背景：平移 · 滚轮：缩放 · 点击：打开 · 右键：菜单",
+    graphClearFocus: "显示全部",
+    graphFocusedNeighborsNotice: "当前聚焦一跳相邻节点",
+    graphMenuLabel: "图谱节点操作菜单",
+    graphMenuOpenTab: "在新标签页打开",
+    graphMenuSplitRight: "向右分屏",
+    graphMenuSplitDown: "向下分屏",
+    graphMenuPopOut: "弹出浮动窗口",
+    graphMenuCustomize: "自定义图标与颜色",
+    graphMenuAddToGroup: "添加到虚拟分组",
+    graphMenuFocusNeighbors: "聚焦相邻节点",
+    graphMenuPinPosition: "固定节点位置",
+    graphMenuUnpinPosition: "取消固定位置",
     editorReadingModeSwitchToReading: "阅读视图",
     editorReadingModeEmpty: "当前笔记为空。",
     editorMathRenderError: "TeX 公式降级显示",
+    editorSlashHint: "输入 / 快速插入标题、加粗或列表",
+    editorSlashMenuLabel: "Markdown 格式菜单",
+    windowMinimize: "最小化窗口",
+    windowMaximize: "最大化窗口",
+    windowRestore: "还原窗口",
+    windowClose: "关闭窗口",
+    topbarNewTab: "新建标签页",
+    ribbonLabel: "主工作区功能栏",
+    ribbonFiles: "文件与分组",
+    ribbonSearch: "全局检索 (Grep)",
+    ribbonGraph: "2D 知识图谱",
+    ribbonPalette: "命令面板",
+    ribbonScratchpad: "暂存工作区",
+    ribbonTerminal: "Agent PTY 面板",
+    ribbonSettings: "设置与插件",
+    explorerVaultSwitcherLabel: "切换或打开 Vault",
+    explorerDropOverlayTitle: "拖放文件或文件夹以关联到 Vault",
+    explorerLinkPathButton: "链接路径",
+    statusBarLabel: "工作区状态栏",
+    statusVaultReady: "Vault 就绪",
+    statusVaultWarningsFormat: "{count} 项源状态提醒",
+    statusBacklinksFormat: "{count} 条可信引用",
+    statusWordsFormat: "{count} 词",
+    statusCharsFormat: "{count} 字符",
+    statusGpuOn: "GPU 已加速",
+    statusGpuOff: "软件渲染",
+    statusLocalMode: "本地",
   },
 };
 

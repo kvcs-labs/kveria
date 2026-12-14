@@ -332,6 +332,7 @@ export interface PtySetApprovalResult {
 export type PopoutPanelKind =
   | "explorer"
   | "notes"
+  | "graph"
   | "reader"
   | "evidence"
   | "agents"
@@ -375,6 +376,23 @@ export interface WindowPanelDockedBackEvent {
   readonly title: string;
   readonly notePath?: string;
   readonly restoreToLayout: boolean;
+}
+
+/** Response returned by `kveria:window:minimize`, `kveria:window:toggleMaximize`, and `kveria:window:close`. */
+export interface WindowControlActionResult {
+  readonly ok: boolean;
+  readonly maximized?: boolean;
+}
+
+/** Response returned by `kveria:window:getState`. */
+export interface WindowStateResult {
+  readonly maximized: boolean;
+  readonly frameless: boolean;
+}
+
+/** Push event emitted on `kveria:window:maximizeChanged` when the window state toggles. */
+export interface WindowMaximizeChangedEvent {
+  readonly maximized: boolean;
 }
 
 /** Request payload accepted by `kveria:vault:reconcile`. */
@@ -2584,12 +2602,38 @@ export function validateAppGetGpuStatusRequest(payload: unknown): void {
 const VALID_POPOUT_PANELS: ReadonlySet<string> = new Set([
   "explorer",
   "notes",
+  "graph",
   "reader",
   "evidence",
   "agents",
   "inspector",
   "terminal",
 ]);
+
+/**
+ * Validates that window control IPC requests (`minimize`, `toggleMaximize`, `close`,
+ * `getState`) carry either no payload or an empty plain object without unexpected keys.
+ *
+ * @param payload Raw IPC request payload.
+ * @param channel Originating IPC channel name.
+ * @throws {IpcProtocolError} If payload is non-object or contains unexpected parameters.
+ */
+export function validateEmptyWindowControlPayload(
+  payload: unknown,
+  channel: string,
+): void {
+  if (payload === undefined) {
+    return;
+  }
+  const obj = assertPlainObject(payload, channel);
+  if (Object.keys(obj).length > 0) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${channel} does not accept request parameters.`,
+      channel,
+    );
+  }
+}
 
 /**
  * Validates payload for `kveria:window:popoutPanel`.

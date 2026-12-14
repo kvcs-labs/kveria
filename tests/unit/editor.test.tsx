@@ -418,62 +418,37 @@ describe("CodeMirror 6 Markdown Editor, K-5 Offsets, Live Preview & Vim", () => 
     expect(vim.mode).toBe("disabled");
   });
 
-  test("10. MarkdownEditor SSR renders semantic <pre>, toolbar buttons, K-5 badge, and zh-CN labels", () => {
+  test("10. MarkdownEditor SSR renders borderless viewport with semantic <pre> and zero toolbar noise", () => {
     const doc = "# Hello 🚀\nGrounded span here.";
-    const quote = "Grounded span here.";
-    const span: K5CitationSpan = {
-      charStart: utf16OffsetToUtf8(doc, doc.indexOf(quote)),
-      charEnd:
-        utf16OffsetToUtf8(doc, doc.indexOf(quote)) + utf8ByteLength(quote),
-      quote,
-      quoteSha256: computeUtf8Sha256Hex(quote),
-    };
-
     const enHtml = renderToStaticMarkup(
       <MarkdownEditor
         value={doc}
         locale="en"
         livePreviewEnabled={true}
         vimEnabled={false}
-        activeCitation={span}
+        showInlineTitle
+        noteTitle="hello.md"
       />,
     );
+    expect(enHtml).toContain('data-testid="kveria-editor-borderless"');
+    expect(enHtml).toContain('data-testid="kveria-editor-inline-title"');
     expect(enHtml).toContain('data-testid="kveria-editor-ssr"');
-    expect(enHtml).toContain('role="toolbar"');
-    expect(enHtml).toContain('aria-pressed="true"');
-    expect(enHtml).toContain("Heading");
-    expect(enHtml).toContain("Bold");
-    expect(enHtml).toContain("Checklist");
-    expect(enHtml).toContain("K-5 Byte Offset: 0");
-    expect(enHtml).toContain("Verified K-5");
-    expect(enHtml).toContain("Standard");
-
-    const zhHtml = renderToStaticMarkup(
-      <MarkdownEditor
-        value={doc}
-        locale="zh-CN"
-        livePreviewEnabled={false}
-        vimEnabled={true}
-        activeCitation={{ ...span, quoteSha256: "f".repeat(64) }}
-      />,
-    );
-    expect(zhHtml).toContain("标题");
-    expect(zhHtml).toContain("粗体");
-    expect(zhHtml).toContain("实时预览");
-    expect(zhHtml).toContain('aria-pressed="false"');
-    expect(zhHtml).toContain("K-5 字节偏移: 0");
-    expect(zhHtml).toContain("哈希不匹配");
-    expect(zhHtml).toContain("VIM 普通模式");
+    expect(enHtml).toContain("hello.md");
+    expect(enHtml).not.toContain('role="toolbar"');
+    expect(enHtml).not.toContain("kveria-card");
   });
 
-  test("11. WorkbenchShell integrates MarkdownEditor when Vault is active without breaking baseline UX", () => {
+  test("11. WorkbenchShell integrates borderless MarkdownEditor and unified 24px Status Bar K-5/Vim telemetry", () => {
     const store = createWorkbenchStore({ isFirstLaunch: false, locale: "en" });
     store.getState().openQuickstartVault("$KVERIA_VAULT_PATH/quickstart");
 
     const html = renderToStaticMarkup(<KveriaApp store={store} />);
     expect(html).toContain("Quickstart Vault");
-    expect(html).toContain('role="toolbar"');
+    expect(html).toContain('data-testid="kveria-editor-borderless"');
     expect(html).toContain('data-testid="kveria-editor-ssr"');
+    expect(html).toContain('data-testid="kveria-status-bar"');
+    expect(html).toContain('data-testid="kveria-k5-offset"');
+    expect(html).toContain('data-testid="kveria-vim-badge"');
     expect(html).toContain("Quickstart Knowledge Note");
   });
 

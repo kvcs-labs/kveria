@@ -30,6 +30,7 @@ export interface EnsurePanelVisibleOptions {
 const DEFAULT_PANEL_TITLES: Readonly<Record<PanelKind, string>> = {
   explorer: "Vault Explorer",
   notes: "Knowledge View",
+  graph: "2D Knowledge Graph",
   reader: "Reader",
   evidence: "QCCE Evidence",
   agents: "Agent Multiplexer",

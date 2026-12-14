@@ -12,19 +12,29 @@ import {
   resolveKeybindings,
   type ThemeMode,
 } from "@kveria/core";
-import type { PanelTabItem } from "@kveria/panel-wm";
+import {
+  collectLeaves,
+  findLeafById,
+  type PanelKind,
+  type PanelTabItem,
+} from "@kveria/panel-wm";
 import {
   MarkdownEditor,
   StreamdownMathView,
+  createInitialVimState,
+  getEditorTranslations,
   utf8OffsetToUtf16,
+  verifyK5CitationSpan,
+  type VimPreviewState,
 } from "./editor/index.ts";
 import {
   ResizeDivider,
   WorkspaceCompositor,
+  formatLeafTabDisplayTitle,
   type FloatingWindowParams,
 } from "./layout/index.ts";
-import { MultimodalReader, getReaderTranslations } from "./reader/index.ts";
-import type { WorkbenchState, WorkbenchTabId } from "./store.ts";
+import { MultimodalReader } from "./reader/index.ts";
+import type { WorkbenchState } from "./store.ts";
 import {
   AgentTerminalDrawer,
   getTerminalTranslations,
@@ -34,24 +44,36 @@ import {
   ContextInspectorPanel,
   EvidenceInspector,
   IconBookOpen,
+  IconClose,
   IconCommand,
   IconCpu,
-  IconEdit,
+  IconExternalWindow,
+  IconFileText,
+  IconFolder,
   IconFolderOpen,
   IconInspector,
   IconLayers,
+  IconNetwork,
   IconPlus,
   IconSave,
   IconSearch,
   IconSettings,
   IconShield,
   IconSidebar,
+  IconSplitHorizontal,
+  IconSplitVertical,
   IconTerminal,
+  IconUndo,
+  IconWindowMaximize,
+  IconWindowMinimize,
+  IconWindowRestore,
   ProfileAvatarBadge,
   RecoveryBar,
   SettingsDialog,
   VaultExplorer,
+  VaultGraphView,
   VaultGrepDialog,
+  computeNoteStatistics,
   getKveriaBridge,
   getWorkbenchTranslations,
   type CommandPaletteActionItem,
@@ -159,22 +181,63 @@ function flattenLeafNodes(
   return out;
 }
 
+function countExplorerWarnings(nodes: readonly VaultExplorerNode[]): number {
+  let count = 0;
+  for (const node of nodes) {
+    if (node.status !== "synced") {
+      count += 1;
+    }
+    if (node.children !== undefined) {
+      count += countExplorerWarnings(node.children);
+    }
+  }
+  return count;
+}
+
+function renderPanelKindIcon(kind: PanelKind): ReactNode {
+  switch (kind) {
+    case "graph":
+      return <IconNetwork size={13} />;
+    case "reader":
+      return <IconBookOpen size={13} />;
+    case "evidence":
+      return <IconShield size={13} />;
+    case "terminal":
+      return <IconTerminal size={13} />;
+    case "agents":
+      return <IconLayers size={13} />;
+    case "explorer":
+      return <IconFolder size={13} />;
+    case "inspector":
+      return <IconInspector size={13} />;
+    case "notes":
+    default:
+      return <IconFileText size={13} />;
+  }
+}
+
 /**
- * Main Kveria desktop shell rendering Material Design 3 Top App Bar with
- * clickable status chips, collapsible Left Vault Explorer & Right Context
- * Inspector sidebars, WAI-ARIA segmented tabs, `CommandPaletteDialog`,
- * `SettingsDialog`, `MarkdownEditor`, `MultimodalReader`, `EvidenceInspector`,
- * `RecoveryBar`, and `AgentTerminalDrawer`.
+ * Obsidian-style 4-zone frameless Kveria workbench shell:
+ * 1. Frameless top titlebar (`-webkit-app-region: drag`) with single unified
+ *    document/panel tab strip (`Tab 1 x | Tab 2 x | +`) and OS window controls (`_`, `[]`, `X`).
+ * 2. Narrow `44px` Left Icon Ribbon (`Files/Clusters`, `Search/Grep`, `2D Graph`,
+ *    `Command Palette`, `Scratchpad`, `Terminal`, bottom `Profile Avatar` & `Settings`).
+ * 3. Collapsible decluttered Left Explorer + Right Context Inspector.
+ * 4. Borderless full-page/split workspace canvas (`@kveria/panel-wm`) + `24px` bottom Status Bar.
  *
  * @param props Current Zustand workbench state snapshot.
- * @returns Accessible multi-pane React workbench tree.
+ * @returns Accessible 4-zone React workbench tree.
  */
 export function WorkbenchShell({ state }: WorkbenchShellProps) {
   const t = createTranslator(state.locale);
-  const readerT = getReaderTranslations(state.locale);
   const uxT = getWorkbenchTranslations(state.locale);
+  const edT = getEditorTranslations(state.locale);
   const termT = getTerminalTranslations(state.locale);
-  const [vimInput, setVimInput] = useState("");
+
+  const [windowMaximized, setWindowMaximized] = useState(false);
+  const [vimStatus, setVimStatus] = useState<VimPreviewState>(() =>
+    createInitialVimState(state.vimPreviewEnabled),
+  );
   const [jumpToRequest, setJumpToRequest] = useState<{
     readonly offset: number;
     readonly seq: number;
@@ -184,9 +247,9 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
   >("none");
   const [emptyInputValue, setEmptyInputValue] = useState("");
 
-  const tabRefs = useRef<
-    Partial<Record<WorkbenchTabId, HTMLButtonElement | null>>
-  >({});
+  const topbarTabRefs = useRef<Map<string, HTMLButtonElement | null>>(
+    new Map(),
+  );
   const shellColumnsRef = useRef<HTMLDivElement | null>(null);
   const ptyCallbacksRef = useRef({
     appendOutput: state.appendPtySessionOutput,
@@ -198,6 +261,10 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
   };
 
   useEffect(() => {
+    setVimStatus(createInitialVimState(state.vimPreviewEnabled));
+  }, [state.vimPreviewEnabled]);
+
+  useEffect(() => {
     if (typeof window === "undefined") {
       return;
     }
@@ -205,6 +272,12 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
     if (bridge === undefined) {
       return;
     }
+    void bridge.getWindowState?.().then((winState) => {
+      setWindowMaximized(winState.maximized);
+    });
+    const unsubMax = bridge.onWindowMaximizeChanged?.((event) => {
+      setWindowMaximized(event.maximized);
+    });
     const unsubData = bridge.onPtyData?.((event) => {
       ptyCallbacksRef.current.appendOutput(event.sessionId, event.data);
     });
@@ -240,6 +313,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
       }
     });
     return () => {
+      unsubMax?.();
       unsubData?.();
       unsubExit?.();
       unsubDockBack?.();
@@ -262,8 +336,6 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
     return map;
   }, [resolvedBindings]);
 
-  const commandPaletteShortcut =
-    shortcutForCommand.get("workbench.commandPalette") ?? "Mod+Shift+P";
   const vaultSearchShortcut =
     shortcutForCommand.get("workbench.vaultSearch") ?? "Mod+Shift+F";
 
@@ -347,6 +419,11 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         current.toggleAgentTerminal();
         return;
       }
+      if (matchesShortcutChord(event, "Mod+G")) {
+        event.preventDefault();
+        current.openGraphPanel();
+        return;
+      }
       if (matchesShortcutChord(event, "Mod+S")) {
         if (current.activeVault !== null) {
           event.preventDefault();
@@ -370,42 +447,6 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
     return () => window.removeEventListener("keydown", onWindowKeyDown);
   }, [shortcutForCommand]);
 
-  const tabs: readonly {
-    readonly id: WorkbenchTabId;
-    readonly label: string;
-  }[] = [
-    { id: "notes", label: t("workbenchTabNotes") },
-    { id: "reader", label: readerT.tabLabel },
-    { id: "evidence", label: t("workbenchTabEvidence") },
-    { id: "agents", label: t("workbenchTabAgents") },
-  ];
-
-  const handleTabKeyDown = (
-    event: ReactKeyboardEvent<HTMLButtonElement>,
-    index: number,
-  ): void => {
-    let nextIndex: number | null = null;
-    if (event.key === "ArrowRight") {
-      nextIndex = (index + 1) % tabs.length;
-    } else if (event.key === "ArrowLeft") {
-      nextIndex = (index - 1 + tabs.length) % tabs.length;
-    } else if (event.key === "Home") {
-      nextIndex = 0;
-    } else if (event.key === "End") {
-      nextIndex = tabs.length - 1;
-    }
-    if (nextIndex === null) {
-      return;
-    }
-    const nextTab = tabs[nextIndex];
-    if (nextTab === undefined) {
-      return;
-    }
-    event.preventDefault();
-    state.setActiveTab(nextTab.id);
-    tabRefs.current[nextTab.id]?.focus();
-  };
-
   const commandPaletteItems = useMemo<
     readonly CommandPaletteActionItem[]
   >(() => {
@@ -423,6 +464,14 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         category: "tab",
         keywords: "notes markdown knowledge",
         onExecute: () => state.setActiveTab("notes"),
+      },
+      {
+        id: "cmd-tab-graph",
+        label: uxT.ribbonGraph,
+        category: "tab",
+        shortcut: "Mod+G",
+        keywords: "graph 2d network nodes",
+        onExecute: () => state.openGraphPanel(),
       },
       {
         id: "cmd-tab-reader",
@@ -567,6 +616,48 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
   const gpuAccelerated =
     state.gpuStatus?.hardwareAccelerationEnabled ?? state.hardwareAcceleration;
 
+  const allLeaves = useMemo(
+    () => collectLeaves(state.workspaceLayout.root),
+    [state.workspaceLayout.root],
+  );
+  const totalLeaves = allLeaves.length;
+  const focusedLeaf =
+    findLeafById(
+      state.workspaceLayout.root,
+      state.workspaceLayout.focusedLeafId,
+    ) ??
+    allLeaves[0] ??
+    null;
+
+  const noteStats = useMemo(
+    () => computeNoteStatistics(state.activeDocumentText),
+    [state.activeDocumentText],
+  );
+
+  const citationVerification = useMemo(() => {
+    if (state.activeCitationSpan === null) {
+      return null;
+    }
+    return verifyK5CitationSpan(
+      state.activeDocumentText,
+      state.activeCitationSpan,
+    );
+  }, [state.activeCitationSpan, state.activeDocumentText]);
+
+  const warningCount = useMemo(
+    () => countExplorerWarnings(state.explorerSources),
+    [state.explorerSources],
+  );
+
+  const vimBadgeText =
+    !vimStatus.enabled || vimStatus.mode === "disabled"
+      ? edT.vimModeStandard
+      : vimStatus.mode === "insert"
+        ? edT.vimModeInsert
+        : vimStatus.mode === "command"
+          ? `${edT.vimModeCommand} ${vimStatus.commandBuffer}`
+          : edT.vimModeNormal;
+
   useEffect(() => {
     if (
       !state.editorBehavior.autoSave ||
@@ -634,242 +725,445 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
     setEmptyInputValue("");
   };
 
+  const handleTopbarTabKeyDown = (
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ): void => {
+    if (focusedLeaf === null || focusedLeaf.tabs.length === 0) {
+      return;
+    }
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight") {
+      nextIndex = (index + 1) % focusedLeaf.tabs.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex =
+        (index - 1 + focusedLeaf.tabs.length) % focusedLeaf.tabs.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = focusedLeaf.tabs.length - 1;
+    }
+    if (nextIndex === null) {
+      return;
+    }
+    const nextTab = focusedLeaf.tabs[nextIndex];
+    if (nextTab === undefined) {
+      return;
+    }
+    event.preventDefault();
+    state.focusWorkspaceLeafTab(focusedLeaf.id, nextTab.key);
+    topbarTabRefs.current.get(nextTab.key)?.focus();
+  };
+
+  const handleMinimizeClick = (): void => {
+    void getKveriaBridge()?.minimizeWindow?.();
+  };
+
+  const handleMaximizeClick = (): void => {
+    const bridge = getKveriaBridge();
+    if (bridge?.toggleMaximizeWindow !== undefined) {
+      void bridge.toggleMaximizeWindow().then((res) => {
+        if (typeof res.maximized === "boolean") {
+          setWindowMaximized(res.maximized);
+        } else {
+          setWindowMaximized((prev) => !prev);
+        }
+      });
+    } else {
+      setWindowMaximized((prev) => !prev);
+    }
+  };
+
+  const handleCloseClick = (): void => {
+    const bridge = getKveriaBridge();
+    if (bridge?.closeWindow !== undefined) {
+      void bridge.closeWindow();
+    } else if (
+      typeof window !== "undefined" &&
+      typeof window.close === "function"
+    ) {
+      window.close();
+    }
+  };
+
+  const showRecoveryPanel =
+    state.recoveryBarOpen ||
+    state.recoveryNotice !== null ||
+    state.recoveryError !== null;
+
   return (
     <div
-      className="flex min-h-screen flex-col"
+      data-testid="kveria-workbench-shell"
+      className="flex h-screen min-h-screen flex-col overflow-hidden"
       style={{
         backgroundColor: "var(--surface-canvas)",
         color: "var(--text-primary)",
       }}
     >
+      {/* ZONE 1: Frameless Titlebar + Unified Single Tab Strip + Window Controls */}
       <header
-        className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 text-xs"
-        style={{
-          backgroundColor: "var(--surface-panel)",
-          borderColor: "var(--border-subtle)",
-        }}
+        data-testid="kveria-frameless-titlebar"
+        className="kveria-titlebar"
       >
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="kveria-titlebar-nodrag flex items-center gap-1">
           <button
             type="button"
             data-testid="kveria-toggle-sidebar"
             aria-label={uxT.headerToggleSidebar}
             aria-expanded={state.sidebarOpen}
+            title={uxT.headerToggleSidebar}
             onClick={() => state.toggleSidebar()}
-            className="kveria-btn min-h-7 min-w-7 px-2 py-1"
+            className="kveria-win-ctrl"
           >
             <IconSidebar size={15} />
           </button>
-
-          <strong className="px-1 text-sm font-semibold">
-            {t("appTitle")}
-          </strong>
-
-          <button
-            type="button"
-            data-testid="kveria-open-command-palette"
-            onClick={() => state.setCommandPaletteOpen(true, "commands")}
-            className="kveria-pill-chip font-medium"
-          >
-            <IconCommand size={13} />
-            <span>
-              {t("workbenchCommandPaletteHint", {
-                shortcut: commandPaletteShortcut,
-              })}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="kveria-open-vault-grep"
-            onClick={() => state.setVaultGrepOpen(true)}
-            className="kveria-pill-chip font-medium"
-          >
-            <IconSearch size={13} />
-            <span>
-              {uxT.headerVaultGrepHint.replace(
-                "{shortcut}",
-                vaultSearchShortcut,
-              )}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="kveria-header-qcce-badge"
-            onClick={() => state.setActiveTab("evidence")}
-            className="kveria-pill-chip font-medium"
-            data-active={state.activeTabId === "evidence" ? "true" : "false"}
-          >
-            <IconShield size={13} />
-            <span>
-              {t("workbenchQcceBadge", { count: state.groundedCardCount })}
-            </span>
-          </button>
-
-          {state.privacyCostSettings.airGapped && (
-            <button
-              type="button"
-              data-testid="kveria-header-airgap-badge"
-              onClick={() => state.setSettingsOpen(true, "privacy")}
-              className="kveria-pill-chip text-[11px] font-semibold"
-              style={{
-                backgroundColor: "var(--surface-k5-highlight)",
-                borderColor: "var(--border-k5-highlight)",
-              }}
-            >
-              <IconShield size={12} />
-              <span>{uxT.settingsAirGapHeaderBadge}</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            data-testid="kveria-header-gpu-badge"
-            onClick={() => state.setSettingsOpen(true, "hardware")}
-            className="kveria-pill-chip text-[11px] font-medium"
-            data-active={gpuAccelerated ? "true" : "false"}
-          >
-            <IconCpu size={12} />
-            <span>
-              {gpuAccelerated
-                ? uxT.headerGpuPillEnabled
-                : uxT.headerGpuPillDisabled}
-            </span>
-          </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {state.activeVault !== null && (
-            <>
-              <button
-                type="button"
-                data-testid="kveria-header-new-note"
-                onClick={() => {
-                  void state.createNewNote(
-                    `note-${Date.now().toString(36)}.md`,
-                  );
-                }}
-                className="kveria-btn kveria-btn-tonal min-h-7 px-2.5 py-1 font-medium"
+        {focusedLeaf !== null && (
+          <div className="kveria-titlebar-nodrag flex min-w-0 items-center gap-1 overflow-x-auto">
+            <div
+              role="tablist"
+              aria-orientation="horizontal"
+              aria-label={uxT.wmPaneTabsLabel}
+              data-testid="kveria-unified-tablist"
+              className="flex items-center gap-1"
+            >
+              {focusedLeaf.tabs.map((tab, index) => {
+                const selected = focusedLeaf.activeTabKey === tab.key;
+                const displayTitle = formatLeafTabDisplayTitle(
+                  tab,
+                  state.locale,
+                );
+                const isTabDirty =
+                  tab.kind === "notes" &&
+                  (tab.notePath !== undefined
+                    ? state.noteBuffersByPath[tab.notePath]?.dirty === true
+                    : state.noteDirty);
+                const canClose =
+                  focusedLeaf.tabs.length > 1 && tab.closable !== false;
+
+                return (
+                  <div
+                    key={tab.key}
+                    className="inline-flex items-center rounded-md"
+                  >
+                    <button
+                      ref={(el) => {
+                        if (el === null) {
+                          topbarTabRefs.current.delete(tab.key);
+                        } else {
+                          topbarTabRefs.current.set(tab.key, el);
+                        }
+                      }}
+                      id={`kveria-tab-${tab.key}`}
+                      role="tab"
+                      type="button"
+                      aria-selected={selected}
+                      tabIndex={selected ? 0 : -1}
+                      data-testid={`kveria-topbar-tab-${tab.key}`}
+                      onClick={() =>
+                        state.focusWorkspaceLeafTab(focusedLeaf.id, tab.key)
+                      }
+                      onKeyDown={(event) =>
+                        handleTopbarTabKeyDown(event, index)
+                      }
+                      className="kveria-topbar-tab"
+                    >
+                      <span aria-hidden="true" className="shrink-0 opacity-80">
+                        {renderPanelKindIcon(tab.kind)}
+                      </span>
+                      <span className="truncate">{displayTitle}</span>
+                      {isTabDirty && (
+                        <span
+                          aria-label={uxT.headerUnsavedBadge}
+                          className="h-1.5 w-1.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: "var(--accent-primary)" }}
+                        />
+                      )}
+                    </button>
+                    {canClose && (
+                      <button
+                        type="button"
+                        data-testid={`kveria-topbar-close-tab-${tab.key}`}
+                        aria-label={`${uxT.wmCloseTab}: ${displayTitle}`}
+                        title={`${uxT.wmCloseTab}: ${displayTitle}`}
+                        onClick={() =>
+                          state.closeWorkspaceTabOrLeaf(focusedLeaf.id, tab.key)
+                        }
+                        className="kveria-win-ctrl ml-0.5 h-6 w-5 min-w-5"
+                      >
+                        <IconClose size={11} />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              data-testid="kveria-topbar-new-tab"
+              aria-label={uxT.topbarNewTab}
+              title={uxT.topbarNewTab}
+              onClick={() => state.openNewBlankTab()}
+              className="kveria-win-ctrl h-7 w-7"
+            >
+              <IconPlus size={13} />
+            </button>
+
+            {totalLeaves === 1 && state.activeVault !== null && (
+              <div
+                role="toolbar"
+                aria-label={uxT.wmPaneActionsLabel}
+                className="ml-1 flex items-center gap-0.5 border-l pl-1.5"
+                style={{ borderColor: "var(--border-subtle)" }}
               >
-                <IconPlus size={13} />
-                <span>{uxT.headerNewNoteButton}</span>
-              </button>
-              <button
-                type="button"
-                data-testid="kveria-header-save-note"
-                data-dirty={state.noteDirty ? "true" : "false"}
-                onClick={() => {
-                  void state.saveActiveNote();
-                }}
-                className="kveria-btn min-h-7 px-2.5 py-1 font-medium"
-                style={{
-                  borderColor: state.noteDirty
-                    ? "var(--accent-primary)"
-                    : "var(--border-subtle)",
-                }}
-              >
-                <IconSave size={13} />
-                <span>
-                  {uxT.headerSaveButton} ·{" "}
-                  {state.noteDirty
-                    ? uxT.headerUnsavedBadge
-                    : uxT.headerSavedBadge}
-                </span>
-              </button>
-            </>
-          )}
+                <button
+                  type="button"
+                  data-testid={`kveria-wm-split-right-${focusedLeaf.id}`}
+                  aria-label={uxT.wmSplitRight}
+                  title={uxT.wmSplitRight}
+                  onClick={() =>
+                    state.splitWorkspaceLeaf(focusedLeaf.id, "horizontal")
+                  }
+                  className="kveria-win-ctrl h-7 w-7"
+                >
+                  <IconSplitHorizontal size={13} />
+                </button>
+                <button
+                  type="button"
+                  data-testid={`kveria-wm-split-down-${focusedLeaf.id}`}
+                  aria-label={uxT.wmSplitDown}
+                  title={uxT.wmSplitDown}
+                  onClick={() =>
+                    state.splitWorkspaceLeaf(focusedLeaf.id, "vertical")
+                  }
+                  className="kveria-win-ctrl h-7 w-7"
+                >
+                  <IconSplitVertical size={13} />
+                </button>
+                <button
+                  type="button"
+                  data-testid={`kveria-wm-popout-${focusedLeaf.id}`}
+                  aria-label={uxT.wmPopOutFloating}
+                  title={uxT.wmPopOutFloating}
+                  onClick={() => {
+                    void state.popOutWorkspaceTab(focusedLeaf.id);
+                  }}
+                  className="kveria-win-ctrl h-7 w-7"
+                >
+                  <IconExternalWindow size={13} />
+                </button>
+                {state.layoutHistory.past.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid={`kveria-wm-undo-${focusedLeaf.id}`}
+                    aria-label={uxT.wmUndoLayout}
+                    title={uxT.wmUndoLayout}
+                    onClick={() => state.undoWorkspaceLayout()}
+                    className="kveria-win-ctrl h-7 w-7"
+                  >
+                    <IconUndo size={13} />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
-          <button
-            type="button"
-            data-testid="kveria-header-vim-chip"
-            aria-pressed={state.vimPreviewEnabled}
-            onClick={() => state.setVimPreviewEnabled(!state.vimPreviewEnabled)}
-            className="kveria-pill-chip font-medium"
-            data-active={state.vimPreviewEnabled ? "true" : "false"}
-          >
-            <IconEdit size={13} />
-            <span>
-              {state.vimPreviewEnabled
-                ? t("workbenchVimActive")
-                : t("workbenchVimInactive")}
-            </span>
-          </button>
+        <div className="h-full min-w-6 flex-1" />
 
-          <button
-            type="button"
-            data-testid="kveria-header-scratchpad-toggle"
-            aria-expanded={state.workspaceLayout.scratchpadOpen}
-            onClick={() => state.toggleWorkspaceScratchpad()}
-            className="kveria-btn min-h-7 min-w-6 px-2.5 py-1 font-medium"
-          >
-            <IconLayers size={13} />
-            <span>{uxT.wmScratchpadButton}</span>
-          </button>
-
-          <button
-            type="button"
-            aria-expanded={state.agentTerminalOpen}
-            onClick={() => state.toggleAgentTerminal()}
-            className="kveria-btn min-h-7 min-w-6 px-2.5 py-1 font-medium"
-          >
-            <IconTerminal size={13} />
-            <span>{t("workbenchAgentTerminalToggle")}</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="kveria-header-profile-avatar"
-            aria-label={uxT.profileAvatarButtonLabel}
-            aria-haspopup="dialog"
-            onClick={() => state.setSettingsOpen(true, "appearance")}
-            className="kveria-pill-chip min-h-7 px-1.5 py-0.5"
-          >
-            <ProfileAvatarBadge avatar={state.avatar} size="sm" />
-          </button>
-
-          <button
-            type="button"
-            aria-haspopup="dialog"
-            onClick={() => state.setSettingsOpen(true)}
-            className="kveria-btn min-h-7 min-w-6 px-2.5 py-1 font-medium"
-          >
-            <IconSettings size={13} />
-            <span>{uxT.settingsOpenButton}</span>
-          </button>
-
+        <div className="kveria-titlebar-nodrag flex items-center gap-1">
           <button
             type="button"
             data-testid="kveria-toggle-inspector"
             aria-label={uxT.headerToggleInspector}
             aria-expanded={state.inspectorOpen}
+            title={uxT.headerToggleInspector}
             onClick={() => state.toggleInspector()}
-            className="kveria-btn min-h-7 min-w-7 px-2 py-1"
+            className="kveria-win-ctrl"
           >
             <IconInspector size={15} />
           </button>
+
+          <div
+            role="group"
+            aria-label={t("appTitle")}
+            className="ml-1 flex items-center gap-0.5 border-l pl-1.5"
+            style={{ borderColor: "var(--border-subtle)" }}
+          >
+            <button
+              type="button"
+              data-testid="kveria-window-minimize"
+              aria-label={uxT.windowMinimize}
+              title={uxT.windowMinimize}
+              onClick={handleMinimizeClick}
+              className="kveria-win-ctrl"
+            >
+              <IconWindowMinimize size={13} />
+            </button>
+            <button
+              type="button"
+              data-testid="kveria-window-maximize"
+              aria-label={
+                windowMaximized ? uxT.windowRestore : uxT.windowMaximize
+              }
+              title={windowMaximized ? uxT.windowRestore : uxT.windowMaximize}
+              aria-pressed={windowMaximized}
+              onClick={handleMaximizeClick}
+              className="kveria-win-ctrl"
+            >
+              {windowMaximized ? (
+                <IconWindowRestore size={12} />
+              ) : (
+                <IconWindowMaximize size={12} />
+              )}
+            </button>
+            <button
+              type="button"
+              data-testid="kveria-window-close"
+              aria-label={uxT.windowClose}
+              title={uxT.windowClose}
+              onClick={handleCloseClick}
+              className="kveria-win-ctrl kveria-win-ctrl-close"
+            >
+              <IconClose size={13} />
+            </button>
+          </div>
         </div>
       </header>
 
-      <div ref={shellColumnsRef} className="flex min-h-0 flex-1">
+      {/* BODY: Zone 2 Ribbon + Zone 3 Explorer + Zone 4 Workspace + Inspector */}
+      <div
+        ref={shellColumnsRef}
+        className="flex min-h-0 flex-1 overflow-hidden"
+      >
+        {/* ZONE 2: 44px Left Icon Ribbon */}
+        <nav
+          aria-label={uxT.ribbonLabel}
+          data-testid="kveria-left-ribbon"
+          className="kveria-ribbon shrink-0"
+        >
+          <div className="flex flex-col items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="kveria-ribbon-files"
+              aria-label={uxT.ribbonFiles}
+              aria-pressed={state.sidebarOpen}
+              title={uxT.ribbonFiles}
+              onClick={() => state.toggleSidebar()}
+              className="kveria-ribbon-btn"
+            >
+              <IconFolder size={16} />
+            </button>
+
+            <button
+              type="button"
+              data-testid="kveria-ribbon-search"
+              aria-label={uxT.ribbonSearch}
+              title={`${uxT.ribbonSearch} (${vaultSearchShortcut})`}
+              onClick={() => state.setVaultGrepOpen(true)}
+              className="kveria-ribbon-btn"
+            >
+              <IconSearch size={16} />
+            </button>
+
+            <button
+              type="button"
+              data-testid="kveria-ribbon-graph"
+              aria-label={uxT.ribbonGraph}
+              data-active={state.activeTabId === "graph" ? "true" : "false"}
+              title={`${uxT.ribbonGraph} (Mod+G)`}
+              onClick={() => state.openGraphPanel()}
+              className="kveria-ribbon-btn"
+            >
+              <IconNetwork size={16} />
+            </button>
+
+            <button
+              type="button"
+              data-testid="kveria-ribbon-palette"
+              aria-label={uxT.ribbonPalette}
+              title={uxT.ribbonPalette}
+              onClick={() => state.setCommandPaletteOpen(true, "commands")}
+              className="kveria-ribbon-btn"
+            >
+              <IconCommand size={16} />
+            </button>
+
+            <button
+              type="button"
+              data-testid="kveria-header-scratchpad-toggle"
+              aria-label={uxT.ribbonScratchpad}
+              aria-expanded={state.workspaceLayout.scratchpadOpen}
+              title={uxT.ribbonScratchpad}
+              onClick={() => state.toggleWorkspaceScratchpad()}
+              className="kveria-ribbon-btn"
+            >
+              <IconLayers size={16} />
+            </button>
+
+            <button
+              type="button"
+              data-testid="kveria-ribbon-terminal"
+              aria-label={uxT.ribbonTerminal}
+              aria-expanded={state.agentTerminalOpen}
+              title={uxT.ribbonTerminal}
+              onClick={() => state.toggleAgentTerminal()}
+              className="kveria-ribbon-btn"
+            >
+              <IconTerminal size={16} />
+            </button>
+          </div>
+
+          <div className="flex flex-col items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="kveria-header-profile-avatar"
+              aria-label={uxT.profileAvatarButtonLabel}
+              aria-haspopup="dialog"
+              title={uxT.profileAvatarButtonLabel}
+              onClick={() => state.setSettingsOpen(true, "appearance")}
+              className="kveria-ribbon-btn"
+            >
+              <ProfileAvatarBadge avatar={state.avatar} size="sm" />
+            </button>
+
+            <button
+              type="button"
+              data-testid="kveria-ribbon-settings"
+              aria-label={uxT.ribbonSettings}
+              aria-haspopup="dialog"
+              title={uxT.ribbonSettings}
+              onClick={() => state.setSettingsOpen(true)}
+              className="kveria-ribbon-btn"
+            >
+              <IconSettings size={16} />
+            </button>
+          </div>
+        </nav>
+
+        {/* ZONE 3: Decluttered Left Explorer */}
         {state.sidebarOpen && (
           <>
             <aside
               aria-label={t("workbenchSidebarTitle")}
-              className="min-w-48 shrink-0 border-r p-3 text-sm"
+              className="flex min-h-0 min-w-48 shrink-0 flex-col border-r p-2.5 text-sm"
               style={{
                 width: `${state.workspaceLayout.sidebarRatio * 100}%`,
                 backgroundColor: "var(--surface-panel)",
                 borderColor: "var(--border-subtle)",
               }}
             >
-              <h2 className="mb-2 font-semibold">
-                {t("workbenchSidebarTitle")}
-              </h2>
               {state.activeVault === null ? (
-                <p className="text-xs" style={{ color: "var(--text-muted)" }}>
-                  {t("workbenchEmptyTitle")}
-                </p>
+                <div className="space-y-2 p-1">
+                  <h2 className="text-xs font-semibold">
+                    {t("workbenchSidebarTitle")}
+                  </h2>
+                  <p className="text-xs" style={{ color: "var(--text-muted)" }}>
+                    {t("workbenchEmptyTitle")}
+                  </p>
+                </div>
               ) : (
                 <VaultExplorer
                   locale={state.locale}
@@ -936,52 +1230,11 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
           </>
         )}
 
-        <main className="flex min-w-0 flex-1 flex-col p-4">
-          <div
-            role="tablist"
-            aria-label={t("appTitle")}
-            className="kveria-segmented-tabs"
-          >
-            {tabs.map((tab, index) => {
-              const selected = state.activeTabId === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  ref={(el) => {
-                    tabRefs.current[tab.id] = el;
-                  }}
-                  id={`kveria-tab-${tab.id}`}
-                  role="tab"
-                  type="button"
-                  aria-selected={selected}
-                  aria-controls={`kveria-panel-${tab.id}`}
-                  tabIndex={selected ? 0 : -1}
-                  onClick={() => state.setActiveTab(tab.id)}
-                  onKeyDown={(event) => handleTabKeyDown(event, index)}
-                  className="min-h-7 min-w-6 rounded-lg px-3.5 py-1 text-sm font-medium transition-colors"
-                  style={{
-                    backgroundColor: selected
-                      ? "var(--md-surface-container-lowest)"
-                      : "transparent",
-                    color: selected
-                      ? "var(--md-on-surface)"
-                      : "var(--md-on-surface-variant)",
-                  }}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <section
-            id={`kveria-panel-${state.activeTabId}`}
-            role="tabpanel"
-            aria-labelledby={`kveria-tab-${state.activeTabId}`}
-            className="mt-4 flex-1"
-          >
-            {state.activeVault === null ? (
-              <div className="kveria-card p-6">
+        {/* ZONE 4: Main Borderless Workspace Canvas */}
+        <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          {state.activeVault === null ? (
+            <div className="flex flex-1 items-center justify-center p-6">
+              <div className="kveria-card max-w-xl p-6">
                 <h1 className="text-lg font-bold">
                   {t("workbenchEmptyTitle")}
                 </h1>
@@ -1096,264 +1349,265 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                   </form>
                 )}
               </div>
-            ) : (
-              <div className="space-y-4">
-                <div className="kveria-card p-4">
-                  <h1 className="text-base font-semibold">
-                    {state.activeVault.name}
-                  </h1>
-                  <form
-                    className="mt-3 flex gap-2"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      state.enableVimPreviewWithCommand(vimInput);
+            </div>
+          ) : (
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              <h1 className="sr-only">
+                {activeNoteTitle ?? state.activeVault.name ?? t("appTitle")}
+              </h1>
+              {showRecoveryPanel && (
+                <div
+                  className="border-b p-2"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <RecoveryBar
+                    locale={state.locale}
+                    notice={state.recoveryNotice}
+                    error={state.recoveryError}
+                    onRunAction={(action) => {
+                      void state.runRecoveryAction(action);
                     }}
-                  >
-                    <label
-                      htmlFor="kveria-vim-command-input"
-                      className="sr-only"
-                    >
-                      {uxT.vimCommandInputLabel}
-                    </label>
-                    <input
-                      id="kveria-vim-command-input"
-                      type="text"
-                      value={vimInput}
-                      onChange={(event) => setVimInput(event.target.value)}
-                      placeholder={t("workbenchVimPromptPlaceholder")}
-                      className="min-h-7 flex-1 rounded-lg border px-2.5 py-1 text-xs"
-                      style={{
-                        backgroundColor: "var(--surface-canvas)",
-                        borderColor: "var(--border-subtle)",
-                      }}
-                    />
-                    <button
-                      type="submit"
-                      className="kveria-btn min-h-7 min-w-6 px-3 py-1 text-xs font-medium"
-                    >
-                      {t("workbenchVimActivateButton")}
-                    </button>
-                  </form>
-                  {state.lastVimError !== null && (
-                    <p
-                      className="mt-1 text-xs"
-                      style={{ color: "var(--text-muted)" }}
-                    >
-                      {t("workbenchVimRejectedHint")}
-                    </p>
-                  )}
+                    onDismissBanner={() => state.dismissRecoveryBanner()}
+                  />
                 </div>
+              )}
 
-                <RecoveryBar
-                  locale={state.locale}
-                  notice={state.recoveryNotice}
-                  error={state.recoveryError}
-                  onRunAction={(action) => {
-                    void state.runRecoveryAction(action);
-                  }}
-                  onDismissBanner={() => state.dismissRecoveryBanner()}
-                />
-
-                <WorkspaceCompositor
-                  locale={state.locale}
-                  layout={state.workspaceLayout}
-                  canUndo={state.layoutHistory.past.length > 0}
-                  modKey={state.workspaceWm.modKey}
-                  enableDragToDock={state.workspaceWm.enableDragToDock}
-                  onResizeSplit={(splitId, nextRatio, recordHistory) =>
-                    state.resizeWorkspaceSplit(
-                      splitId,
-                      nextRatio,
-                      recordHistory,
-                    )
-                  }
-                  onSplitLeaf={(leafId, axis, tab, position) =>
-                    state.splitWorkspaceLeaf(leafId, axis, tab, position)
-                  }
-                  onDockTab={(targetLeafId, tab, zone, sourceLeafId) =>
-                    state.dockTabIntoWorkspaceLeaf(
-                      targetLeafId,
-                      tab,
-                      zone,
-                      sourceLeafId,
-                    )
-                  }
-                  onDropExplorerNode={(nodeId, targetLeafId, zone) =>
-                    state.openExplorerNodeInLeaf(nodeId, targetLeafId, zone)
-                  }
-                  onFocusTab={(leafId, tabKey) =>
-                    state.focusWorkspaceLeafTab(leafId, tabKey)
-                  }
-                  onCloseTabOrLeaf={(leafId, tabKey) =>
-                    state.closeWorkspaceTabOrLeaf(leafId, tabKey)
-                  }
-                  onMoveOrSwapTab={(fromLeafId, toLeafId, tabKey) =>
-                    state.moveOrSwapWorkspaceLeafTab(
-                      fromLeafId,
-                      toLeafId,
-                      tabKey,
-                    )
-                  }
-                  onToggleZoom={(leafId) =>
-                    state.toggleWorkspaceZoomLeaf(leafId)
-                  }
-                  onPopOutTab={(leafId, tabKey) =>
-                    state.popOutWorkspaceTab(leafId, tabKey)
-                  }
-                  onDockFloatingBack={(floatingId, targetLeafId, zone) =>
-                    state.dockFloatingWorkspacePanelBack(
-                      floatingId,
-                      targetLeafId,
-                      zone,
-                    )
-                  }
-                  onUpdateFloatingBounds={(floatingId, bounds) =>
-                    state.updateFloatingWorkspacePanelBounds(floatingId, bounds)
-                  }
-                  onToggleScratchpad={(open) =>
-                    state.toggleWorkspaceScratchpad(open)
-                  }
-                  onSelectScratchpadTab={(tabKey) =>
-                    state.selectWorkspaceScratchpadTab(tabKey)
-                  }
-                  onSendToScratchpad={(leafId, tabKey) =>
-                    state.sendWorkspaceTabToScratchpad(leafId, tabKey)
-                  }
-                  onRecallFromScratchpad={(tabKey, targetLeafId, zone) =>
-                    state.recallWorkspaceScratchpadTab(
-                      tabKey,
-                      targetLeafId,
-                      zone,
-                    )
-                  }
-                  onUndoLayout={() => state.undoWorkspaceLayout()}
-                  renderPanel={(tab: PanelTabItem): ReactNode => {
-                    if (tab.kind === "notes") {
-                      const resolvedNotePath =
-                        tab.notePath ?? state.activeNotePath;
-                      const tabBuffer =
-                        resolvedNotePath !== null
-                          ? state.noteBuffersByPath[resolvedNotePath]
-                          : undefined;
-                      const explorerFallback =
-                        resolvedNotePath !== null
-                          ? findExplorerNodeByPath(
-                              state.explorerSources,
-                              resolvedNotePath,
-                            )?.documentText
-                          : undefined;
-                      const tabDocumentText =
-                        tabBuffer?.text ??
-                        (resolvedNotePath === state.activeNotePath ||
-                        tab.notePath === undefined
-                          ? state.activeDocumentText
-                          : (explorerFallback ?? state.activeDocumentText));
-                      const resolvedTitle =
-                        tab.notePath?.split(/[\\/]/).pop() ?? activeNoteTitle;
-                      const isReadingMode =
-                        state.editorBehavior.defaultViewMode === "reading";
-                      return (
-                        <div className="space-y-2">
-                          {isReadingMode ? (
-                            <>
-                              <div
-                                data-testid="kveria-reading-mode-banner"
-                                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-xs"
-                                style={{
-                                  backgroundColor:
-                                    "var(--md-secondary-container)",
-                                  borderColor: "var(--border-subtle)",
-                                  color: "var(--md-on-secondary-container)",
-                                }}
+              <WorkspaceCompositor
+                locale={state.locale}
+                layout={state.workspaceLayout}
+                canUndo={state.layoutHistory.past.length > 0}
+                modKey={state.workspaceWm.modKey}
+                enableDragToDock={state.workspaceWm.enableDragToDock}
+                hideSingleLeafHeader
+                onResizeSplit={(splitId, nextRatio, recordHistory) =>
+                  state.resizeWorkspaceSplit(splitId, nextRatio, recordHistory)
+                }
+                onSplitLeaf={(leafId, axis, tab, position) =>
+                  state.splitWorkspaceLeaf(leafId, axis, tab, position)
+                }
+                onDockTab={(targetLeafId, tab, zone, sourceLeafId) =>
+                  state.dockTabIntoWorkspaceLeaf(
+                    targetLeafId,
+                    tab,
+                    zone,
+                    sourceLeafId,
+                  )
+                }
+                onDropExplorerNode={(nodeId, targetLeafId, zone) =>
+                  state.openExplorerNodeInLeaf(nodeId, targetLeafId, zone)
+                }
+                onFocusTab={(leafId, tabKey) =>
+                  state.focusWorkspaceLeafTab(leafId, tabKey)
+                }
+                onCloseTabOrLeaf={(leafId, tabKey) =>
+                  state.closeWorkspaceTabOrLeaf(leafId, tabKey)
+                }
+                onMoveOrSwapTab={(fromLeafId, toLeafId, tabKey) =>
+                  state.moveOrSwapWorkspaceLeafTab(fromLeafId, toLeafId, tabKey)
+                }
+                onToggleZoom={(leafId) => state.toggleWorkspaceZoomLeaf(leafId)}
+                onPopOutTab={(leafId, tabKey) =>
+                  state.popOutWorkspaceTab(leafId, tabKey)
+                }
+                onDockFloatingBack={(floatingId, targetLeafId, zone) =>
+                  state.dockFloatingWorkspacePanelBack(
+                    floatingId,
+                    targetLeafId,
+                    zone,
+                  )
+                }
+                onUpdateFloatingBounds={(floatingId, bounds) =>
+                  state.updateFloatingWorkspacePanelBounds(floatingId, bounds)
+                }
+                onToggleScratchpad={(open) =>
+                  state.toggleWorkspaceScratchpad(open)
+                }
+                onSelectScratchpadTab={(tabKey) =>
+                  state.selectWorkspaceScratchpadTab(tabKey)
+                }
+                onSendToScratchpad={(leafId, tabKey) =>
+                  state.sendWorkspaceTabToScratchpad(leafId, tabKey)
+                }
+                onRecallFromScratchpad={(tabKey, targetLeafId, zone) =>
+                  state.recallWorkspaceScratchpadTab(tabKey, targetLeafId, zone)
+                }
+                onUndoLayout={() => state.undoWorkspaceLayout()}
+                renderPanel={(tab: PanelTabItem): ReactNode => {
+                  if (tab.kind === "notes") {
+                    const resolvedNotePath =
+                      tab.notePath ?? state.activeNotePath;
+                    const tabBuffer =
+                      resolvedNotePath !== null
+                        ? state.noteBuffersByPath[resolvedNotePath]
+                        : undefined;
+                    const explorerFallback =
+                      resolvedNotePath !== null
+                        ? findExplorerNodeByPath(
+                            state.explorerSources,
+                            resolvedNotePath,
+                          )?.documentText
+                        : undefined;
+                    const tabDocumentText =
+                      tabBuffer?.text ??
+                      (resolvedNotePath === state.activeNotePath ||
+                      tab.notePath === undefined
+                        ? state.activeDocumentText
+                        : (explorerFallback ?? state.activeDocumentText));
+                    const resolvedTitle =
+                      tab.notePath?.split(/[\\/]/).pop() ?? activeNoteTitle;
+                    const isReadingMode =
+                      state.editorBehavior.defaultViewMode === "reading";
+                    return (
+                      <div className="flex min-h-0 flex-1 flex-col">
+                        {isReadingMode ? (
+                          <>
+                            <div
+                              data-testid="kveria-reading-mode-banner"
+                              className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-1 text-xs"
+                              style={{
+                                backgroundColor:
+                                  "var(--md-secondary-container)",
+                                borderColor: "var(--border-subtle)",
+                                color: "var(--md-on-secondary-container)",
+                              }}
+                            >
+                              <span className="inline-flex items-center gap-1.5 font-medium">
+                                <IconBookOpen size={13} />
+                                <span>{uxT.editorReadingModeBadge}</span>
+                              </span>
+                              <button
+                                type="button"
+                                data-testid="kveria-reading-exit-button"
+                                onClick={() =>
+                                  state.updateEditorBehavior({
+                                    defaultViewMode: "live-preview",
+                                  })
+                                }
+                                className="kveria-btn px-2.5 py-0.5 text-[11px] font-medium"
                               >
-                                <span className="inline-flex items-center gap-1.5 font-medium">
-                                  <IconBookOpen size={13} />
-                                  <span>{uxT.editorReadingModeBadge}</span>
+                                {t("workbenchTabNotes")}
+                              </button>
+                            </div>
+                            <StreamdownMathView
+                              markdown={tabDocumentText}
+                              locale={state.locale}
+                              theme={state.theme}
+                              noteTitle={resolvedTitle}
+                              showInlineTitle={
+                                state.editorBehavior.showInlineTitle
+                              }
+                            />
+                          </>
+                        ) : (
+                          <>
+                            <div className="flex items-center justify-between gap-2 px-4 pt-1">
+                              <span
+                                className="text-[11px]"
+                                style={{ color: "var(--text-muted)" }}
+                              >
+                                {uxT.editorSlashHint}
+                              </span>
+                              <button
+                                type="button"
+                                data-testid="kveria-notes-reading-toggle"
+                                onClick={() =>
+                                  state.updateEditorBehavior({
+                                    defaultViewMode: "reading",
+                                  })
+                                }
+                                className="kveria-btn px-2 py-0.5 text-[11px] font-medium"
+                              >
+                                <IconBookOpen size={12} />
+                                <span>
+                                  {uxT.editorReadingModeSwitchToReading}
                                 </span>
-                                <button
-                                  type="button"
-                                  data-testid="kveria-reading-exit-button"
-                                  onClick={() =>
-                                    state.updateEditorBehavior({
-                                      defaultViewMode: "live-preview",
-                                    })
-                                  }
-                                  className="kveria-btn px-2.5 py-0.5 text-[11px] font-medium"
-                                >
-                                  {t("workbenchTabNotes")}
-                                </button>
-                              </div>
-                              <StreamdownMathView
-                                markdown={tabDocumentText}
-                                locale={state.locale}
-                                theme={state.theme}
-                                noteTitle={resolvedTitle}
-                                showInlineTitle={
-                                  state.editorBehavior.showInlineTitle
-                                }
-                              />
-                            </>
-                          ) : (
-                            <>
-                              <div className="flex justify-end">
-                                <button
-                                  type="button"
-                                  data-testid="kveria-notes-reading-toggle"
-                                  onClick={() =>
-                                    state.updateEditorBehavior({
-                                      defaultViewMode: "reading",
-                                    })
-                                  }
-                                  className="kveria-btn px-2.5 py-0.5 text-[11px] font-medium"
-                                >
-                                  <IconBookOpen size={12} />
-                                  <span>
-                                    {uxT.editorReadingModeSwitchToReading}
-                                  </span>
-                                </button>
-                              </div>
-                              <MarkdownEditor
-                                value={tabDocumentText}
-                                locale={state.locale}
-                                livePreviewEnabled={state.livePreviewEnabled}
-                                vimEnabled={state.vimPreviewEnabled}
-                                showLineNumbers={
-                                  state.editorBehavior.showLineNumbers
-                                }
-                                spellcheck={state.editorBehavior.spellcheck}
-                                autoPairBrackets={
-                                  state.editorBehavior.autoPairBrackets
-                                }
-                                tabSize={state.editorBehavior.tabSize}
-                                showInlineTitle={
-                                  state.editorBehavior.showInlineTitle
-                                }
-                                noteTitle={resolvedTitle}
-                                jumpToRequest={jumpToRequest}
-                                activeCitation={state.activeCitationSpan}
-                                onChange={(nextText) =>
-                                  state.setNoteBufferText(
-                                    tab.notePath ?? state.activeNotePath,
-                                    nextText,
-                                  )
-                                }
-                                onToggleLivePreview={(enabled) =>
-                                  state.setLivePreviewEnabled(enabled)
-                                }
-                                onToggleVim={(enabled) =>
-                                  state.setVimPreviewEnabled(enabled)
-                                }
-                                onCursorUtf8OffsetChange={(offset) =>
-                                  state.setCursorUtf8Offset(offset)
-                                }
-                              />
-                            </>
-                          )}
-                        </div>
-                      );
-                    }
-                    if (tab.kind === "reader") {
-                      return (
+                              </button>
+                            </div>
+                            <MarkdownEditor
+                              value={tabDocumentText}
+                              locale={state.locale}
+                              livePreviewEnabled={state.livePreviewEnabled}
+                              vimEnabled={state.vimPreviewEnabled}
+                              showLineNumbers={
+                                state.editorBehavior.showLineNumbers
+                              }
+                              spellcheck={state.editorBehavior.spellcheck}
+                              autoPairBrackets={
+                                state.editorBehavior.autoPairBrackets
+                              }
+                              tabSize={state.editorBehavior.tabSize}
+                              showInlineTitle={
+                                state.editorBehavior.showInlineTitle
+                              }
+                              noteTitle={resolvedTitle}
+                              jumpToRequest={jumpToRequest}
+                              activeCitation={state.activeCitationSpan}
+                              onChange={(nextText) =>
+                                state.setNoteBufferText(
+                                  tab.notePath ?? state.activeNotePath,
+                                  nextText,
+                                )
+                              }
+                              onToggleLivePreview={(enabled) =>
+                                state.setLivePreviewEnabled(enabled)
+                              }
+                              onToggleVim={(enabled) =>
+                                state.setVimPreviewEnabled(enabled)
+                              }
+                              onCursorUtf8OffsetChange={(offset) =>
+                                state.setCursorUtf8Offset(offset)
+                              }
+                              onVimStatusChange={(nextVim) =>
+                                setVimStatus(nextVim)
+                              }
+                            />
+                          </>
+                        )}
+                      </div>
+                    );
+                  }
+                  if (tab.kind === "graph") {
+                    return (
+                      <>
+                        <h1 className="sr-only">{uxT.ribbonGraph}</h1>
+                        <VaultGraphView
+                          locale={state.locale}
+                          nodes={state.explorerSources}
+                          fileGroups={state.fileGroups}
+                          itemCustomizations={state.itemCustomizations}
+                          evidenceCards={state.evidenceCards}
+                          activeNotePath={state.activeNotePath}
+                          activeDocumentText={state.activeDocumentText}
+                          activeNodeId={state.activeExplorerNodeId}
+                          onSelectNode={(nodeId, opts) =>
+                            state.selectExplorerNode(nodeId, opts)
+                          }
+                          onSelectEvidenceCard={(cardId) =>
+                            state.jumpToEvidenceCard(cardId)
+                          }
+                          onSplitNodeRight={(nodeId) =>
+                            state.openExplorerNodeInSplit(nodeId, "horizontal")
+                          }
+                          onSplitNodeDown={(nodeId) =>
+                            state.openExplorerNodeInSplit(nodeId, "vertical")
+                          }
+                          onPopOutNode={(nodeId) => {
+                            void state.popOutExplorerNode(nodeId);
+                          }}
+                          onUpdateItemCustomization={(itemPath, next) =>
+                            state.updateItemCustomization(itemPath, next)
+                          }
+                          onToggleGroupMembership={(groupId, itemPath) =>
+                            state.toggleFileGroupMembership(groupId, itemPath)
+                          }
+                        />
+                      </>
+                    );
+                  }
+                  if (tab.kind === "reader") {
+                    return (
+                      <>
+                        <h1 className="sr-only">{t("appTitle")}</h1>
                         <MultimodalReader
                           locale={state.locale}
                           pages={state.readerPages}
@@ -1388,10 +1642,13 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                             state.jumpToVisualBookmark(bm.id)
                           }
                         />
-                      );
-                    }
-                    if (tab.kind === "evidence") {
-                      return (
+                      </>
+                    );
+                  }
+                  if (tab.kind === "evidence") {
+                    return (
+                      <>
+                        <h1 className="sr-only">{uxT.evidenceSectionTitle}</h1>
                         <EvidenceInspector
                           locale={state.locale}
                           cards={state.evidenceCards}
@@ -1406,175 +1663,193 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                             void state.runRecoveryAction(action);
                           }}
                         />
-                      );
-                    }
-                    if (tab.kind === "terminal") {
-                      return (
-                        <AgentTerminalDrawer
-                          locale={state.locale}
-                          theme={state.theme}
-                          monoFontFamily={state.appearance.monoFontFamily}
-                          monoFontSizePx={state.appearance.monoFontSizePx}
-                          capabilityApproved={state.ptyCapabilityApproved}
-                          sessions={state.ptySessions}
-                          activeSessionId={state.activePtySessionId}
-                          notice={state.ptyNotice}
-                          error={state.ptyError}
-                          onToggleCapabilityApproval={(approved) =>
-                            state.setPtyCapabilityApproved(approved)
-                          }
-                          onStartSession={(input) =>
-                            state.openPtySession(input)
-                          }
-                          onSelectSession={(sessionId) =>
-                            state.selectPtySession(sessionId)
-                          }
-                          onWriteSession={(sessionId, data) =>
-                            state.writePtySession(sessionId, data)
-                          }
-                          onResizeSession={(sessionId, cols, rows) =>
-                            state.resizePtySession(sessionId, cols, rows)
-                          }
-                          onClearOutput={(sessionId) =>
-                            state.clearPtySessionOutput(sessionId)
-                          }
-                          onCloseSession={(sessionId) =>
-                            state.closePtySession(sessionId)
-                          }
-                          onHideDrawer={() =>
-                            state.toggleWorkspaceScratchpad(false)
-                          }
-                          onDismissBanner={() => state.dismissPtyBanner()}
-                        />
-                      );
-                    }
-                    if (tab.kind === "explorer" && state.activeVault !== null) {
-                      return (
-                        <VaultExplorer
-                          locale={state.locale}
-                          vaultName={state.activeVault.name}
-                          nodes={state.explorerSources}
-                          searchQuery={state.explorerSearchQuery}
-                          activeNodeId={state.activeExplorerNodeId}
-                          onSearchChange={(query) =>
-                            state.setExplorerSearchQuery(query)
-                          }
-                          onToggleFolder={(folderId) =>
-                            state.toggleExplorerFolder(folderId)
-                          }
-                          onSelectNode={(nodeId) =>
-                            state.selectExplorerNode(nodeId)
-                          }
-                          onLocateMissingSource={(sourceNodeId) => {
-                            void state.runRecoveryAction(
-                              "locate-moved-folder",
-                              { sourceNodeId },
-                            );
-                          }}
-                          onIngestFiles={(files) =>
-                            state.ingestDroppedFiles(files)
-                          }
-                          onCreateNote={(fileName) =>
-                            state.createNewNote(fileName)
-                          }
-                          onCreateFolder={(folderName) =>
-                            state.createNewFolder(folderName)
-                          }
-                          onOpenVault={() => state.openVaultFromDisk()}
-                        />
-                      );
-                    }
-                    if (tab.kind === "inspector") {
-                      return (
-                        <ContextInspectorPanel
-                          locale={state.locale}
-                          activeVault={state.activeVault}
-                          activeTabId={state.activeTabId}
-                          documentText={state.activeDocumentText}
-                          activeNotePath={state.activeNotePath}
-                          evidenceCards={state.evidenceCards}
-                          groundedCardCount={state.groundedCardCount}
-                          widthStyle="100%"
-                          onSelectHeading={(offset) => {
-                            state.setActiveTab("notes");
-                            setJumpToRequest((prev) => ({
-                              offset,
-                              seq: (prev?.seq ?? 0) + 1,
-                            }));
-                          }}
-                          onJumpToEvidenceCard={(cardId) =>
-                            state.jumpToEvidenceCard(cardId)
-                          }
-                        />
-                      );
-                    }
-                    return (
-                      <section
-                        aria-label={uxT.agentsTabTitle}
-                        data-testid="kveria-agents-panel"
-                        className="kveria-card space-y-3 p-4 text-xs"
-                      >
-                        <h2 className="text-base font-bold">
-                          {uxT.agentsTabTitle}
-                        </h2>
-                        <p style={{ color: "var(--text-muted)" }}>
-                          {uxT.agentsTabBody}
-                        </p>
-                        <div className="flex flex-wrap gap-2">
-                          <span
-                            className="rounded-lg border px-2.5 py-1 font-medium"
-                            style={{
-                              backgroundColor: "var(--surface-panel)",
-                              borderColor: "var(--border-subtle)",
-                            }}
-                          >
-                            {uxT.agentsRuntimeLabel}:{" "}
-                            {state.privacyCostSettings.agentRuntime ===
-                            "built-in"
-                              ? uxT.settingsRuntimeBuiltIn
-                              : uxT.settingsRuntimeExternalAcp}{" "}
-                            ({state.privacyCostSettings.agentRuntime})
-                          </span>
-                          <span
-                            className="rounded-lg border px-2.5 py-1 font-medium"
-                            style={{
-                              backgroundColor: "var(--surface-panel)",
-                              borderColor: "var(--border-subtle)",
-                            }}
-                          >
-                            {state.privacyCostSettings.airGapped
-                              ? uxT.agentsAirGapStatusOn
-                              : uxT.agentsAirGapStatusOff}
-                          </span>
-                          <span
-                            className="rounded-lg border px-2.5 py-1 font-medium"
-                            style={{
-                              backgroundColor: "var(--surface-panel)",
-                              borderColor: "var(--border-subtle)",
-                            }}
-                          >
-                            {state.ptyCapabilityApproved
-                              ? termT.capabilityPostureUnlocked
-                              : termT.capabilityPostureLocked}
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2 pt-1">
-                          <button
-                            type="button"
-                            aria-expanded={state.agentTerminalOpen}
-                            onClick={() => state.toggleAgentTerminal()}
-                            className="kveria-btn min-h-6 min-w-6 px-2.5 py-1 font-medium"
-                          >
-                            {t("workbenchAgentTerminalToggle")}
-                          </button>
-                        </div>
-                      </section>
+                      </>
                     );
-                  }}
-                />
-              </div>
-            )}
-          </section>
+                  }
+                  if (tab.kind === "terminal") {
+                    return (
+                      <AgentTerminalDrawer
+                        locale={state.locale}
+                        theme={state.theme}
+                        monoFontFamily={state.appearance.monoFontFamily}
+                        monoFontSizePx={state.appearance.monoFontSizePx}
+                        capabilityApproved={state.ptyCapabilityApproved}
+                        sessions={state.ptySessions}
+                        activeSessionId={state.activePtySessionId}
+                        notice={state.ptyNotice}
+                        error={state.ptyError}
+                        onToggleCapabilityApproval={(approved) =>
+                          state.setPtyCapabilityApproved(approved)
+                        }
+                        onStartSession={(input) => state.openPtySession(input)}
+                        onSelectSession={(sessionId) =>
+                          state.selectPtySession(sessionId)
+                        }
+                        onWriteSession={(sessionId, data) =>
+                          state.writePtySession(sessionId, data)
+                        }
+                        onResizeSession={(sessionId, cols, rows) =>
+                          state.resizePtySession(sessionId, cols, rows)
+                        }
+                        onClearOutput={(sessionId) =>
+                          state.clearPtySessionOutput(sessionId)
+                        }
+                        onCloseSession={(sessionId) =>
+                          state.closePtySession(sessionId)
+                        }
+                        onHideDrawer={() =>
+                          state.toggleWorkspaceScratchpad(false)
+                        }
+                        onDismissBanner={() => state.dismissPtyBanner()}
+                      />
+                    );
+                  }
+                  if (tab.kind === "explorer" && state.activeVault !== null) {
+                    return (
+                      <VaultExplorer
+                        locale={state.locale}
+                        vaultName={state.activeVault.name}
+                        nodes={state.explorerSources}
+                        searchQuery={state.explorerSearchQuery}
+                        activeNodeId={state.activeExplorerNodeId}
+                        viewMode={state.explorerViewMode}
+                        itemCustomizations={state.itemCustomizations}
+                        fileGroups={state.fileGroups}
+                        onSearchChange={(query) =>
+                          state.setExplorerSearchQuery(query)
+                        }
+                        onToggleFolder={(folderId) =>
+                          state.toggleExplorerFolder(folderId)
+                        }
+                        onSelectNode={(nodeId) =>
+                          state.selectExplorerNode(nodeId)
+                        }
+                        onLocateMissingSource={(sourceNodeId) => {
+                          void state.runRecoveryAction("locate-moved-folder", {
+                            sourceNodeId,
+                          });
+                        }}
+                        onIngestFiles={(files) =>
+                          state.ingestDroppedFiles(files)
+                        }
+                        onCreateNote={(fileName) =>
+                          state.createNewNote(fileName)
+                        }
+                        onCreateFolder={(folderName) =>
+                          state.createNewFolder(folderName)
+                        }
+                        onOpenVault={() => state.openVaultFromDisk()}
+                        onChangeViewMode={(mode) =>
+                          state.setExplorerViewMode(mode)
+                        }
+                        onUpdateItemCustomization={(itemPath, next) =>
+                          state.updateItemCustomization(itemPath, next)
+                        }
+                        onCreateFileGroup={(input) =>
+                          state.createFileGroup(input)
+                        }
+                        onToggleFileGroupCollapsed={(groupId) =>
+                          state.toggleFileGroupCollapsed(groupId)
+                        }
+                        onToggleGroupMembership={(groupId, itemPath) =>
+                          state.toggleFileGroupMembership(groupId, itemPath)
+                        }
+                        onDeleteFileGroup={(groupId) =>
+                          state.deleteFileGroup(groupId)
+                        }
+                      />
+                    );
+                  }
+                  if (tab.kind === "inspector") {
+                    return (
+                      <ContextInspectorPanel
+                        locale={state.locale}
+                        activeVault={state.activeVault}
+                        activeTabId={state.activeTabId}
+                        documentText={state.activeDocumentText}
+                        activeNotePath={state.activeNotePath}
+                        evidenceCards={state.evidenceCards}
+                        groundedCardCount={state.groundedCardCount}
+                        widthStyle="100%"
+                        onSelectHeading={(offset) => {
+                          state.setActiveTab("notes");
+                          setJumpToRequest((prev) => ({
+                            offset,
+                            seq: (prev?.seq ?? 0) + 1,
+                          }));
+                        }}
+                        onJumpToEvidenceCard={(cardId) =>
+                          state.jumpToEvidenceCard(cardId)
+                        }
+                      />
+                    );
+                  }
+                  return (
+                    <section
+                      aria-label={uxT.agentsTabTitle}
+                      data-testid="kveria-agents-panel"
+                      className="space-y-3 p-4 text-xs"
+                    >
+                      <h1 className="sr-only">{uxT.agentsTabTitle}</h1>
+                      <h2 className="text-base font-bold">
+                        {uxT.agentsTabTitle}
+                      </h2>
+                      <p style={{ color: "var(--text-muted)" }}>
+                        {uxT.agentsTabBody}
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <span
+                          className="rounded-lg border px-2.5 py-1 font-medium"
+                          style={{
+                            backgroundColor: "var(--surface-panel)",
+                            borderColor: "var(--border-subtle)",
+                          }}
+                        >
+                          {uxT.agentsRuntimeLabel}:{" "}
+                          {state.privacyCostSettings.agentRuntime === "built-in"
+                            ? uxT.settingsRuntimeBuiltIn
+                            : uxT.settingsRuntimeExternalAcp}{" "}
+                          ({state.privacyCostSettings.agentRuntime})
+                        </span>
+                        <span
+                          className="rounded-lg border px-2.5 py-1 font-medium"
+                          style={{
+                            backgroundColor: "var(--surface-panel)",
+                            borderColor: "var(--border-subtle)",
+                          }}
+                        >
+                          {state.privacyCostSettings.airGapped
+                            ? uxT.agentsAirGapStatusOn
+                            : uxT.agentsAirGapStatusOff}
+                        </span>
+                        <span
+                          className="rounded-lg border px-2.5 py-1 font-medium"
+                          style={{
+                            backgroundColor: "var(--surface-panel)",
+                            borderColor: "var(--border-subtle)",
+                          }}
+                        >
+                          {state.ptyCapabilityApproved
+                            ? termT.capabilityPostureUnlocked
+                            : termT.capabilityPostureLocked}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          aria-expanded={state.agentTerminalOpen}
+                          onClick={() => state.toggleAgentTerminal()}
+                          className="kveria-btn min-h-6 min-w-6 px-2.5 py-1 font-medium"
+                        >
+                          {t("workbenchAgentTerminalToggle")}
+                        </button>
+                      </div>
+                    </section>
+                  );
+                }}
+              />
+            </div>
+          )}
 
           {state.agentTerminalOpen && (
             <AgentTerminalDrawer
@@ -1646,6 +1921,151 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
           </>
         )}
       </div>
+
+      {/* 24px Quiet Bottom Status Bar */}
+      <footer
+        role="contentinfo"
+        aria-label={uxT.statusBarLabel}
+        data-testid="kveria-status-bar"
+        className="kveria-statusbar"
+      >
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            data-testid="kveria-status-vault-health"
+            aria-expanded={showRecoveryPanel}
+            onClick={() => state.toggleRecoveryBar()}
+            className="kveria-statusbar-item"
+          >
+            <span
+              aria-hidden="true"
+              className="h-2 w-2 rounded-full"
+              style={{
+                backgroundColor:
+                  warningCount > 0
+                    ? "var(--status-warning)"
+                    : "var(--status-success)",
+              }}
+            />
+            <span>
+              {warningCount > 0
+                ? uxT.statusVaultWarningsFormat.replace(
+                    "{count}",
+                    String(warningCount),
+                  )
+                : uxT.statusVaultReady}
+            </span>
+          </button>
+
+          {state.privacyCostSettings.airGapped && (
+            <button
+              type="button"
+              data-testid="kveria-header-airgap-badge"
+              onClick={() => state.setSettingsOpen(true, "privacy")}
+              className="kveria-statusbar-item font-semibold"
+              style={{ color: "var(--status-warning)" }}
+            >
+              <IconShield size={11} />
+              <span>{uxT.settingsAirGapHeaderBadge}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            data-testid="kveria-header-gpu-badge"
+            onClick={() => state.setSettingsOpen(true, "hardware")}
+            className="kveria-statusbar-item"
+          >
+            <IconCpu size={11} />
+            <span>{gpuAccelerated ? uxT.statusGpuOn : uxT.statusGpuOff}</span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            data-testid="kveria-header-qcce-badge"
+            onClick={() => state.setActiveTab("evidence")}
+            className="kveria-statusbar-item"
+          >
+            <IconShield size={11} />
+            <span>
+              {uxT.statusBacklinksFormat.replace(
+                "{count}",
+                String(state.groundedCardCount),
+              )}
+            </span>
+          </button>
+
+          <span data-testid="kveria-status-word-count">
+            {uxT.statusWordsFormat.replace("{count}", String(noteStats.words))}{" "}
+            ·{" "}
+            {uxT.statusCharsFormat.replace("{count}", String(noteStats.chars))}
+          </span>
+
+          <span data-testid="kveria-k5-offset">
+            {edT.k5ByteOffsetLabel}: {state.cursorUtf8Offset}
+          </span>
+
+          {citationVerification === null ? (
+            <span data-testid="kveria-k5-badge" data-status="none">
+              {edT.k5NoCitationBadge}
+            </span>
+          ) : citationVerification.valid ? (
+            <span
+              data-testid="kveria-k5-badge"
+              data-status="verified"
+              className="font-semibold"
+              style={{ color: "var(--accent-primary)" }}
+            >
+              {edT.k5VerifiedBadge}
+            </span>
+          ) : (
+            <span
+              data-testid="kveria-k5-badge"
+              data-status="mismatch"
+              className="font-semibold"
+              style={{ color: "var(--status-danger)" }}
+            >
+              {edT.k5MismatchBadge}
+            </span>
+          )}
+
+          <button
+            type="button"
+            data-testid="kveria-vim-badge"
+            aria-pressed={state.vimPreviewEnabled}
+            onClick={() => state.setVimPreviewEnabled(!state.vimPreviewEnabled)}
+            className="kveria-statusbar-item"
+          >
+            {vimBadgeText}
+          </button>
+
+          {state.activeVault !== null && (
+            <button
+              type="button"
+              data-testid="kveria-header-save-note"
+              data-dirty={state.noteDirty ? "true" : "false"}
+              onClick={() => {
+                void state.saveActiveNote();
+              }}
+              className="kveria-statusbar-item font-medium"
+              style={{
+                color: state.noteDirty
+                  ? "var(--accent-primary)"
+                  : "var(--text-muted)",
+              }}
+            >
+              <IconSave size={11} />
+              <span>
+                {state.noteDirty
+                  ? uxT.headerUnsavedBadge
+                  : uxT.headerSavedBadge}
+              </span>
+            </button>
+          )}
+        </div>
+      </footer>
 
       <CommandPaletteDialog
         open={state.commandPaletteOpen}
@@ -1800,13 +2220,7 @@ export function FloatingWindowShell({
         color: "var(--text-primary)",
       }}
     >
-      <header
-        className="flex items-center justify-between gap-2 border-b px-3 py-2 text-xs"
-        style={{
-          backgroundColor: "var(--surface-panel)",
-          borderColor: "var(--border-subtle)",
-        }}
-      >
+      <header className="kveria-titlebar justify-between">
         <div className="flex min-w-0 items-center gap-2">
           <span
             className="rounded border px-1.5 py-0.5 text-[10px] font-semibold"
@@ -1820,7 +2234,7 @@ export function FloatingWindowShell({
           </span>
           <h1 className="truncate text-sm font-semibold">{params.title}</h1>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="kveria-titlebar-nodrag flex items-center gap-1.5">
           <button
             type="button"
             data-testid="kveria-detached-dock-back"
@@ -1879,6 +2293,28 @@ export function FloatingWindowShell({
               }
             />
           ))}
+        {params.panel === "graph" && (
+          <VaultGraphView
+            locale={state.locale}
+            nodes={state.explorerSources}
+            fileGroups={state.fileGroups}
+            itemCustomizations={state.itemCustomizations}
+            evidenceCards={state.evidenceCards}
+            activeNotePath={state.activeNotePath}
+            activeDocumentText={state.activeDocumentText}
+            activeNodeId={state.activeExplorerNodeId}
+            onSelectNode={(nodeId, opts) =>
+              state.selectExplorerNode(nodeId, opts)
+            }
+            onSelectEvidenceCard={(cardId) => state.jumpToEvidenceCard(cardId)}
+            onUpdateItemCustomization={(itemPath, next) =>
+              state.updateItemCustomization(itemPath, next)
+            }
+            onToggleGroupMembership={(groupId, itemPath) =>
+              state.toggleFileGroupMembership(groupId, itemPath)
+            }
+          />
+        )}
         {params.panel === "reader" && (
           <MultimodalReader
             locale={state.locale}

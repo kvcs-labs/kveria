@@ -31,7 +31,6 @@ import {
   VaultGraphView,
   buildVaultKnowledgeGraphData,
   computeDeterministic2dGraphLayout,
-  detectWebGLSupport,
   searchOfflineEmojis,
 } from "../../apps/desktop/src/workbench/index.ts";
 
@@ -280,7 +279,7 @@ describe("Explorer Modes, Profile Avatar, Knowledge Graph, and Streamdown TeX", 
     expect(books.some((item) => item.slug.includes("book"))).toBe(true);
   });
 
-  test("4. VaultExplorer Tree/Clusters/Graph modes and @vectojs/knowledge-graph model + SVG fallback work cleanly", async () => {
+  test("4. VaultExplorer Tree/Clusters modes, @vectojs/knowledge-graph model, and 2D-only full-panel VaultGraphView work cleanly", async () => {
     const store = createWorkbenchStore({ isFirstLaunch: false, locale: "en" });
     store.getState().openQuickstartVault("$KVERIA_VAULT_PATH/quickstart");
 
@@ -302,7 +301,7 @@ describe("Explorer Modes, Profile Avatar, Knowledge Graph, and Streamdown TeX", 
     store.getState().toggleFileGroupMembership(group.id, notePath);
     store.getState().toggleFileGroupMembership(group.id, mediaPath);
 
-    // Tree mode renders custom emoji & Notion customize/group triggers.
+    // Tree mode renders custom emoji & Notion customize/group triggers, without cramped sidebar graph tab.
     const treeHtml = renderToStaticMarkup(
       createElement(VaultExplorer, {
         locale: "en",
@@ -326,6 +325,9 @@ describe("Explorer Modes, Profile Avatar, Knowledge Graph, and Streamdown TeX", 
     expect(treeHtml).toContain("🧠");
     expect(treeHtml).toContain('data-kveria-tint="emerald"');
     expect(treeHtml).toContain('data-testid="kveria-explorer-mode-tree"');
+    expect(treeHtml).toContain('data-testid="kveria-explorer-mode-clusters"');
+    expect(treeHtml).not.toContain('data-testid="kveria-explorer-mode-graph"');
+    expect(treeHtml).toContain('data-testid="kveria-explorer-vault-switcher"');
 
     // Clusters mode renders virtual group aggregating notes + media.
     const clustersHtml = renderToStaticMarkup(
@@ -381,8 +383,8 @@ describe("Explorer Modes, Profile Avatar, Knowledge Graph, and Streamdown TeX", 
       entities: built.graphData.entities,
       facts: built.graphData.facts,
       locale: "en",
-      width: 280,
-      height: 210,
+      width: 760,
+      height: 480,
       explorerNodeIdByEntityId: built.explorerNodeIdByEntityId,
       evidenceCardIdByEntityId: built.evidenceCardIdByEntityId,
       pathByEntityId: built.pathByEntityId,
@@ -392,8 +394,7 @@ describe("Explorer Modes, Profile Avatar, Knowledge Graph, and Streamdown TeX", 
     expect(layout.positionedNodes.length).toBe(built.graphData.entities.length);
     expect(layout.positionedEdges.length).toBeGreaterThan(0);
 
-    // SSR / non-WebGL renders interactive SVG + accessible node buttons with zero innerHTML.
-    expect(detectWebGLSupport()).toBe(false);
+    // 2D-only full-panel VaultGraphView renders interactive SVG nodes without 3D toggle or cramped pills.
     const graphHtml = renderToStaticMarkup(
       createElement(VaultGraphView, {
         locale: "en",
@@ -408,8 +409,13 @@ describe("Explorer Modes, Profile Avatar, Knowledge Graph, and Streamdown TeX", 
       }),
     );
     expect(graphHtml).toContain('data-testid="kveria-vault-graph-svg"');
-    expect(graphHtml).toContain('data-testid="kveria-vault-graph-node-list"');
+    expect(graphHtml).toContain('data-testid="kveria-graph-zoom-in"');
+    expect(graphHtml).toContain('data-testid="kveria-graph-fit"');
     expect(graphHtml).toContain("Cross-Source Study");
+    expect(graphHtml).not.toContain('data-testid="kveria-graph-mode-3d"');
+    expect(graphHtml).not.toContain(
+      'data-testid="kveria-vault-graph-node-list"',
+    );
   });
 
   test("5. StreamdownMathView renders @vectojs/tex formulas as CSP-safe data:image/svg+xml <img> and strips scripts", () => {

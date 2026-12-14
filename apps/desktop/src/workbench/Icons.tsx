@@ -7,7 +7,9 @@ import {
   ChevronRight,
   Columns2,
   Command,
+  Copy,
   Cpu,
+  Crosshair,
   ExternalLink,
   FileText,
   Folder,
@@ -18,13 +20,16 @@ import {
   ListTree,
   Maximize2,
   Minimize2,
+  Minus,
   Network,
   Palette,
   PanelLeft,
   PanelRight,
   Pencil,
+  Pin,
   Plug,
   Plus,
+  RefreshCw,
   Rows2,
   Save,
   Search,
@@ -32,12 +37,15 @@ import {
   Shield,
   Smile,
   Sparkles,
+  Square,
   SquareTerminal,
   Tag,
   Trash2,
   Undo2,
   Upload,
   X,
+  ZoomIn,
+  ZoomOut,
   type LucideIcon,
 } from "lucide-react";
 
@@ -178,3 +186,27 @@ export const IconTrash = wrapLucideIcon(Trash2);
 
 /** Upload icon for custom avatar / icon raster image upload. */
 export const IconUpload = wrapLucideIcon(Upload);
+
+/** Minimize underscore icon for frameless window control. */
+export const IconWindowMinimize = wrapLucideIcon(Minus);
+
+/** Maximize square icon for frameless window control. */
+export const IconWindowMaximize = wrapLucideIcon(Square);
+
+/** Restore overlapping squares icon for frameless window control. */
+export const IconWindowRestore = wrapLucideIcon(Copy);
+
+/** Zoom in icon for 2D Knowledge Graph. */
+export const IconZoomIn = wrapLucideIcon(ZoomIn);
+
+/** Zoom out icon for 2D Knowledge Graph. */
+export const IconZoomOut = wrapLucideIcon(ZoomOut);
+
+/** Crosshair / locate icon for 2D Knowledge Graph fit-to-view & focus. */
+export const IconCrosshair = wrapLucideIcon(Crosshair);
+
+/** Refresh icon for re-heating 2D Knowledge Graph physics. */
+export const IconRefresh = wrapLucideIcon(RefreshCw);
+
+/** Pin icon for pinned graph nodes. */
+export const IconPin = wrapLucideIcon(Pin);

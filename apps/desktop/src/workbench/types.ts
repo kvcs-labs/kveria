@@ -307,6 +307,7 @@ export interface KveriaRendererBridge {
     readonly panel:
       | "explorer"
       | "notes"
+      | "graph"
       | "reader"
       | "evidence"
       | "agents"
@@ -325,6 +326,7 @@ export interface KveriaRendererBridge {
     readonly panel:
       | "explorer"
       | "notes"
+      | "graph"
       | "reader"
       | "evidence"
       | "agents"
@@ -336,6 +338,22 @@ export interface KveriaRendererBridge {
   }) => Promise<{
     readonly windowId: string;
     readonly dockedBack: boolean;
+  }>;
+  readonly minimizeWindow?: () => Promise<{
+    readonly ok: boolean;
+    readonly maximized?: boolean;
+  }>;
+  readonly toggleMaximizeWindow?: () => Promise<{
+    readonly ok: boolean;
+    readonly maximized?: boolean;
+  }>;
+  readonly closeWindow?: () => Promise<{
+    readonly ok: boolean;
+    readonly maximized?: boolean;
+  }>;
+  readonly getWindowState?: () => Promise<{
+    readonly maximized: boolean;
+    readonly frameless: boolean;
   }>;
   readonly relocateVaultSource?: (request: {
     readonly vaultIdOrPath: string;
@@ -402,6 +420,7 @@ export interface KveriaRendererBridge {
       readonly panel:
         | "explorer"
         | "notes"
+        | "graph"
         | "reader"
         | "evidence"
         | "agents"
@@ -411,6 +430,9 @@ export interface KveriaRendererBridge {
       readonly notePath?: string;
       readonly restoreToLayout: boolean;
     }) => void,
+  ) => () => void;
+  readonly onWindowMaximizeChanged?: (
+    listener: (event: { readonly maximized: boolean }) => void,
   ) => () => void;
 }
 

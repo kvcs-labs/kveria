@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import {
@@ -11,11 +11,7 @@ import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers } from "@codemirror/view";
 import type { LocaleId } from "@kveria/core";
 import { getEditorTranslations } from "./i18n.ts";
-import {
-  utf16OffsetToUtf8,
-  verifyK5CitationSpan,
-  type K5CitationSpan,
-} from "./k5-offsets.ts";
+import { utf16OffsetToUtf8, type K5CitationSpan } from "./k5-offsets.ts";
 import {
   jumpToK5CitationSpan,
   k5CitationHighlightExtension,
@@ -63,6 +59,7 @@ export interface MarkdownEditorProps {
   readonly onToggleLivePreview?: (nextEnabled: boolean) => void;
   readonly onToggleVim?: (nextEnabled: boolean) => void;
   readonly onCursorUtf8OffsetChange?: (byteOffset: number) => void;
+  readonly onVimStatusChange?: (status: VimPreviewState) => void;
   readonly onViewReady?: (view: EditorView | null) => void;
 }
 
@@ -410,13 +407,13 @@ export function dispatchMarkdownFormat(
 }
 
 /**
- * Accessible React 19 Markdown editor powered by CodeMirror 6 with Live Preview
- * delimiter hiding, exact KVCS K-5 UTF-8 byte offset tracking, citation span
- * verification, dynamic Obsidian-style font/width/gutter/spellcheck settings,
- * and opt-in Vim modal preview (disabled by default).
+ * Accessible borderless React 19 Markdown editor powered by CodeMirror 6 with
+ * Live Preview delimiter hiding, `/` slash formatting menu, exact KVCS K-5
+ * UTF-8 byte offset tracking, dynamic Obsidian-style font/width/gutter/spellcheck
+ * settings, and opt-in Vim modal preview (disabled by default).
  *
  * @param props Component properties.
- * @returns Accessible toolbar, editor viewport, and K-5/Vim status bar.
+ * @returns Borderless editor viewport with contextual slash menu.
  */
 export function MarkdownEditor({
   value,
@@ -435,6 +432,7 @@ export function MarkdownEditor({
   onToggleLivePreview,
   onToggleVim,
   onCursorUtf8OffsetChange,
+  onVimStatusChange,
   onViewReady,
 }: MarkdownEditorProps) {
   const t = getEditorTranslations(locale);
@@ -451,22 +449,22 @@ export function MarkdownEditor({
     onChange,
     onToggleVim,
     onCursorUtf8OffsetChange,
+    onVimStatusChange,
     onViewReady,
   });
   callbacksRef.current = {
     onChange,
     onToggleVim,
     onCursorUtf8OffsetChange,
+    onVimStatusChange,
     onViewReady,
   };
 
   const [localLivePreview, setLocalLivePreview] = useState(livePreviewEnabled);
   const effectiveLivePreview =
     onToggleLivePreview !== undefined ? livePreviewEnabled : localLivePreview;
-  const [cursorUtf8Offset, setCursorUtf8Offset] = useState(0);
-  const [vimStatus, setVimStatus] = useState<VimPreviewState>(() =>
-    createInitialVimState(vimEnabled),
-  );
+  const [slashMenuOpen, setSlashMenuOpen] = useState(false);
+  const slashTriggerPosRef = useRef<number | null>(null);
   const initialMountConfigRef = useRef({
     value,
     livePreview: effectiveLivePreview,
@@ -478,15 +476,9 @@ export function MarkdownEditor({
     tabSize,
   });
 
-  const citationVerification = useMemo(() => {
-    if (activeCitation === null || activeCitation === undefined) {
-      return null;
-    }
-    return verifyK5CitationSpan(value, activeCitation);
-  }, [activeCitation, value]);
-
   useEffect(() => {
-    setVimStatus(createInitialVimState(vimEnabled));
+    const nextStatus = createInitialVimState(vimEnabled);
+    callbacksRef.current.onVimStatusChange?.(nextStatus);
   }, [vimEnabled]);
 
   useEffect(() => {
@@ -528,6 +520,17 @@ export function MarkdownEditor({
           }),
         ),
         keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
+        EditorView.domEventHandlers({
+          keydown: (event) => {
+            if (event.key === "Escape" && slashTriggerPosRef.current !== null) {
+              slashTriggerPosRef.current = null;
+              setSlashMenuOpen(false);
+              event.stopPropagation();
+              return true;
+            }
+            return false;
+          },
+        }),
         livePreviewCompartment.of(
           markdownLivePreviewExtension(initialConfig.livePreview),
         ),
@@ -536,7 +539,7 @@ export function MarkdownEditor({
           createVimPreviewExtension({
             enabled: initialConfig.vimEnabled,
             onStatusChange: (nextStatus) => {
-              setVimStatus(nextStatus);
+              callbacksRef.current.onVimStatusChange?.(nextStatus);
             },
             onToggleVim: (nextEnabled) => {
               callbacksRef.current.onToggleVim?.(nextEnabled);
@@ -547,12 +550,22 @@ export function MarkdownEditor({
           if (update.docChanged) {
             const nextDoc = update.state.doc.toString();
             callbacksRef.current.onChange?.(nextDoc);
+            const head = update.state.selection.main.head;
+            if (head > 0 && nextDoc[head - 1] === "/") {
+              const prevChar = head > 1 ? nextDoc[head - 2] : "\n";
+              if (prevChar === "\n" || prevChar === " " || prevChar === "\t") {
+                slashTriggerPosRef.current = head - 1;
+                setSlashMenuOpen(true);
+              }
+            } else {
+              slashTriggerPosRef.current = null;
+              setSlashMenuOpen(false);
+            }
           }
           if (update.selectionSet || update.docChanged) {
             const docText = update.state.doc.toString();
             const head = update.state.selection.main.head;
             const byteOffset = utf16OffsetToUtf8(docText, head);
-            setCursorUtf8Offset(byteOffset);
             callbacksRef.current.onCursorUtf8OffsetChange?.(byteOffset);
           }
         }),
@@ -611,7 +624,7 @@ export function MarkdownEditor({
         createVimPreviewExtension({
           enabled: vimEnabled,
           onStatusChange: (nextStatus) => {
-            setVimStatus(nextStatus);
+            callbacksRef.current.onVimStatusChange?.(nextStatus);
           },
           onToggleVim: (nextEnabled) => {
             callbacksRef.current.onToggleVim?.(nextEnabled);
@@ -684,9 +697,25 @@ export function MarkdownEditor({
     view.focus();
   }, [jumpToRequest]);
 
-  const handleToolbarAction = (action: MarkdownFormatAction): void => {
-    if (viewRef.current !== null) {
-      dispatchMarkdownFormat(viewRef.current, action);
+  const handleSlashAction = (action: MarkdownFormatAction): void => {
+    const view = viewRef.current;
+    const triggerPos = slashTriggerPosRef.current;
+    slashTriggerPosRef.current = null;
+    setSlashMenuOpen(false);
+
+    if (view !== null) {
+      if (
+        triggerPos !== null &&
+        triggerPos >= 0 &&
+        triggerPos < view.state.doc.length &&
+        view.state.sliceDoc(triggerPos, triggerPos + 1) === "/"
+      ) {
+        view.dispatch({
+          changes: { from: triggerPos, to: triggerPos + 1, insert: "" },
+          selection: { anchor: triggerPos, head: triggerPos },
+        });
+      }
+      dispatchMarkdownFormat(view, action);
       return;
     }
     const tx = computeMarkdownFormatTransaction(
@@ -704,9 +733,10 @@ export function MarkdownEditor({
     } else {
       setLocalLivePreview(next);
     }
+    setSlashMenuOpen(false);
   };
 
-  const toolbarButtons: readonly {
+  const slashMenuButtons: readonly {
     readonly action: MarkdownFormatAction;
     readonly label: string;
   }[] = [
@@ -719,67 +749,34 @@ export function MarkdownEditor({
     { action: "checklist", label: t.actionChecklist },
   ];
 
-  const vimBadgeText =
-    !vimStatus.enabled || vimStatus.mode === "disabled"
-      ? t.vimModeStandard
-      : vimStatus.mode === "insert"
-        ? t.vimModeInsert
-        : vimStatus.mode === "command"
-          ? `${t.vimModeCommand} ${vimStatus.commandBuffer}`
-          : t.vimModeNormal;
-
   return (
     <div
-      className="kveria-editor-shell kveria-card overflow-hidden"
-      style={{
-        backgroundColor: "var(--surface-elevated)",
-        borderColor: "var(--border-subtle)",
-        color: "var(--text-primary)",
+      data-testid="kveria-editor-borderless"
+      className="kveria-editor-shell relative flex min-h-0 flex-1 flex-col"
+      style={{ color: "var(--text-primary)" }}
+      onKeyDown={(event) => {
+        if (slashMenuOpen && event.key === "Escape") {
+          event.stopPropagation();
+          slashTriggerPosRef.current = null;
+          setSlashMenuOpen(false);
+          viewRef.current?.focus();
+        }
       }}
     >
-      <div
-        role="toolbar"
-        aria-label={t.toolbarAriaLabel}
-        className="kveria-editor-toolbar flex flex-wrap items-center gap-1.5 border-b px-3 py-2 text-xs"
-        style={{
-          backgroundColor: "var(--surface-panel)",
-          borderColor: "var(--border-subtle)",
-        }}
-      >
-        {toolbarButtons.map((btn) => (
-          <button
-            key={btn.action}
-            type="button"
-            onClick={() => handleToolbarAction(btn.action)}
-            className="kveria-btn px-2 py-1 font-medium"
-          >
-            {btn.label}
-          </button>
-        ))}
-        <button
-          type="button"
-          aria-pressed={effectiveLivePreview}
-          onClick={handleToggleLivePreview}
-          className="kveria-btn ml-auto px-2.5 py-1 font-semibold"
-        >
-          {t.actionLivePreview}
-        </button>
-      </div>
-
       {showInlineTitle && noteTitle !== undefined && noteTitle.length > 0 && (
-        <div
+        <h1
           data-testid="kveria-editor-inline-title"
-          className="border-b px-4 py-2 text-sm font-semibold"
-          style={{
-            borderColor: "var(--border-subtle)",
-            color: "var(--text-muted)",
-          }}
+          className="px-4 pt-2 text-lg font-bold tracking-tight"
+          style={{ color: "var(--text-primary)" }}
         >
           {noteTitle}
-        </div>
+        </h1>
       )}
 
-      <div ref={hostRef} className="kveria-editor-viewport min-h-48 px-3 py-2">
+      <div
+        ref={hostRef}
+        className="kveria-editor-viewport min-h-48 flex-1 px-4 py-2"
+      >
         {typeof window === "undefined" && (
           <pre
             data-testid="kveria-editor-ssr"
@@ -791,44 +788,36 @@ export function MarkdownEditor({
         )}
       </div>
 
-      <footer
-        className="flex flex-wrap items-center justify-between gap-2 border-t px-3 py-1.5 text-xs"
-        style={{
-          backgroundColor: "var(--surface-panel)",
-          borderColor: "var(--border-subtle)",
-          color: "var(--text-muted)",
-        }}
-      >
-        <div className="flex items-center gap-3">
-          <span data-testid="kveria-k5-offset">
-            {t.k5ByteOffsetLabel}: {cursorUtf8Offset}
-          </span>
-          {citationVerification === null ? (
-            <span data-testid="kveria-k5-badge" data-status="none">
-              {t.k5NoCitationBadge}
-            </span>
-          ) : citationVerification.valid ? (
-            <span
-              data-testid="kveria-k5-badge"
-              data-status="verified"
-              className="font-semibold"
-              style={{ color: "var(--accent-primary)" }}
+      {slashMenuOpen && (
+        <div
+          role="menu"
+          aria-label={t.toolbarAriaLabel}
+          data-testid="kveria-editor-slash-menu"
+          className="kveria-slash-menu mx-4 mb-2 flex flex-wrap items-center gap-1 text-xs"
+        >
+          {slashMenuButtons.map((btn) => (
+            <button
+              key={btn.action}
+              type="button"
+              role="menuitem"
+              data-testid={`kveria-slash-${btn.action}`}
+              onClick={() => handleSlashAction(btn.action)}
+              className="kveria-btn px-2 py-1 font-medium"
             >
-              {t.k5VerifiedBadge}
-            </span>
-          ) : (
-            <span
-              data-testid="kveria-k5-badge"
-              data-status="mismatch"
-              className="font-semibold"
-              style={{ color: "var(--status-danger)" }}
-            >
-              {t.k5MismatchBadge}
-            </span>
-          )}
+              {btn.label}
+            </button>
+          ))}
+          <button
+            type="button"
+            role="menuitem"
+            aria-pressed={effectiveLivePreview}
+            onClick={handleToggleLivePreview}
+            className="kveria-btn ml-auto px-2.5 py-1 font-semibold"
+          >
+            {t.actionLivePreview}
+          </button>
         </div>
-        <span data-testid="kveria-vim-badge">{vimBadgeText}</span>
-      </footer>
+      )}
     </div>
   );
 }

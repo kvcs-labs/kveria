@@ -33,6 +33,7 @@ interface RecordedBridgeState {
     readonly title: string;
     readonly notePath?: string;
   }>;
+  readonly windowActions: string[];
 }
 
 interface AttachedErrorTracker {
@@ -79,6 +80,7 @@ async function installDeterministicKveriaBridge(page: Page): Promise<void> {
       ptyApprovals: [],
       profileUpdates: [],
       popouts: [],
+      windowActions: [],
     };
 
     const bridge = {
@@ -180,6 +182,41 @@ async function installDeterministicKveriaBridge(page: Page): Promise<void> {
           nativeWindowed: false,
         });
       },
+      minimizeWindow() {
+        mockLog.windowActions.push("minimize");
+        return Promise.resolve({
+          ok: true,
+          maximized: false,
+          minimized: true,
+        });
+      },
+      toggleMaximizeWindow() {
+        mockLog.windowActions.push("toggleMaximize");
+        const nextMaximized =
+          mockLog.windowActions.filter((a) => a === "toggleMaximize").length %
+            2 ===
+          1;
+        return Promise.resolve({
+          ok: true,
+          maximized: nextMaximized,
+          minimized: false,
+        });
+      },
+      closeWindow() {
+        mockLog.windowActions.push("close");
+        return Promise.resolve({
+          ok: true,
+          maximized: false,
+          minimized: false,
+        });
+      },
+      getWindowState() {
+        return Promise.resolve({
+          maximized: false,
+          minimized: false,
+          fullScreen: false,
+        });
+      },
       onPtyData(
         listener: (event: {
           readonly sessionId: string;
@@ -248,8 +285,8 @@ async function completeOnboardingToQuickstart(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Continue" }).click();
   await page.getByRole("button", { name: "Create Quickstart Vault" }).click();
   await expect(
-    page.getByRole("heading", { name: "Quickstart Vault" }),
-  ).toBeVisible();
+    page.getByTestId("kveria-explorer-vault-switcher"),
+  ).toContainText("Quickstart Vault");
 }
 
 test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
@@ -327,12 +364,12 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     await page.getByRole("button", { name: "Create Quickstart Vault" }).click();
 
     await expect(
-      page.getByRole("heading", { name: "Quickstart Vault" }),
-    ).toBeVisible();
+      page.getByTestId("kveria-explorer-vault-switcher"),
+    ).toContainText("Quickstart Vault");
     await expect(page.locator('[data-theme="light"]')).toHaveCount(1);
-    await expect(
-      page.getByText("QCCE Verified · 2 grounded cards"),
-    ).toBeVisible();
+    await expect(page.getByTestId("kveria-header-qcce-badge")).toContainText(
+      "2 grounded",
+    );
 
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
@@ -376,19 +413,18 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     ).toHaveCount(0);
     await filterInput.fill("");
 
-    // SourceRef jump: media item opens Reader tab; note item returns to Knowledge View.
+    // SourceRef jump: media item opens Reader tab; note item returns to Notes tab.
     await explorer
       .getByRole("button", { name: "kvcs-chronicles-ch1.cbz" })
       .click();
-    await expect(page.getByRole("tab", { name: "Reader" })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
+    await expect(
+      page.getByTestId("kveria-topbar-tab-tab-reader"),
+    ).toHaveAttribute("aria-selected", "true");
     await expect(page.getByTestId("kveria-multimodal-reader")).toBeVisible();
 
     await explorer.getByRole("button", { name: "quickstart-note.md" }).click();
     await expect(
-      page.getByRole("tab", { name: "Knowledge View" }),
+      page.getByTestId("kveria-topbar-tab-tab-notes"),
     ).toHaveAttribute("aria-selected", "true");
 
     // Missing folder recovery action inside Vault Explorer + RecoveryBar actions.
@@ -433,31 +469,29 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     await installDeterministicKveriaBridge(page);
     await completeOnboardingToQuickstart(page);
 
-    const editorToolbar = page.getByRole("toolbar", {
-      name: "Markdown formatting toolbar",
-    });
-    await expect(editorToolbar).toBeVisible();
+    // Verify borderless CodeMirror 6 editor with zero permanent formatting toolbar and `/` slash menu.
+    await expect(page.getByTestId("kveria-editor-borderless")).toBeVisible();
+    await expect(
+      page.getByRole("toolbar", { name: "Markdown formatting toolbar" }),
+    ).toHaveCount(0);
 
-    const livePreviewBtn = editorToolbar.getByRole("button", {
-      name: "Live Preview",
-    });
-    await expect(livePreviewBtn).toHaveAttribute("aria-pressed", "true");
-    await livePreviewBtn.click();
-    await expect(livePreviewBtn).toHaveAttribute("aria-pressed", "false");
-    await livePreviewBtn.click();
-    await expect(livePreviewBtn).toHaveAttribute("aria-pressed", "true");
-
-    // Verify CodeMirror 6 editor is mounted inside ShadowRoot and responds to toolbar formatting.
     const cmContent = page.locator(
       '.kveria-editor-viewport [aria-label="Kveria Markdown Editor"]',
     );
     await expect(cmContent).toBeVisible();
     await cmContent.click();
-    await editorToolbar.getByRole("button", { name: "Bold" }).click();
+    await page.keyboard.type("\n/");
+    await expect(page.getByTestId("kveria-editor-slash-menu")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("kveria-editor-slash-menu")).toHaveCount(0);
+
+    await page.keyboard.type("\n/");
+    await expect(page.getByTestId("kveria-editor-slash-menu")).toBeVisible();
+    await page.getByTestId("kveria-slash-bold").click();
     await expect(cmContent).toContainText("**bold**");
 
-    // Jump to K-5 citation span from QCCE Evidence tab.
-    await page.getByRole("tab", { name: "QCCE Evidence" }).click();
+    // Jump to K-5 citation span via status bar QCCE badge -> Evidence Inspector.
+    await page.getByTestId("kveria-header-qcce-badge").click();
     const inspector = page.getByTestId("kveria-evidence-inspector");
     await expect(inspector).toBeVisible();
 
@@ -465,7 +499,7 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
       .getByRole("button", { name: "Jump to Source: K-5 UTF-8 Byte Grounding" })
       .click();
     await expect(
-      page.getByRole("tab", { name: "Knowledge View" }),
+      page.getByTestId("kveria-topbar-tab-tab-notes"),
     ).toHaveAttribute("aria-selected", "true");
     await expect(page.getByTestId("kveria-k5-badge")).toHaveAttribute(
       "data-status",
@@ -478,16 +512,11 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
       page.locator(".kveria-editor-viewport .cm-kv-k5-highlight"),
     ).toHaveCount(1);
 
-    // Toggle Vim preview via explicit :vim on / :vim off ex-command input.
-    const vimInput = page.getByLabel("Vim preview command input");
-    await vimInput.fill(":vim on");
-    await page.getByRole("button", { name: "Run Command" }).click();
-    await expect(page.getByText("Vim Preview: Modal Active")).toBeVisible();
+    // Toggle Vim preview via status bar Vim chip.
+    await page.getByTestId("kveria-vim-badge").click();
     await expect(page.getByTestId("kveria-vim-badge")).toHaveText("VIM NORMAL");
 
-    await vimInput.fill(":vim off");
-    await page.getByRole("button", { name: "Run Command" }).click();
-    await expect(page.getByText("Vim Preview: Standard Mode")).toBeVisible();
+    await page.getByTestId("kveria-vim-badge").click();
     await expect(page.getByTestId("kveria-vim-badge")).toHaveText("Standard");
 
     expect(tracker.consoleErrors).toEqual([]);
@@ -501,7 +530,10 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     await installDeterministicKveriaBridge(page);
     await completeOnboardingToQuickstart(page);
 
-    await page.getByRole("tab", { name: "Reader" }).click();
+    await page
+      .getByTestId("kveria-vault-explorer")
+      .getByRole("button", { name: "kvcs-chronicles-ch1.cbz" })
+      .click();
     const reader = page.getByTestId("kveria-multimodal-reader");
     await expect(reader).toBeVisible();
     await expect(page.getByTestId("kveria-reader-page-indicator")).toHaveText(
@@ -559,8 +591,8 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     await expect(spreadBtn).toHaveAttribute("aria-pressed", "false");
 
     // Verify bookmark persists across tab switches and jumps back to Page 1.
-    await page.getByRole("tab", { name: "Knowledge View" }).click();
-    await page.getByRole("tab", { name: "Reader" }).click();
+    await page.getByTestId("kveria-topbar-tab-tab-notes").click();
+    await page.getByTestId("kveria-topbar-tab-tab-reader").click();
     await expect(page.getByTestId("kveria-reader-bookmarks")).toBeVisible();
     await page
       .getByTestId("kveria-reader-bookmarks")
@@ -646,7 +678,11 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     expect(openAfterEscape).toBe(false);
 
     // Verify Agents tab reflects External ACP and Air-Gapped state in zh-CN.
-    await page.getByRole("tab", { name: "Agent 终端监控" }).click();
+    await page.keyboard.press("Control+Shift+P");
+    const palette = page.getByTestId("kveria-command-palette");
+    await expect(palette).toBeVisible();
+    await palette.getByRole("searchbox").fill("Agent 终端监控");
+    await page.keyboard.press("Enter");
     await expect(page.getByTestId("kveria-agents-panel")).toContainText(
       "external-acp",
     );
@@ -738,12 +774,14 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     await installDeterministicKveriaBridge(page);
     await completeOnboardingToQuickstart(page);
 
-    // Landmarks: banner, complementary sidebar, main.
+    // Landmarks: frameless banner, navigation ribbon, complementary sidebar, main, status bar.
     await expect(page.getByRole("banner")).toBeVisible();
+    await expect(page.getByTestId("kveria-left-ribbon")).toBeVisible();
     await expect(
       page.getByRole("complementary", { name: "Vault Explorer" }),
     ).toBeVisible();
     await expect(page.getByRole("main")).toBeVisible();
+    await expect(page.getByTestId("kveria-status-bar")).toBeVisible();
 
     // Heading hierarchy check (h1 present, no skipped heading levels).
     const headingLevels = await page.evaluate(() => {
@@ -762,15 +800,18 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
       expect(curr - prev).toBeLessThanOrEqual(1);
     }
 
-    // WAI-ARIA tablist keyboard arrow navigation.
-    const notesTab = page.getByRole("tab", { name: "Knowledge View" });
+    // WAI-ARIA unified tablist keyboard arrow navigation.
+    await page.getByTestId("kveria-topbar-new-tab").click();
+    const unifiedTabs = page
+      .getByTestId("kveria-unified-tablist")
+      .getByRole("tab");
+    expect(await unifiedTabs.count()).toBeGreaterThanOrEqual(2);
+    const notesTab = page.getByTestId("kveria-topbar-tab-tab-notes");
+    await notesTab.click();
     await notesTab.focus();
     await page.keyboard.press("ArrowRight");
-    await expect(page.getByRole("tab", { name: "Reader" })).toBeFocused();
-    await expect(page.getByRole("tab", { name: "Reader" })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
+    await expect(unifiedTabs.nth(1)).toBeFocused();
+    await expect(unifiedTabs.nth(1)).toHaveAttribute("aria-selected", "true");
     await page.keyboard.press("Home");
     await expect(notesTab).toBeFocused();
 
@@ -857,20 +898,20 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     await page.keyboard.press("Enter");
     await expect(palette).not.toBeVisible();
     await expect(
-      page.getByRole("tab", { name: "QCCE Evidence" }),
+      page.getByTestId("kveria-topbar-tab-tab-evidence"),
     ).toHaveAttribute("aria-selected", "true");
 
-    // 2) Clickable header QCCE badge & Vim chip & Save & New Note.
-    await page.getByRole("tab", { name: "Knowledge View" }).click();
+    // 2) Clickable status bar QCCE badge & Vim chip & Save & New Note.
+    await page.getByTestId("kveria-topbar-tab-tab-notes").click();
     await page.getByTestId("kveria-header-qcce-badge").click();
     await expect(
-      page.getByRole("tab", { name: "QCCE Evidence" }),
+      page.getByTestId("kveria-topbar-tab-tab-evidence"),
     ).toHaveAttribute("aria-selected", "true");
-    await page.getByRole("tab", { name: "Knowledge View" }).click();
+    await page.getByTestId("kveria-topbar-tab-tab-notes").click();
 
-    await page.getByTestId("kveria-header-vim-chip").click();
+    await page.getByTestId("kveria-vim-badge").click();
     await expect(page.getByTestId("kveria-vim-badge")).toHaveText("VIM NORMAL");
-    await page.getByTestId("kveria-header-vim-chip").click();
+    await page.getByTestId("kveria-vim-badge").click();
     await expect(page.getByTestId("kveria-vim-badge")).toHaveText("Standard");
 
     // Create New Note via VaultExplorer and Save via header button.
@@ -1135,32 +1176,154 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     await expect(groupCard).toContainText("quickstart-note.md");
     await expect(groupCard).toContainText("kvcs-chronicles-ch1.cbz");
 
-    // 4) Knowledge Graph mode: renders SVG + node buttons, node click opens target note/media, 3D toggle safe.
-    const graphTab = explorer.getByTestId("kveria-explorer-mode-graph");
-    await graphTab.click();
-    await expect(graphTab).toHaveAttribute("aria-selected", "true");
-    await expect(explorer.getByTestId("kveria-vault-graph-svg")).toBeVisible();
-    await expect(explorer.getByTestId("kveria-graph-stats")).toContainText(
+    // 4) Decluttered explorer check (no permanent dropzone, no Synced badges) + Full-Page 2D Knowledge Graph.
+    await expect(explorer).not.toContainText("Synced");
+    await expect(page.getByTestId("kveria-explorer-dropzone")).toHaveCount(0);
+    await expect(
+      explorer.getByTestId("kveria-explorer-mode-graph"),
+    ).toHaveCount(0);
+
+    await page.getByTestId("kveria-ribbon-graph").click();
+    const graphPanel = page.getByTestId("kveria-vault-graph-view");
+    await expect(graphPanel).toBeVisible();
+    await expect(
+      graphPanel.getByTestId("kveria-vault-graph-svg"),
+    ).toBeVisible();
+    await expect(graphPanel.getByTestId("kveria-graph-stats")).toContainText(
       "nodes",
     );
+    await expect(graphPanel.getByTestId("kveria-graph-mode-3d")).toHaveCount(0);
+    await expect(
+      graphPanel.getByTestId("kveria-vault-graph-node-list"),
+    ).toHaveCount(0);
 
-    await explorer
-      .getByTestId("kveria-graph-node-btn-item:media-kvcs-chronicles")
-      .click();
-    await expect(page.getByRole("tab", { name: "Reader" })).toHaveAttribute(
-      "aria-selected",
-      "true",
+    // Zoom & left-drag node reposition/pin.
+    await graphPanel.getByTestId("kveria-graph-zoom-in").click();
+    const guideNode = graphPanel.getByTestId(
+      "kveria-graph-node-item:note-quickstart-guide",
     );
-    await explorer
-      .getByTestId("kveria-graph-node-btn-item:note-quickstart-guide")
+    await expect(guideNode).toBeVisible();
+    const nodeBox = await guideNode.boundingBox();
+    expect(nodeBox).not.toBeNull();
+    if (nodeBox) {
+      const cx = nodeBox.x + nodeBox.width / 2;
+      const cy = nodeBox.y + nodeBox.height / 2;
+      await page.mouse.move(cx, cy);
+      await page.mouse.down();
+      await page.mouse.move(cx + 28, cy + 16, { steps: 4 });
+      await page.mouse.up();
+    }
+    await expect(guideNode).toHaveAttribute("data-pinned", "true");
+
+    // Right-click folder node hides Open/Split/Popout and keeps Focus/Pin/Customize/Group.
+    const folderNode = graphPanel.getByTestId(
+      "kveria-graph-node-item:src-folder-notes",
+    );
+    await folderNode.click({ button: "right" });
+    const folderCtxMenu = graphPanel.getByTestId("kveria-graph-context-menu");
+    await expect(folderCtxMenu).toBeVisible();
+    await expect(
+      folderCtxMenu.getByTestId("kveria-graph-menu-open-tab"),
+    ).toHaveCount(0);
+    await expect(
+      folderCtxMenu.getByTestId("kveria-graph-menu-split-right"),
+    ).toHaveCount(0);
+    await expect(
+      folderCtxMenu.getByTestId("kveria-graph-menu-split-down"),
+    ).toHaveCount(0);
+    await expect(
+      folderCtxMenu.getByTestId("kveria-graph-menu-popout"),
+    ).toHaveCount(0);
+    await expect(
+      folderCtxMenu.getByTestId("kveria-graph-menu-focus-neighbors"),
+    ).toBeVisible();
+    await expect(
+      folderCtxMenu.getByTestId("kveria-graph-menu-pin"),
+    ).toBeVisible();
+    await expect(
+      folderCtxMenu.getByTestId("kveria-graph-menu-customize"),
+    ).toBeVisible();
+    await expect(
+      folderCtxMenu.getByTestId("kveria-graph-menu-add-group"),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(folderCtxMenu).toHaveCount(0);
+
+    // Right-click note node context menu exposes all node actions.
+    await guideNode.click({ button: "right" });
+    const ctxMenu = graphPanel.getByTestId("kveria-graph-context-menu");
+    await expect(ctxMenu).toBeVisible();
+    await expect(
+      ctxMenu.getByTestId("kveria-graph-menu-open-tab"),
+    ).toBeVisible();
+    await expect(
+      ctxMenu.getByTestId("kveria-graph-menu-split-right"),
+    ).toBeVisible();
+    await expect(
+      ctxMenu.getByTestId("kveria-graph-menu-split-down"),
+    ).toBeVisible();
+    await expect(ctxMenu.getByTestId("kveria-graph-menu-popout")).toBeVisible();
+    await expect(
+      ctxMenu.getByTestId("kveria-graph-menu-customize"),
+    ).toBeVisible();
+    await expect(
+      ctxMenu.getByTestId("kveria-graph-menu-add-group"),
+    ).toBeVisible();
+    await ctxMenu.getByTestId("kveria-graph-menu-focus-neighbors").click();
+    await expect(
+      graphPanel.getByTestId("kveria-graph-clear-focus"),
+    ).toBeVisible();
+    await graphPanel.getByTestId("kveria-graph-clear-focus").click();
+
+    // Left-click graph node opens target reader/note cleanly.
+    await graphPanel
+      .getByTestId("kveria-graph-node-item:media-kvcs-chronicles")
       .click();
     await expect(
-      page.getByRole("tab", { name: "Knowledge View" }),
+      page.getByTestId("kveria-topbar-tab-tab-reader"),
     ).toHaveAttribute("aria-selected", "true");
 
-    await explorer.getByTestId("kveria-graph-mode-3d").click();
-    await explorer.getByTestId("kveria-graph-mode-2d").click();
-    await expect(explorer.getByTestId("kveria-vault-graph-svg")).toBeVisible();
+    await page.getByTestId("kveria-ribbon-graph").click();
+    await graphPanel
+      .getByTestId("kveria-graph-node-item:note-quickstart-guide")
+      .click();
+    await expect(
+      page.getByTestId("kveria-topbar-tab-tab-notes"),
+    ).toHaveAttribute("aria-selected", "true");
+
+    // Window controls (_ / [] / X) & unified tab strip (+ / x) open distinct tabs without colliding.
+    await page.getByTestId("kveria-topbar-new-tab").click();
+    await expect(
+      page.getByRole("tab", { name: "Untitled-2.md" }),
+    ).toBeVisible();
+    await page.locator(".kveria-editor-viewport .cm-content").click();
+    await page.keyboard.insertText("Tab two unique text");
+
+    await page.getByTestId("kveria-topbar-new-tab").click();
+    await expect(
+      page.getByRole("tab", { name: "Untitled-3.md" }),
+    ).toBeVisible();
+    await page.locator(".kveria-editor-viewport .cm-content").click();
+    await page.keyboard.insertText("Tab three unique text");
+
+    await page.getByRole("tab", { name: "Untitled-2.md" }).click();
+    await expect(
+      page.locator(".kveria-editor-viewport .cm-content"),
+    ).toContainText("Tab two unique text");
+
+    const blankTabClose = page
+      .locator('[data-testid^="kveria-topbar-close-tab-"]')
+      .last();
+    await blankTabClose.click();
+    await page.getByTestId("kveria-topbar-tab-tab-notes").click();
+
+    await page.getByTestId("kveria-window-minimize").click();
+    await page.getByTestId("kveria-window-maximize").click();
+    await expect(page.getByTestId("kveria-window-maximize")).toHaveAttribute(
+      "aria-label",
+      "Restore window",
+    );
+    await page.getByTestId("kveria-window-close").click();
 
     // 5) Reading Mode with Streamdown + @vectojs/tex math SVG <img> rendering.
     const cmContent = page.locator(".kveria-editor-viewport .cm-content");
@@ -1202,6 +1365,11 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
 
     const mockLog = await readMockLog(page);
     expect(mockLog.profileUpdates.length).toBeGreaterThanOrEqual(4);
+    expect(mockLog.windowActions).toEqual([
+      "minimize",
+      "toggleMaximize",
+      "close",
+    ]);
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });

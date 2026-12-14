@@ -274,6 +274,7 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
     expect(Object.isFrozen(api)).toBe(true);
     expect(Object.keys(api).sort()).toEqual([
       "closePty",
+      "closeWindow",
       "completeOnboarding",
       "createFolder",
       "createNote",
@@ -282,10 +283,13 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       "dockBackPanel",
       "getGpuStatus",
       "getProfile",
+      "getWindowState",
       "installLocalPlugin",
+      "minimizeWindow",
       "onPanelDockedBack",
       "onPtyData",
       "onPtyExit",
+      "onWindowMaximizeChanged",
       "openDialogPath",
       "openPty",
       "openVault",
@@ -300,6 +304,7 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       "saveNote",
       "scanVaultTree",
       "setPtyApproval",
+      "toggleMaximizeWindow",
       "updateProfile",
       "vaultGrep",
       "writePty",
@@ -1832,5 +1837,148 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
     );
 
     host.dispose();
+  });
+
+  test("frameless BrowserWindow removes Chromium menu bar and validates window control IPC", async () => {
+    const tempDir = makeTempDir();
+    const env = makeIsolatedEnv(tempDir);
+    const { ipcMain, ipcRenderer } = createInMemoryIpcPair();
+    const menuCalls: Array<null> = [];
+    const windowActions: string[] = [];
+    const pushedEvents: Array<{
+      readonly channel: string;
+      readonly payload: unknown;
+    }> = [];
+    const createdOptions: Array<Record<string, unknown>> = [];
+    let maximizedState = false;
+    let maximizeListener: (() => void) | undefined;
+    let unmaximizeListener: (() => void) | undefined;
+
+    class MockFramelessWindow {
+      readonly webContents = {
+        send(channel: string, payload?: unknown) {
+          pushedEvents.push({ channel, payload });
+        },
+        isDestroyed: () => false,
+      };
+      constructor(options: Record<string, unknown>) {
+        createdOptions.push(options);
+      }
+      loadFile() {
+        return Promise.resolve();
+      }
+      loadURL() {
+        return Promise.resolve();
+      }
+      on(event: string, listener: () => void) {
+        if (event === "maximize") {
+          maximizeListener = listener;
+        } else if (event === "unmaximize") {
+          unmaximizeListener = listener;
+        }
+      }
+      setMenuBarVisibility(visible: boolean) {
+        windowActions.push(`menuBar:${visible}`);
+      }
+      removeMenu() {
+        windowActions.push("removeMenu");
+      }
+      minimize() {
+        windowActions.push("minimize");
+      }
+      maximize() {
+        maximizedState = true;
+        windowActions.push("maximize");
+      }
+      unmaximize() {
+        maximizedState = false;
+        windowActions.push("unmaximize");
+      }
+      isMaximized() {
+        return maximizedState;
+      }
+      close() {
+        windowActions.push("close");
+      }
+    }
+
+    const launched = await launchElectronApp({
+      hostOptions: { env },
+      preloadPath: join(tempDir, "preload.cjs"),
+      rendererUrl: "http://127.0.0.1:4179/index.html",
+      electronImporter: () =>
+        Promise.resolve({
+          app: {
+            whenReady: () => Promise.resolve(),
+            on() {},
+            quit() {},
+          },
+          Menu: {
+            setApplicationMenu(menu) {
+              menuCalls.push(menu);
+            },
+          },
+          BrowserWindow: MockFramelessWindow,
+          ipcMain,
+        }),
+    });
+
+    expect(menuCalls).toEqual([null]);
+    expect(createdOptions[0]?.frame).toBe(false);
+    expect(createdOptions[0]?.autoHideMenuBar).toBe(true);
+    expect(windowActions).toContain("menuBar:false");
+    expect(windowActions).toContain("removeMenu");
+
+    const api = createKveriaPreloadApi(ipcRenderer);
+    expect(await api.getWindowState()).toEqual({
+      maximized: false,
+      frameless: true,
+    });
+    expect(await api.toggleMaximizeWindow()).toEqual({
+      ok: true,
+      maximized: true,
+    });
+    expect(await api.toggleMaximizeWindow()).toEqual({
+      ok: true,
+      maximized: false,
+    });
+    expect(await api.minimizeWindow()).toEqual({ ok: true });
+    expect(await api.closeWindow()).toEqual({ ok: true });
+    expect(windowActions).toContain("maximize");
+    expect(windowActions).toContain("unmaximize");
+    expect(windowActions).toContain("minimize");
+    expect(windowActions).toContain("close");
+
+    // Host events push windowMaximizeChanged cleanly.
+    maximizeListener?.();
+    unmaximizeListener?.();
+    expect(pushedEvents).toContainEqual({
+      channel: "kveria:window:maximizeChanged",
+      payload: { maximized: true },
+    });
+    expect(pushedEvents).toContainEqual({
+      channel: "kveria:window:maximizeChanged",
+      payload: { maximized: false },
+    });
+
+    // Rejects unexpected payload keys on window control IPC channels.
+    await expectProtocolError(
+      launched.host.invoke("kveria:window:minimize", { force: true }),
+      "INVALID_PAYLOAD",
+    );
+    await expectProtocolError(
+      launched.host.invoke("kveria:window:close", "bad"),
+      "INVALID_PAYLOAD",
+    );
+
+    // Supports popping out the new "graph" panel kind into a frameless floating BrowserWindow.
+    const graphPopout = await api.popoutPanel({
+      panel: "graph",
+      title: "2D Knowledge Graph",
+    });
+    expect(graphPopout.nativeWindowed).toBe(true);
+    expect(createdOptions[1]?.frame).toBe(false);
+
+    launched.unregister();
   });
 });
