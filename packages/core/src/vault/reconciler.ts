@@ -19,6 +19,7 @@ import type {
 import { classifyL1Eligibility } from "../retrieval/coverage.ts";
 import type { SourceRef, VaultManifest } from "./manifest.ts";
 import { resolveVaultMounts } from "./mounts.ts";
+import { matchesVaultGlob, shouldIncludeVaultPath } from "./path-utils.ts";
 
 /** Stable fingerprint metadata tracked for a single document inside a Vault. */
 export interface FileFingerprint {
@@ -219,115 +220,6 @@ function buildPathMatchKey(
 
 function compareStrings(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
-}
-
-/**
- * Matches a single path segment against a wildcard pattern (`*` and `?`) in
- * linear backtracking-free pointer time without `RegExp` construction.
- */
-function matchWildcardSegment(pattern: string, text: string): boolean {
-  let p = 0;
-  let t = 0;
-  let starIdx = -1;
-  let matchIdx = 0;
-
-  while (t < text.length) {
-    if (p < pattern.length && (pattern[p] === "?" || pattern[p] === text[t])) {
-      p += 1;
-      t += 1;
-    } else if (p < pattern.length && pattern[p] === "*") {
-      starIdx = p;
-      matchIdx = t;
-      p += 1;
-    } else if (starIdx !== -1) {
-      p = starIdx + 1;
-      matchIdx += 1;
-      t = matchIdx;
-    } else {
-      return false;
-    }
-  }
-
-  while (p < pattern.length && pattern[p] === "*") {
-    p += 1;
-  }
-
-  return p === pattern.length;
-}
-
-/**
- * Matches a POSIX relative path against a glob pattern supporting `**`, `*`,
- * and `?` over slash-delimited segments in `O(P * S)` segment DP time.
- */
-function matchesGlob(relativePath: string, globPattern: string): boolean {
-  const pathSegments = normalizeCanonicalPath(relativePath)
-    .split("/")
-    .filter((seg) => seg.length > 0);
-  const rawPatternSegments = normalizeCanonicalPath(globPattern)
-    .split("/")
-    .filter((seg) => seg.length > 0);
-
-  if (rawPatternSegments.length === 0) {
-    return pathSegments.length === 0;
-  }
-
-  // Collapse adjacent "**" segments so matching stays strictly bounded.
-  const patternSegments: string[] = [];
-  for (const seg of rawPatternSegments) {
-    if (seg === "**" && patternSegments[patternSegments.length - 1] === "**") {
-      continue;
-    }
-    patternSegments.push(seg);
-  }
-
-  let prevRow = new Array<boolean>(pathSegments.length + 1).fill(false);
-  prevRow[0] = true;
-
-  for (const pSeg of patternSegments) {
-    const nextRow = new Array<boolean>(pathSegments.length + 1).fill(false);
-    if (pSeg === "**") {
-      let seenTrue = false;
-      for (let j = 0; j <= pathSegments.length; j += 1) {
-        if (prevRow[j]) {
-          seenTrue = true;
-        }
-        nextRow[j] = seenTrue;
-      }
-    } else {
-      for (let j = 1; j <= pathSegments.length; j += 1) {
-        if (
-          prevRow[j - 1] &&
-          matchWildcardSegment(pSeg, pathSegments[j - 1]!)
-        ) {
-          nextRow[j] = true;
-        }
-      }
-    }
-    prevRow = nextRow;
-  }
-
-  return prevRow[pathSegments.length] ?? false;
-}
-
-function shouldIncludeFile(
-  relativePath: string,
-  includeGlobs: readonly string[],
-  excludeGlobs: readonly string[],
-): boolean {
-  if (includeGlobs.length > 0) {
-    const matchedInclude = includeGlobs.some((glob) =>
-      matchesGlob(relativePath, glob),
-    );
-    if (!matchedInclude) {
-      return false;
-    }
-  }
-  for (const glob of excludeGlobs) {
-    if (matchesGlob(relativePath, glob)) {
-      return false;
-    }
-  }
-  return true;
 }
 
 function buildDeterministicTextChunks(
@@ -746,7 +638,11 @@ export function scanVaultSourceRoot(
 
       const relPath = normalizeCanonicalPath(relative(rootDir, fullPath));
       if (
-        !shouldIncludeFile(relPath, source.includeGlobs, source.excludeGlobs)
+        !shouldIncludeVaultPath(
+          relPath,
+          source.includeGlobs,
+          source.excludeGlobs,
+        )
       ) {
         continue;
       }
@@ -887,7 +783,7 @@ export function collectVaultSourceRelativePaths(
       }
 
       const relPath = normalizeCanonicalPath(relative(rootDir, fullPath));
-      if (source.excludeGlobs.some((glob) => matchesGlob(relPath, glob))) {
+      if (source.excludeGlobs.some((glob) => matchesVaultGlob(relPath, glob))) {
         continue;
       }
 

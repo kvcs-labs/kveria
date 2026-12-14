@@ -8,7 +8,11 @@ import type { GroundedEvidenceCard } from "../retrieval/qcce-wasm.ts";
 import type { FuzzyVaultFileMatch } from "../retrieval/vault-grep.ts";
 import type { CapabilityGrantMode } from "../security/lattice.ts";
 import type { VaultDatabase } from "../storage/vault-database.ts";
-import type { VaultManifest } from "../vault/manifest.ts";
+import type {
+  VaultManifest,
+  VaultNewFilePlacement,
+} from "../vault/manifest.ts";
+import type { VaultCreationViewKind } from "../vault/target-resolver.ts";
 
 /** Machine-readable error codes emitted by Kveria Local MCP tools and ACL gates. */
 export type KveriaMcpErrorCode =
@@ -17,6 +21,7 @@ export type KveriaMcpErrorCode =
   | "INVALID_ARGUMENT"
   | "HORIZON_VIOLATION"
   | "SCOPE_FORBIDDEN"
+  | "SOURCE_READ_ONLY"
   | "NOT_FOUND"
   | "GROUNDING_FAILED"
   | "PATH_TRAVERSAL"
@@ -413,6 +418,50 @@ export interface McpVaultFuzzyFindResult {
   readonly truncated: boolean;
 }
 
+/** Input payload accepted by `vault_create_note`. */
+export interface McpVaultCreateNoteInput {
+  /** Optional explicit `SourceRef.id` target (must be `"read-write"`). */
+  readonly sourceRefId?: string;
+  /** Optional explicit parent directory inside an allowed writable `SourceRef`. */
+  readonly parentDir?: string;
+  /** Optional active file or folder path for context-first placement. */
+  readonly activePath?: string;
+  /** Optional active `SourceRef.id` for context-first placement. */
+  readonly activeSourceRefId?: string;
+  /** Active Explorer view mode (`"tree"` by default). */
+  readonly viewKind?: VaultCreationViewKind;
+  /** Placement policy override (`"active-folder"` | `"always-default"`). */
+  readonly placement?: VaultNewFilePlacement;
+  /** Target filename (appends `.md` unless `genericFile: true`). */
+  readonly fileName: string;
+  /** Optional UTF-8 note content. */
+  readonly content?: string;
+  /** When `true`, preserves exact filename/extension (e.g. `.excalidraw`). */
+  readonly genericFile?: boolean;
+  /** When `true`, auto-increments colliding filenames (`Untitled 1.md`). */
+  readonly autoRenameOnCollision?: boolean;
+  /** When `true`, permits overwriting an existing file (default `false`). */
+  readonly overwrite?: boolean;
+}
+
+/** Creation outcome returned by `vault_create_note`. */
+export interface McpVaultCreateNoteResult {
+  /** Active Vault identifier. */
+  readonly vaultId: string;
+  /** Resolved writable `SourceRef.id`. */
+  readonly sourceRefId: string;
+  /** Canonical absolute filesystem path of the created note or file. */
+  readonly filePath: string;
+  /** Normalized POSIX path relative to the `SourceRef` root. */
+  readonly relativePath: string;
+  /** `true` when `includeGlobs`/`excludeGlobs` will hide the created file. */
+  readonly hiddenByGlob: boolean;
+  /** Human-readable warning when `hiddenByGlob` is `true`. */
+  readonly globWarning?: string;
+  /** `true` when creation fell back from the active context to `defaultTargetSourceId`. */
+  readonly fellBackToDefault: boolean;
+}
+
 /** Callback invoked when `kvcs_propose_assertion` verifies a valid grounded proposal. */
 export type McpProposalHandler = (
   proposal: McpAssertionProposal,
@@ -436,4 +485,6 @@ export interface KveriaMcpServerOptions {
   readonly env?: EnvMap;
   /** Optional custom `SourceRef.rootUri` resolver overriding default XDG/file URI resolution. */
   readonly rootResolver?: (rootUri: string) => string;
+  /** Optional opt-in flag exposing `vault_create_note` on the MCP server (default `false`). */
+  readonly enableFileWriteTools?: boolean;
 }

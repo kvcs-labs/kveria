@@ -14,6 +14,8 @@ import { runMcpCommand } from "./mcp-commands.ts";
 import { runPluginCommand } from "./plugin-commands.ts";
 import {
   runQueryCommand,
+  runVaultCreateCommand,
+  runVaultCreateNoteCommand,
   runVaultDoctorCommand,
   runVaultGrepCommand,
   runVaultReconcileCommand,
@@ -45,6 +47,8 @@ export {
   resolveSourceRootUri,
   resolveVaultManifestPath,
   runQueryCommand,
+  runVaultCreateCommand,
+  runVaultCreateNoteCommand,
   runVaultDoctorCommand,
   runVaultGrepCommand,
   runVaultReconcileCommand,
@@ -63,6 +67,10 @@ const HELP_TEXT = [
   "  kveria doctor --json           Inspect zero-config state and locale readiness",
   "  kveria doctor --vault <vault> [--since <commitId>] [--json]",
   "                                 Audit Vault SQLite integrity and KVCS kernel ledger",
+  "  kveria vault create <name> [--id <vaultId>] [--placement <active-folder|always-default>] [--json]",
+  "                                 Create a Vault with Managed Vault Home ./notes defaultTarget",
+  "  kveria vault create-note <vault> <fileName> [--source-id <id>] [--parent-dir <dir>] [--content <text>] [--generic] [--auto-rename] [--json]",
+  "                                 Create a note or generic file using Vault target & access policy",
   "  kveria vault reconcile <vault> [--dry-run] [--confirm-missing] [--json]",
   "                                 Reconcile Vault sources against SQLite & KVCS ledger",
   '  kveria vault grep <vault> "<pattern>" [--regex] [--case-sensitive] [--source-id <id>] [--max <n>] [--json]',
@@ -230,6 +238,12 @@ export async function runCliAsync(
 
   if (command === "vault") {
     const subcommand = argv[1];
+    if (subcommand === "create") {
+      return runVaultCreateCommand(argv.slice(2), env);
+    }
+    if (subcommand === "create-note") {
+      return runVaultCreateNoteCommand(argv.slice(2), env);
+    }
     if (subcommand === "reconcile") {
       return runVaultReconcileCommand(argv.slice(2), env);
     }
@@ -244,7 +258,9 @@ export async function runCliAsync(
       stdout: "",
       stderr: [
         `Unknown vault subcommand: ${subcommand ?? "(missing)"}`,
-        "Usage: kveria vault reconcile <vault> [--dry-run] [--confirm-missing] [--json]",
+        "Usage: kveria vault create <name> [--id <vaultId>] [--placement <active-folder|always-default>] [--json]",
+        "       kveria vault create-note <vault> <fileName> [--source-id <id>] [--parent-dir <dir>] [--content <text>] [--generic] [--auto-rename] [--json]",
+        "       kveria vault reconcile <vault> [--dry-run] [--confirm-missing] [--json]",
         '       kveria vault grep <vault> "<pattern>" [--regex] [--case-sensitive] [--source-id <id>] [--max <n>] [--json]',
         "       kveria vault mounts <vault> [--json]",
         "       kveria vault mounts set <vault> --source <id> (--path <dir> | --offline | --clear) [--update-manifest] [--json]",

@@ -23,6 +23,7 @@ import {
   packKvpkgFromEntries,
   resolveVaultStoragePaths,
   SIDECAR_KVPKG_MAX_BYTES,
+  type VaultManifest,
 } from "@kveria/core";
 import { validatePluginManifest } from "@kveria/plugin-sdk";
 import {
@@ -1655,6 +1656,179 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
     await expectProtocolError(
       api.vaultGrep({ vaultId: "other-vault", pattern: "K-5" }),
       "VAULT_SCOPE_VIOLATION",
+    );
+
+    host.dispose();
+  });
+
+  test("Managed Vault Home ./notes, read-only SourceRef guards, context-first fallback, auto-increment, and glob warnings over IPC", async () => {
+    const tempDir = makeTempDir();
+    const env = makeIsolatedEnv(tempDir);
+    const host = createKveriaMainHost({
+      env,
+      nowIso: () => "2026-12-14T12:00:00.000Z",
+    });
+    const { ipcMain, ipcRenderer } = createInMemoryIpcPair();
+    registerIpcHandlers(ipcMain, host);
+    const api = createKveriaPreloadApi(ipcRenderer);
+
+    // 1. Default createVault (without rootPath) provisions Managed Vault Home ./notes under $KVERIA_VAULT_PATH/<id>/notes.
+    const created = await api.createVault({
+      name: "Managed Home Vault",
+      createdAt: "2026-12-14T12:00:00.000Z",
+    });
+    expect(created.manifest.id).toBe("managed-home-vault");
+    expect(created.manifest.defaultTargetSourceId).toBe("notes");
+    expect(created.manifest.newFilePlacement).toBe("active-folder");
+    expect(created.manifest.sources[0]?.rootUri).toBe("./notes");
+    expect(created.manifest.sources[0]?.access).toBe("read-write");
+    const vaultsDir = host.store.resolvePaths().defaultVaultsDir;
+    const expectedNotesDir = join(vaultsDir, "managed-home-vault", "notes");
+    expect(created.manifestPath).toBe(
+      join(vaultsDir, "managed-home-vault", "managed-home-vault.vault.jsonc"),
+    );
+    expect(created.rootDir).toBe(expectedNotesDir);
+    expect(existsSync(join(expectedNotesDir, "welcome.md"))).toBe(true);
+
+    // 2. Attach a read-only external library and a second writable project folder to the manifest.
+    const roLibraryDir = join(tempDir, "ref-library");
+    const roSubDir = join(roLibraryDir, "specs");
+    const existingRoNote = join(roSubDir, "spec.md");
+    const writableProjDir = join(tempDir, "project-src");
+    const writableProjSub = join(writableProjDir, "chapters");
+    mkdirSync(roSubDir, { recursive: true });
+    mkdirSync(writableProjSub, { recursive: true });
+    writeFileSync(existingRoNote, "# Immutable Spec\n", "utf8");
+
+    const updatedManifest: VaultManifest = {
+      ...created.manifest,
+      sources: [
+        ...created.manifest.sources,
+        {
+          id: "ref-library",
+          label: "Reference Library",
+          rootUri: roLibraryDir,
+          includeGlobs: ["**/*"],
+          excludeGlobs: [],
+          access: "read-only",
+        },
+        {
+          id: "project",
+          label: "Project",
+          rootUri: writableProjDir,
+          includeGlobs: ["**/*.md"],
+          excludeGlobs: ["**/private/**"],
+          access: "read-write",
+        },
+      ],
+    };
+    host.store.saveVaultManifest(updatedManifest, created.manifestPath);
+    await api.openVault({ vaultIdOrPath: "managed-home-vault" });
+
+    const tree = await api.scanVaultTree();
+    expect(
+      tree.nodes.find((n) => n.sourceRefId === "ref-library")?.access,
+    ).toBe("read-only");
+    expect(tree.nodes.find((n) => n.sourceRefId === "notes")?.access).toBe(
+      "read-write",
+    );
+
+    // 3. Explicit writes into read-only SourceRef fail closed with SOURCE_READ_ONLY.
+    await expectProtocolError(
+      api.createNote({
+        sourceRefId: "ref-library",
+        fileName: "blocked",
+      }),
+      "SOURCE_READ_ONLY",
+    );
+    await expectProtocolError(
+      api.createNote({
+        parentDir: roSubDir,
+        fileName: "blocked",
+      }),
+      "SOURCE_READ_ONLY",
+    );
+    await expectProtocolError(
+      api.createFolder({
+        sourceRefId: "ref-library",
+        folderName: "blocked-dir",
+      }),
+      "SOURCE_READ_ONLY",
+    );
+    await expectProtocolError(
+      api.saveNote({
+        filePath: existingRoNote,
+        content: "# Tampered\n",
+      }),
+      "SOURCE_READ_ONLY",
+    );
+
+    // 4. Context-first activePath inside read-only source cleanly falls back to defaultTarget ./notes.
+    const roFallbackNote = await api.createNote({
+      activePath: existingRoNote,
+      fileName: "reading-notes",
+    });
+    expect(roFallbackNote.sourceRefId).toBe("notes");
+    expect(roFallbackNote.fellBackToDefault).toBe(true);
+    expect(roFallbackNote.relativePath).toBe("reading-notes.md");
+
+    // 5. Context-first activePath in writable folder lands there, while virtual views & always-default fall back to ./notes.
+    const activeProjectNote = await api.createNote({
+      activePath: writableProjSub,
+      fileName: "ch1",
+    });
+    expect(activeProjectNote.sourceRefId).toBe("project");
+    expect(activeProjectNote.relativePath).toBe("chapters/ch1.md");
+    expect(activeProjectNote.fellBackToDefault).toBeUndefined();
+
+    const clusterNote = await api.createNote({
+      activePath: writableProjSub,
+      viewKind: "clusters",
+      fileName: "cluster-idea",
+    });
+    expect(clusterNote.sourceRefId).toBe("notes");
+    expect(clusterNote.fellBackToDefault).toBe(true);
+
+    const alwaysDefaultNote = await api.createNote({
+      activePath: writableProjSub,
+      placement: "always-default",
+      fileName: "inbox-note",
+    });
+    expect(alwaysDefaultNote.sourceRefId).toBe("notes");
+    expect(alwaysDefaultNote.fellBackToDefault).toBe(true);
+
+    // 6. Generic file creation (.excalidraw) preserves extension and reports glob visibility warning.
+    const genericCanvas = await api.createNote({
+      fileName: "architecture.excalidraw",
+      genericFile: true,
+      content: '{"type":"excalidraw"}',
+    });
+    expect(genericCanvas.relativePath).toBe("architecture.excalidraw");
+    expect(genericCanvas.hiddenByGlob).toBe(true);
+    expect(genericCanvas.globWarning).toContain("includeGlobs");
+
+    // 7. Auto-increment collision handling (Untitled.md -> Untitled 1.md -> Untitled 2.md) + case-collision guard.
+    const u0 = await api.createNote({
+      fileName: "Untitled.md",
+      autoRenameOnCollision: true,
+    });
+    const u1 = await api.createNote({
+      fileName: "Untitled.md",
+      autoRenameOnCollision: true,
+    });
+    const u2 = await api.createNote({
+      fileName: "Untitled.md",
+      autoRenameOnCollision: true,
+    });
+    expect(u0.relativePath).toBe("Untitled.md");
+    expect(u1.relativePath).toBe("Untitled 1.md");
+    expect(u2.relativePath).toBe("Untitled 2.md");
+
+    await expectProtocolError(
+      api.createNote({
+        fileName: "untitled.md",
+      }),
+      "FILE_EXISTS",
     );
 
     host.dispose();

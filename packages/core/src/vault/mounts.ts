@@ -25,12 +25,29 @@ import {
   validateVaultManifest,
 } from "./manifest.ts";
 
-/** Standard Vault-internal relative directories stored inside `*.vault.jsonc`. */
-export const DEFAULT_VAULT_INTERNAL_DIRS = {
-  notes: "./notes",
-  assets: "./assets",
-  annotations: "./annotations",
-} as const;
+import {
+  DEFAULT_VAULT_INTERNAL_DIRS,
+  checkCaseOnlyPathCollision,
+  detectCaseOnlyPathCollisions,
+  isVaultRelativeRootUri,
+  normalizeVaultRelativePath,
+  toVaultRelativeRootUri,
+  type CaseOnlyPathCollision,
+  type NormalizeVaultRelativePathOptions,
+  type VaultRelativePathEntry,
+} from "./path-utils.ts";
+
+export {
+  DEFAULT_VAULT_INTERNAL_DIRS,
+  checkCaseOnlyPathCollision,
+  detectCaseOnlyPathCollisions,
+  isVaultRelativeRootUri,
+  normalizeVaultRelativePath,
+  toVaultRelativeRootUri,
+  type CaseOnlyPathCollision,
+  type NormalizeVaultRelativePathOptions,
+  type VaultRelativePathEntry,
+};
 
 /** Local mount resolution state for a single `SourceRef` on the active device. */
 export type VaultMountResolutionState =
@@ -53,12 +70,6 @@ export interface VaultMountsDocument {
   readonly vaults: Readonly<
     Record<string, Readonly<Record<string, VaultSourceMountOverride>>>
   >;
-}
-
-/** Options controlling `normalizeVaultRelativePath`. */
-export interface NormalizeVaultRelativePathOptions {
-  /** Whether `"."` (the Vault or Source root itself) is allowed (default `false`). */
-  readonly allowRootDot?: boolean;
 }
 
 /** Resolved mount descriptor for a single `SourceRef` on the active device. */
@@ -145,22 +156,6 @@ export interface MapVaultSourceResult {
   readonly override?: VaultSourceMountOverride;
 }
 
-/** Input relative path entry scoped to a logical `SourceRef` root. */
-export interface VaultRelativePathEntry {
-  readonly sourceRefId?: string;
-  readonly relativePath: string;
-  readonly kind?: "file" | "directory" | "dir";
-}
-
-/** Deterministic report of paths differing only by case within one logical root/parent. */
-export interface CaseOnlyPathCollision {
-  readonly sourceRefId: string;
-  readonly kind: "file" | "directory" | "mixed";
-  readonly parentDir: string;
-  readonly foldedPath: string;
-  readonly collidingPaths: readonly string[];
-}
-
 const FORBIDDEN_RECORD_KEYS: ReadonlySet<string> = new Set([
   "__proto__",
   "constructor",
@@ -168,7 +163,6 @@ const FORBIDDEN_RECORD_KEYS: ReadonlySet<string> = new Set([
 ]);
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:(?:[\\/]|$)/;
 const URI_SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//;
-const WINDOWS_ILLEGAL_CHARS_RE = /[<>:"|?*]/;
 const ENV_TOKEN_RE =
   /\$(?:\{(KVERIA_VAULT_PATH|KVERIA_CONFIG_PATH|KVERIA_DATA_PATH|KVERIA_STATE_PATH|KVERIA_CACHE_PATH|HOME)\}|(KVERIA_VAULT_PATH|KVERIA_CONFIG_PATH|KVERIA_DATA_PATH|KVERIA_STATE_PATH|KVERIA_CACHE_PATH|HOME)\b)/g;
 const ANY_ENV_TOKEN_RE =
@@ -198,10 +192,6 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 function isWindowsAbsolutePath(raw: string): boolean {
   return raw.startsWith("\\\\") || WINDOWS_DRIVE_RE.test(raw);
-}
-
-function compareStrings(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 type DirectoryProbeResult = "directory" | "symlink" | "missing";
@@ -309,125 +299,6 @@ function assertSafeIdentifier(value: string, label: string): string {
     throw new Error(`${label} must be a non-empty safe identifier.`);
   }
   return trimmed;
-}
-
-/**
- * Checks whether `rootUri` represents a Vault-relative path (such as `./notes`,
- * `./assets`, `./annotations`, `.`, or relative subpath) rather than an
- * environment-token expression, URI scheme, or OS-absolute path.
- *
- * @param rootUri Candidate `SourceRef.rootUri` string.
- * @returns `true` if `rootUri` should be interpreted relative to `vaultBaseDir`.
- */
-export function isVaultRelativeRootUri(rootUri: string): boolean {
-  const trimmed = rootUri.trim();
-  if (trimmed.length === 0) {
-    return false;
-  }
-  if (
-    URI_SCHEME_RE.test(trimmed) ||
-    trimmed.startsWith("$") ||
-    trimmed.startsWith("/") ||
-    trimmed.startsWith("\\") ||
-    isWindowsAbsolutePath(trimmed)
-  ) {
-    return false;
-  }
-  return true;
-}
-
-/**
- * Normalizes a Vault-relative path to UTF-8 NFC with POSIX forward slashes (`/`),
- * rejecting absolute paths, drive letters, URI schemes, `..` traversal segments,
- * ASCII control characters, and cross-OS illegal filename characters (`< > : " | ? *`).
- *
- * Complexity: Time `O(N)`, Space `O(N)` where `N` is `rawPath.length`.
- *
- * @param rawPath Raw Vault-relative path string.
- * @param options Normalization options (`allowRootDot`).
- * @returns Normalized UTF-8 NFC POSIX relative path (for example, `"notes/daily.md"` or `"."`).
- * @throws {Error} If `rawPath` is empty, absolute, contains `..` traversal, control characters, or illegal symbols.
- */
-export function normalizeVaultRelativePath(
-  rawPath: string,
-  options: NormalizeVaultRelativePathOptions = {},
-): string {
-  if (typeof rawPath !== "string") {
-    throw new Error("Vault-relative path must be a string.");
-  }
-  if (hasControlCharsOrNul(rawPath)) {
-    throw new Error(
-      `Vault-relative path contains illegal control characters: ${JSON.stringify(rawPath)}`,
-    );
-  }
-
-  const trimmed = rawPath.trim();
-  if (trimmed.length === 0) {
-    throw new Error("Vault-relative path must be non-empty.");
-  }
-
-  if (URI_SCHEME_RE.test(trimmed)) {
-    throw new Error(
-      `Vault-relative path must not contain a URI scheme: "${trimmed}"`,
-    );
-  }
-  if (isWindowsAbsolutePath(trimmed)) {
-    throw new Error(
-      `Vault-relative path must not contain a Windows drive or UNC prefix: "${trimmed}"`,
-    );
-  }
-  if (trimmed.startsWith("/") || trimmed.startsWith("\\")) {
-    throw new Error(`Vault-relative path must not be absolute: "${trimmed}"`);
-  }
-
-  const posixRaw = trimmed.replace(/\\/g, "/");
-  const rawSegments = posixRaw.split("/");
-  const normalizedSegments: string[] = [];
-
-  for (const rawSegment of rawSegments) {
-    if (rawSegment === "..") {
-      throw new Error(
-        `Vault-relative path contains forbidden traversal segment "..": "${rawPath}"`,
-      );
-    }
-    if (rawSegment.length === 0 || rawSegment === ".") {
-      continue;
-    }
-    if (WINDOWS_ILLEGAL_CHARS_RE.test(rawSegment)) {
-      throw new Error(
-        `Vault-relative path contains illegal character in segment "${rawSegment}": "${rawPath}"`,
-      );
-    }
-    normalizedSegments.push(rawSegment.normalize("NFC"));
-  }
-
-  if (normalizedSegments.length === 0) {
-    if (options.allowRootDot === true) {
-      return ".";
-    }
-    throw new Error(
-      `Vault-relative path must reference a child path inside the root: "${rawPath}"`,
-    );
-  }
-
-  return normalizedSegments.join("/").normalize("NFC");
-}
-
-/**
- * Formats a Vault-relative path into canonical `./...` (or `.`) manifest form
- * using UTF-8 NFC and POSIX forward slashes.
- *
- * @param rawPath Raw Vault-relative directory or path.
- * @param options Normalization options (`allowRootDot`).
- * @returns Canonical `./<relative>` string (or `"."` when `allowRootDot` is true).
- * @throws {Error} If `rawPath` fails `normalizeVaultRelativePath`.
- */
-export function toVaultRelativeRootUri(
-  rawPath: string,
-  options: NormalizeVaultRelativePathOptions = { allowRootDot: true },
-): string {
-  const normalized = normalizeVaultRelativePath(rawPath, options);
-  return normalized === "." ? "." : `./${normalized}`;
 }
 
 /**
@@ -1467,186 +1338,4 @@ export function mapVaultSource(
     manifest,
     override: overrideResult.override,
   };
-}
-
-interface CollisionBucket {
-  readonly sourceRefId: string;
-  readonly parentDir: string;
-  readonly foldedPath: string;
-  readonly variants: Map<string, Set<"file" | "directory">>;
-}
-
-/**
- * Detects deterministic case-only filename and directory collisions (for
- * example, `Note.md` vs `note.md` or `Folder/a.md` vs `folder/b.md`) within the
- * same logical `SourceRef` root/parent after UTF-8 NFC + POSIX normalization.
- *
- * Reusable by both rename/create validation (`KVR-0040`) and `kveria doctor --vault`.
- *
- * Complexity: Time `O(N * D + K log K)` where `N` is entry count, `D` is average
- * path depth, and `K` is distinct path nodes; Space `O(N * D)`.
- *
- * @param entries Relative paths or `{ sourceRefId, relativePath, kind }` entries to inspect.
- * @param defaultSourceRefId Logical root ID applied to string entries (default `"default"`).
- * @returns Deterministically sorted list of case-only path collisions.
- */
-export function detectCaseOnlyPathCollisions(
-  entries: readonly (string | VaultRelativePathEntry)[],
-  defaultSourceRefId = "default",
-): readonly CaseOnlyPathCollision[] {
-  const buckets = new Map<string, CollisionBucket>();
-
-  const recordNode = (
-    sourceRefId: string,
-    parentDir: string,
-    foldedPath: string,
-    canonicalPath: string,
-    kind: "file" | "directory",
-  ): void => {
-    const key = `${sourceRefId}\0${foldedPath}`;
-    let bucket = buckets.get(key);
-    if (bucket === undefined) {
-      bucket = {
-        sourceRefId,
-        parentDir,
-        foldedPath,
-        variants: new Map<string, Set<"file" | "directory">>(),
-      };
-      buckets.set(key, bucket);
-    }
-    let kindSet = bucket.variants.get(canonicalPath);
-    if (kindSet === undefined) {
-      kindSet = new Set<"file" | "directory">();
-      bucket.variants.set(canonicalPath, kindSet);
-    }
-    kindSet.add(kind);
-  };
-
-  for (const entry of entries) {
-    const sourceRefId =
-      typeof entry === "string"
-        ? defaultSourceRefId
-        : (entry.sourceRefId ?? defaultSourceRefId);
-    const rawRelPath = typeof entry === "string" ? entry : entry.relativePath;
-    const leafKind: "file" | "directory" =
-      typeof entry !== "string" &&
-      (entry.kind === "dir" || entry.kind === "directory")
-        ? "directory"
-        : "file";
-
-    let normalized: string;
-    try {
-      normalized = normalizeVaultRelativePath(rawRelPath, {
-        allowRootDot: false,
-      });
-    } catch {
-      continue;
-    }
-
-    const segments = normalized.split("/");
-    let prefix = "";
-    let foldedPrefix = "";
-
-    for (let i = 0; i < segments.length; i += 1) {
-      const seg = segments[i]!;
-      const isLeaf = i === segments.length - 1;
-      const parentDir = prefix;
-      prefix = prefix.length === 0 ? seg : `${prefix}/${seg}`;
-      foldedPrefix =
-        foldedPrefix.length === 0
-          ? seg.toLowerCase()
-          : `${foldedPrefix}/${seg.toLowerCase()}`;
-
-      recordNode(
-        sourceRefId,
-        parentDir,
-        foldedPrefix,
-        prefix,
-        isLeaf ? leafKind : "directory",
-      );
-    }
-  }
-
-  const collisions: CaseOnlyPathCollision[] = [];
-  for (const bucket of buckets.values()) {
-    if (bucket.variants.size <= 1) {
-      continue;
-    }
-    const collidingPaths = [...bucket.variants.keys()].sort(compareStrings);
-    const leafNames = new Set(
-      collidingPaths.map((p) => {
-        const idx = p.lastIndexOf("/");
-        return idx === -1 ? p : p.slice(idx + 1);
-      }),
-    );
-    const kinds = new Set<"file" | "directory">();
-    for (const kindSet of bucket.variants.values()) {
-      for (const k of kindSet) {
-        kinds.add(k);
-      }
-    }
-    if (leafNames.size <= 1 && kinds.size <= 1) {
-      // Only an ancestor directory differed in case; skip redundant child noise.
-      continue;
-    }
-    const kind: "file" | "directory" | "mixed" =
-      kinds.size > 1 ? "mixed" : (kinds.values().next().value ?? "file");
-    const firstPath = collidingPaths[0]!;
-    const lastSlash = firstPath.lastIndexOf("/");
-    const deterministicParentDir =
-      lastSlash === -1 ? "" : firstPath.slice(0, lastSlash);
-    collisions.push({
-      sourceRefId: bucket.sourceRefId,
-      kind,
-      parentDir: deterministicParentDir,
-      foldedPath: bucket.foldedPath,
-      collidingPaths,
-    });
-  }
-
-  collisions.sort((a, b) => {
-    const srcCmp = compareStrings(a.sourceRefId, b.sourceRefId);
-    if (srcCmp !== 0) {
-      return srcCmp;
-    }
-    return compareStrings(a.foldedPath, b.foldedPath);
-  });
-
-  return collisions;
-}
-
-/**
- * Checks whether creating or renaming to `candidateRelativePath` would trigger
- * a case-only path collision against `existingRelativePaths` in the same logical root.
- *
- * @param candidateRelativePath Proposed target relative path.
- * @param existingRelativePaths Existing relative paths inside the same logical `SourceRef`.
- * @param sourceRefId Logical `SourceRef` identifier for the returned collision descriptor.
- * @returns The first matching `CaseOnlyPathCollision`, or `undefined` if collision-free.
- * @throws {Error} If `candidateRelativePath` violates `normalizeVaultRelativePath`.
- */
-export function checkCaseOnlyPathCollision(
-  candidateRelativePath: string,
-  existingRelativePaths: readonly string[],
-  sourceRefId = "default",
-): CaseOnlyPathCollision | undefined {
-  const normalizedCandidate = normalizeVaultRelativePath(
-    candidateRelativePath,
-    { allowRootDot: false },
-  );
-  const candidateLower = normalizedCandidate.toLowerCase();
-
-  const collisions = detectCaseOnlyPathCollisions(
-    [normalizedCandidate, ...existingRelativePaths],
-    sourceRefId,
-  );
-
-  return collisions.find(
-    (collision) =>
-      collision.collidingPaths.some(
-        (item) =>
-          item === normalizedCandidate ||
-          normalizedCandidate.startsWith(`${item}/`),
-      ) || collision.foldedPath === candidateLower,
-  );
 }

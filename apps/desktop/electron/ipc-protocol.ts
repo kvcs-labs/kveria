@@ -24,13 +24,16 @@ import {
   type ProfileConfig,
   type ProfileEditorBehaviorConfig,
   type ReconcileVaultResult,
+  type SourceRefAccessMode,
   type SqliteIntegrityReport,
   type ThemeMode,
+  type VaultCreationViewKind,
   type VaultFileGroup,
   type VaultGrepMatch,
   type VaultGrepMode,
   type VaultItemCustomization,
   type VaultManifest,
+  type VaultNewFilePlacement,
   type WorkspaceWmConfig,
 } from "@kveria/core";
 import {
@@ -67,6 +70,7 @@ export type IpcErrorCode =
   | "VAULT_SCOPE_VIOLATION"
   | "VAULT_MANIFEST_INVALID"
   | "SOURCE_NOT_FOUND"
+  | "SOURCE_READ_ONLY"
   | "PLUGIN_BUNDLE_INVALID"
   | "PLUGIN_INSTALL_FAILED"
   | "PTY_CAPABILITY_DENIED"
@@ -190,6 +194,7 @@ export interface VaultCreateRequest {
   readonly initialNoteName?: string;
   readonly initialNoteContent?: string;
   readonly createdAt?: string;
+  readonly newFilePlacement?: VaultNewFilePlacement;
 }
 
 /** Response returned by `kveria:vault:createVault`. */
@@ -216,6 +221,7 @@ export interface VaultScannedExplorerNode {
   readonly kind: "folder" | "note" | "media";
   readonly status: "synced" | "relocated" | "missing" | "stale";
   readonly sourceRefId: string;
+  readonly access?: SourceRefAccessMode;
   readonly previousPath?: string;
   readonly expanded?: boolean;
   readonly documentText?: string;
@@ -267,9 +273,15 @@ export interface VaultCreateNoteRequest {
   readonly vaultId?: string;
   readonly parentDir?: string;
   readonly sourceRefId?: string;
+  readonly activePath?: string;
+  readonly activeSourceRefId?: string;
+  readonly viewKind?: VaultCreationViewKind;
+  readonly placement?: VaultNewFilePlacement;
   readonly fileName: string;
   readonly content?: string;
   readonly overwrite?: boolean;
+  readonly genericFile?: boolean;
+  readonly autoRenameOnCollision?: boolean;
 }
 
 /** Response returned by `kveria:vault:createNote`. */
@@ -278,6 +290,9 @@ export interface VaultCreateNoteResult {
   readonly filePath: string;
   readonly sourceRefId: string;
   readonly relativePath: string;
+  readonly hiddenByGlob?: boolean;
+  readonly globWarning?: string;
+  readonly fellBackToDefault?: boolean;
 }
 
 /** Request payload accepted by `kveria:vault:createFolder`. */
@@ -285,6 +300,10 @@ export interface VaultCreateFolderRequest {
   readonly vaultId?: string;
   readonly parentDir?: string;
   readonly sourceRefId?: string;
+  readonly activePath?: string;
+  readonly activeSourceRefId?: string;
+  readonly viewKind?: VaultCreationViewKind;
+  readonly placement?: VaultNewFilePlacement;
   readonly folderName: string;
 }
 
@@ -294,6 +313,9 @@ export interface VaultCreateFolderResult {
   readonly folderPath: string;
   readonly sourceRefId: string;
   readonly relativePath: string;
+  readonly hiddenByGlob?: boolean;
+  readonly globWarning?: string;
+  readonly fellBackToDefault?: boolean;
 }
 
 /** Request payload accepted by `kveria:pty:setApproval`. */
@@ -541,6 +563,17 @@ const VALID_EXPLORER_VIEW_MODES: ReadonlySet<string> = new Set([
   "graph",
 ]);
 const SAFE_GROUP_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const VALID_CREATION_VIEW_KINDS: ReadonlySet<string> = new Set([
+  "tree",
+  "clusters",
+  "graph",
+  "file-group",
+]);
+const VALID_NEW_FILE_PLACEMENTS: ReadonlySet<string> = new Set([
+  "active-folder",
+  "always-default",
+]);
+const WINDOWS_ILLEGAL_SEGMENT_CHARS_RE = /[<>:"|?*]/;
 const MAX_NOTE_CONTENT_BYTES = 16 * 1024 * 1024;
 const FORBIDDEN_PROTO_KEYS: ReadonlySet<string> = new Set([
   "__proto__",
@@ -1360,15 +1393,72 @@ function validateSafeSingleSegmentName(
     raw === ".." ||
     raw.includes("/") ||
     raw.includes("\\") ||
-    raw.includes("..")
+    raw.includes("..") ||
+    WINDOWS_ILLEGAL_SEGMENT_CHARS_RE.test(raw)
   ) {
     throw new IpcProtocolError(
       "INVALID_PAYLOAD",
-      `${field} must be a single path segment without slashes or '..'.`,
+      `${field} must be a single path segment without slashes, '..', or reserved characters.`,
       channel,
     );
   }
   return raw;
+}
+
+function optionalVaultPlacement(
+  record: Record<string, unknown>,
+  field: string,
+  channel: string,
+): VaultNewFilePlacement | undefined {
+  const value = optionalNonEmptyString(record, field, channel);
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!VALID_NEW_FILE_PLACEMENTS.has(value)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Unsupported ${field}: "${value}".`,
+      channel,
+    );
+  }
+  return value as VaultNewFilePlacement;
+}
+
+function optionalCreationViewKind(
+  record: Record<string, unknown>,
+  channel: string,
+): VaultCreationViewKind | undefined {
+  const value = optionalNonEmptyString(record, "viewKind", channel);
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!VALID_CREATION_VIEW_KINDS.has(value)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Unsupported viewKind: "${value}".`,
+      channel,
+    );
+  }
+  return value as VaultCreationViewKind;
+}
+
+function optionalConfinedAbsolutePath(
+  record: Record<string, unknown>,
+  field: string,
+  channel: string,
+): string | undefined {
+  const value = optionalNonEmptyString(record, field, channel);
+  if (
+    value !== undefined &&
+    (!isAbsolute(value) || hasParentTraversalSegment(value))
+  ) {
+    throw new IpcProtocolError(
+      "VAULT_SCOPE_VIOLATION",
+      `${field} must be an absolute path without '..' traversal: "${value}".`,
+      channel,
+    );
+  }
+  return value;
 }
 
 /**
@@ -2194,6 +2284,11 @@ export function validateVaultCreateRequest(
   }
 
   const createdAt = optionalNonEmptyString(record, "createdAt", channel);
+  const newFilePlacement = optionalVaultPlacement(
+    record,
+    "newFilePlacement",
+    channel,
+  );
 
   return {
     name,
@@ -2202,6 +2297,7 @@ export function validateVaultCreateRequest(
     ...(initialNoteName !== undefined ? { initialNoteName } : {}),
     ...(initialNoteContent !== undefined ? { initialNoteContent } : {}),
     ...(createdAt !== undefined ? { createdAt } : {}),
+    ...(newFilePlacement !== undefined ? { newFilePlacement } : {}),
   };
 }
 
@@ -2326,21 +2422,22 @@ export function validateVaultCreateNoteRequest(
     record.vaultId !== undefined
       ? requireVaultId(record, "vaultId", channel)
       : undefined;
-  const parentDir = optionalNonEmptyString(record, "parentDir", channel);
-  if (
-    parentDir !== undefined &&
-    (!isAbsolute(parentDir) || hasParentTraversalSegment(parentDir))
-  ) {
-    throw new IpcProtocolError(
-      "VAULT_SCOPE_VIOLATION",
-      `parentDir must be an absolute path without '..' traversal: "${parentDir}".`,
-      channel,
-    );
-  }
+  const parentDir = optionalConfinedAbsolutePath(record, "parentDir", channel);
   const sourceRefId =
     record.sourceRefId !== undefined
       ? requireSourceRefId(record, "sourceRefId", channel)
       : undefined;
+  const activePath = optionalConfinedAbsolutePath(
+    record,
+    "activePath",
+    channel,
+  );
+  const activeSourceRefId =
+    record.activeSourceRefId !== undefined
+      ? requireSourceRefId(record, "activeSourceRefId", channel)
+      : undefined;
+  const viewKind = optionalCreationViewKind(record, channel);
+  const placement = optionalVaultPlacement(record, "placement", channel);
   const fileName = validateSafeSingleSegmentName(
     requireNonEmptyString(record, "fileName", channel),
     "fileName",
@@ -2367,14 +2464,26 @@ export function validateVaultCreateNoteRequest(
     content = record.content;
   }
   const overwrite = optionalBoolean(record, "overwrite", channel);
+  const genericFile = optionalBoolean(record, "genericFile", channel);
+  const autoRenameOnCollision = optionalBoolean(
+    record,
+    "autoRenameOnCollision",
+    channel,
+  );
 
   return {
     ...(vaultId !== undefined ? { vaultId } : {}),
     ...(parentDir !== undefined ? { parentDir } : {}),
     ...(sourceRefId !== undefined ? { sourceRefId } : {}),
+    ...(activePath !== undefined ? { activePath } : {}),
+    ...(activeSourceRefId !== undefined ? { activeSourceRefId } : {}),
+    ...(viewKind !== undefined ? { viewKind } : {}),
+    ...(placement !== undefined ? { placement } : {}),
     fileName,
     ...(content !== undefined ? { content } : {}),
     ...(overwrite !== undefined ? { overwrite } : {}),
+    ...(genericFile !== undefined ? { genericFile } : {}),
+    ...(autoRenameOnCollision !== undefined ? { autoRenameOnCollision } : {}),
   };
 }
 
@@ -2394,21 +2503,22 @@ export function validateVaultCreateFolderRequest(
     record.vaultId !== undefined
       ? requireVaultId(record, "vaultId", channel)
       : undefined;
-  const parentDir = optionalNonEmptyString(record, "parentDir", channel);
-  if (
-    parentDir !== undefined &&
-    (!isAbsolute(parentDir) || hasParentTraversalSegment(parentDir))
-  ) {
-    throw new IpcProtocolError(
-      "VAULT_SCOPE_VIOLATION",
-      `parentDir must be an absolute path without '..' traversal: "${parentDir}".`,
-      channel,
-    );
-  }
+  const parentDir = optionalConfinedAbsolutePath(record, "parentDir", channel);
   const sourceRefId =
     record.sourceRefId !== undefined
       ? requireSourceRefId(record, "sourceRefId", channel)
       : undefined;
+  const activePath = optionalConfinedAbsolutePath(
+    record,
+    "activePath",
+    channel,
+  );
+  const activeSourceRefId =
+    record.activeSourceRefId !== undefined
+      ? requireSourceRefId(record, "activeSourceRefId", channel)
+      : undefined;
+  const viewKind = optionalCreationViewKind(record, channel);
+  const placement = optionalVaultPlacement(record, "placement", channel);
   const folderName = validateSafeSingleSegmentName(
     requireNonEmptyString(record, "folderName", channel),
     "folderName",
@@ -2419,6 +2529,10 @@ export function validateVaultCreateFolderRequest(
     ...(vaultId !== undefined ? { vaultId } : {}),
     ...(parentDir !== undefined ? { parentDir } : {}),
     ...(sourceRefId !== undefined ? { sourceRefId } : {}),
+    ...(activePath !== undefined ? { activePath } : {}),
+    ...(activeSourceRefId !== undefined ? { activeSourceRefId } : {}),
+    ...(viewKind !== undefined ? { viewKind } : {}),
+    ...(placement !== undefined ? { placement } : {}),
     folderName,
   };
 }
