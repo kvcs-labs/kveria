@@ -42,6 +42,8 @@ export const IPC_EVENT_CHANNELS = {
   ptyExit: "kveria:pty:exit",
   windowPanelDockedBack: "kveria:window:panelDockedBack",
   windowMaximizeChanged: "kveria:window:maximizeChanged",
+  vaultExternalChange: "kveria:vault:externalChange",
+  vaultWatcherStatus: "kveria:vault:watcherStatus",
 } as const;
 
 /** Union of all valid Kveria IPC push event channel strings. */

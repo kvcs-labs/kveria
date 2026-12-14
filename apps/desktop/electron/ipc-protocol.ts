@@ -32,9 +32,11 @@ import {
 import type { KvpkgLockRecord } from "@kveria/plugin-host";
 import type { KvcsQcceQueryResult } from "@kveria/retrieval";
 import type {
+  CoalescedFilesystemEvent,
   DoctorReport,
   FtsChunkHit,
   ReconcileVaultResult,
+  SourceRefWatcherStatus,
   SqliteIntegrityReport,
   VaultCreationViewKind,
 } from "@kveria/storage";
@@ -68,6 +70,7 @@ export type IpcErrorCode =
   | "KEYBINDING_CONFLICT"
   | "FILE_NOT_FOUND"
   | "FILE_EXISTS"
+  | "SAVE_CONFLICT"
   | "VAULT_NOT_FOUND"
   | "VAULT_SCOPE_VIOLATION"
   | "VAULT_MANIFEST_INVALID"
@@ -251,6 +254,7 @@ export interface VaultReadNoteResult {
   readonly content: string;
   readonly byteSize: number;
   readonly mtimeMs: number;
+  readonly sha256?: string;
 }
 
 /** Request payload accepted by `kveria:vault:saveNote`. */
@@ -258,16 +262,55 @@ export interface VaultSaveNoteRequest {
   readonly vaultId?: string;
   readonly filePath: string;
   readonly content: string;
+  readonly expectedSha256?: string;
   readonly reconcile?: boolean;
 }
 
-/** Response returned by `kveria:vault:saveNote`. */
-export interface VaultSaveNoteResult {
+/** Reason a guarded `kveria:vault:saveNote` write detected an external conflict. */
+export type VaultSaveNoteConflictReason = "hash_mismatch" | "file_missing";
+
+/** Successful disk write response returned by `kveria:vault:saveNote`. */
+export interface VaultSaveNoteSuccessResult {
+  readonly ok: true;
+  readonly conflict: false;
   readonly vaultId: string;
   readonly filePath: string;
   readonly byteSize: number;
   readonly sha256: string;
   readonly reconciled: boolean;
+}
+
+/** Structured optimistic-concurrency conflict response returned by `kveria:vault:saveNote`. */
+export interface VaultSaveNoteConflictResult {
+  readonly ok: false;
+  readonly conflict: true;
+  readonly code: "SAVE_CONFLICT";
+  readonly reason: VaultSaveNoteConflictReason;
+  readonly vaultId: string;
+  readonly filePath: string;
+  readonly currentSha256: string | null;
+  readonly diskExists: boolean;
+  readonly reconciled: false;
+}
+
+/** Response returned by `kveria:vault:saveNote`. */
+export type VaultSaveNoteResult =
+  VaultSaveNoteSuccessResult | VaultSaveNoteConflictResult;
+
+/** Push event emitted on `kveria:vault:externalChange` after coalesced watcher reconciliation. */
+export interface VaultExternalChangeEvent {
+  readonly vaultId: string;
+  readonly events: readonly CoalescedFilesystemEvent[];
+  readonly affectedSourceRefIds: readonly string[];
+  readonly reconcile?: ReconcileVaultResult;
+  readonly timestamp: string;
+}
+
+/** Push event emitted on `kveria:vault:watcherStatus` when SourceRef watcher states update. */
+export interface VaultWatcherStatusEvent {
+  readonly vaultId: string;
+  readonly statuses: readonly SourceRefWatcherStatus[];
+  readonly timestamp: string;
 }
 
 /** Request payload accepted by `kveria:vault:createNote`. */
@@ -522,12 +565,14 @@ export interface PtyExitEvent {
 
 /** Re-exported request/response types for complete IPC contract typing. */
 export type {
+  CoalescedFilesystemEvent,
   CompleteOnboardingDiskInput,
   CompleteOnboardingDiskResult,
   GpuStatusSummary,
   ProfileKeybindingsDocument,
   ReconcileVaultResult,
   RelocateVaultSourceResult,
+  SourceRefWatcherStatus,
 };
 
 const VAULT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -2417,11 +2462,24 @@ export function validateVaultSaveNoteRequest(
       channel,
     );
   }
+  let expectedSha256: string | undefined;
+  if (record.expectedSha256 !== undefined) {
+    const rawHash = requireNonEmptyString(record, "expectedSha256", channel);
+    if (!SHA256_HEX_RE.test(rawHash)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "expectedSha256 must be a 64-character hexadecimal SHA-256 digest.",
+        channel,
+      );
+    }
+    expectedSha256 = rawHash.toLowerCase();
+  }
   const reconcile = optionalBoolean(record, "reconcile", channel);
   return {
     ...(vaultId !== undefined ? { vaultId } : {}),
     filePath,
     content,
+    ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
     ...(reconcile !== undefined ? { reconcile } : {}),
   };
 }

@@ -1470,4 +1470,115 @@ describe("Workbench UX (VaultExplorer, EvidenceInspector, RecoveryBar, SettingsD
       "Edited buffer 3",
     );
   });
+
+  test("store forwards expectedSha256 from readNote and surfaces SAVE_CONFLICT without clearing noteDirty", async () => {
+    const initialHash = "1".repeat(64);
+    const saveRequests: Array<{
+      readonly filePath: string;
+      readonly expectedSha256?: string;
+    }> = [];
+
+    (globalThis as { window?: unknown }).window = {
+      kveria: {
+        getProfile: () =>
+          Promise.resolve({
+            profile: {
+              schemaVersion: 1,
+              id: "default",
+              locale: "en",
+              theme: "dark",
+              vimPreviewEnabled: false,
+              recentVaultIds: ["vault-conflict"],
+              providers: [],
+              keymapOverrides: {},
+            },
+            activeVault: {
+              manifest: {
+                schemaVersion: 1,
+                id: "vault-conflict",
+                name: "Conflict Vault",
+                createdAt: "2026-12-14T15:00:00.000Z",
+                relocationHint: "prompt",
+                sources: [
+                  {
+                    id: "notes",
+                    label: "Notes",
+                    rootUri: "./notes",
+                    includeGlobs: ["**/*.md"],
+                    excludeGlobs: [],
+                  },
+                ],
+              },
+              manifestPath: "/tmp/vault-conflict/vault.jsonc",
+            },
+            paths: { profilesDir: "/tmp/profiles" },
+            isFirstLaunch: false,
+          }),
+        scanVaultTree: () =>
+          Promise.resolve({
+            vaultId: "vault-conflict",
+            nodes: [
+              {
+                id: "node:notes:note.md",
+                parentId: null,
+                name: "note.md",
+                path: "/tmp/vault-conflict/notes/note.md",
+                kind: "note",
+                status: "synced",
+                sourceRefId: "notes",
+              },
+            ],
+          }),
+        readNote: () =>
+          Promise.resolve({
+            vaultId: "vault-conflict",
+            filePath: "/tmp/vault-conflict/notes/note.md",
+            content: "# Initial\n",
+            byteSize: 10,
+            mtimeMs: 1,
+            sha256: initialHash,
+          }),
+        saveNote: (req: {
+          readonly filePath: string;
+          readonly expectedSha256?: string;
+        }) => {
+          saveRequests.push({
+            filePath: req.filePath,
+            expectedSha256: req.expectedSha256,
+          });
+          return Promise.resolve({
+            ok: false,
+            conflict: true,
+            code: "SAVE_CONFLICT" as const,
+            reason: "hash_mismatch" as const,
+            vaultId: "vault-conflict",
+            filePath: req.filePath,
+            currentSha256: "2".repeat(64),
+            diskExists: true,
+            reconciled: false,
+          });
+        },
+      },
+    };
+
+    try {
+      const store = createWorkbenchStore({ isFirstLaunch: false });
+      await store.getState().hydrateFromBridge();
+      store.getState().setActiveDocumentText("# Local Edit\n");
+      const ok = await store.getState().saveActiveNote();
+
+      expect(ok).toBe(false);
+      expect(saveRequests).toEqual([
+        {
+          filePath: "/tmp/vault-conflict/notes/note.md",
+          expectedSha256: initialHash,
+        },
+      ]);
+      expect(store.getState().noteDirty).toBe(true);
+      expect(store.getState().savingNote).toBe(false);
+      expect(store.getState().recoveryError).toContain("modified or removed");
+    } finally {
+      delete (globalThis as { window?: unknown }).window;
+    }
+  });
 });

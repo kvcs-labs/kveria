@@ -1,8 +1,12 @@
 import { createHash } from "node:crypto";
 import {
+  closeSync,
+  constants as fsConstants,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -49,9 +53,12 @@ import {
   reconcileVault,
   resolveVaultCreationTarget,
   resolveVaultMounts,
+  SourceRefWatcherManager,
   validateSafeVaultSegmentName,
   VaultTargetError,
+  type FsWatchFactory,
   type KvcsVaultLedger,
+  type SourceRefWatcherStatus,
   type VaultDatabase,
   type VaultTargetErrorCode,
 } from "@kveria/storage";
@@ -114,12 +121,14 @@ import {
   type VaultCreateFolderResult,
   type VaultCreateNoteResult,
   type VaultCreateResult,
+  type VaultExternalChangeEvent,
   type VaultGrepResponse,
   type VaultOpenResult,
   type VaultReadNoteResult,
   type VaultSaveNoteResult,
   type VaultScannedExplorerNode,
   type VaultScanTreeResult,
+  type VaultWatcherStatusEvent,
   type WindowControlActionResult,
   type WindowDockBackPanelResult,
   type WindowPanelDockedBackEvent,
@@ -296,6 +305,18 @@ export type FloatingWindowFactory = (
   input: SpawnFloatingWindowInput,
 ) => Promise<void> | void;
 
+/** Configuration overrides for the Vault `SourceRefWatcherManager` inside `KveriaMainHost`. */
+export interface KveriaMainHostWatcherOptions {
+  readonly enabled?: boolean;
+  readonly debounceMs?: number;
+  readonly maxBatchMs?: number;
+  readonly coalesceWindowMs?: number;
+  readonly maxWatchedFiles?: number;
+  readonly selfWriteTtlMs?: number;
+  readonly fsWatchFactory?: FsWatchFactory;
+  readonly nowMs?: () => number;
+}
+
 /** Configuration options accepted by `createKveriaMainHost`. */
 export interface KveriaMainHostOptions {
   readonly env?: EnvMap;
@@ -306,6 +327,7 @@ export interface KveriaMainHostOptions {
   readonly dialog?: ElectronDialogLike;
   readonly gpuStatusProvider?: () => GpuStatusSummary;
   readonly floatingWindowFactory?: FloatingWindowFactory;
+  readonly watcherOptions?: KveriaMainHostWatcherOptions;
 }
 
 /** Resolver returning the sender `BrowserWindow` for window control IPC handlers. */
@@ -320,12 +342,14 @@ export interface KveriaMainHost {
   readonly interactivePtyApproved: boolean;
   readonly store: XdgPersistenceStore;
   readonly ptyManager: PtySessionManager;
+  readonly watcherManager: SourceRefWatcherManager;
   readonly handlers: Readonly<Record<IpcChannelName, IpcMainInvokeHandler>>;
   invoke(channel: IpcChannelName, payload?: unknown): Promise<unknown>;
   setActiveVault(
     manifest: VaultManifest | null,
     manifestPath?: string | null,
   ): void;
+  getWatcherStatuses(): readonly SourceRefWatcherStatus[];
   setDialog(dialog: ElectronDialogLike | null): void;
   setGpuStatusProvider(provider: (() => GpuStatusSummary) | null): void;
   setFloatingWindowFactory(factory: FloatingWindowFactory | null): void;
@@ -678,6 +702,8 @@ export function createKveriaMainHost(
   let activeVaultManifest: VaultManifest | null = null;
   let activeVaultPath: string | null = null;
   let attachedWebContents: ElectronWebContentsLike | null = null;
+  let hostDisposed = false;
+  const watcherEnabled = options.watcherOptions?.enabled !== false;
 
   const pushToWebContents = (channel: string, payload: unknown): void => {
     if (
@@ -687,6 +713,88 @@ export function createKveriaMainHost(
       return;
     }
     attachedWebContents.send(channel, payload);
+  };
+
+  const resolveManifestBaseDirForVault = (manifest: VaultManifest): string =>
+    activeVaultManifest !== null &&
+    activeVaultManifest.id === manifest.id &&
+    activeVaultPath !== null
+      ? dirname(activeVaultPath)
+      : dirname(store.resolveVaultManifestPath(manifest.id));
+
+  const watcherManager = new SourceRefWatcherManager({
+    debounceMs: options.watcherOptions?.debounceMs,
+    maxBatchMs: options.watcherOptions?.maxBatchMs,
+    coalesceWindowMs: options.watcherOptions?.coalesceWindowMs,
+    maxWatchedFiles: options.watcherOptions?.maxWatchedFiles,
+    selfWriteTtlMs: options.watcherOptions?.selfWriteTtlMs,
+    fsWatchFactory: options.watcherOptions?.fsWatchFactory,
+    nowMs: options.watcherOptions?.nowMs,
+    reconcileRunner: async (manifest) => {
+      if (hostDisposed || activeVaultManifest?.id !== manifest.id) {
+        return {
+          vaultId: manifest.id,
+          dryRun: false,
+          offlineSourceIds: [],
+          changes: [],
+          summary: {
+            unchangedCount: 0,
+            addedCount: 0,
+            editedCount: 0,
+            relocatedCount: 0,
+            movedAndEditedCount: 0,
+            sourceOfflineCount: 0,
+            missingPendingCount: 0,
+            retractedCount: 0,
+            restoredCount: 0,
+            skippedChunkTotal: 0,
+            kvcsCommitsAppended: 0,
+            llmCallsSavedByRelocation: 0,
+          },
+        };
+      }
+      return await reconcileActiveVault(manifest);
+    },
+    onBatch: (batch) => {
+      if (hostDisposed || activeVaultManifest?.id !== batch.vaultId) {
+        return;
+      }
+      const eventPayload: VaultExternalChangeEvent = {
+        vaultId: batch.vaultId,
+        events: batch.events,
+        affectedSourceRefIds: batch.affectedSourceRefIds,
+        ...(batch.reconcile !== undefined
+          ? { reconcile: batch.reconcile }
+          : {}),
+        timestamp: nowIso ? nowIso() : new Date().toISOString(),
+      };
+      pushToWebContents(IPC_EVENT_CHANNELS.vaultExternalChange, eventPayload);
+    },
+    onStatusChange: (statuses) => {
+      if (hostDisposed || activeVaultManifest === null) {
+        return;
+      }
+      const statusPayload: VaultWatcherStatusEvent = {
+        vaultId: activeVaultManifest.id,
+        statuses,
+        timestamp: nowIso ? nowIso() : new Date().toISOString(),
+      };
+      pushToWebContents(IPC_EVENT_CHANNELS.vaultWatcherStatus, statusPayload);
+    },
+  });
+
+  const syncActiveVaultWatchers = (): void => {
+    if (hostDisposed || !watcherEnabled) {
+      return;
+    }
+    if (activeVaultManifest === null) {
+      watcherManager.close();
+      return;
+    }
+    watcherManager.start(activeVaultManifest, {
+      vaultBaseDir: resolveManifestBaseDirForVault(activeVaultManifest),
+      env,
+    });
   };
 
   const unsubscribePty = ptyManager.subscribe({
@@ -727,7 +835,9 @@ export function createKveriaMainHost(
   };
 
   const dispose = (): void => {
+    hostDisposed = true;
     attachedWebContents = null;
+    watcherManager.close();
     unsubscribePty();
     ptyManager.disposeAll();
   };
@@ -735,9 +845,13 @@ export function createKveriaMainHost(
   const setActiveVault = (
     manifest: VaultManifest | null,
     manifestPath: string | null = null,
+    syncWatchers = true,
   ): void => {
     activeVaultManifest = manifest;
     activeVaultPath = manifestPath;
+    if (syncWatchers) {
+      syncActiveVaultWatchers();
+    }
   };
 
   const resolveScopedVaultManifest = (
@@ -1008,7 +1122,7 @@ export function createKveriaMainHost(
     const req = validateOnboardingCompleteRequest(payload);
     const result = store.completeOnboarding(req);
     if (result.quickstartVault !== null) {
-      setActiveVault(result.quickstartVault, result.quickstartVaultFile);
+      setActiveVault(result.quickstartVault, result.quickstartVaultFile, false);
       const firstSource = result.quickstartVault.sources[0];
       if (firstSource !== undefined) {
         const rootDir = resolveVaultRootUri(
@@ -1019,6 +1133,7 @@ export function createKveriaMainHost(
         seedQuickstartNotesIfEmpty(rootDir);
         await reconcileActiveVault(result.quickstartVault);
       }
+      syncActiveVaultWatchers();
     }
     return result;
   };
@@ -1071,7 +1186,7 @@ export function createKveriaMainHost(
       );
     }
     const manifestPath = store.saveVaultManifest(manifest);
-    setActiveVault(manifest, manifestPath);
+    setActiveVault(manifest, manifestPath, false);
 
     if (req.seedIfEmpty === true) {
       const firstSource = manifest.sources[0];
@@ -1082,6 +1197,7 @@ export function createKveriaMainHost(
         await reconcileActiveVault(manifest);
       }
     }
+    syncActiveVaultWatchers();
 
     return {
       manifest,
@@ -1208,7 +1324,7 @@ export function createKveriaMainHost(
       manifestPath = store.saveVaultManifest(manifest, targetManifestPath);
     }
 
-    setActiveVault(manifest, manifestPath);
+    setActiveVault(manifest, manifestPath, false);
 
     const welcomeName = normalizeNoteFileName(
       req.initialNoteName ?? "welcome.md",
@@ -1222,6 +1338,7 @@ export function createKveriaMainHost(
     }
 
     const reconcile = await reconcileActiveVault(manifest);
+    syncActiveVaultWatchers();
     return {
       manifest,
       manifestPath,
@@ -1443,22 +1560,70 @@ export function createKveriaMainHost(
       channel,
     );
     const stat = statSync(canonicalPath);
-    const content = readFileSync(canonicalPath, "utf8");
+    const rawBytes = readFileSync(canonicalPath);
+    const content = rawBytes.toString("utf8");
+    const sha256 = createHash("sha256").update(rawBytes).digest("hex");
     return {
       vaultId: manifest.id,
       filePath: canonicalPath,
       content,
       byteSize: stat.size,
       mtimeMs: stat.mtimeMs,
+      sha256,
     };
   };
 
   const resolveManifestBaseDir = (manifest: VaultManifest): string =>
-    activeVaultManifest !== null &&
-    activeVaultManifest.id === manifest.id &&
-    activeVaultPath !== null
-      ? dirname(activeVaultPath)
-      : dirname(store.resolveVaultManifestPath(manifest.id));
+    resolveManifestBaseDirForVault(manifest);
+
+  const readDiskFileSha256OrMissing = (
+    canonicalPath: string,
+    channel: string,
+  ):
+    | { readonly exists: true; readonly sha256: string }
+    | { readonly exists: false } => {
+    const openFlags =
+      fsConstants.O_RDONLY |
+      (typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0);
+    let fd: number;
+    try {
+      fd = openSync(canonicalPath, openFlags);
+    } catch (error: unknown) {
+      const code =
+        typeof error === "object" && error !== null && "code" in error
+          ? String((error as { readonly code?: unknown }).code)
+          : "";
+      if (code === "ENOENT") {
+        return { exists: false };
+      }
+      if (code === "ELOOP") {
+        throw new IpcProtocolError(
+          "VAULT_SCOPE_VIOLATION",
+          `Symbolic link target is forbidden inside Vault scope: ${canonicalPath}`,
+          channel,
+        );
+      }
+      throw error;
+    }
+
+    try {
+      const st = fstatSync(fd);
+      if (!st.isFile()) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          `Target path is not a regular file: ${canonicalPath}`,
+          channel,
+        );
+      }
+      const rawBytes = readFileSync(fd);
+      return {
+        exists: true,
+        sha256: createHash("sha256").update(rawBytes).digest("hex"),
+      };
+    } finally {
+      closeSync(fd);
+    }
+  };
 
   const handleVaultSaveNote = async (
     _event: IpcMainInvokeEventLike,
@@ -1482,11 +1647,44 @@ export function createKveriaMainHost(
       throw mapVaultTargetErrorToIpc(error, channel);
     }
 
-    writeFileAtomicallyClean(canonicalPath, req.content);
+    if (req.expectedSha256 !== undefined) {
+      const diskState = readDiskFileSha256OrMissing(canonicalPath, channel);
+      if (!diskState.exists) {
+        return {
+          ok: false,
+          conflict: true,
+          code: "SAVE_CONFLICT",
+          reason: "file_missing",
+          vaultId: manifest.id,
+          filePath: canonicalPath,
+          currentSha256: null,
+          diskExists: false,
+          reconciled: false,
+        };
+      }
+      if (diskState.sha256 !== req.expectedSha256) {
+        return {
+          ok: false,
+          conflict: true,
+          code: "SAVE_CONFLICT",
+          reason: "hash_mismatch",
+          vaultId: manifest.id,
+          filePath: canonicalPath,
+          currentSha256: diskState.sha256,
+          diskExists: true,
+          reconciled: false,
+        };
+      }
+    }
+
     const byteSize = Buffer.byteLength(req.content, "utf8");
     const sha256 = createHash("sha256")
       .update(req.content, "utf8")
       .digest("hex");
+
+    // Register self-write BEFORE writing so fast OS watchers never echo our save.
+    watcherManager.recordSelfWrite(canonicalPath, sha256);
+    writeFileAtomicallyClean(canonicalPath, req.content);
 
     let reconciled = false;
     if (req.reconcile !== false) {
@@ -1495,6 +1693,8 @@ export function createKveriaMainHost(
     }
 
     return {
+      ok: true,
+      conflict: false,
       vaultId: manifest.id,
       filePath: canonicalPath,
       byteSize,
@@ -1600,7 +1800,11 @@ export function createKveriaMainHost(
     const title = finalFileName.replace(/\.(md|markdown|txt)$/i, "");
     const content = req.content ?? (isMarkdownOrText ? `# ${title}\n\n` : "");
     const visibility = checkCreatedPathGlobVisibility(root.sourceRef, relPosix);
+    const createdSha256 = createHash("sha256")
+      .update(content, "utf8")
+      .digest("hex");
 
+    watcherManager.recordSelfWrite(canonicalPath, createdSha256);
     writeFileAtomicallyClean(canonicalPath, content);
     await reconcileActiveVault(manifest);
 
@@ -2282,12 +2486,14 @@ export function createKveriaMainHost(
     },
     store,
     ptyManager,
+    watcherManager,
     handlers,
     async invoke(channel: IpcChannelName, payload?: unknown): Promise<unknown> {
       const handler = handlers[channel];
       return await handler({}, payload);
     },
     setActiveVault,
+    getWatcherStatuses: () => watcherManager.getStatuses(),
     setDialog,
     setGpuStatusProvider,
     setFloatingWindowFactory,

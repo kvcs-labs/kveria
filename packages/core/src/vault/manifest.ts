@@ -165,6 +165,7 @@ export interface SourceRef {
   readonly includeGlobs: readonly string[];
   readonly excludeGlobs: readonly string[];
   readonly access?: SourceRefAccessMode;
+  readonly respectGitignore?: boolean;
 }
 
 /** Options for constructing a Managed Vault Home `SourceRef`. */
@@ -855,6 +856,18 @@ export function getSourceRefAccess(source: SourceRef): SourceRefAccessMode {
 }
 
 /**
+ * Returns whether `.gitignore` filtering is enabled for a `SourceRef`,
+ * defaulting to `true` when `respectGitignore` is omitted for backward
+ * compatibility.
+ *
+ * @param source `SourceRef` descriptor to inspect.
+ * @returns `true` unless `source.respectGitignore === false`.
+ */
+export function getSourceRefRespectGitignore(source: SourceRef): boolean {
+  return source.respectGitignore !== false;
+}
+
+/**
  * Builds the default writable Managed Vault Home `SourceRef` (`./notes`)
  * provisioned for new or empty Vaults so creation never fails with
  * `SOURCE_NOT_FOUND`.
@@ -1107,6 +1120,12 @@ function normalizeParsedSourceRef(raw: unknown, index: number): SourceRef {
       `sources[${index}].access must be "read-write" or "read-only".`,
     );
   }
+  if (
+    raw.respectGitignore !== undefined &&
+    typeof raw.respectGitignore !== "boolean"
+  ) {
+    throw new Error(`sources[${index}].respectGitignore must be a boolean.`);
+  }
 
   return {
     id: raw.id,
@@ -1115,6 +1134,9 @@ function normalizeParsedSourceRef(raw: unknown, index: number): SourceRef {
     includeGlobs: raw.includeGlobs ?? [],
     excludeGlobs: raw.excludeGlobs ?? [],
     ...(raw.access !== undefined ? { access: raw.access } : {}),
+    ...(raw.respectGitignore !== undefined
+      ? { respectGitignore: raw.respectGitignore }
+      : {}),
   };
 }
 
@@ -1225,6 +1247,31 @@ export function parseValidatedVaultManifestRecord(
 }
 
 /**
+ * Validates and normalizes a parsed or partial `VaultManifest` payload,
+ * backfilling per-`SourceRef` defaults (`access: "read-write"`,
+ * `respectGitignore: true`) for backward-compatible loading.
+ *
+ * @param raw Raw parsed or partial Vault manifest object.
+ * @param manifestLabel Display path or identifier included in error messages.
+ * @returns Normalized `VaultManifest` with explicit `SourceRef` defaults populated.
+ * @throws {Error} If `raw` fails structural or schema validation.
+ */
+export function normalizeVaultManifest(
+  raw: unknown,
+  manifestLabel = "manifest",
+): VaultManifest {
+  const validated = parseValidatedVaultManifestRecord(raw, manifestLabel);
+  return {
+    ...validated,
+    sources: validated.sources.map((src) => ({
+      ...src,
+      access: getSourceRefAccess(src),
+      respectGitignore: getSourceRefRespectGitignore(src),
+    })),
+  };
+}
+
+/**
  * Validates the structural invariants of a `VaultManifest` object.
  * Ensures schema version, identifiers, non-empty source URI references, and
  * traversal/control-character hygiene for Vault-relative `rootUri` entries.
@@ -1286,6 +1333,12 @@ export function validateVaultManifest(
       errors.push(
         `SourceRef ${src.id} access must be "read-write" or "read-only".`,
       );
+    }
+    if (
+      src.respectGitignore !== undefined &&
+      typeof src.respectGitignore !== "boolean"
+    ) {
+      errors.push(`SourceRef ${src.id} respectGitignore must be a boolean.`);
     }
   }
   if (input.defaultTargetSourceId !== undefined) {
