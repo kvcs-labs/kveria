@@ -320,6 +320,33 @@ function dedupeNonEmptyStrings(
   return out;
 }
 
+function redactDecisionForPromotion(
+  decision: DecisionRecord,
+  redaction: EpisodicRedactionOptions,
+): DecisionRecord {
+  return {
+    ...decision,
+    title: redactSecretsAndPaths(decision.title, redaction),
+    rationale: redactSecretsAndPaths(decision.rationale, redaction),
+    touchedPaths: dedupeNonEmptyStrings(decision.touchedPaths, (item) =>
+      redactSecretsAndPaths(item, redaction),
+    ),
+  };
+}
+
+function redactTurnForPromotion(
+  turn: HarnessTurnRecord,
+  redaction: EpisodicRedactionOptions,
+): HarnessTurnRecord {
+  return {
+    ...turn,
+    contentPreview: redactSecretsAndPaths(turn.contentPreview, redaction),
+    touchedPaths: dedupeNonEmptyStrings(turn.touchedPaths, (item) =>
+      redactSecretsAndPaths(item, redaction),
+    ),
+  };
+}
+
 function collectApprovedDecisions(
   options: PromoteEpisodeToMarkdownNoteOptions,
   store: EpisodicMemoryStore | undefined,
@@ -351,7 +378,7 @@ function collectApprovedDecisions(
           `Decision ${id} does not belong to session ${sessionId}.`,
         );
       }
-      byId.set(id, decision);
+      byId.set(id, redactDecisionForPromotion(decision, redaction));
     }
   }
 
@@ -363,14 +390,7 @@ function collectApprovedDecisions(
         );
       }
       if (!byId.has(decision.id)) {
-        byId.set(decision.id, {
-          ...decision,
-          title: redactSecretsAndPaths(decision.title, redaction),
-          rationale: redactSecretsAndPaths(decision.rationale, redaction),
-          touchedPaths: dedupeNonEmptyStrings(decision.touchedPaths, (item) =>
-            redactSecretsAndPaths(item, redaction),
-          ),
-        });
+        byId.set(decision.id, redactDecisionForPromotion(decision, redaction));
       }
     }
   }
@@ -415,13 +435,7 @@ function collectApprovedTurns(
       ) {
         throw new Error(`Turn ${id} does not belong to session ${sessionId}.`);
       }
-      byId.set(id, {
-        ...turn,
-        contentPreview: redactSecretsAndPaths(turn.contentPreview, redaction),
-        touchedPaths: dedupeNonEmptyStrings(turn.touchedPaths, (item) =>
-          redactSecretsAndPaths(item, redaction),
-        ),
-      });
+      byId.set(id, redactTurnForPromotion(turn, redaction));
     }
   }
 
@@ -437,13 +451,7 @@ function collectApprovedTurns(
         );
       }
       if (!byId.has(turn.id)) {
-        byId.set(turn.id, {
-          ...turn,
-          contentPreview: redactSecretsAndPaths(turn.contentPreview, redaction),
-          touchedPaths: dedupeNonEmptyStrings(turn.touchedPaths, (item) =>
-            redactSecretsAndPaths(item, redaction),
-          ),
-        });
+        byId.set(turn.id, redactTurnForPromotion(turn, redaction));
       }
     }
   }

@@ -287,7 +287,7 @@ describe("Explicit Episodic Note Promotion (Option 3A)", () => {
       // Context-first promotion from a read-only activePath falls back to Managed Vault Home ./notes.
       const promoted = promoteEpisodeToMarkdownNote({
         approved: true,
-        approvedBy: "hiro at /home/hiro/work",
+        approvedBy: "alice at /home/alice/work",
         title: "K-9 Boundary Decision",
         targetSubdir: "decisions",
         sessionId: "s-promo",
@@ -342,7 +342,7 @@ describe("Explicit Episodic Note Promotion (Option 3A)", () => {
       expect(diskText).not.toContain("/home/alice");
       expect(diskText).not.toContain("/Users/alice");
       expect(diskText).not.toContain("C:\\Users\\alice");
-      expect(diskText).not.toContain("/home/hiro/work");
+      expect(diskText).not.toContain("/home/alice/work");
       expect(diskText).not.toContain(tUnapproved.contentPreview);
 
       // Reconciled into Vault SQLite chunks + KVCS REGISTER_DOCUMENT without auto-promoting assertions!
@@ -442,6 +442,68 @@ describe("Explicit Episodic Note Promotion (Option 3A)", () => {
           env: fixture.env,
         }),
       ).toThrow(VaultTargetError);
+    } finally {
+      harnessDb.close();
+    }
+  });
+
+  test("applies caller K-10 redaction and knownSecrets to decisionIds even when store has redactOnQuery=false", async () => {
+    const fixture = createIsolatedVaultFixture("decision-redaction");
+    const harnessPaths = resolveHarnessStoragePaths(
+      fixture.manifest.id,
+      fixture.env,
+    );
+    const harnessDb = await openHarnessDatabase({
+      filename: harnessPaths.harnessDatabaseFile,
+    });
+
+    try {
+      const storeNoRedact = createEpisodicMemoryStore(harnessDb, {
+        redactOnWrite: false,
+        redactOnQuery: false,
+      });
+      const callerSecret = ["promo", "caller", "secret", "777"].join("-");
+
+      harnessDb.createSession({
+        id: "s-raw",
+        vaultId: fixture.manifest.id,
+        runtimeKind: "builtin",
+      });
+      const turn = storeNoRedact.recordTurn({
+        id: "t-raw",
+        sessionId: "s-raw",
+        role: "assistant",
+        contentPreview: "Raw turn",
+      });
+      const dec = storeNoRedact.recordDecision({
+        id: "d-raw",
+        sessionId: "s-raw",
+        turnId: turn.id,
+        title: `Decision exposing ${callerSecret} at /home/alice/raw.md`,
+        rationale: `Keep docs/spec.md safe while scrubbing ${callerSecret} and /Users/alice/private.key`,
+        status: "accepted",
+        touchedPaths: ["docs/spec.md", "/var/secret/token.txt"],
+      });
+
+      const promoted = promoteEpisodeToMarkdownNote({
+        approved: true,
+        title: "Redacted DecisionIds Note",
+        sessionId: "s-raw",
+        episodicStore: storeNoRedact,
+        decisionIds: [dec.id],
+        redaction: { knownSecrets: [callerSecret] },
+        manifest: fixture.manifest,
+        vaultBaseDir: fixture.vaultBaseDir,
+        env: fixture.env,
+      });
+
+      expect(promoted.markdown).not.toContain(callerSecret);
+      expect(promoted.markdown).not.toContain("/home/alice/raw.md");
+      expect(promoted.markdown).not.toContain("/Users/alice/private.key");
+      expect(promoted.markdown).not.toContain("/var/secret/token.txt");
+      expect(promoted.markdown).toContain("docs/spec.md");
+      expect(promoted.markdown).toContain("[REDACTED]");
+      expect(promoted.markdown).toContain("[REDACTED_PATH]");
     } finally {
       harnessDb.close();
     }
@@ -722,5 +784,90 @@ describe("K-9 Machine-Private Export Boundary (Option 4A)", () => {
       vaultDb.close();
       harnessDb.close();
     }
+  });
+
+  test("rejects symlinked outputDir, symlinked ancestors, pre-planted output symlinks, and empty/filtered SourceRef roots", () => {
+    const fixture = createIsolatedVaultFixture("k9-out-guards");
+    const notesDir = join(fixture.vaultBaseDir, "notes");
+    const emptySourceDir = makeTempDir("k9-empty-source-");
+    writeFileSync(join(notesDir, "note.md"), "# Note\n", "utf8");
+
+    const manifest: VaultManifest = {
+      ...fixture.manifest,
+      sources: [
+        ...fixture.manifest.sources,
+        {
+          id: "empty-external",
+          label: "Empty External Source",
+          rootUri: emptySourceDir,
+          includeGlobs: ["**/*.md"],
+          excludeGlobs: [],
+          access: "read-write",
+        },
+      ],
+    };
+
+    // 1. Exporting into an empty or sourceIds-filtered-out SourceRef root is blocked.
+    expect(() =>
+      exportVaultForPublication({
+        manifest,
+        vaultBaseDir: fixture.vaultBaseDir,
+        env: fixture.env,
+        sourceIds: ["notes"],
+        outputDir: join(emptySourceDir, "sub"),
+      }),
+    ).toThrow(/must not reside inside an active SourceRef root/);
+
+    // 2. Direct symlink outputDir and symlinked ancestor of outputDir are blocked.
+    const realTarget = makeTempDir("k9-real-target-");
+    const linkParent = makeTempDir("k9-link-parent-");
+    const symlinkOut = join(linkParent, "symlink-out");
+    symlinkSync(realTarget, symlinkOut);
+
+    expect(() =>
+      exportVaultForPublication({
+        manifest,
+        vaultBaseDir: fixture.vaultBaseDir,
+        env: fixture.env,
+        outputDir: symlinkOut,
+      }),
+    ).toThrow(/non-symlink directory/);
+
+    expect(() =>
+      exportVaultForPublication({
+        manifest,
+        vaultBaseDir: fixture.vaultBaseDir,
+        env: fixture.env,
+        outputDir: join(symlinkOut, "nested-nonexistent"),
+      }),
+    ).toThrow(/non-symlink directory/);
+
+    // 3. Path traversing an upper symlink alias into vaultBaseDir is caught canonically.
+    const rootAliasSymlink = join(linkParent, "root-alias");
+    symlinkSync(fixture.rootDir, rootAliasSymlink);
+    expect(() =>
+      exportVaultForPublication({
+        manifest,
+        vaultBaseDir: fixture.vaultBaseDir,
+        env: fixture.env,
+        outputDir: join(rootAliasSymlink, "vaults", "k9-out-guards", "sub"),
+      }),
+    ).toThrow(/must not reside inside vaultBaseDir/);
+
+    // 4. Pre-planted symlinked subdirectory inside outputDir with overwrite: true is rejected.
+    const outWithPlantedSymlink = makeTempDir("k9-planted-link-");
+    const outsideVictim = makeTempDir("k9-victim-");
+    mkdirSync(join(outWithPlantedSymlink, "sources"), { recursive: true });
+    symlinkSync(outsideVictim, join(outWithPlantedSymlink, "sources", "notes"));
+    expect(() =>
+      exportVaultForPublication({
+        manifest,
+        vaultBaseDir: fixture.vaultBaseDir,
+        env: fixture.env,
+        outputDir: outWithPlantedSymlink,
+        overwrite: true,
+      }),
+    ).toThrow(/symbolic link inside outputDir/);
+    expect(existsSync(join(outsideVictim, "note.md"))).toBe(false);
   });
 });

@@ -34,6 +34,7 @@ import {
 import { redactSecretsAndPaths } from "../harness/episodic.ts";
 import type { HarnessDatabase } from "../harness/harness-database.ts";
 import { resolveVaultMounts } from "./mounts.ts";
+import { validateSafeVaultSegmentName } from "./target-resolver.ts";
 
 /** Canonical machine-private filenames strictly excluded from K-9 publication exports. */
 export const K9_MACHINE_PRIVATE_FILENAMES: readonly string[] = [
@@ -106,25 +107,41 @@ export interface PublicationIncludedEntry {
 
 /** Read-only summary counts of unpromoted episodic records excluded from publication. */
 export interface PublicationUnpromotedEpisodicCounts {
+  /** Number of unpromoted agent sessions in `harness.sqlite`. */
   readonly sessions: number;
+  /** Number of unpromoted dialogue turns in `harness.sqlite`. */
   readonly turns: number;
+  /** Number of unpromoted episodic decisions in `harness.sqlite`. */
   readonly decisions: number;
+  /** Number of unpromoted episodic tool-call records in `harness.sqlite`. */
   readonly toolCalls: number;
 }
 
 /** Complete K-9 publication privacy and boundary audit report. */
 export interface PublicationExportAuditReport {
+  /** Target Vault identifier. */
   readonly vaultId: string;
+  /** Enforced machine-private exclusion policy identifier (`"K-9-strict"`). */
   readonly boundaryPolicy: "K-9-strict";
+  /** Count of declared `SourceRef` roots evaluated for export. */
   readonly scannedSourceCount: number;
+  /** Identifiers of selected `SourceRef`s that were offline or missing on disk. */
   readonly offlineSourceIds: readonly string[];
+  /** Total count of Vault files approved for publication export. */
   readonly includedFileCount: number;
+  /** Total byte size of all included publication files. */
   readonly includedByteCount: number;
+  /** Total distinct excluded paths and standing K-9 boundaries. */
   readonly excludedPathCount: number;
+  /** Sorted list of excluded paths and standing K-9 boundary labels. */
   readonly excludedPaths: readonly string[];
+  /** Detailed excluded entries with `SourceRef` scope, reason, and disk presence. */
   readonly excludedEntries: readonly PublicationExcludedEntry[];
+  /** `true` when `harness.sqlite` existed on disk during audit. */
   readonly harnessDatabasePresent: boolean;
+  /** `true` when `blobs/` existed on disk during audit. */
   readonly blobsDirPresent: boolean;
+  /** Summary counts of unpromoted episodic rows excluded from publication. */
   readonly unpromotedEpisodicCounts: PublicationUnpromotedEpisodicCounts;
 }
 
@@ -154,15 +171,25 @@ export interface BuildPublicationExportManifestOptions {
 
 /** Deterministic pre-export plan and K-9 audit returned by `buildPublicationExportManifest`. */
 export interface PublicationExportManifest {
+  /** Target Vault identifier. */
   readonly vaultId: string;
+  /** K-10 sanitized Vault display name. */
   readonly vaultName: string;
+  /** ISO-8601 generation timestamp. */
   readonly generatedAt: string;
+  /** Enforced machine-private exclusion policy identifier (`"K-9-strict"`). */
   readonly boundaryPolicy: "K-9-strict";
+  /** Deterministically sorted list of included Vault documents. */
   readonly includedEntries: readonly PublicationIncludedEntry[];
+  /** Sorted list of excluded machine-private paths and standing boundaries. */
   readonly excludedPaths: readonly string[];
+  /** Detailed exclusion records with reasons and disk presence flags. */
   readonly excludedEntries: readonly PublicationExcludedEntry[];
+  /** Identifiers of selected `SourceRef`s skipped because they were offline. */
   readonly offlineSourceIds: readonly string[];
+  /** Portable, host-path-free `VaultManifest` corresponding to exported sources. */
   readonly exportedManifest: VaultManifest;
+  /** Complete K-9 boundary audit summary. */
   readonly audit: PublicationExportAuditReport;
 }
 
@@ -182,10 +209,15 @@ export interface ExportVaultForPublicationOptions extends BuildPublicationExport
 
 /** Outcome returned by `exportVaultForPublication`. */
 export interface ExportVaultForPublicationResult extends PublicationExportManifest {
+  /** `true` when executed as a dry-run without writing files to disk. */
   readonly dryRun: boolean;
+  /** Canonical or resolved target output directory path. */
   readonly outputDir: string;
+  /** Relative paths of all files written inside `outputDir` (`[]` when `dryRun: true`). */
   readonly writtenFiles: readonly string[];
+  /** Absolute path to the exported `<vaultId>.vault.jsonc` manifest, when written. */
   readonly exportedManifestPath?: string;
+  /** Absolute path to `publication-audit.json`, when written. */
   readonly auditReportPath?: string;
 }
 
@@ -646,31 +678,141 @@ function buildSanitizedExportManifest(
   };
 }
 
-/**
- * Builds a deterministic K-9 publication export manifest and privacy audit
- * report for a Vault without modifying disk state.
- *
- * Guarantees that `harness.sqlite`, `harness.sqlite-wal`, `harness.sqlite-shm`,
- * `blobs/`, `vault.sqlite*`, `vault-mounts.json`, and unpromoted episodic
- * session/turn logs are strictly excluded by default (`excludedPaths` and
- * `excludedEntries`), while explicitly promoted Markdown notes inside Vault
- * `SourceRef` folders participate normally.
- *
- * Complexity: Time `O(F * B + F log F)` in scanned files `F` and bytes `B`;
- * Space `O(F + E)` where `E` is excluded entries.
- *
- * @param options Vault manifest, base directory, optional source filter, and audit options.
- * @returns Deterministic `PublicationExportManifest` with included entries and K-9 audit report.
- * @throws {Error} If a requested `sourceIds` filter references an undeclared `SourceRef.id`.
- */
-export function buildPublicationExportManifest(
+function pathExistsOrSymlink(targetPath: string): boolean {
+  try {
+    lstatSync(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveCanonicalDirectoryOrNearestAncestor(
+  rawPath: string,
+  label: string,
+): {
+  readonly canonicalPath: string;
+  readonly existsOnDisk: boolean;
+} {
+  const trimmed = rawPath.trim();
+  if (trimmed.length === 0 || trimmed.includes("\0")) {
+    throw new Error(`Publication export ${label} must be non-empty.`);
+  }
+  const resolvedTarget = resolve(trimmed);
+  if (pathExistsOrSymlink(resolvedTarget)) {
+    const stat = lstatSync(resolvedTarget);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new Error(
+        `Publication export ${label} must be a non-symlink directory: ${resolvedTarget}`,
+      );
+    }
+    return {
+      canonicalPath: realpathSync(resolvedTarget),
+      existsOnDisk: true,
+    };
+  }
+
+  let cursor = resolvedTarget;
+  const missingSegments: string[] = [];
+  while (!pathExistsOrSymlink(cursor)) {
+    const parent = resolve(cursor, "..");
+    if (parent === cursor) {
+      throw new Error(
+        `No existing ancestor directory for ${label}: ${resolvedTarget}`,
+      );
+    }
+    missingSegments.unshift(relative(parent, cursor));
+    cursor = parent;
+  }
+
+  const ancestorStat = lstatSync(cursor);
+  if (ancestorStat.isSymbolicLink() || !ancestorStat.isDirectory()) {
+    throw new Error(
+      `Publication export ${label} ancestor must be a non-symlink directory: ${cursor}`,
+    );
+  }
+  const canonicalAncestor = realpathSync(cursor);
+  return {
+    canonicalPath:
+      missingSegments.length > 0
+        ? join(canonicalAncestor, ...missingSegments)
+        : canonicalAncestor,
+    existsOnDisk: false,
+  };
+}
+
+function assertConfinedNonSymlinkWriteTarget(
+  realOutputDir: string,
+  destPath: string,
+  label: string,
+): void {
+  if (!isPathInsideRealRoot(realOutputDir, destPath)) {
+    throw new Error(`Exported entry escapes outputDir: ${label}`);
+  }
+  const rel = relative(realOutputDir, destPath);
+  const segments = rel.split(/[\\/]+/).filter((seg) => seg.length > 0);
+  if (segments.length === 0) {
+    throw new Error(`Invalid empty export target path: ${label}`);
+  }
+
+  let cursor = realOutputDir;
+  for (let i = 0; i < segments.length; i += 1) {
+    cursor = join(cursor, segments[i]!);
+    const isFinalFile = i === segments.length - 1;
+    if (!pathExistsOrSymlink(cursor)) {
+      continue;
+    }
+    const stat = lstatSync(cursor);
+    if (stat.isSymbolicLink()) {
+      throw new Error(
+        `Refusing to write through symbolic link inside outputDir: ${cursor}`,
+      );
+    }
+    if (isFinalFile) {
+      if (stat.isDirectory()) {
+        throw new Error(
+          `Export target conflicts with an existing directory: ${cursor}`,
+        );
+      }
+      const realParent = realpathSync(dirname(cursor));
+      if (!isPathInsideRealRoot(realOutputDir, realParent)) {
+        throw new Error(`Export target parent escapes outputDir: ${cursor}`);
+      }
+    } else {
+      if (!stat.isDirectory()) {
+        throw new Error(
+          `Export directory segment is not a directory: ${cursor}`,
+        );
+      }
+      const realSubdir = realpathSync(cursor);
+      if (!isPathInsideRealRoot(realOutputDir, realSubdir)) {
+        throw new Error(`Export subdirectory escapes outputDir: ${cursor}`);
+      }
+    }
+  }
+}
+
+interface PublicationPlanBundle {
+  readonly manifest: PublicationExportManifest;
+  readonly allOnlineSourceRealRoots: readonly string[];
+}
+
+function buildPublicationExportPlan(
   options: BuildPublicationExportManifestOptions,
-): PublicationExportManifest {
+): PublicationPlanBundle {
   const env = options.env ?? process.env;
   const nowIso = options.nowIso ?? (() => new Date().toISOString());
   const additionalExcludeGlobs = options.additionalExcludeGlobs ?? [];
   const recordGlobExclusions = options.recordGlobExclusions ?? true;
   const generatedAt = nowIso();
+
+  const safeVaultId = validateSafeVaultSegmentName(
+    options.manifest.id,
+    "vaultId",
+  );
+  for (const source of options.manifest.sources) {
+    validateSafeVaultSegmentName(source.id, "sourceRefId");
+  }
 
   let selectedSources: readonly SourceRef[] = options.manifest.sources;
   if (options.sourceIds !== undefined && options.sourceIds.length > 0) {
@@ -682,7 +824,7 @@ export function buildPublicationExportManifest(
       }
       if (!options.manifest.sources.some((src) => src.id === id)) {
         throw new Error(
-          `SourceRef "${id}" is not declared in Vault "${options.manifest.id}".`,
+          `SourceRef "${id}" is not declared in Vault "${safeVaultId}".`,
         );
       }
       requested.add(id);
@@ -694,7 +836,7 @@ export function buildPublicationExportManifest(
 
   const excludedMap = new Map<string, PublicationExcludedEntry>();
   const storageAudit = auditStorageBoundaries(
-    options.manifest.id,
+    safeVaultId,
     env,
     options.mountsFilePath,
     options.vaultBaseDir,
@@ -716,21 +858,39 @@ export function buildPublicationExportManifest(
         )
       : undefined;
 
+  const resolveSourceDir = (source: SourceRef): string | undefined => {
+    if (options.rootResolver !== undefined) {
+      return options.rootResolver(source.rootUri);
+    }
+    const mount = mountLookup?.get(source.id);
+    if (mount?.state === "resolved" && mount.resolvedPath !== undefined) {
+      return mount.resolvedPath;
+    }
+    return undefined;
+  };
+
+  const allOnlineSourceRealRoots: string[] = [];
+  for (const source of options.manifest.sources) {
+    const candidateRoot = resolveSourceDir(source);
+    if (candidateRoot === undefined || !existsSync(candidateRoot)) {
+      continue;
+    }
+    try {
+      const stat = lstatSync(candidateRoot);
+      if (!stat.isSymbolicLink() && stat.isDirectory()) {
+        allOnlineSourceRealRoots.push(realpathSync(candidateRoot));
+      }
+    } catch {
+      // Ignore inaccessible SourceRef directories when building overlap guards.
+    }
+  }
+
   const includedEntries: PublicationIncludedEntry[] = [];
   const offlineSourceIds: string[] = [];
   const exportedSourceIds = new Set<string>();
 
   for (const source of selectedSources) {
-    let resolvedRoot: string | undefined;
-    if (options.rootResolver !== undefined) {
-      resolvedRoot = options.rootResolver(source.rootUri);
-    } else {
-      const mount = mountLookup?.get(source.id);
-      if (mount?.state === "resolved" && mount.resolvedPath !== undefined) {
-        resolvedRoot = mount.resolvedPath;
-      }
-    }
-
+    const resolvedRoot = resolveSourceDir(source);
     if (resolvedRoot === undefined || !existsSync(resolvedRoot)) {
       offlineSourceIds.push(source.id);
       continue;
@@ -776,7 +936,7 @@ export function buildPublicationExportManifest(
   );
 
   const audit: PublicationExportAuditReport = {
-    vaultId: options.manifest.id,
+    vaultId: safeVaultId,
     boundaryPolicy: "K-9-strict",
     scannedSourceCount: selectedSources.length,
     offlineSourceIds,
@@ -791,79 +951,94 @@ export function buildPublicationExportManifest(
   };
 
   return {
-    vaultId: options.manifest.id,
-    vaultName: redactSecretsAndPaths(options.manifest.name),
-    generatedAt,
-    boundaryPolicy: "K-9-strict",
-    includedEntries,
-    excludedPaths,
-    excludedEntries,
-    offlineSourceIds,
-    exportedManifest,
-    audit,
+    manifest: {
+      vaultId: safeVaultId,
+      vaultName: redactSecretsAndPaths(options.manifest.name),
+      generatedAt,
+      boundaryPolicy: "K-9-strict",
+      includedEntries,
+      excludedPaths,
+      excludedEntries,
+      offlineSourceIds,
+      exportedManifest,
+      audit,
+    },
+    allOnlineSourceRealRoots,
   };
+}
+
+/**
+ * Builds a deterministic K-9 publication export manifest and privacy audit
+ * report for a Vault without modifying disk state.
+ *
+ * Guarantees that `harness.sqlite`, `harness.sqlite-wal`, `harness.sqlite-shm`,
+ * `blobs/`, `vault.sqlite*`, `vault-mounts.json`, and unpromoted episodic
+ * session/turn logs are strictly excluded by default (`excludedPaths` and
+ * `excludedEntries`), while explicitly promoted Markdown notes inside Vault
+ * `SourceRef` folders participate normally.
+ *
+ * Complexity: Time `O(F * B + F log F)` in scanned files `F` and bytes `B`;
+ * Space `O(F + E)` where `E` is excluded entries.
+ *
+ * @param options Vault manifest, base directory, optional source filter, and audit options.
+ * @returns Deterministic `PublicationExportManifest` with included entries and K-9 audit report.
+ * @throws {Error} If `manifest.id` or `source.id` is unsafe, or `sourceIds` references an undeclared `SourceRef.id`.
+ */
+export function buildPublicationExportManifest(
+  options: BuildPublicationExportManifestOptions,
+): PublicationExportManifest {
+  return buildPublicationExportPlan(options).manifest;
 }
 
 function assertOutputDirSafe(
   outputDir: string,
-  manifest: PublicationExportManifest,
+  allOnlineSourceRealRoots: readonly string[],
   vaultBaseDir: string,
   overwrite: boolean,
   dryRun: boolean,
 ): string {
-  const trimmed = outputDir.trim();
-  if (trimmed.length === 0 || trimmed.includes("\0")) {
-    throw new Error("Publication export outputDir must be non-empty.");
-  }
-  const resolvedOut = resolve(trimmed);
-  const resolvedBase = resolve(vaultBaseDir);
+  const checkedOut = resolveCanonicalDirectoryOrNearestAncestor(
+    outputDir,
+    "outputDir",
+  );
+  const checkedBase = resolveCanonicalDirectoryOrNearestAncestor(
+    vaultBaseDir,
+    "vaultBaseDir",
+  );
 
   if (
-    resolvedOut === resolvedBase ||
-    resolvedOut.startsWith(`${resolvedBase}${sep}`)
+    checkedOut.canonicalPath === checkedBase.canonicalPath ||
+    checkedOut.canonicalPath.startsWith(`${checkedBase.canonicalPath}${sep}`)
   ) {
     throw new Error(
-      `Publication export outputDir must not reside inside vaultBaseDir: ${resolvedOut}`,
+      `Publication export outputDir must not reside inside vaultBaseDir: ${checkedOut.canonicalPath}`,
     );
   }
 
-  const sourceRoots = new Set<string>();
-  for (const item of manifest.includedEntries) {
-    const suffixDepth = item.relativePath.split("/").length;
-    let cursor = item.absoluteSourcePath;
-    for (let i = 0; i < suffixDepth; i += 1) {
-      cursor = dirname(cursor);
-    }
-    sourceRoots.add(cursor);
-  }
-  for (const sourceRoot of sourceRoots) {
+  for (const sourceRoot of allOnlineSourceRealRoots) {
     if (
-      resolvedOut === sourceRoot ||
-      resolvedOut.startsWith(`${sourceRoot}${sep}`)
+      checkedOut.canonicalPath === sourceRoot ||
+      checkedOut.canonicalPath.startsWith(`${sourceRoot}${sep}`)
     ) {
       throw new Error(
-        `Publication export outputDir must not reside inside an active SourceRef root: ${resolvedOut}`,
+        `Publication export outputDir must not reside inside an active SourceRef root: ${checkedOut.canonicalPath}`,
       );
     }
   }
 
-  if (existsSync(resolvedOut)) {
-    const stat = lstatSync(resolvedOut);
-    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+  if (checkedOut.existsOnDisk) {
+    if (
+      !dryRun &&
+      !overwrite &&
+      readdirSync(checkedOut.canonicalPath).length > 0
+    ) {
       throw new Error(
-        `Publication export outputDir must be a non-symlink directory: ${resolvedOut}`,
+        `Publication export outputDir is non-empty (pass overwrite: true to export into it): ${checkedOut.canonicalPath}`,
       );
     }
-    const realOut = realpathSync(resolvedOut);
-    if (!dryRun && !overwrite && readdirSync(realOut).length > 0) {
-      throw new Error(
-        `Publication export outputDir is non-empty (pass overwrite: true to export into it): ${realOut}`,
-      );
-    }
-    return realOut;
   }
 
-  return resolvedOut;
+  return checkedOut.canonicalPath;
 }
 
 /**
@@ -878,7 +1053,7 @@ function assertOutputDirSafe(
  *
  * @param options Publication export destination, manifest, and K-9 filtering options.
  * @returns Export manifest, K-9 audit report, and list of written files.
- * @throws {Error} On invalid/unsafe `outputDir`, non-empty destination without `overwrite`, or invalid `sourceIds`.
+ * @throws {Error} On invalid/unsafe `outputDir`, symlink traversal, non-empty destination without `overwrite`, or invalid `sourceIds`.
  */
 export function exportVaultForPublication(
   options: ExportVaultForPublicationOptions,
@@ -888,10 +1063,11 @@ export function exportVaultForPublication(
   const includeManifest = options.includeManifest ?? true;
   const writeAuditReport = options.writeAuditReport ?? false;
 
-  const plan = buildPublicationExportManifest(options);
+  const { manifest: plan, allOnlineSourceRealRoots } =
+    buildPublicationExportPlan(options);
   const safeOutputDir = assertOutputDirSafe(
     options.outputDir,
-    plan,
+    allOnlineSourceRealRoots,
     options.vaultBaseDir,
     overwrite,
     dryRun,
@@ -912,11 +1088,11 @@ export function exportVaultForPublication(
 
   for (const entry of plan.includedEntries) {
     const destPath = resolve(realOutputDir, entry.exportRelativePath);
-    if (!isPathInsideRealRoot(realOutputDir, destPath)) {
-      throw new Error(
-        `Exported entry escapes outputDir: ${entry.exportRelativePath}`,
-      );
-    }
+    assertConfinedNonSymlinkWriteTarget(
+      realOutputDir,
+      destPath,
+      entry.exportRelativePath,
+    );
     const bytes = readFileSync(entry.absoluteSourcePath);
     writeBytesAtomically(destPath, bytes);
     writtenFiles.push(entry.exportRelativePath);
@@ -926,6 +1102,11 @@ export function exportVaultForPublication(
   if (includeManifest) {
     const manifestRel = `${plan.vaultId}.vault.jsonc`;
     const manifestDest = resolve(realOutputDir, manifestRel);
+    assertConfinedNonSymlinkWriteTarget(
+      realOutputDir,
+      manifestDest,
+      manifestRel,
+    );
     writeBytesAtomically(
       manifestDest,
       `${JSON.stringify(plan.exportedManifest, null, 2)}\n`,
@@ -938,6 +1119,7 @@ export function exportVaultForPublication(
   if (writeAuditReport) {
     const auditRel = "publication-audit.json";
     const auditDest = resolve(realOutputDir, auditRel);
+    assertConfinedNonSymlinkWriteTarget(realOutputDir, auditDest, auditRel);
     writeBytesAtomically(auditDest, `${JSON.stringify(plan.audit, null, 2)}\n`);
     auditReportPath = auditDest;
     writtenFiles.push(auditRel);
