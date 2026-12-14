@@ -1,4 +1,8 @@
 import { SUPPORTED_LOCALES, type LocaleId } from "../i18n/index.ts";
+import {
+  isVaultRelativeRootUri,
+  normalizeVaultRelativePath,
+} from "./mounts.ts";
 
 /** Supported appearance modes in user profiles. */
 export type ThemeMode = "system" | "light" | "dark";
@@ -778,9 +782,272 @@ export function createQuickstartVaultManifest(
   };
 }
 
+function isAsciiWhitespace(ch: string): boolean {
+  return ch === " " || ch === "\t" || ch === "\n" || ch === "\r";
+}
+
+function stripJsoncComments(raw: string): string {
+  const input = raw.startsWith("\uFEFF") ? raw.slice(1) : raw;
+  const out: string[] = [];
+  let inString = false;
+  let escaped = false;
+  let i = 0;
+
+  while (i < input.length) {
+    const ch = input[i]!;
+
+    if (inString) {
+      out.push(ch);
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      out.push(ch);
+      i += 1;
+      continue;
+    }
+
+    const next = input[i + 1];
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < input.length && input[i] !== "\n" && input[i] !== "\r") {
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === "/" && next === "*") {
+      i += 2;
+      let closed = false;
+      while (i < input.length) {
+        if (input[i] === "*" && input[i + 1] === "/") {
+          i += 2;
+          closed = true;
+          break;
+        }
+        i += 1;
+      }
+      if (!closed) {
+        throw new Error("Unterminated block comment in JSONC.");
+      }
+      out.push(" ");
+      continue;
+    }
+
+    out.push(ch);
+    i += 1;
+  }
+
+  return out.join("");
+}
+
+function stripTrailingCommas(commentFree: string): string {
+  const out: string[] = [];
+  let inString = false;
+  let escaped = false;
+  let lastSignificantChar = "";
+
+  for (let i = 0; i < commentFree.length; i += 1) {
+    const ch = commentFree[i]!;
+
+    if (inString) {
+      out.push(ch);
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+        lastSignificantChar = '"';
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      out.push(ch);
+      continue;
+    }
+
+    if (ch === ",") {
+      let lookahead = i + 1;
+      while (
+        lookahead < commentFree.length &&
+        isAsciiWhitespace(commentFree[lookahead]!)
+      ) {
+        lookahead += 1;
+      }
+      const nextToken = commentFree[lookahead];
+      const hasPrecedingValue =
+        lastSignificantChar !== "" &&
+        lastSignificantChar !== "[" &&
+        lastSignificantChar !== "{" &&
+        lastSignificantChar !== ",";
+      if (hasPrecedingValue && (nextToken === "}" || nextToken === "]")) {
+        continue;
+      }
+    }
+
+    if (!isAsciiWhitespace(ch)) {
+      lastSignificantChar = ch;
+    }
+    out.push(ch);
+  }
+
+  return out.join("");
+}
+
+/**
+ * Parses a JSONC Vault manifest string by stripping `//` line comments,
+ * `/* ... *\/` block comments, and trailing commas in linear time.
+ *
+ * Complexity: Time `O(N)`, Space `O(N)` where `N` is `raw.length`.
+ *
+ * @param raw Raw JSONC document text.
+ * @returns Parsed JSON value.
+ * @throws {Error} If a block comment is unterminated or JSON syntax is invalid.
+ */
+export function parseVaultManifestJsonc(raw: string): unknown {
+  const withoutComments = stripJsoncComments(raw);
+  const cleanedJson = stripTrailingCommas(withoutComments);
+  return JSON.parse(cleanedJson);
+}
+
+function isStringArray(value: unknown): value is readonly string[] {
+  return (
+    Array.isArray(value) && value.every((item) => typeof item === "string")
+  );
+}
+
+function normalizeParsedSourceRef(raw: unknown, index: number): SourceRef {
+  if (!isPlainRecord(raw)) {
+    throw new Error(`sources[${index}] must be a JSON object.`);
+  }
+  if (typeof raw.id !== "string") {
+    throw new Error(`sources[${index}].id must be a string.`);
+  }
+  if (typeof raw.rootUri !== "string") {
+    throw new Error(`sources[${index}].rootUri must be a string.`);
+  }
+  if (raw.label !== undefined && typeof raw.label !== "string") {
+    throw new Error(`sources[${index}].label must be a string.`);
+  }
+  if (raw.includeGlobs !== undefined && !isStringArray(raw.includeGlobs)) {
+    throw new Error(
+      `sources[${index}].includeGlobs must be an array of strings.`,
+    );
+  }
+  if (raw.excludeGlobs !== undefined && !isStringArray(raw.excludeGlobs)) {
+    throw new Error(
+      `sources[${index}].excludeGlobs must be an array of strings.`,
+    );
+  }
+
+  return {
+    id: raw.id,
+    label: typeof raw.label === "string" ? raw.label : raw.id,
+    rootUri: raw.rootUri,
+    includeGlobs: raw.includeGlobs ?? [],
+    excludeGlobs: raw.excludeGlobs ?? [],
+  };
+}
+
+/**
+ * Validates and normalizes an untrusted parsed JSONC Vault manifest payload
+ * into a typed `VaultManifest`, checking top-level structural types before
+ * calling `validateVaultManifest`.
+ *
+ * @param parsed Unknown value returned by `parseVaultManifestJsonc`.
+ * @param manifestLabel Display path or identifier included in error messages.
+ * @returns Validated `VaultManifest` object.
+ * @throws {Error} If top-level fields, `sources` entries, or `validateVaultManifest` invariants fail.
+ */
+export function parseValidatedVaultManifestRecord(
+  parsed: unknown,
+  manifestLabel = "manifest",
+): VaultManifest {
+  if (!isPlainRecord(parsed)) {
+    throw new Error(
+      `Invalid vault manifest at ${manifestLabel}: root must be a JSON object.`,
+    );
+  }
+  if (typeof parsed.id !== "string") {
+    throw new Error(
+      `Invalid vault manifest at ${manifestLabel}: "id" must be a string.`,
+    );
+  }
+  if (typeof parsed.name !== "string") {
+    throw new Error(
+      `Invalid vault manifest at ${manifestLabel}: "name" must be a string.`,
+    );
+  }
+  if (!Array.isArray(parsed.sources)) {
+    throw new Error(
+      `Invalid vault manifest at ${manifestLabel}: "sources" must be an array.`,
+    );
+  }
+  if (parsed.createdAt !== undefined && typeof parsed.createdAt !== "string") {
+    throw new Error(
+      `Invalid vault manifest at ${manifestLabel}: "createdAt" must be a string.`,
+    );
+  }
+  if (
+    parsed.relocationHint !== undefined &&
+    parsed.relocationHint !== "prompt" &&
+    parsed.relocationHint !== "update-manifest"
+  ) {
+    throw new Error(
+      `Invalid vault manifest at ${manifestLabel}: "relocationHint" must be "prompt" or "update-manifest".`,
+    );
+  }
+
+  let normalizedSources: SourceRef[];
+  try {
+    normalizedSources = parsed.sources.map((src, idx) =>
+      normalizeParsedSourceRef(src, idx),
+    );
+  } catch (error: unknown) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`Invalid vault manifest at ${manifestLabel}: ${detail}`, {
+      cause: error,
+    });
+  }
+
+  const normalizedManifest: VaultManifest = {
+    schemaVersion: parsed.schemaVersion as 1,
+    id: parsed.id,
+    name: parsed.name,
+    createdAt: typeof parsed.createdAt === "string" ? parsed.createdAt : "",
+    relocationHint: parsed.relocationHint ?? "prompt",
+    sources: normalizedSources,
+    ...(parsed.kvcsCommitHorizon !== undefined
+      ? { kvcsCommitHorizon: parsed.kvcsCommitHorizon as number }
+      : {}),
+  };
+
+  const validation = validateVaultManifest(normalizedManifest);
+  if (!validation.valid) {
+    throw new Error(
+      `Invalid vault manifest at ${manifestLabel}: ${validation.errors.join("; ")}`,
+    );
+  }
+
+  return normalizedManifest;
+}
+
 /**
  * Validates the structural invariants of a `VaultManifest` object.
- * Ensures schema version, identifiers, and non-empty source URI references.
+ * Ensures schema version, identifiers, non-empty source URI references, and
+ * traversal/control-character hygiene for Vault-relative `rootUri` entries.
  *
  * @param input Parsed manifest object to verify.
  * @returns Validation result enumerating all schema violations.
@@ -803,15 +1070,33 @@ export function validateVaultManifest(
   }
   const seenSourceIds = new Set<string>();
   for (const src of input.sources) {
-    if (src.id.trim().length === 0) {
-      errors.push("SourceRef id must be non-empty.");
-    } else if (seenSourceIds.has(src.id)) {
-      errors.push(`Duplicate SourceRef id: ${src.id}`);
+    const cleanSourceId = src.id.trim();
+    if (
+      cleanSourceId.length === 0 ||
+      hasControlCharsOrNul(src.id) ||
+      FORBIDDEN_RECORD_KEYS.has(cleanSourceId)
+    ) {
+      errors.push("SourceRef id must be a non-empty safe identifier.");
+    } else if (seenSourceIds.has(cleanSourceId)) {
+      errors.push(`Duplicate SourceRef id: ${cleanSourceId}`);
     } else {
-      seenSourceIds.add(src.id);
+      seenSourceIds.add(cleanSourceId);
     }
     if (src.rootUri.trim().length === 0) {
       errors.push(`SourceRef ${src.id} must define rootUri.`);
+    } else if (hasControlCharsOrNul(src.rootUri)) {
+      errors.push(
+        `SourceRef ${src.id} rootUri contains illegal control characters.`,
+      );
+    } else if (isVaultRelativeRootUri(src.rootUri)) {
+      try {
+        normalizeVaultRelativePath(src.rootUri, { allowRootDot: true });
+      } catch (error: unknown) {
+        const detail = error instanceof Error ? error.message : String(error);
+        errors.push(
+          `SourceRef ${src.id} has invalid relative rootUri: ${detail}`,
+        );
+      }
     }
   }
   if (

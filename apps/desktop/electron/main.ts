@@ -8,7 +8,15 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
-import { extname, join, normalize, relative, resolve, sep } from "node:path";
+import {
+  dirname,
+  extname,
+  join,
+  normalize,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   createDefaultProfile,
@@ -22,6 +30,7 @@ import {
   openVaultDatabase,
   reconcileVault,
   resolveKeybindings,
+  resolveVaultMounts,
   resolveVaultStoragePaths,
   runKvcsQcceQuery,
   SIDECAR_KVPKG_MAX_BYTES,
@@ -716,21 +725,35 @@ export function createKveriaMainHost(
       );
     }
 
-    const paths = store.resolvePaths();
+    const vaultBaseDir =
+      activeVaultManifest !== null &&
+      activeVaultManifest.id === manifest.id &&
+      activeVaultPath !== null
+        ? dirname(activeVaultPath)
+        : dirname(store.resolveVaultManifestPath(manifest.id));
+    const mountReport = resolveVaultMounts({
+      manifest,
+      vaultBaseDir,
+      env,
+    });
+    const sourceById = new Map(manifest.sources.map((src) => [src.id, src]));
     const roots: ScopedVaultRoot[] = [];
-    for (const src of manifest.sources) {
-      const rawDir = resolveVaultRootUri(src.rootUri, env, paths);
-      if (!existsSync(rawDir)) {
+    for (const mount of mountReport.sources) {
+      if (mount.state !== "resolved" || mount.resolvedPath === undefined) {
         continue;
       }
-      const stat = lstatSync(rawDir);
+      const src = sourceById.get(mount.sourceRefId);
+      if (src === undefined || !existsSync(mount.resolvedPath)) {
+        continue;
+      }
+      const stat = lstatSync(mount.resolvedPath);
       if (stat.isSymbolicLink() || !stat.isDirectory()) {
         continue;
       }
       roots.push({
         sourceRef: src,
-        rawDir,
-        canonicalRoot: realpathSync(rawDir),
+        rawDir: mount.resolvedPath,
+        canonicalRoot: realpathSync(mount.resolvedPath),
       });
     }
 
@@ -868,7 +891,12 @@ export function createKveriaMainHost(
   const reconcileActiveVault = async (
     manifest: VaultManifest,
   ): Promise<ReconcileVaultResult> => {
-    const paths = store.resolvePaths();
+    const vaultBaseDir =
+      activeVaultManifest !== null &&
+      activeVaultManifest.id === manifest.id &&
+      activeVaultPath !== null
+        ? dirname(activeVaultPath)
+        : dirname(store.resolveVaultManifestPath(manifest.id));
     return withVaultResources(
       manifest.id,
       env,
@@ -878,7 +906,8 @@ export function createKveriaMainHost(
           manifest,
           database,
           ledger,
-          rootResolver: (uri) => resolveVaultRootUri(uri, env, paths),
+          vaultBaseDir,
+          env,
           nowIso,
         }),
     );
@@ -1078,7 +1107,12 @@ export function createKveriaMainHost(
     const channel = IPC_CHANNELS.vaultReconcile;
     const req = validateVaultReconcileRequest(payload);
     const manifest = resolveScopedVaultManifest(req.vaultId, channel);
-    const paths = store.resolvePaths();
+    const vaultBaseDir =
+      activeVaultManifest !== null &&
+      activeVaultManifest.id === manifest.id &&
+      activeVaultPath !== null
+        ? dirname(activeVaultPath)
+        : dirname(store.resolveVaultManifestPath(manifest.id));
 
     return withVaultResources(
       req.vaultId,
@@ -1089,7 +1123,8 @@ export function createKveriaMainHost(
           manifest,
           database,
           ledger,
-          rootResolver: (uri) => resolveVaultRootUri(uri, env, paths),
+          vaultBaseDir,
+          env,
           dryRun: req.dryRun,
           confirmMissing: req.confirmMissing,
           nowIso,
@@ -1175,13 +1210,31 @@ export function createKveriaMainHost(
     const maxDepth = req.maxDepth ?? 16;
 
     const { manifest } = resolveActiveVaultAndRoots(req.vaultId, channel);
-    const paths = store.resolvePaths();
+    const vaultBaseDir =
+      activeVaultManifest !== null &&
+      activeVaultManifest.id === manifest.id &&
+      activeVaultPath !== null
+        ? dirname(activeVaultPath)
+        : dirname(store.resolveVaultManifestPath(manifest.id));
+    const mountReport = resolveVaultMounts({
+      manifest,
+      vaultBaseDir,
+      env,
+    });
+    const mountById = new Map(
+      mountReport.sources.map((item) => [item.sourceRefId, item] as const),
+    );
     const nodes: VaultScannedExplorerNode[] = [];
 
     for (const src of manifest.sources) {
-      const rawDir = resolveVaultRootUri(src.rootUri, env, paths);
+      const mount = mountById.get(src.id);
+      const rawDir = mount?.resolvedPath ?? src.rootUri;
       const rootNodeId = `src-${src.id}`;
-      if (!existsSync(rawDir)) {
+      if (
+        mount?.state !== "resolved" ||
+        mount.resolvedPath === undefined ||
+        !existsSync(mount.resolvedPath)
+      ) {
         nodes.push({
           id: rootNodeId,
           parentId: null,
@@ -1196,7 +1249,7 @@ export function createKveriaMainHost(
         continue;
       }
 
-      const stat = lstatSync(rawDir);
+      const stat = lstatSync(mount.resolvedPath);
       if (stat.isSymbolicLink() || !stat.isDirectory()) {
         nodes.push({
           id: rootNodeId,
@@ -1212,7 +1265,7 @@ export function createKveriaMainHost(
         continue;
       }
 
-      const canonicalRoot = realpathSync(rawDir);
+      const canonicalRoot = realpathSync(mount.resolvedPath);
       const children = scanDirectoryTree(
         canonicalRoot,
         canonicalRoot,
@@ -1462,9 +1515,12 @@ export function createKveriaMainHost(
       );
     }
 
-    const paths = store.resolvePaths();
     const mode = req.mode ?? "literal";
     const caseSensitive = req.caseSensitive ?? false;
+    const vaultBaseDir =
+      activeVaultPath !== null
+        ? dirname(activeVaultPath)
+        : dirname(store.resolveVaultManifestPath(manifest.id));
     const grepResult = grepVaultSources({
       manifest,
       pattern: req.pattern,
@@ -1473,7 +1529,7 @@ export function createKveriaMainHost(
       sourceId: req.sourceId,
       maxMatches: req.maxMatches,
       env,
-      rootResolver: (rootUri) => resolveVaultRootUri(rootUri, env, paths),
+      vaultBaseDir,
     });
 
     return {

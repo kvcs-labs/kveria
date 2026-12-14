@@ -3,6 +3,8 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
+  readFileSync,
   renameSync,
   rmSync,
   statSync,
@@ -14,6 +16,7 @@ import { join } from "node:path";
 import {
   openKvcsVaultLedger,
   openVaultDatabase,
+  resolveVaultMountsFilePath,
   resolveVaultStoragePaths,
   type EnvMap,
   type SourceSpan,
@@ -38,6 +41,7 @@ interface TestVaultEnv {
   readonly rootDir: string;
   readonly configDir: string;
   readonly dataDir: string;
+  readonly stateDir: string;
   readonly vaultsDir: string;
   readonly notesDir: string;
   readonly env: EnvMap;
@@ -47,17 +51,20 @@ function createIsolatedEnv(vaultId = "alpha"): TestVaultEnv {
   const rootDir = makeTempDir();
   const configDir = join(rootDir, "config");
   const dataDir = join(rootDir, "data");
+  const stateDir = join(rootDir, "state");
   const vaultsDir = join(rootDir, "vaults");
   const notesDir = join(vaultsDir, vaultId, "notes");
 
   mkdirSync(configDir, { recursive: true });
   mkdirSync(dataDir, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
   mkdirSync(notesDir, { recursive: true });
 
   const env: EnvMap = {
     HOME: rootDir,
     KVERIA_CONFIG_PATH: configDir,
     KVERIA_DATA_PATH: dataDir,
+    KVERIA_STATE_PATH: stateDir,
     KVERIA_VAULT_PATH: vaultsDir,
   };
 
@@ -65,6 +72,7 @@ function createIsolatedEnv(vaultId = "alpha"): TestVaultEnv {
     rootDir,
     configDir,
     dataDir,
+    stateDir,
     vaultsDir,
     notesDir,
     env,
@@ -624,6 +632,7 @@ describe("@kveria/cli Vault & KVCS Commands", () => {
     expect(helpRes.exitCode).toBe(0);
     expect(helpRes.stdout).toContain("vault reconcile");
     expect(helpRes.stdout).toContain("vault grep");
+    expect(helpRes.stdout).toContain("vault mounts");
     expect(helpRes.stdout).toContain("kveria query");
     expect(helpRes.stdout).toContain("doctor --vault");
   });
@@ -734,5 +743,299 @@ describe("@kveria/cli Vault & KVCS Commands", () => {
       (await runCliAsync(["vault", "grep", "delta", "K-5", "--max", "0"], env))
         .exitCode,
     ).toBe(1);
+  });
+
+  test("vault mounts manages non-synced overrides and doctor --vault flags unmapped, missing, and case-collision paths", async () => {
+    const { rootDir, vaultsDir, env } = createIsolatedEnv("portable-cli");
+    const vaultBaseDir = join(vaultsDir, "portable-cli");
+    const relativeNotesDir = join(vaultBaseDir, "notes");
+    const localExternalDir = join(rootDir, "external-library");
+    mkdirSync(relativeNotesDir, { recursive: true });
+    mkdirSync(localExternalDir, { recursive: true });
+
+    writeFileSync(
+      join(relativeNotesDir, "Note.md"),
+      "Portable relative note.",
+      "utf8",
+    );
+    writeFileSync(
+      join(localExternalDir, "guide.md"),
+      "External reference guide.",
+      "utf8",
+    );
+
+    const manifestPath = join(vaultBaseDir, "portable-cli.vault.jsonc");
+    const initialManifest = [
+      "{",
+      '  "schemaVersion": 1,',
+      '  "id": "portable-cli",',
+      '  "name": "Portable CLI Vault",',
+      '  "createdAt": "2026-12-14T00:00:00.000Z",',
+      '  "relocationHint": "prompt",',
+      '  "sources": [',
+      "    {",
+      '      "id": "notes",',
+      '      "label": "Notes",',
+      '      "rootUri": "./notes",',
+      '      "includeGlobs": ["**/*.md"],',
+      '      "excludeGlobs": ["**/.git/**"]',
+      "    },",
+      "    {",
+      '      "id": "external-win",',
+      '      "label": "External Library",',
+      '      "rootUri": "D:\\\\SharedDocs",',
+      '      "includeGlobs": ["**/*.md"],',
+      '      "excludeGlobs": []',
+      "    },",
+      "    {",
+      '      "id": "missing-assets",',
+      '      "label": "Missing Assets",',
+      '      "rootUri": "./assets",',
+      '      "includeGlobs": ["**/*"],',
+      '      "excludeGlobs": []',
+      "    }",
+      "  ]",
+      "}",
+      "",
+    ].join("\n");
+    writeFileSync(manifestPath, initialManifest, "utf8");
+
+    // 1. Inspect initial mount resolution states via `kveria vault mounts`.
+    const initialMountsRes = await runCliAsync(
+      ["vault", "mounts", manifestPath, "--json"],
+      env,
+    );
+    expect(initialMountsRes.exitCode).toBe(0);
+    const initialMountsPayload = JSON.parse(initialMountsRes.stdout) as {
+      resolvedCount: number;
+      unmappedCount: number;
+      missingOnDiskCount: number;
+      offlineOnDeviceCount: number;
+      needsMapping: boolean;
+    };
+    expect(initialMountsPayload.resolvedCount).toBe(1);
+    expect(initialMountsPayload.unmappedCount).toBe(1);
+    expect(initialMountsPayload.missingOnDiskCount).toBe(1);
+    expect(initialMountsPayload.offlineOnDeviceCount).toBe(0);
+    expect(initialMountsPayload.needsMapping).toBe(true);
+
+    // 2. Reconcile resolves ./notes relative to manifestPath directory.
+    const reconcileRes = await runCliAsync(
+      ["vault", "reconcile", manifestPath, "--json"],
+      env,
+    );
+    expect(reconcileRes.exitCode).toBe(0);
+    const reconcilePayload = JSON.parse(reconcileRes.stdout) as {
+      offlineSourceIds: string[];
+      summary: { addedCount: number };
+    };
+    expect(reconcilePayload.summary.addedCount).toBe(1);
+    expect(reconcilePayload.offlineSourceIds).toEqual([
+      "external-win",
+      "missing-assets",
+    ]);
+
+    // 3. Create a case-only collision on disk if the host filesystem is case-sensitive.
+    writeFileSync(
+      join(relativeNotesDir, "note.md"),
+      "Colliding lowercase note.",
+      "utf8",
+    );
+    const entriesAfterCaseWrite = readdirSync(relativeNotesDir);
+    const fsSupportsCaseCollision =
+      entriesAfterCaseWrite.includes("Note.md") &&
+      entriesAfterCaseWrite.includes("note.md");
+
+    // 4. Doctor surfaces mount warnings and case-only collisions without mutating DB.
+    const storagePaths = resolveVaultStoragePaths("portable-cli", env);
+    const dbMtimeBefore = statSync(storagePaths.databaseFile).mtimeMs;
+    const doctorWarnRes = await runCliAsync(
+      ["doctor", "--vault", manifestPath, "--json"],
+      env,
+    );
+    expect(doctorWarnRes.exitCode).toBe(0);
+    expect(statSync(storagePaths.databaseFile).mtimeMs).toBe(dbMtimeBefore);
+    const doctorWarnPayload = JSON.parse(doctorWarnRes.stdout) as {
+      ok: boolean;
+      mounts: {
+        resolvedCount: number;
+        unmappedCount: number;
+        missingOnDiskCount: number;
+      };
+      caseCollisions: Array<{
+        sourceRefId: string;
+        collidingPaths: string[];
+      }>;
+      warnings: Array<{ code: string; sourceRefId: string; message: string }>;
+    };
+    expect(doctorWarnPayload.ok).toBe(true);
+    expect(doctorWarnPayload.mounts.resolvedCount).toBe(1);
+    expect(doctorWarnPayload.mounts.unmappedCount).toBe(1);
+    expect(doctorWarnPayload.mounts.missingOnDiskCount).toBe(1);
+    expect(
+      doctorWarnPayload.warnings.some(
+        (w) => w.code === "SOURCE_UNMAPPED" && w.sourceRefId === "external-win",
+      ),
+    ).toBe(true);
+    expect(
+      doctorWarnPayload.warnings.some(
+        (w) =>
+          w.code === "SOURCE_MISSING_ON_DISK" &&
+          w.sourceRefId === "missing-assets",
+      ),
+    ).toBe(true);
+    if (fsSupportsCaseCollision) {
+      expect(doctorWarnPayload.caseCollisions).toHaveLength(1);
+      expect(doctorWarnPayload.caseCollisions[0]?.collidingPaths).toEqual([
+        "Note.md",
+        "note.md",
+      ]);
+      expect(
+        doctorWarnPayload.warnings.some(
+          (w) => w.code === "CASE_ONLY_PATH_COLLISION",
+        ),
+      ).toBe(true);
+    }
+
+    // 5. Map external-win locally and mark missing-assets offline_on_device without mutating manifest.
+    const mapRes = await runCliAsync(
+      [
+        "vault",
+        "mounts",
+        "set",
+        manifestPath,
+        "--source",
+        "external-win",
+        "--path",
+        localExternalDir,
+        "--json",
+      ],
+      env,
+    );
+    expect(mapRes.exitCode).toBe(0);
+    expect(existsSync(resolveVaultMountsFilePath(env))).toBe(true);
+    expect(readFileSync(manifestPath, "utf8")).toBe(initialManifest);
+
+    const offlineRes = await runCliAsync(
+      [
+        "vault",
+        "mounts",
+        "set",
+        manifestPath,
+        "--source",
+        "missing-assets",
+        "--offline",
+        "--json",
+      ],
+      env,
+    );
+    expect(offlineRes.exitCode).toBe(0);
+    expect(readFileSync(manifestPath, "utf8")).toBe(initialManifest);
+
+    // Human doctor output shows clean mount counts and zero mount warnings when resolved/offline.
+    if (fsSupportsCaseCollision) {
+      unlinkSync(join(relativeNotesDir, "note.md"));
+    }
+    const cleanHumanDoctor = await runCliAsync(
+      ["doctor", "--vault", manifestPath],
+      env,
+    );
+    expect(cleanHumanDoctor.exitCode).toBe(0);
+    expect(cleanHumanDoctor.stdout).toContain(
+      "Mounts: resolved=2, unmapped=0, offline_on_device=1, missing_on_disk=0",
+    );
+    expect(cleanHumanDoctor.stdout).toContain("Case Collisions: 0");
+
+    // 6. Verify `kveria vault grep` resolves ./notes and local overrides while skipping offline sources.
+    const grepInitial = await runCliAsync(
+      ["vault", "grep", manifestPath, "reference", "--json"],
+      env,
+    );
+    expect(grepInitial.exitCode).toBe(0);
+    const grepInitialPayload = JSON.parse(grepInitial.stdout) as {
+      matches: Array<{ sourceRefId: string; relativePath: string }>;
+      skippedUnavailableSources?: string[];
+    };
+    expect(grepInitialPayload.matches.map((m) => m.sourceRefId)).toEqual([
+      "external-win",
+    ]);
+    expect(grepInitialPayload.skippedUnavailableSources).toEqual([]);
+
+    // Reject whitespace-only --path and --path --offline flag collision cleanly.
+    expect(
+      (
+        await runCliAsync(
+          [
+            "vault",
+            "mounts",
+            "set",
+            manifestPath,
+            "--source",
+            "external-win",
+            "--path",
+            "   ",
+          ],
+          env,
+        )
+      ).exitCode,
+    ).toBe(1);
+    expect(
+      (
+        await runCliAsync(
+          [
+            "vault",
+            "mounts",
+            "set",
+            manifestPath,
+            "--source",
+            "external-win",
+            "--path",
+            "--offline",
+          ],
+          env,
+        )
+      ).exitCode,
+    ).toBe(1);
+
+    // 7. Explicit --update-manifest updates *.vault.jsonc when intended.
+    const optInRes = await runCliAsync(
+      [
+        "vault",
+        "mounts",
+        "set",
+        manifestPath,
+        "--source",
+        "external-win",
+        "--path",
+        localExternalDir,
+        "--update-manifest",
+        "--json",
+      ],
+      env,
+    );
+    expect(optInRes.exitCode).toBe(0);
+    const optInPayload = JSON.parse(optInRes.stdout) as {
+      manifestUpdated: boolean;
+    };
+    expect(optInPayload.manifestUpdated).toBe(true);
+    expect(readFileSync(manifestPath, "utf8")).toContain(localExternalDir);
+
+    // 8. Corrupt vault-mounts.json surfaces VAULT_MOUNTS_INVALID and marks caseCollisionStatus partial/unavailable.
+    writeFileSync(resolveVaultMountsFilePath(env), "{corrupt-json", "utf8");
+    const corruptMountsDoctor = await runCliAsync(
+      ["doctor", "--vault", manifestPath, "--json"],
+      env,
+    );
+    expect(corruptMountsDoctor.exitCode).toBe(0);
+    const corruptMountsPayload = JSON.parse(corruptMountsDoctor.stdout) as {
+      caseCollisionStatus: string;
+      warnings: Array<{ code: string; message: string }>;
+    };
+    expect(corruptMountsPayload.caseCollisionStatus).toBe("partial");
+    expect(
+      corruptMountsPayload.warnings.some(
+        (w) => w.code === "VAULT_MOUNTS_INVALID",
+      ),
+    ).toBe(true);
   });
 });
