@@ -4,7 +4,7 @@ import type { VaultMigration } from "../storage/vault-schema.ts";
 export type HarnessMigration = VaultMigration;
 
 /** Current target schema version for Vault-scoped `harness.sqlite` databases. */
-export const HARNESS_SCHEMA_VERSION = 2;
+export const HARNESS_SCHEMA_VERSION = 3;
 
 /**
  * Ordered forward-only migrations applied to `harness.sqlite`.
@@ -423,6 +423,29 @@ export const HARNESS_MIGRATIONS: readonly HarnessMigration[] = [
       WHERE json_valid(t.touched_paths_json)
         AND je.type = 'text'
         AND length(trim(CAST(je.value AS TEXT))) > 0;`,
+    ],
+  },
+  {
+    version: 3,
+    name: "session_goals_slot",
+    upSql: [
+      `CREATE TABLE IF NOT EXISTS session_goals (
+        session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+        objective TEXT NOT NULL,
+        checklist_json TEXT NOT NULL DEFAULT '[]',
+        max_turns INTEGER CHECK (max_turns IS NULL OR max_turns > 0),
+        max_cost_usd REAL CHECK (max_cost_usd IS NULL OR max_cost_usd >= 0),
+        spent_cost_usd REAL NOT NULL DEFAULT 0 CHECK (spent_cost_usd >= 0),
+        turns_used INTEGER NOT NULL DEFAULT 0 CHECK (turns_used >= 0),
+        status TEXT NOT NULL DEFAULT 'active' CHECK (
+          status IN ('active', 'completed', 'paused_budget', 'paused_approval', 'cancelled')
+        ),
+        pause_reason TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );`,
+      `CREATE INDEX IF NOT EXISTS idx_session_goals_status
+        ON session_goals(status, updated_at DESC);`,
     ],
   },
 ];

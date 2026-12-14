@@ -97,6 +97,47 @@ export interface RewindSessionInput {
   readonly updatedAt?: string;
 }
 
+/** Lifecycle status for a session-bound lightweight `/goal` slot. */
+export type SessionGoalStatus =
+  "active" | "completed" | "paused_budget" | "paused_approval" | "cancelled";
+
+/** Single checklist item stored inside a session-bound `Goal`. */
+export interface GoalChecklistItem {
+  readonly id: string;
+  readonly label: string;
+  readonly done: boolean;
+}
+
+/** Structured session-bound `Goal` slot persisted in `session_goals`. */
+export interface SessionGoalRecord {
+  readonly sessionId: string;
+  readonly objective: string;
+  readonly checklist: readonly GoalChecklistItem[];
+  readonly maxTurns: number | null;
+  readonly maxCostUsd: number | null;
+  readonly spentCostUsd: number;
+  readonly turnsUsed: number;
+  readonly status: SessionGoalStatus;
+  readonly pauseReason: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/** Input payload for creating or updating a session-bound `Goal` slot. */
+export interface UpsertSessionGoalInput {
+  readonly sessionId: string;
+  readonly objective: string;
+  readonly checklist?: readonly GoalChecklistItem[];
+  readonly maxTurns?: number | null;
+  readonly maxCostUsd?: number | null;
+  readonly spentCostUsd?: number;
+  readonly turnsUsed?: number;
+  readonly status?: SessionGoalStatus;
+  readonly pauseReason?: string | null;
+  readonly createdAt?: string;
+  readonly updatedAt?: string;
+}
+
 /** Immutable append-only turn node stored in `turns`. */
 export interface HarnessTurnRecord {
   readonly id: string;
@@ -324,6 +365,46 @@ export interface HarnessDatabase {
   listSessions(vaultId?: string): readonly HarnessSessionRecord[];
 
   /**
+   * Renames an existing session by updating its `title` and `updated_at` timestamp.
+   *
+   * @param sessionId Target session identifier.
+   * @param title New non-empty session title.
+   * @param updatedAt Optional ISO-8601 update timestamp.
+   * @returns Updated `HarnessSessionRecord`.
+   * @throws {Error} If `sessionId` does not exist or `title` is empty.
+   */
+  renameSession(
+    sessionId: string,
+    title: string,
+    updatedAt?: string,
+  ): HarnessSessionRecord;
+
+  /**
+   * Fetches the structured `Goal` slot bound to `sessionId`, if present.
+   *
+   * @param sessionId Target session identifier.
+   * @returns Persisted `SessionGoalRecord` or `undefined`.
+   */
+  getSessionGoal(sessionId: string): SessionGoalRecord | undefined;
+
+  /**
+   * Creates or replaces the structured `Goal` slot bound to `sessionId`.
+   *
+   * @param input Goal slot objective, checklist, budget limits, and status.
+   * @returns Persisted `SessionGoalRecord`.
+   * @throws {Error} If `sessionId` does not exist or goal fields fail validation.
+   */
+  upsertSessionGoal(input: UpsertSessionGoalInput): SessionGoalRecord;
+
+  /**
+   * Deletes the `Goal` slot bound to `sessionId`, if present.
+   *
+   * @param sessionId Target session identifier.
+   * @returns `true` if a goal row was removed, `false` otherwise.
+   */
+  deleteSessionGoal(sessionId: string): boolean;
+
+  /**
    * Deletes a session and prunes any turns, `context_refs`, and `compaction_logs`
    * no longer reachable from any surviving session's `head_turn_id`.
    *
@@ -512,6 +593,81 @@ function validatePositiveInt(value: number, label: string): number {
   return value;
 }
 
+function validateNonNegativeNumber(value: number, label: string): number {
+  if (!Number.isFinite(value) || value < 0) {
+    throw new Error(
+      `${label} must be a finite non-negative number; received ${String(value)}.`,
+    );
+  }
+  return value;
+}
+
+const VALID_GOAL_STATUSES = new Set<SessionGoalStatus>([
+  "active",
+  "completed",
+  "paused_budget",
+  "paused_approval",
+  "cancelled",
+]);
+
+function validateGoalStatus(value: string): SessionGoalStatus {
+  if (!VALID_GOAL_STATUSES.has(value as SessionGoalStatus)) {
+    throw new Error(`Invalid session goal status: ${value}`);
+  }
+  return value as SessionGoalStatus;
+}
+
+function normalizeChecklistItems(
+  items: readonly GoalChecklistItem[] | undefined,
+): GoalChecklistItem[] {
+  if (items === undefined || items.length === 0) {
+    return [];
+  }
+  const seenIds = new Set<string>();
+  const normalized: GoalChecklistItem[] = [];
+  for (const item of items) {
+    const id = assertNonEmpty(item.id, "checklist item id");
+    const label = assertNonEmpty(item.label, "checklist item label");
+    if (seenIds.has(id)) {
+      throw new Error(`Duplicate goal checklist item id: ${id}`);
+    }
+    seenIds.add(id);
+    normalized.push({
+      id,
+      label,
+      done: Boolean(item.done),
+    });
+  }
+  return normalized;
+}
+
+function parseChecklistJson(raw: string): GoalChecklistItem[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    const items: GoalChecklistItem[] = [];
+    for (const entry of parsed) {
+      if (
+        typeof entry === "object" &&
+        entry !== null &&
+        typeof (entry as { id?: unknown }).id === "string" &&
+        typeof (entry as { label?: unknown }).label === "string"
+      ) {
+        items.push({
+          id: (entry as { id: string }).id,
+          label: (entry as { label: string }).label,
+          done: Boolean((entry as { done?: unknown }).done),
+        });
+      }
+    }
+    return items;
+  } catch {
+    return [];
+  }
+}
+
 function normalizeOptionalSha256(
   value: string | null | undefined,
   label: string,
@@ -631,6 +787,22 @@ function mapSessionRow(row: SqliteRow): HarnessSessionRecord {
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
     metadata: parseJsonObject(String(row.metadata_json ?? "{}")),
+  };
+}
+
+function mapSessionGoalRow(row: SqliteRow): SessionGoalRecord {
+  return {
+    sessionId: String(row.session_id),
+    objective: String(row.objective),
+    checklist: parseChecklistJson(String(row.checklist_json ?? "[]")),
+    maxTurns: row.max_turns === null ? null : Number(row.max_turns),
+    maxCostUsd: row.max_cost_usd === null ? null : Number(row.max_cost_usd),
+    spentCostUsd: Number(row.spent_cost_usd),
+    turnsUsed: Number(row.turns_used),
+    status: String(row.status) as SessionGoalStatus,
+    pauseReason: row.pause_reason === null ? null : String(row.pause_reason),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
   };
 }
 
@@ -1049,6 +1221,144 @@ export async function openHarnessDatabase(
           )
           .all()
           .map(mapSessionRow);
+      },
+
+      renameSession(
+        sessionId: string,
+        title: string,
+        updatedAt?: string,
+      ): HarnessSessionRecord {
+        const id = assertNonEmpty(sessionId, "sessionId");
+        const normalizedTitle = assertNonEmpty(title, "title");
+        const timestamp = updatedAt ?? nowIso();
+
+        return adapter.transaction(() => {
+          const existing = getSession(id);
+          if (existing === undefined) {
+            throw new Error(`Session not found: ${id}`);
+          }
+          adapter
+            .prepare(
+              "UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?",
+            )
+            .run(normalizedTitle, timestamp, id);
+          return getSession(id)!;
+        });
+      },
+
+      getSessionGoal(sessionId: string): SessionGoalRecord | undefined {
+        const id = assertNonEmpty(sessionId, "sessionId");
+        if (!hasSqliteTable(adapter, "session_goals")) {
+          return undefined;
+        }
+        const row = adapter
+          .prepare<SqliteRow>(
+            "SELECT * FROM session_goals WHERE session_id = ?",
+          )
+          .get(id);
+        return row === undefined ? undefined : mapSessionGoalRow(row);
+      },
+
+      upsertSessionGoal(input: UpsertSessionGoalInput): SessionGoalRecord {
+        const sessionId = assertNonEmpty(input.sessionId, "sessionId");
+        const objective = assertNonEmpty(input.objective, "objective");
+        const checklist = normalizeChecklistItems(input.checklist);
+        const maxTurns =
+          input.maxTurns === undefined || input.maxTurns === null
+            ? null
+            : validatePositiveInt(input.maxTurns, "maxTurns");
+        const maxCostUsd =
+          input.maxCostUsd === undefined || input.maxCostUsd === null
+            ? null
+            : validateNonNegativeNumber(input.maxCostUsd, "maxCostUsd");
+        const spentCostUsd =
+          input.spentCostUsd === undefined
+            ? 0
+            : validateNonNegativeNumber(input.spentCostUsd, "spentCostUsd");
+        const turnsUsed =
+          input.turnsUsed === undefined
+            ? 0
+            : validateNonNegativeInt(input.turnsUsed, "turnsUsed");
+        const status = validateGoalStatus(input.status ?? "active");
+        const pauseReason =
+          input.pauseReason === undefined || input.pauseReason === null
+            ? null
+            : input.pauseReason.trim() || null;
+
+        return adapter.transaction(() => {
+          const session = getSession(sessionId);
+          if (session === undefined) {
+            throw new Error(`Session not found: ${sessionId}`);
+          }
+          const existingRow = adapter
+            .prepare<SqliteRow>(
+              "SELECT * FROM session_goals WHERE session_id = ?",
+            )
+            .get(sessionId);
+          const timestamp = input.updatedAt ?? nowIso();
+          const createdAt =
+            existingRow !== undefined
+              ? String(existingRow.created_at)
+              : (input.createdAt ?? timestamp);
+
+          adapter
+            .prepare(
+              `INSERT INTO session_goals (
+                 session_id,
+                 objective,
+                 checklist_json,
+                 max_turns,
+                 max_cost_usd,
+                 spent_cost_usd,
+                 turns_used,
+                 status,
+                 pause_reason,
+                 created_at,
+                 updated_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(session_id) DO UPDATE SET
+                 objective = excluded.objective,
+                 checklist_json = excluded.checklist_json,
+                 max_turns = excluded.max_turns,
+                 max_cost_usd = excluded.max_cost_usd,
+                 spent_cost_usd = excluded.spent_cost_usd,
+                 turns_used = excluded.turns_used,
+                 status = excluded.status,
+                 pause_reason = excluded.pause_reason,
+                 updated_at = excluded.updated_at`,
+            )
+            .run(
+              sessionId,
+              objective,
+              JSON.stringify(checklist),
+              maxTurns,
+              maxCostUsd,
+              spentCostUsd,
+              turnsUsed,
+              status,
+              pauseReason,
+              createdAt,
+              timestamp,
+            );
+
+          const saved = adapter
+            .prepare<SqliteRow>(
+              "SELECT * FROM session_goals WHERE session_id = ?",
+            )
+            .get(sessionId);
+          return mapSessionGoalRow(saved!);
+        });
+      },
+
+      deleteSessionGoal(sessionId: string): boolean {
+        const id = assertNonEmpty(sessionId, "sessionId");
+        if (!hasSqliteTable(adapter, "session_goals")) {
+          return false;
+        }
+        const res = adapter
+          .prepare("DELETE FROM session_goals WHERE session_id = ?")
+          .run(id);
+        return res.changes > 0;
       },
 
       deleteSession(sessionId: string): boolean {

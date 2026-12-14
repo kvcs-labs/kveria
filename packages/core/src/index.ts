@@ -16,6 +16,7 @@ export * from "./retrieval/qcce-wasm.ts";
 export * from "./retrieval/vault-grep.ts";
 export * from "./storage/index.ts";
 export * from "./harness/index.ts";
+export * from "./commands/index.ts";
 export * from "./plugins/index.ts";
 export * from "./agent/index.ts";
 export * from "./mcp/index.ts";

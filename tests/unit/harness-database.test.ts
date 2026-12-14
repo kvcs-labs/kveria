@@ -109,6 +109,7 @@ describe("Vault Harness SQLite & Content-Addressed Blob Store", () => {
       expect(fkRows[0]?.foreign_keys).toBe(1);
 
       expect(db.getAppliedMigrations()).toHaveLength(HARNESS_MIGRATIONS.length);
+      expect(HARNESS_SCHEMA_VERSION).toBe(3);
       expect(db.getAppliedMigrations().at(-1)?.version).toBe(
         HARNESS_SCHEMA_VERSION,
       );
@@ -763,5 +764,82 @@ console.log(JSON.stringify({ driver: db.driver, docs: docs.length }));
     expect(stderr).toBe("");
     expect(proc.exitCode).toBe(0);
     expect(JSON.parse(stdout)).toEqual({ driver: "node:sqlite", docs: 1 });
+  });
+
+  test("supports renameSession and v3 session_goals CRUD with cascade cleanup", async () => {
+    const db = await openHarnessDatabase({ filename: ":memory:" });
+    try {
+      expect(HARNESS_SCHEMA_VERSION).toBe(3);
+      db.createSession({
+        id: "s-goal",
+        vaultId: "vault-goal",
+        title: "Initial title",
+        runtimeKind: "builtin",
+        createdAt: "2026-12-14T10:00:00.000Z",
+      });
+
+      const renamed = db.renameSession(
+        "s-goal",
+        "Renamed goal session",
+        "2026-12-14T10:01:00.000Z",
+      );
+      expect(renamed.title).toBe("Renamed goal session");
+      expect(renamed.updatedAt).toBe("2026-12-14T10:01:00.000Z");
+      expect(() => db.renameSession("s-goal", "   ")).toThrow();
+      expect(() => db.renameSession("missing", "Title")).toThrow();
+
+      expect(db.getSessionGoal("s-goal")).toBeUndefined();
+      const goal = db.upsertSessionGoal({
+        sessionId: "s-goal",
+        objective: "Verify HARNESS_SCHEMA_VERSION = 3",
+        checklist: [
+          { id: "c1", label: "Create migration", done: true },
+          { id: "c2", label: "Run tests", done: false },
+        ],
+        maxTurns: 5,
+        maxCostUsd: 0.25,
+        spentCostUsd: 0.05,
+        turnsUsed: 1,
+        status: "active",
+        createdAt: "2026-12-14T10:02:00.000Z",
+        updatedAt: "2026-12-14T10:02:00.000Z",
+      });
+      expect(goal.objective).toBe("Verify HARNESS_SCHEMA_VERSION = 3");
+      expect(goal.checklist).toHaveLength(2);
+      expect(goal.maxTurns).toBe(5);
+      expect(goal.maxCostUsd).toBe(0.25);
+
+      expect(() =>
+        db.upsertSessionGoal({
+          sessionId: "s-goal",
+          objective: "Bad turns",
+          maxTurns: 0,
+        }),
+      ).toThrow();
+      expect(() =>
+        db.upsertSessionGoal({
+          sessionId: "s-goal",
+          objective: "Bad checklist",
+          checklist: [
+            { id: "dup", label: "A", done: false },
+            { id: "dup", label: "B", done: false },
+          ],
+        }),
+      ).toThrow();
+
+      expect(db.deleteSessionGoal("s-goal")).toBe(true);
+      expect(db.deleteSessionGoal("s-goal")).toBe(false);
+
+      // Re-insert and verify session deletion cascades to session_goals.
+      db.upsertSessionGoal({
+        sessionId: "s-goal",
+        objective: "Cascade check",
+      });
+      expect(db.getSessionGoal("s-goal")?.objective).toBe("Cascade check");
+      expect(db.deleteSession("s-goal")).toBe(true);
+      expect(db.getSessionGoal("s-goal")).toBeUndefined();
+    } finally {
+      db.close();
+    }
   });
 });
