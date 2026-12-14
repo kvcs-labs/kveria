@@ -1,15 +1,45 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   attachThreeZoneCacheTelemetry,
+  boundAndSpillZone3Observation,
+  boundZone3ObservationSync,
+  buildContextRef,
   buildOpenAiMessagesFromThreeZone,
   compactDialogueZone,
   compileThreeZoneContext,
   computeQuoteHash,
+  createTurnObservationBudget,
+  createVaultBlobStore,
+  DEFAULT_OBSERVATION_SPILL_THRESHOLD_BYTES,
+  extractAndStripThinkingBlocks,
+  MAX_CONTEXT_REF_BYTES,
+  parseStructuredObservation,
+  resolveHarnessStoragePaths,
   runQccePipeline,
   ThreeZoneInvariantError,
   validateZone1PeerInvariance,
   type DialogueEntry,
 } from "@kveria/core";
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir !== undefined) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+function makeTempDataDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "kveria-three-zone-"));
+  tempDirs.push(dir);
+  return dir;
+}
 
 describe("Three-Zone Context Compiler & QCCE Retrieval", () => {
   test("keeps Zone 1 SHA-256 byte-identical across turns and compacts Zone 3 via whole-span head truncation", () => {
@@ -329,5 +359,278 @@ describe("Three-Zone Context Compiler & QCCE Retrieval", () => {
     expect(result.cards.map((card) => card.id)).toEqual(["c1", "c2"]);
     expect(result.rejectedUngroundedCount).toBe(1);
     expect(result.rejectedOutOfHorizonCount).toBe(1);
+  });
+
+  test("bounds oversized observations at write time in pure memory and spills > 4 KiB payloads to VaultBlobStore", async () => {
+    const oversizedUtf8 = `${"漢字テスト🚀".repeat(500)}END_MARKER`;
+    expect(Buffer.byteLength(oversizedUtf8, "utf8")).toBeGreaterThan(
+      DEFAULT_OBSERVATION_SPILL_THRESHOLD_BYTES,
+    );
+
+    // 1. Pure-memory mode (no VaultBlobStore): deterministic write-time bounding & immutable entry.
+    const pureMem = boundZone3ObservationSync({
+      id: "tool-pure-1",
+      role: "tool",
+      rawContent: oversizedUtf8,
+      toolName: "read_note",
+      callId: "call_mem_1",
+      status: "ok",
+      durationMs: 14,
+    });
+    expect(pureMem.spilled).toBe(false);
+    expect(pureMem.truncated).toBe(true);
+    expect(pureMem.writtenBytes).toBeLessThanOrEqual(
+      DEFAULT_OBSERVATION_SPILL_THRESHOLD_BYTES,
+    );
+    expect(Object.isFrozen(pureMem.entry)).toBe(true);
+    expect(pureMem.entry.truncated).toBe(true);
+    expect(pureMem.entry.blobSha256).toBeUndefined();
+    expect(pureMem.entry.preview?.includes("\uFFFD")).toBe(false);
+
+    const parsedPure = parseStructuredObservation(pureMem.entry.content);
+    expect(parsedPure).toBeDefined();
+    expect(parsedPure?.role).toBe("tool");
+    expect(parsedPure?.toolName).toBe("read_note");
+    expect(parsedPure?.callId).toBe("call_mem_1");
+    expect(parsedPure?.status).toBe("ok");
+    expect(parsedPure?.durationMs).toBe(14);
+    expect(parsedPure?.truncated).toBe(true);
+    expect(parsedPure?.byteLength).toBe(
+      Buffer.byteLength(oversizedUtf8, "utf8"),
+    );
+    expect(parsedPure?.digestSha256).toBe(pureMem.contentSha256);
+    expect(parsedPure?.preview.includes("\uFFFD")).toBe(false);
+
+    // 2. VaultBlobStore mode under $KVERIA_DATA_PATH/vaults/<vaultId>/blobs/: full payload spills & round-trips.
+    const dataHome = makeTempDataDir();
+    const paths = resolveHarnessStoragePaths("vault-alpha", {
+      KVERIA_DATA_PATH: dataHome,
+    });
+    const blobStore = createVaultBlobStore({ blobsDir: paths.blobsDir });
+
+    const spilled = await boundAndSpillZone3Observation({
+      id: "tool-spilled-1",
+      role: "tool",
+      rawContent: oversizedUtf8,
+      toolName: "search_vault",
+      callId: "call_spill_1",
+      status: "ok",
+      durationMs: 22,
+      blobStore,
+    });
+
+    expect(spilled.spilled).toBe(true);
+    expect(spilled.truncated).toBe(true);
+    expect(spilled.blobSha256).toBeDefined();
+    expect(spilled.entry.blobSha256).toBe(spilled.blobSha256);
+    expect(spilled.writtenBytes).toBeLessThanOrEqual(
+      DEFAULT_OBSERVATION_SPILL_THRESHOLD_BYTES,
+    );
+    expect(Object.isFrozen(spilled.entry)).toBe(true);
+
+    const parsedSpilled = parseStructuredObservation(spilled.entry.content);
+    expect(parsedSpilled?.blobSha256).toBe(spilled.blobSha256);
+    expect(parsedSpilled?.byteLength).toBe(
+      Buffer.byteLength(oversizedUtf8, "utf8"),
+    );
+
+    const recovered = await blobStore.getText(spilled.blobSha256!);
+    expect(recovered).toBe(oversizedUtf8);
+  });
+
+  test("enforces per-turn cumulative observation cap and strips thinking/reasoning from entries, blobs, and ContextRef", async () => {
+    const dataHome = makeTempDataDir();
+    const blobStore = createVaultBlobStore({
+      blobsDir: join(dataHome, "blobs"),
+    });
+    const turnBudget = createTurnObservationBudget(2400);
+
+    // First 1800-byte observation fits under 4096 and under 2400 turn cap.
+    const first = await boundAndSpillZone3Observation({
+      id: "t-obs-1",
+      role: "tool",
+      rawContent: {
+        result: "alpha-".repeat(250),
+        thinking: "SECRET_TOOL_THINKING_1",
+        reasoning_content: "SECRET_REASONING_1",
+      },
+      toolName: "fetch_a",
+      callId: "c1",
+      status: "ok",
+      remainingTurnBytes: turnBudget.remainingBytes,
+      blobStore,
+    });
+    turnBudget.consume(first.writtenBytes);
+    expect(first.truncated).toBe(false);
+    expect(first.entry.content).not.toContain("SECRET_TOOL_THINKING_1");
+    expect(first.entry.content).not.toContain("SECRET_REASONING_1");
+
+    // Second 1800-byte observation exceeds remaining turn budget -> forced write-time spill & bound.
+    const second = await boundAndSpillZone3Observation({
+      id: "t-obs-2",
+      role: "tool",
+      rawContent: {
+        result: "beta-".repeat(300),
+        reasoning: "SECRET_REASONING_2",
+      },
+      toolName: "fetch_b",
+      callId: "c2",
+      status: "ok",
+      remainingTurnBytes: turnBudget.remainingBytes,
+      blobStore,
+    });
+    turnBudget.consume(second.writtenBytes);
+    expect(second.truncated).toBe(true);
+    expect(second.spilled).toBe(true);
+    expect(second.writtenBytes).toBeLessThanOrEqual(900);
+
+    const spilledBody = await blobStore.getText(second.blobSha256!);
+    expect(spilledBody).not.toContain("SECRET_REASONING_2");
+
+    // Dirty assistant entry with thinking fields and <think> tags must never enter ContextRef or Zone 3.
+    const dirtyAssistant = {
+      id: "a-dirty",
+      role: "assistant" as const,
+      content:
+        "<think>HIDDEN_CHAIN_OF_THOUGHT</think>\nVisible grounded summary.",
+      thinking: "TOP_SECRET_THINKING_PROP",
+      reasoning_content: "TOP_SECRET_REASONING_CONTENT",
+      reasoning: "TOP_SECRET_REASONING_PROP",
+    } as DialogueEntry;
+
+    const compiled = compileThreeZoneContext({
+      frozenSystemRules: ["Immutable rule."],
+      semiStaticFacts: [{ key: "vault", value: "alpha" }],
+      dialogue: [
+        { id: "u1", role: "user", content: "Run tools" },
+        first.entry,
+        second.entry,
+        dirtyAssistant,
+        { id: "u2", role: "user", content: "Next question" },
+      ],
+      dialogueBudgetBytes: 220,
+    });
+
+    expect(compiled.appliedCompactionTier).toBe(1);
+    expect(compiled.contextRef).toBeDefined();
+    expect(compiled.contextRef!.blobSha256s).toContain(second.blobSha256!);
+    expect(compiled.contextRef!.toolNames).toContain("fetch_a");
+    expect(compiled.contextRef!.toolNames).toContain("fetch_b");
+    expect(compiled.contextRef!.refJson).not.toContain(
+      "HIDDEN_CHAIN_OF_THOUGHT",
+    );
+    expect(compiled.contextRef!.refJson).not.toContain(
+      "TOP_SECRET_THINKING_PROP",
+    );
+    expect(compiled.contextRef!.refJson).not.toContain(
+      "TOP_SECRET_REASONING_CONTENT",
+    );
+    expect(compiled.contextRef!.refJson).not.toContain(
+      "TOP_SECRET_REASONING_PROP",
+    );
+    expect(compiled.zone3AppendOnlyDialogue.at(-1)?.content).toBe(
+      "Next question",
+    );
+  });
+
+  test("enforces deterministic <= 12 KiB ContextRef ceiling and preserves single-cold-write prefix post-compaction", () => {
+    const hugeHeadEntries: DialogueEntry[] = [];
+    for (let i = 0; i < 300; i += 1) {
+      const hex = i.toString(16).padStart(64, "a");
+      hugeHeadEntries.push({
+        id: `entry-${i}`,
+        role: i % 3 === 0 ? "user" : i % 3 === 1 ? "tool" : "assistant",
+        toolName: `tool_identifier_${i}`,
+        blobSha256: hex,
+        touchedPaths: [`notes/section-${i}/document-${i}.md`],
+        producedCommits: [`commit-${i}`],
+        content: `Payload ${i}: ${"detail ".repeat(40)}`,
+      });
+    }
+
+    const refA = buildContextRef({
+      truncatedHeadEntries: hugeHeadEntries,
+      sessionId: "sess-deterministic",
+      zone1Sha256: "b".repeat(64),
+    });
+    const refB = buildContextRef({
+      truncatedHeadEntries: hugeHeadEntries,
+      sessionId: "sess-deterministic",
+      zone1Sha256: "b".repeat(64),
+    });
+
+    expect(refA.refJson).toBe(refB.refJson);
+    expect(refA.byteLength).toBe(Buffer.byteLength(refA.refJson, "utf8"));
+    expect(refA.byteLength).toBeLessThanOrEqual(MAX_CONTEXT_REF_BYTES);
+    expect(refA.span.truncatedCount).toBe(300);
+    expect(refA.blobSha256s.length).toBeGreaterThan(0);
+
+    // Single-cold-write + pure tail-append post-compaction prefix preservation.
+    const rules = ["You are Kveria.", "Cite verified evidence only."];
+    const turns: DialogueEntry[] = [
+      { id: "u1", role: "user", content: "Turn 1 prompt with extra text" },
+      { id: "a1", role: "assistant", content: "Turn 1 answer with extra text" },
+      { id: "u2", role: "user", content: "Turn 2 prompt" },
+      { id: "a2", role: "assistant", content: "Turn 2 answer" },
+      { id: "u3", role: "user", content: "Turn 3 prompt" },
+    ];
+
+    const turn3Compiled = compileThreeZoneContext({
+      frozenSystemRules: rules,
+      semiStaticFacts: [{ key: "rev", value: "3" }],
+      dialogue: turns,
+      dialogueBudgetBytes: 120,
+      sessionId: "sess-cold-write",
+    });
+    expect(turn3Compiled.appliedCompactionTier).toBe(1);
+    expect(turn3Compiled.contextRef).toBeDefined();
+    const msgsTurn3 = buildOpenAiMessagesFromThreeZone(turn3Compiled);
+
+    // Turn 4 resumes pure tail-append from surviving entries + priorContextRef.
+    const turn4Dialogue: DialogueEntry[] = [
+      ...turn3Compiled.zone3AppendOnlyDialogue,
+      { id: "a3", role: "assistant", content: "Turn 3 answer" },
+      { id: "u4", role: "user", content: "Turn 4 follow-up" },
+    ];
+    const turn4Compiled = compileThreeZoneContext({
+      frozenSystemRules: rules,
+      semiStaticFacts: [{ key: "rev", value: "4" }],
+      dialogue: turn4Dialogue,
+      dialogueBudgetBytes: 512,
+      sessionId: "sess-cold-write",
+      priorContextRef: turn3Compiled.contextRef,
+    });
+    expect(turn4Compiled.appliedCompactionTier).toBe(0);
+    expect(turn4Compiled.contextRef?.refJson).toBe(
+      turn3Compiled.contextRef?.refJson,
+    );
+    const msgsTurn4 = buildOpenAiMessagesFromThreeZone(turn4Compiled);
+
+    // Prefix [system, contextRef, ...survivingHistoryBeforeTrailingUser] must be 100% byte-identical.
+    const sharedPrefixLen = msgsTurn3.length - 1;
+    expect(sharedPrefixLen).toBeGreaterThanOrEqual(2);
+    expect(JSON.stringify(msgsTurn4.slice(0, sharedPrefixLen))).toBe(
+      JSON.stringify(msgsTurn3.slice(0, sharedPrefixLen)),
+    );
+  });
+
+  test("strips <think>/<thinking> blocks in O(N) linear time on adversarial unclosed inputs", () => {
+    const adversarial = "<think>a".repeat(1250);
+    expect(adversarial.length).toBe(10_000);
+
+    const startMs = performance.now();
+    const unclosedResult = extractAndStripThinkingBlocks(adversarial);
+    const elapsedMs = performance.now() - startMs;
+
+    expect(elapsedMs).toBeLessThan(20);
+    expect(unclosedResult.cleanText).toBe(adversarial);
+    expect(unclosedResult.thinkingText).toBe("");
+
+    // Case-insensitive <THINK> and <Thinking> paired blocks still strip cleanly alongside an unclosed trailing <think>.
+    const mixed =
+      "head <THINK>secret one</THINK> middle <Thinking>secret two</thinking> tail <think>unclosed";
+    const mixedResult = extractAndStripThinkingBlocks(mixed);
+    expect(mixedResult.thinkingText).toBe("secret one\n\nsecret two");
+    expect(mixedResult.cleanText).toBe("head  middle  tail <think>unclosed");
   });
 });

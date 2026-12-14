@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   AgentRuntimeError,
   assertWithinBudgetCaps,
@@ -6,10 +9,15 @@ import {
   compileThreeZoneContext,
   computeQuoteHash,
   createBuiltInAgentRuntime,
+  createVaultBlobStore,
   estimateAgentTurnCost,
   estimateUtf8Tokens,
   invokeOpenAiCompatibleChat,
+  MAX_CONTEXT_REF_BYTES,
+  openHarnessDatabase,
   openVaultDatabase,
+  parseStructuredObservation,
+  resolveHarnessStoragePaths,
   type AgentBudgetPolicy,
   type AgentErrorCode,
   type AgentProviderConfig,
@@ -20,13 +28,26 @@ import {
 
 const activeServers: Array<{ stop(closeActiveConnections?: boolean): void }> =
   [];
+const tempDirs: string[] = [];
 
 afterEach(() => {
   while (activeServers.length > 0) {
     const server = activeServers.pop();
     server?.stop(true);
   }
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir !== undefined) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
 });
+
+function makeTempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "kveria-agent-rt-"));
+  tempDirs.push(dir);
+  return dir;
+}
 
 function startMockOpenAiServer(
   handler: (request: Request, bodyText: string) => Response | Promise<Response>,
@@ -1196,5 +1217,228 @@ describe("Built-in Agent Runtime & Cost Governance", () => {
     expect(measuredCost.uncachedTokens).toBe(100);
     expect(measuredCost.cacheReadRatio).toBe(0.6);
     expect(measuredCost.totalUsd).toBe(0.002205);
+  });
+
+  test("spills > 4 KiB tool outputs to VaultBlobStore, enforces per-turn cap, strips thinking, and persists <= 12 KiB ContextRef", async () => {
+    const dataDir = makeTempDir();
+    const harnessPaths = resolveHarnessStoragePaths("vault-kvr-36", {
+      KVERIA_DATA_PATH: dataDir,
+    });
+    const blobStore = createVaultBlobStore({ blobsDir: harnessPaths.blobsDir });
+    const harnessDb = await openHarnessDatabase({
+      filename: harnessPaths.harnessDatabaseFile,
+    });
+
+    try {
+      const capturedWireRequests: Array<
+        Array<{ readonly role: string; readonly content: string | null }>
+      > = [];
+      let turnPhase = 0;
+
+      const serverUrl = startMockOpenAiServer((_req, bodyText) => {
+        const body = JSON.parse(bodyText) as {
+          readonly messages: Array<{
+            readonly role: string;
+            readonly content: string | null;
+          }>;
+        };
+        capturedWireRequests.push(body.messages);
+        turnPhase += 1;
+
+        if (turnPhase === 1) {
+          return Response.json({
+            choices: [
+              {
+                finish_reason: "tool_calls",
+                message: {
+                  content: "<think>PLAN_SECRET_STEP_1</think>",
+                  tool_calls: [
+                    {
+                      id: "call_huge",
+                      type: "function",
+                      function: {
+                        name: "read_large_doc",
+                        arguments: JSON.stringify({ doc: "adr-0011.md" }),
+                      },
+                    },
+                    {
+                      id: "call_cap",
+                      type: "function",
+                      function: {
+                        name: "read_extra_doc",
+                        arguments: JSON.stringify({ doc: "extra.md" }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          });
+        }
+
+        if (turnPhase === 2) {
+          return Response.json({
+            choices: [
+              {
+                finish_reason: "stop",
+                message: {
+                  content:
+                    "<think>PRIVATE_REASONING_ALPHA</think>\nTurn 1 grounded answer.",
+                  reasoning_content: "TOP_LEVEL_REASONING_NEVER_STORED",
+                },
+              },
+            ],
+            usage: { prompt_tokens: 300, completion_tokens: 20 },
+          });
+        }
+
+        return Response.json({
+          choices: [
+            {
+              finish_reason: "stop",
+              message: {
+                content: `Reply phase ${turnPhase}`,
+              },
+            },
+          ],
+          usage: {
+            prompt_tokens: 250,
+            prompt_tokens_details: { cached_tokens: 180 },
+            completion_tokens: 15,
+          },
+        });
+      });
+
+      const liveThinkingDeltas: string[] = [];
+      const hugeDocText = `HEADER_MARKER_${"vault-evidence-".repeat(450)}_TAIL`;
+      expect(Buffer.byteLength(hugeDocText, "utf8")).toBeGreaterThan(4096);
+
+      const runtime = createBuiltInAgentRuntime({
+        provider: makeCloudProvider(serverUrl),
+        budgetPolicy: makeBudgetPolicy({
+          dialogueBudgetBytes: 2000,
+          observationSpillThresholdBytes: 4096,
+          perTurnObservationCapBytes: 1400,
+          observationPreviewMaxBytes: 512,
+        }),
+        frozenSystemRules: [
+          "You are Kveria.",
+          "Cite verified vault evidence only.",
+        ],
+        blobStore,
+        harnessDatabase: harnessDb,
+        sessionId: "sess-kvr-36",
+        vaultId: "vault-kvr-36",
+      });
+
+      // Turn 1: executes two tools (> 4 KiB spill + per-turn cap) and emits live thinking.
+      const res1 = await runtime.runTurn({
+        question: "Inspect ADR-0011 and extra notes",
+        touchedPaths: ["docs/adr-0011.md"],
+        producedCommits: ["commit-kvr-36"],
+        onThinkingDelta: (delta) => liveThinkingDeltas.push(delta),
+        tools: [
+          {
+            name: "read_large_doc",
+            description: "Read large doc",
+            parametersSchema: { type: "object", properties: {} },
+            execute: () => ({
+              body: hugeDocText,
+              thinking: "TOOL_THINKING_SHOULD_STRIP",
+              reasoning: "TOOL_REASONING_SHOULD_STRIP",
+            }),
+          },
+          {
+            name: "read_extra_doc",
+            description: "Read extra doc",
+            parametersSchema: { type: "object", properties: {} },
+            execute: () => "extra-segment-".repeat(90),
+          },
+        ],
+      });
+
+      expect(liveThinkingDeltas).toEqual([
+        "PLAN_SECRET_STEP_1",
+        "PRIVATE_REASONING_ALPHA",
+      ]);
+      expect(res1.answer).toBe("Turn 1 grounded answer.");
+      expect(res1.spilledBlobHashes).toBeDefined();
+      expect(res1.spilledBlobHashes!.length).toBe(2);
+
+      // Verify full sanitized payload round-trips from $KVERIA_DATA_PATH/vaults/<vaultId>/blobs/ without thinking fields.
+      const firstSpilledRaw = await blobStore.getText(
+        res1.spilledBlobHashes![0]!,
+      );
+      expect(firstSpilledRaw).toContain("HEADER_MARKER_");
+      expect(firstSpilledRaw).not.toContain("TOOL_THINKING_SHOULD_STRIP");
+      expect(firstSpilledRaw).not.toContain("TOOL_REASONING_SHOULD_STRIP");
+
+      // Verify wire tool messages sent to model were bounded structured envelopes.
+      const toolWireMessages = capturedWireRequests[1]!.filter(
+        (m) => m.role === "tool",
+      );
+      expect(toolWireMessages).toHaveLength(2);
+      const env1 = parseStructuredObservation(toolWireMessages[0]!.content!);
+      const env2 = parseStructuredObservation(toolWireMessages[1]!.content!);
+      expect(env1?.truncated).toBe(true);
+      expect(env1?.toolName).toBe("read_large_doc");
+      expect(env1?.callId).toBe("call_huge");
+      expect(env1?.status).toBe("ok");
+      expect(env1?.blobSha256).toBe(res1.spilledBlobHashes![0]);
+      expect(env2?.truncated).toBe(true);
+      expect(env2?.toolName).toBe("read_extra_doc");
+
+      // Turn 2 & Turn 3 push Zone 3 past dialogueBudgetBytes=1800 -> triggers head truncation + ContextRef.
+      const res2 = await runtime.runTurn({
+        question: `Turn 2 detail: ${"z".repeat(400)}`,
+      });
+      expect(res2.contextRef).toBeUndefined();
+
+      const res3 = await runtime.runTurn({
+        question: `Turn 3 triggers compaction: ${"w".repeat(600)}`,
+      });
+      expect(res3.contextRef).toBeDefined();
+      expect(res3.contextRef!.byteLength).toBeLessThanOrEqual(
+        MAX_CONTEXT_REF_BYTES,
+      );
+      expect(res3.contextRef!.blobSha256s).toContain(
+        res1.spilledBlobHashes![0]!,
+      );
+      expect(res3.contextRef!.toolNames).toContain("read_large_doc");
+      expect(res3.contextRef!.refJson).not.toContain("PRIVATE_REASONING_ALPHA");
+      expect(res3.contextRef!.refJson).not.toContain("PLAN_SECRET_STEP_1");
+      expect(res3.contextRef!.refJson).not.toContain(
+        "TOP_LEVEL_REASONING_NEVER_STORED",
+      );
+
+      // Verify HarnessDatabase persisted ContextRef & CompactionLog and preserves blob GC refs.
+      const persistedRefs = harnessDb.listContextRefs("sess-kvr-36");
+      const persistedLogs = harnessDb.listCompactionLogs("sess-kvr-36");
+      expect(persistedRefs).toHaveLength(1);
+      expect(persistedLogs).toHaveLength(1);
+      expect(persistedRefs[0]!.byteLength).toBeLessThanOrEqual(
+        MAX_CONTEXT_REF_BYTES,
+      );
+      const liveRefs = harnessDb.collectReferencedBlobHashes();
+      expect(liveRefs.has(res1.spilledBlobHashes![0]!)).toBe(true);
+
+      // Turn 4 resumes pure tail-append with byte-identical prefix [system, ContextRef, ...survivingHistory].
+      const res4 = await runtime.runTurn({
+        question: "Turn 4 post-compaction follow-up",
+      });
+      expect(res4.contextRef?.refJson).toBe(res3.contextRef?.refJson);
+      expect(harnessDb.listContextRefs("sess-kvr-36")).toHaveLength(1);
+
+      const reqTurn3 = capturedWireRequests.at(-2)!;
+      const reqTurn4 = capturedWireRequests.at(-1)!;
+      const sharedPrefixCount = reqTurn3.length - 1;
+      expect(sharedPrefixCount).toBeGreaterThanOrEqual(2);
+      expect(JSON.stringify(reqTurn4.slice(0, sharedPrefixCount))).toBe(
+        JSON.stringify(reqTurn3.slice(0, sharedPrefixCount)),
+      );
+      expect(reqTurn4[1]!.content).toContain("[ContextRef]");
+    } finally {
+      harnessDb.close();
+    }
   });
 });

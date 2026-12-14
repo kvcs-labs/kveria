@@ -1,8 +1,12 @@
 import type {
   CompiledThreeZoneContext,
+  ContextRef,
+  ObservationSpillCallback,
   PeerAgentContext,
   SnapshotFact,
 } from "../context/three-zone.ts";
+import type { VaultBlobStore } from "../harness/blob-store.ts";
+import type { HarnessDatabase } from "../harness/harness-database.ts";
 import type {
   HostScopedFetchFn,
   PluginCredentialHandle,
@@ -78,6 +82,12 @@ export interface AgentBudgetPolicy {
   readonly maxOutputTokens: number;
   /** Maximum UTF-8 byte budget allocated to Zone 3 dialogue compaction. */
   readonly dialogueBudgetBytes: number;
+  /** Per-observation write-time spill threshold in UTF-8 bytes (default `4096`). */
+  readonly observationSpillThresholdBytes?: number;
+  /** Cumulative Zone 3 observation cap per turn in UTF-8 bytes (default `16384`). */
+  readonly perTurnObservationCapBytes?: number;
+  /** Maximum UTF-8 bytes retained for `preview` inside spilled observations (default `1024`). */
+  readonly observationPreviewMaxBytes?: number;
 }
 
 /** Pre-flight UX tier emitted by stratified cost estimation. */
@@ -283,6 +293,12 @@ export interface AgentTurnRequest {
   readonly onConfirmCost?: AgentCostConfirmationHandler;
   /** Optional per-turn override for local `L0` + `FTS5` evidence retrieval. */
   readonly retrieveFallbackEvidence?: AgentFallbackEvidenceRetriever;
+  /** Optional live UI callback receiving stripped thinking/reasoning traces without persistence. */
+  readonly onThinkingDelta?: (thinkingText: string) => void;
+  /** Optional Vault-relative or source paths touched during this turn. */
+  readonly touchedPaths?: readonly string[];
+  /** Optional KVCS commit identifiers produced during this turn. */
+  readonly producedCommits?: readonly string[];
 }
 
 /** Result returned by `BuiltInAgentRuntime.runTurn`. */
@@ -321,6 +337,10 @@ export interface AgentTurnResult {
   readonly cacheReadRatio?: number;
   /** Compiled Three-Zone context for this turn, backfilled with measured cache telemetry. */
   readonly compiledContext?: CompiledThreeZoneContext;
+  /** Content-addressed SHA-256 digests of payloads spilled to `VaultBlobStore` during this turn. */
+  readonly spilledBlobHashes?: readonly string[];
+  /** Active `<= 12 KiB` `ContextRef` pointer when head truncation occurred or is active. */
+  readonly contextRef?: ContextRef;
 }
 
 /** Construction options for `createBuiltInAgentRuntime`. */
@@ -345,4 +365,14 @@ export interface BuiltInAgentRuntimeOptions {
   readonly qcceCorpus?: readonly QcceCandidateRecord[];
   /** Optional horizon cutoff applied when running QCCE over `qcceCorpus`. */
   readonly maxCommitSeq?: number;
+  /** Optional Vault-scoped SHA-256 blob store for write-time 4 KiB observation spilling. */
+  readonly blobStore?: VaultBlobStore;
+  /** Optional spill callback used when `blobStore` is not provided. */
+  readonly onSpillBlob?: ObservationSpillCallback;
+  /** Optional Vault-scoped `harness.sqlite` ledger for append-only turns, `ContextRef`, and `CompactionLog`. */
+  readonly harnessDatabase?: HarnessDatabase;
+  /** Active session identifier used when persisting turns and compaction logs to `harnessDatabase`. */
+  readonly sessionId?: string;
+  /** Vault identifier used when auto-initializing a missing session in `harnessDatabase`. */
+  readonly vaultId?: string;
 }
