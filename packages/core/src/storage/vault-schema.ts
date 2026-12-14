@@ -6,7 +6,7 @@ export interface VaultMigration {
 }
 
 /** Current target schema version for Vault SQLite ledgers. */
-export const VAULT_SCHEMA_VERSION = 1;
+export const VAULT_SCHEMA_VERSION = 2;
 
 /** Ordered list of forward-only migrations applied to Vault SQLite ledgers. */
 export const VAULT_MIGRATIONS: readonly VaultMigration[] = [
@@ -117,6 +117,136 @@ export const VAULT_MIGRATIONS: readonly VaultMigration[] = [
         payload_sha256 TEXT NOT NULL,
         created_at TEXT NOT NULL
       );`,
+    ],
+  },
+  {
+    version: 2,
+    name: "kvcs_commit_parents_dag_and_ledger_guard",
+    upSql: [
+      `CREATE TABLE IF NOT EXISTS kvcs_commit_parents (
+        commit_id TEXT NOT NULL REFERENCES kvcs_commits(commit_id) ON DELETE CASCADE,
+        parent_id TEXT NOT NULL REFERENCES kvcs_commits(commit_id) ON DELETE CASCADE,
+        ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+        PRIMARY KEY (commit_id, parent_id),
+        CHECK (commit_id <> parent_id)
+      );`,
+      `CREATE INDEX IF NOT EXISTS idx_kvcs_commit_parents_parent
+        ON kvcs_commit_parents(parent_id, ordinal);`,
+      `CREATE INDEX IF NOT EXISTS idx_kvcs_commit_parents_commit_ordinal
+        ON kvcs_commit_parents(commit_id, ordinal);`,
+      `CREATE INDEX IF NOT EXISTS idx_source_chunks_commit_seq
+        ON source_chunks(commit_seq);`,
+      `INSERT OR IGNORE INTO kvcs_commit_parents (commit_id, parent_id, ordinal)
+      SELECT
+        c.commit_id,
+        CAST(je.value AS TEXT) AS parent_id,
+        CAST(je.key AS INTEGER) AS ordinal
+      FROM kvcs_commits AS c
+      JOIN json_each(
+        CASE
+          WHEN json_valid(c.payload_json)
+            AND json_type(c.payload_json, '$.parentIds') = 'array'
+            THEN json_extract(c.payload_json, '$.parentIds')
+          WHEN json_valid(c.payload_json)
+            AND json_type(c.payload_json, '$.parent_commit_ids') = 'array'
+            THEN json_extract(c.payload_json, '$.parent_commit_ids')
+          WHEN json_valid(c.payload_json)
+            AND json_type(c.payload_json, '$.parent_ids') = 'array'
+            THEN json_extract(c.payload_json, '$.parent_ids')
+          ELSE '[]'
+        END
+      ) AS je
+      JOIN kvcs_commits AS p
+        ON p.commit_id = CAST(je.value AS TEXT)
+      WHERE je.type = 'text'
+        AND CAST(je.value AS TEXT) <> c.commit_id
+      ORDER BY c.commit_seq ASC, CAST(je.key AS INTEGER) ASC;`,
+      `INSERT OR IGNORE INTO kvcs_commit_parents (commit_id, parent_id, ordinal)
+      SELECT
+        c.commit_id,
+        p.commit_id,
+        0
+      FROM kvcs_commits AS c
+      JOIN kvcs_commits AS p
+        ON p.commit_id = COALESCE(
+          CASE
+            WHEN json_valid(c.payload_json)
+              AND json_type(c.payload_json, '$.parentId') = 'text'
+              THEN CAST(json_extract(c.payload_json, '$.parentId') AS TEXT)
+          END,
+          CASE
+            WHEN json_valid(c.payload_json)
+              AND json_type(c.payload_json, '$.parent_id') = 'text'
+              THEN CAST(json_extract(c.payload_json, '$.parent_id') AS TEXT)
+          END
+        )
+      WHERE p.commit_id <> c.commit_id
+        AND NOT EXISTS (
+          SELECT 1 FROM kvcs_commit_parents AS kcp WHERE kcp.commit_id = c.commit_id
+        );`,
+      `INSERT OR IGNORE INTO kvcs_commit_parents (commit_id, parent_id, ordinal)
+      SELECT
+        c.commit_id,
+        p.commit_id,
+        0
+      FROM kvcs_commits AS c
+      JOIN kvcs_commits AS p
+        ON p.commit_seq = c.parent_seq
+      WHERE c.parent_seq IS NOT NULL
+        AND p.commit_id <> c.commit_id
+        AND (
+          NOT json_valid(c.payload_json)
+          OR (
+            json_type(c.payload_json, '$.parentIds') IS NULL
+            AND json_type(c.payload_json, '$.parent_commit_ids') IS NULL
+            AND json_type(c.payload_json, '$.parent_ids') IS NULL
+          )
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM kvcs_commit_parents AS kcp WHERE kcp.commit_id = c.commit_id
+        );`,
+      `CREATE TABLE IF NOT EXISTS kvcs_ledger_guard (
+        guard_id INTEGER PRIMARY KEY CHECK (guard_id = 1),
+        writer_token TEXT
+      );`,
+      `INSERT OR IGNORE INTO kvcs_ledger_guard (guard_id, writer_token)
+      VALUES (1, NULL);`,
+      `CREATE TRIGGER IF NOT EXISTS trg_kvcs_commits_guard_insert
+        BEFORE INSERT ON kvcs_commits
+        WHEN (SELECT writer_token FROM kvcs_ledger_guard WHERE guard_id = 1) IS NULL
+      BEGIN
+        SELECT RAISE(ABORT, 'KVCS_LEDGER_GUARD: direct INSERT into kvcs_commits is forbidden; use @kvcs/core KvcsVaultLedger');
+      END;`,
+      `CREATE TRIGGER IF NOT EXISTS trg_kvcs_commits_guard_update
+        BEFORE UPDATE ON kvcs_commits
+        WHEN (SELECT writer_token FROM kvcs_ledger_guard WHERE guard_id = 1) IS NULL
+      BEGIN
+        SELECT RAISE(ABORT, 'KVCS_LEDGER_GUARD: direct UPDATE on kvcs_commits is forbidden; use @kvcs/core KvcsVaultLedger');
+      END;`,
+      `CREATE TRIGGER IF NOT EXISTS trg_kvcs_commits_guard_delete
+        BEFORE DELETE ON kvcs_commits
+        WHEN (SELECT writer_token FROM kvcs_ledger_guard WHERE guard_id = 1) IS NULL
+      BEGIN
+        SELECT RAISE(ABORT, 'KVCS_LEDGER_GUARD: direct DELETE from kvcs_commits is forbidden; use @kvcs/core KvcsVaultLedger');
+      END;`,
+      `CREATE TRIGGER IF NOT EXISTS trg_kvcs_commit_parents_guard_insert
+        BEFORE INSERT ON kvcs_commit_parents
+        WHEN (SELECT writer_token FROM kvcs_ledger_guard WHERE guard_id = 1) IS NULL
+      BEGIN
+        SELECT RAISE(ABORT, 'KVCS_LEDGER_GUARD: direct INSERT into kvcs_commit_parents is forbidden; use @kvcs/core KvcsVaultLedger');
+      END;`,
+      `CREATE TRIGGER IF NOT EXISTS trg_kvcs_commit_parents_guard_update
+        BEFORE UPDATE ON kvcs_commit_parents
+        WHEN (SELECT writer_token FROM kvcs_ledger_guard WHERE guard_id = 1) IS NULL
+      BEGIN
+        SELECT RAISE(ABORT, 'KVCS_LEDGER_GUARD: direct UPDATE on kvcs_commit_parents is forbidden; use @kvcs/core KvcsVaultLedger');
+      END;`,
+      `CREATE TRIGGER IF NOT EXISTS trg_kvcs_commit_parents_guard_delete
+        BEFORE DELETE ON kvcs_commit_parents
+        WHEN (SELECT writer_token FROM kvcs_ledger_guard WHERE guard_id = 1) IS NULL
+      BEGIN
+        SELECT RAISE(ABORT, 'KVCS_LEDGER_GUARD: direct DELETE from kvcs_commit_parents is forbidden; use @kvcs/core KvcsVaultLedger');
+      END;`,
     ],
   },
 ];
