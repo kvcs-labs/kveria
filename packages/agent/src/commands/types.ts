@@ -387,59 +387,96 @@ export interface CoreCommandContext {
 
 /** Structural MCP tool descriptor compatible with `@kveria/mcp` without package coupling. */
 export interface McpDiscoveredToolLike {
+  /** Attached MCP server identifier owning this tool. */
   readonly serverId: string;
+  /** Raw tool name advertised by the MCP server. */
   readonly name: string;
+  /** Collision-free qualified tool identifier (`mcp__<serverId>__<name>`). */
   readonly qualifiedName: string;
+  /** Optional human-readable description provided by the MCP server. */
   readonly description?: string;
+  /** JSON Schema object describing accepted arguments. */
   readonly inputSchema: Record<string, unknown>;
+  /** Optional MCP tool hint annotations (`readOnlyHint`, `destructiveHint`, etc.). */
   readonly annotations?: Readonly<Record<string, unknown>>;
 }
 
 /** Structural attached MCP server snapshot compatible with `@kveria/mcp`. */
 export interface McpAttachedServerInfoLike {
+  /** Attached MCP server identifier. */
   readonly id: string;
+  /** Human-readable server display name. */
   readonly displayName: string;
+  /** Transport mechanism (`"stdio"`, `"remote"`, or `"custom"`). */
   readonly transportType: "stdio" | "remote" | "custom";
+  /** Current connection status. */
   readonly status: "connected" | "disconnected" | "error";
+  /** Sanitized command name or endpoint URL (without credentials). */
   readonly target: string;
+  /** Resolved executable path on `PATH` for `stdio` servers, when resolved. */
   readonly resolvedCommand?: string;
+  /** Capability gated by the security lattice (`"process:spawn"`, `"network:outbound"`, etc.). */
   readonly capability: string;
+  /** ISO-8601 UTC timestamp when the server attached. */
   readonly attachedAt: string;
+  /** Discovered tools exposed by this server. */
   readonly tools: readonly McpDiscoveredToolLike[];
+  /** Server implementation metadata returned by MCP `initialize`, if reported. */
   readonly serverVersion?: {
+    /** Server implementation name. */
     readonly name: string;
+    /** Optional server implementation version string. */
     readonly version?: string;
   };
+  /** Optional server instructions returned by MCP `initialize`. */
   readonly instructions?: string;
+  /** Sorted list of environment variable names passed to `stdio` subprocesses. */
   readonly scrubbedEnvKeys?: readonly string[];
+  /** Optional sanitized error diagnostic when `status === "error"`. */
   readonly lastError?: string;
 }
 
 /** Structural attachment input accepted by `McpClientManagerLike.attach`. */
 export interface McpServerAttachmentInputLike {
+  /** Unique lowercase identifier (`^[a-z0-9][a-z0-9._-]{0,63}$`) for this server. */
   readonly id: string;
+  /** Optional human-readable display name. */
   readonly displayName?: string;
+  /** Transport descriptor (`stdio` subprocess or `remote` HTTP/SSE endpoint). */
   readonly transport:
     | {
+        /** Discriminator for stdio child-process MCP servers. */
         readonly type: "stdio";
+        /** Executable command name or path. */
         readonly command: string;
+        /** Optional CLI arguments passed with `shell: false`. */
         readonly args?: readonly string[];
+        /** Explicit extra environment variable names allowlisted for this server. */
         readonly allowedEnvKeys?: readonly string[];
       }
     | {
+        /** Discriminator for remote HTTP/SSE MCP servers. */
         readonly type: "remote";
+        /** HTTP(S) endpoint URL. */
         readonly url: string;
+        /** Remote transport protocol (`"streamable-http"` or `"sse"`). */
         readonly protocol?: "streamable-http" | "sse";
       };
+  /** When `true`, detaches and replaces an existing server sharing `id`. */
   readonly replace?: boolean;
 }
 
 /** Structural MCP client status snapshot compatible with `@kveria/mcp`. */
 export interface McpManagerStatusSnapshotLike {
+  /** Number of currently tracked attached servers. */
   readonly attachedCount: number;
+  /** Total number of discovered tools across tracked servers. */
   readonly totalToolCount: number;
+  /** Whether global MCP/plugin execution is enabled. */
   readonly globalPluginsEnabled: boolean;
+  /** Whether Air-Gapped intranet-only mode is active. */
   readonly airGappedIntranetOnly: boolean;
+  /** Attached server snapshots sorted deterministically by `id`. */
   readonly servers: readonly McpAttachedServerInfoLike[];
 }
 
@@ -448,20 +485,57 @@ export interface McpManagerStatusSnapshotLike {
  * `@kveria/agent` remains strictly acyclic in the monorepo dependency DAG.
  */
 export interface McpClientManagerLike {
+  /**
+   * Validates capability permissions, allowlists, and endpoints, then attaches
+   * an external MCP server and discovers its tools.
+   *
+   * @param config Server attachment descriptor (`stdio` or `remote`).
+   * @returns Attached server snapshot including discovered tools.
+   */
   attach(
     config: McpServerAttachmentInputLike,
   ): Promise<McpAttachedServerInfoLike>;
+  /**
+   * Cleanly closes and detaches an attached MCP server by identifier.
+   *
+   * @param serverId Attached server identifier.
+   * @returns Summary of detached server ID and removed tool count.
+   */
   detach(serverId: string): Promise<{
     readonly id: string;
     readonly detached: boolean;
     readonly removedToolCount: number;
   }>;
+  /**
+   * Lists all attached MCP servers sorted deterministically by `id`.
+   *
+   * @returns Readonly array of attached server snapshots.
+   */
   listServers(): readonly McpAttachedServerInfoLike[];
+  /**
+   * Returns metadata for a single attached MCP server, or `undefined`.
+   *
+   * @param serverId Attached server identifier.
+   * @returns Server snapshot if attached, otherwise `undefined`.
+   */
   getServer(serverId: string): McpAttachedServerInfoLike | undefined;
+  /**
+   * Returns discovered tools across all attached servers or a single server,
+   * optionally refreshing via live `tools/list` RPC calls.
+   *
+   * @param options Optional server ID filter and live `refresh` toggle.
+   * @returns Deterministically sorted array of discovered tool descriptors.
+   */
   listTools(options?: {
     readonly serverId?: string;
     readonly refresh?: boolean;
   }): Promise<readonly McpDiscoveredToolLike[]>;
+  /**
+   * Returns a manager status snapshot across all attached servers or one server.
+   *
+   * @param serverId Optional server ID to inspect.
+   * @returns Status snapshot with server counts, tool totals, and policy posture.
+   */
   getStatus(serverId?: string): McpManagerStatusSnapshotLike;
 }
 

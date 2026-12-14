@@ -5,6 +5,7 @@ import {
   assertSafeSubprocessCommand,
   type CapabilityGrantMode,
   computeManifestSha256,
+  DISALLOWED_SUBPROCESS_RUNNERS,
   type EnvMap,
   evaluateCapabilityAccess,
   extractCommandBasename,
@@ -415,6 +416,42 @@ function isBinaryAllowlisted(
   return false;
 }
 
+function assertStdioBinaryAllowed(
+  serverId: string,
+  command: string,
+  resolvedCommand: string,
+  allowedBinaries: readonly string[] | undefined,
+): void {
+  let canonicalResolved = resolvedCommand;
+  try {
+    canonicalResolved = realpathSync(resolvedCommand);
+  } catch {
+    // Keep resolvedCommand when custom commandResolver returns a virtual path.
+  }
+
+  for (const candidate of [command, resolvedCommand, canonicalResolved]) {
+    const base = extractCommandBasename(candidate);
+    if (DISALLOWED_SUBPROCESS_RUNNERS.has(base)) {
+      throw new KveriaMcpError(
+        "INVALID_COMMAND",
+        `MCP server executable "${command}" resolves to disallowed on-the-fly runner "${base}".`,
+        { serverId, command, runner: base },
+      );
+    }
+  }
+
+  if (
+    allowedBinaries !== undefined &&
+    !isBinaryAllowlisted(command, resolvedCommand, allowedBinaries)
+  ) {
+    throw new KveriaMcpError(
+      "BINARY_NOT_ALLOWED",
+      `MCP server executable "${command}" is not in allowedBinaries.`,
+      { serverId, command },
+    );
+  }
+}
+
 function validateStdioCwd(cwd: string): string {
   const trimmed = cwd.trim();
   if (trimmed.length === 0 || trimmed.includes("\0")) {
@@ -803,21 +840,12 @@ export class McpClientManager {
         );
       }
       resolvedCommand = resolved;
-
-      if (
-        this.policy.allowedBinaries !== undefined &&
-        !isBinaryAllowlisted(
-          safeCommand,
-          resolvedCommand,
-          this.policy.allowedBinaries,
-        )
-      ) {
-        throw new KveriaMcpError(
-          "BINARY_NOT_ALLOWED",
-          `MCP server executable "${safeCommand}" is not in allowedBinaries.`,
-          { serverId: id, command: safeCommand },
-        );
-      }
+      assertStdioBinaryAllowed(
+        id,
+        safeCommand,
+        resolvedCommand,
+        this.policy.allowedBinaries,
+      );
 
       if (config.transport.cwd !== undefined) {
         validatedCwd = validateStdioCwd(config.transport.cwd);
@@ -1104,7 +1132,15 @@ export class McpClientManager {
       entry.target,
     );
 
-    if (entry.transportType === "remote") {
+    if (entry.transportType === "stdio") {
+      const stdioTransport = entry.config.transport as McpStdioTransportConfig;
+      assertStdioBinaryAllowed(
+        id,
+        stdioTransport.command,
+        entry.resolvedCommand ?? stdioTransport.command,
+        this.policy.allowedBinaries,
+      );
+    } else if (entry.transportType === "remote") {
       try {
         validateRemoteEndpointUrl(
           (entry.config.transport as McpRemoteTransportConfig).url,

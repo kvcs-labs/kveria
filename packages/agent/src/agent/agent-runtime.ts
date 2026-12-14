@@ -837,28 +837,43 @@ export function createBuiltInAgentRuntime(
     request: AgentTurnRequest,
     sessionId: string | undefined,
   ): readonly string[] {
+    const maxSkills =
+      options.skillMaxCount !== undefined
+        ? Math.max(1, Math.floor(options.skillMaxCount))
+        : undefined;
     const selected: SkillDescriptor[] = [];
     const seen = new Set<string>();
 
-    for (const explicitSkill of request.activeSkills ?? []) {
-      if (!seen.has(explicitSkill.name)) {
-        seen.add(explicitSkill.name);
-        selected.push(explicitSkill);
+    const tryPushSkill = (skill: SkillDescriptor): void => {
+      if (seen.has(skill.name)) {
+        return;
       }
+      if (maxSkills !== undefined && selected.length >= maxSkills) {
+        return;
+      }
+      seen.add(skill.name);
+      selected.push(skill);
+    };
+
+    for (const explicitSkill of request.activeSkills ?? []) {
+      tryPushSkill(explicitSkill);
     }
 
-    if (options.skillCatalog !== undefined) {
+    if (
+      options.skillCatalog !== undefined &&
+      (maxSkills === undefined || selected.length < maxSkills)
+    ) {
       const matched = options.skillCatalog.matchForPrompt(request.question, {
         sessionId,
         includeTriggerMatches: request.autoMatchSkills,
-        maxSkills: options.skillMaxCount,
+        maxSkills:
+          maxSkills !== undefined
+            ? Math.max(1, maxSkills - selected.length)
+            : undefined,
         maxBytes: options.skillMaxBytes,
       });
       for (const hit of matched) {
-        if (!seen.has(hit.skill.name)) {
-          seen.add(hit.skill.name);
-          selected.push(hit.skill);
-        }
+        tryPushSkill(hit.skill);
       }
     }
 

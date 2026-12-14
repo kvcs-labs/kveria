@@ -67,14 +67,23 @@ export interface SkillDescriptor {
 
 /** Lightweight skill catalog summary without loading full instruction body into prompts. */
 export interface SkillSummary {
+  /** Unique skill identifier from `SKILL.md` frontmatter `name`. */
   readonly name: string;
+  /** Plain-language skill summary from frontmatter `description`. */
   readonly description: string;
+  /** Optional trigger phrases or keywords from frontmatter `triggers`. */
   readonly triggers: readonly string[];
+  /** Discovery origin tier (`"vault"`, `"user"`, or `"plugin"`). */
   readonly sourceKind: SkillSourceKind;
+  /** Owning Vault ID, `"user"`, or `.kvpkg` plugin ID. */
   readonly sourceId: string;
+  /** Canonical path to `SKILL.md`. */
   readonly skillFilePath: string;
+  /** Skill-relative POSIX paths of bundled script files (never executed automatically). */
   readonly bundledScripts: readonly string[];
+  /** Always `true`: bundled scripts require explicit user approval before execution. */
   readonly scriptsRequireApproval: true;
+  /** Whether this skill is currently activated for the active session scope. */
   readonly active: boolean;
 }
 
@@ -115,9 +124,13 @@ export interface PluginSkillRootInput {
 
 /** Metadata about a root directory scanned during `discoverSkills`. */
 export interface SkillRootInfo {
+  /** Discovery origin tier (`"vault"`, `"user"`, or `"plugin"`). */
   readonly sourceKind: SkillSourceKind;
+  /** Owning Vault ID, `"user"`, or `.kvpkg` plugin ID. */
   readonly sourceId: string;
+  /** Filesystem root directory scanned for `SKILL.md` entries. */
   readonly rootDir: string;
+  /** Whether the root directory existed on disk during discovery. */
   readonly existed: boolean;
 }
 
@@ -156,8 +169,11 @@ export type SkillMatchReason = "explicit" | "trigger";
 
 /** Skill matched for a prompt turn along with selection reason. */
 export interface MatchedSkill {
+  /** Full resolved `SkillDescriptor` selected for trailing-turn injection. */
   readonly skill: SkillDescriptor;
+  /** Whether selection came from `/skills use` (`"explicit"`) or prompt triggers (`"trigger"`). */
   readonly reason: SkillMatchReason;
+  /** Trigger phrases that matched the prompt when `reason === "trigger"`. */
   readonly matchedTriggers: readonly string[];
 }
 

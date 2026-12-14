@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -697,6 +698,72 @@ await server.connect(new StdioServerTransport());
         hasOpenAiKey: false,
         allowedToken: "allowlisted-value",
       });
+    } finally {
+      await manager.detachAll();
+    }
+  });
+
+  test("rejects symlinked disallowed runners via realpathSync and re-verifies allowedBinaries on callTool after setPolicy narrowing", async () => {
+    const dir = makeTempDir();
+    const binDir = join(dir, "bin");
+    mkdirSync(binDir, { recursive: true });
+
+    const realRunner = join(binDir, "npx");
+    writeFileSync(realRunner, "#!/bin/sh\nexit 0\n", "utf8");
+    chmodSync(realRunner, 0o755);
+
+    const symlinkAlias = join(binDir, "safe-looking-mcp");
+    symlinkSync(realRunner, symlinkAlias);
+
+    const trustedBin = join(binDir, "trusted-mcp");
+    writeFileSync(trustedBin, "#!/bin/sh\nexit 0\n", "utf8");
+    chmodSync(trustedBin, 0o755);
+
+    const manager = createMcpClientManager({
+      env: { PATH: binDir, HOME: dir },
+      policy: {
+        globalPluginsEnabled: true,
+        profileGrants: { "process:spawn": "allow" },
+        allowedBinaries: ["safe-looking-mcp", "trusted-mcp"],
+      },
+      transportFactory: async () => {
+        const server = createEchoMcpServer("stdio-policy-check", 1);
+        const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+        await server.connect(serverT);
+        return clientT;
+      },
+    });
+
+    try {
+      await expectMcpRejectsCode(
+        manager.attach({
+          id: "symlinked-runner",
+          transport: { type: "stdio", command: "safe-looking-mcp" },
+        }),
+        "INVALID_COMMAND",
+      );
+
+      await manager.attach({
+        id: "trusted-stdio",
+        transport: { type: "stdio", command: "trusted-mcp" },
+      });
+
+      const okRes = await manager.callTool("trusted-stdio", "echo", {
+        text: "before",
+      });
+      expect(okRes.isError).toBe(false);
+
+      // Narrow allowedBinaries after attach; subsequent callTool must fail closed.
+      manager.setPolicy({
+        globalPluginsEnabled: true,
+        profileGrants: { "process:spawn": "allow" },
+        allowedBinaries: [],
+      });
+
+      await expectMcpRejectsCode(
+        manager.callTool("trusted-stdio", "echo", { text: "after" }),
+        "BINARY_NOT_ALLOWED",
+      );
     } finally {
       await manager.detachAll();
     }

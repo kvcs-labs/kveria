@@ -414,4 +414,87 @@ Body text.
       db.close();
     }
   });
+
+  test("enforces combined skillMaxCount uniformly across explicit request.activeSkills and skillCatalog matches", async () => {
+    const root = makeTempDir();
+    const configDir = join(root, "kveria-config");
+    mkdirSync(join(configDir, "skills", "catalog-one"), { recursive: true });
+    mkdirSync(join(configDir, "skills", "catalog-two"), { recursive: true });
+
+    writeFileSync(
+      join(configDir, "skills", "catalog-one", "SKILL.md"),
+      `---\nname: catalog-one\ndescription: First catalog skill\ntriggers: [combine]\n---\nCatalog one body.`,
+      "utf8",
+    );
+    writeFileSync(
+      join(configDir, "skills", "catalog-two", "SKILL.md"),
+      `---\nname: catalog-two\ndescription: Second catalog skill\ntriggers: [combine]\n---\nCatalog two body.`,
+      "utf8",
+    );
+
+    const skillCatalog = createSkillCatalog({
+      discoveryOptions: { env: { KVERIA_CONFIG_PATH: configDir } },
+    });
+
+    const explicitA = skillCatalog.get("catalog-one")!;
+    const explicitB = {
+      ...explicitA,
+      name: "explicit-extra",
+      description: "Extra explicit skill",
+      instructions: "Explicit extra body.",
+    };
+
+    const runtime = createBuiltInAgentRuntime({
+      provider: {
+        id: "local-mock",
+        kind: "local",
+        baseUrl: "http://127.0.0.1:11434/v1",
+        model: "qwen-local",
+        featureFlags: {
+          toolCalling: false,
+          structuredJson: true,
+          vision: false,
+          prefixCacheHint: true,
+        },
+      },
+      budgetPolicy: {
+        confirmationThresholdUsd: 1,
+        maxToolLoopSteps: 3,
+        maxOutputTokens: 256,
+        dialogueBudgetBytes: 16_384,
+      },
+      zone1aProtocolRules: ["System prompt"],
+      skillCatalog,
+      skillMaxCount: 2,
+      fetchFn: () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              choices: [{ message: { role: "assistant", content: "Ok." } }],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+        ),
+    });
+
+    // 1 explicit + 2 catalog triggers = 3 candidates, capped to skillMaxCount: 2.
+    const resCapped = await runtime.runTurn({
+      question: "Please combine everything.",
+      activeSkills: [explicitB],
+    });
+    expect(resCapped.activatedSkillNames).toEqual([
+      "explicit-extra",
+      "catalog-one",
+    ]);
+
+    // 2 explicit skills alone hit skillMaxCount: 2, leaving 0 slots for catalog.
+    const resExplicitOnly = await runtime.runTurn({
+      question: "Please combine everything.",
+      activeSkills: [explicitB, explicitA],
+    });
+    expect(resExplicitOnly.activatedSkillNames).toEqual([
+      "explicit-extra",
+      "catalog-one",
+    ]);
+  });
 });

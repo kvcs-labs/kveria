@@ -257,7 +257,10 @@ export function createMcpCommandDefinition(): CommandDefinition<
           const replace = args.replace === true;
 
           let attachment: McpServerAttachmentInputLike;
-          if (typeof args.command === "string") {
+          if (
+            typeof args.command === "string" &&
+            args.command.trim().length > 0
+          ) {
             attachment = {
               id,
               ...(displayName !== undefined ? { displayName } : {}),
