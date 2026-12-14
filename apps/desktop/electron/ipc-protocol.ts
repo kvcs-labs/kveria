@@ -1,6 +1,8 @@
 import { isAbsolute } from "node:path";
 import {
   isSafeRasterImageDataUrl,
+  isValidAccentSeed,
+  normalizeAccentSeed,
   normalizeChord,
   SUPPORTED_LOCALES,
   validateSafeRegexPattern,
@@ -507,15 +509,6 @@ const VALID_DIALOG_MODES: ReadonlySet<string> = new Set([
   "open-files",
   "open-vault",
   "open-kvpkg",
-]);
-const VALID_ACCENT_SEEDS: ReadonlySet<string> = new Set([
-  "indigo",
-  "blue",
-  "teal",
-  "emerald",
-  "rose",
-  "amber",
-  "slate",
 ]);
 const VALID_DENSITIES: ReadonlySet<string> = new Set([
   "comfortable",
@@ -1473,14 +1466,14 @@ function validateAppearanceUpdate(
 
   if (rec.accentSeed !== undefined) {
     const seed = requireNonEmptyString(rec, "accentSeed", channel);
-    if (!VALID_ACCENT_SEEDS.has(seed)) {
+    if (!isValidAccentSeed(seed)) {
       throw new IpcProtocolError(
         "INVALID_PAYLOAD",
         `Unsupported accentSeed: "${seed}".`,
         channel,
       );
     }
-    result.accentSeed = seed as AccentSeedId;
+    result.accentSeed = normalizeAccentSeed(seed);
   }
   const uiFontFamily = optionalNonEmptyString(rec, "uiFontFamily", channel);
   if (uiFontFamily !== undefined) {
@@ -1677,14 +1670,14 @@ function validateProfileAvatar(
   let accentSeed: AccentSeedId | undefined;
   if (rec.accentSeed !== undefined) {
     const seed = requireNonEmptyString(rec, "accentSeed", channel);
-    if (!VALID_ACCENT_SEEDS.has(seed)) {
+    if (!isValidAccentSeed(seed)) {
       throw new IpcProtocolError(
         "INVALID_PAYLOAD",
         `Unsupported avatar.accentSeed: "${seed}".`,
         channel,
       );
     }
-    accentSeed = seed as AccentSeedId;
+    accentSeed = normalizeAccentSeed(seed);
   }
 
   return {
@@ -1783,14 +1776,14 @@ function validateItemCustomizations(
     let colorToken: AccentSeedId | "default" | undefined;
     if (item.colorToken !== undefined) {
       const token = requireNonEmptyString(item, "colorToken", channel);
-      if (token !== "default" && !VALID_ACCENT_SEEDS.has(token)) {
+      if (token !== "default" && !isValidAccentSeed(token)) {
         throw new IpcProtocolError(
           "INVALID_PAYLOAD",
           `Unsupported itemCustomizations["${key}"].colorToken: "${token}".`,
           channel,
         );
       }
-      colorToken = token as AccentSeedId | "default";
+      colorToken = token === "default" ? "default" : normalizeAccentSeed(token);
     }
 
     out[key] = {
@@ -1844,14 +1837,15 @@ function validateFileGroups(
       );
     }
 
-    const colorToken = requireNonEmptyString(entry, "colorToken", channel);
-    if (!VALID_ACCENT_SEEDS.has(colorToken)) {
+    const rawColorToken = requireNonEmptyString(entry, "colorToken", channel);
+    if (!isValidAccentSeed(rawColorToken)) {
       throw new IpcProtocolError(
         "INVALID_PAYLOAD",
-        `Unsupported fileGroups[${i}].colorToken: "${colorToken}".`,
+        `Unsupported fileGroups[${i}].colorToken: "${rawColorToken}".`,
         channel,
       );
     }
+    const colorToken = normalizeAccentSeed(rawColorToken);
 
     let iconEmoji: string | undefined;
     if (entry.iconEmoji !== undefined) {
@@ -1911,7 +1905,7 @@ function validateFileGroups(
     out.push({
       id,
       name,
-      colorToken: colorToken as AccentSeedId,
+      colorToken,
       ...(iconEmoji !== undefined ? { iconEmoji } : {}),
       ...(collapsed !== undefined ? { collapsed } : {}),
       memberPaths,

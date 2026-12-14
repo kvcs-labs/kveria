@@ -1,5 +1,6 @@
 import {
   DEFAULT_PROFILE_APPEARANCE,
+  isValidHexColor,
   type ProfileAppearanceConfig,
   type ThemeMode,
 } from "@kveria/core";
@@ -22,6 +23,46 @@ function resolveLineWidthCssValue(
     default:
       return "56rem";
   }
+}
+
+function linearizeSrgbChannel(channel: number): number {
+  return channel <= 0.04045
+    ? channel / 12.92
+    : Math.pow((channel + 0.055) / 1.055, 2.4);
+}
+
+/**
+ * Converts a canonical `#rrggbb` hex color into bounded OKLCH `(hue, chroma)`
+ * parameters so Material 3 `light-dark()` tokens preserve WCAG contrast.
+ *
+ * @param hex Canonical `#rrggbb` hex color string.
+ * @returns Bounded `{ hue, chroma }` pair, or `null` if `hex` is invalid.
+ */
+export function hexToOklchHueChroma(
+  hex: string,
+): { readonly hue: number; readonly chroma: number } | null {
+  if (!isValidHexColor(hex)) {
+    return null;
+  }
+  const r = linearizeSrgbChannel(Number.parseInt(hex.slice(1, 3), 16) / 255);
+  const g = linearizeSrgbChannel(Number.parseInt(hex.slice(3, 5), 16) / 255);
+  const b = linearizeSrgbChannel(Number.parseInt(hex.slice(5, 7), 16) / 255);
+
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+
+  const okA = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
+  const okB = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+
+  const rawChroma = Math.hypot(okA, okB);
+  if (rawChroma < 0.004) {
+    return { hue: 250, chroma: 0 };
+  }
+  const rawHue = (Math.atan2(okB, okA) * 180) / Math.PI;
+  const hue = Math.round((rawHue < 0 ? rawHue + 360 : rawHue) * 100) / 100;
+  const chroma = Math.round(Math.min(0.22, rawChroma) * 10000) / 10000;
+  return { hue, chroma };
 }
 
 function resolveMotionScaleCssValue(
@@ -69,6 +110,14 @@ export function applyProfileAppearanceToDocument(
 
   root.dataset.theme = options.theme;
   root.dataset.accent = appearance.accentSeed;
+  const customOklch = hexToOklchHueChroma(appearance.accentSeed);
+  if (customOklch !== null) {
+    root.style.setProperty("--md-primary-hue", String(customOklch.hue));
+    root.style.setProperty("--md-primary-chroma", String(customOklch.chroma));
+  } else if (typeof root.style.removeProperty === "function") {
+    root.style.removeProperty("--md-primary-hue");
+    root.style.removeProperty("--md-primary-chroma");
+  }
   root.dataset.density = appearance.density;
   root.dataset.cornerStyle = cornerStyle;
   root.dataset.motion = motionSpeed;

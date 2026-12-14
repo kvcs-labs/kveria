@@ -299,23 +299,36 @@ describe("Workbench UX (VaultExplorer, EvidenceInspector, RecoveryBar, SettingsD
         .installedPlugins.some((p) => p.name === "custom-cbr-reader"),
     ).toBe(true);
 
-    const enHtml = renderToStaticMarkup(<KveriaApp store={store} />);
-    expect(enHtml).toContain("<dialog");
-    expect(enHtml).not.toContain('role="dialog"');
-    expect(enHtml).not.toContain("aria-modal");
-    expect(enHtml).toContain("aria-labelledby=");
-    expect(enHtml).toContain("Workbench Settings &amp; Plugins");
-    expect(enHtml).toContain("Air-Gapped");
-    expect(enHtml).toContain("CBZ &amp; ComicInfo Reader");
-    expect(enHtml).toContain("custom-cbr-reader");
-    expect(enHtml).toContain("Import Local .kvpkg");
+    store.getState().setSettingsSection("privacy");
+    const privacyEnHtml = renderToStaticMarkup(<KveriaApp store={store} />);
+    expect(privacyEnHtml).toContain("<dialog");
+    expect(privacyEnHtml).not.toContain('role="dialog"');
+    expect(privacyEnHtml).not.toContain("aria-modal");
+    expect(privacyEnHtml).toContain("aria-labelledby=");
+    expect(privacyEnHtml).toContain("Workbench Settings &amp; Plugins");
+    expect(privacyEnHtml).toContain("Air-Gapped");
+    expect(privacyEnHtml).not.toContain(
+      'data-testid="kveria-settings-section-plugins"',
+    );
 
-    // Switch to zh-CN and verify localized rendering.
+    store.getState().setSettingsSection("plugins");
+    const pluginsEnHtml = renderToStaticMarkup(<KveriaApp store={store} />);
+    expect(pluginsEnHtml).toContain("CBZ &amp; ComicInfo Reader");
+    expect(pluginsEnHtml).toContain("custom-cbr-reader");
+    expect(pluginsEnHtml).toContain("Import Local .kvpkg");
+    expect(pluginsEnHtml).not.toContain(
+      'data-testid="kveria-settings-section-privacy"',
+    );
+
+    // Switch to zh-CN and verify localized rendering across sections.
     store.getState().selectLocale("zh-CN");
-    const zhHtml = renderToStaticMarkup(<KveriaApp store={store} />);
-    expect(zhHtml).toContain("工作台设置与插件管理");
-    expect(zhHtml).toContain("离线 / 仅内网隔离模式");
-    expect(zhHtml).toContain("导入本地 .kvpkg");
+    const pluginsZhHtml = renderToStaticMarkup(<KveriaApp store={store} />);
+    expect(pluginsZhHtml).toContain("工作台设置与插件管理");
+    expect(pluginsZhHtml).toContain("导入本地 .kvpkg");
+
+    store.getState().setSettingsSection("privacy");
+    const privacyZhHtml = renderToStaticMarkup(<KveriaApp store={store} />);
+    expect(privacyZhHtml).toContain("离线 / 仅内网隔离模式");
   });
 
   test("7. redacts quoted secrets, inline async frames, and /usr|/nix paths; rolls back rejected bridge mutations", async () => {
@@ -465,11 +478,23 @@ describe("Workbench UX (VaultExplorer, EvidenceInspector, RecoveryBar, SettingsD
     expect(hasConflict).toBe(false);
 
     store.getState().setCommandPaletteOpen(true);
-    const html = renderToStaticMarkup(<KveriaApp store={store} />);
-    expect(html).toContain('data-testid="kveria-context-inspector"');
-    expect(html).toContain('data-testid="kveria-command-palette"');
-    expect(html).toContain('data-testid="kveria-hotkeys-conflict-banner"');
-    expect(html).toContain('data-testid="kveria-gpu-status-summary"');
+    store.getState().setSettingsSection("hotkeys");
+    const hotkeysHtml = renderToStaticMarkup(<KveriaApp store={store} />);
+    expect(hotkeysHtml).toContain('data-testid="kveria-context-inspector"');
+    expect(hotkeysHtml).toContain('data-testid="kveria-command-palette"');
+    expect(hotkeysHtml).toContain(
+      'data-testid="kveria-hotkeys-conflict-banner"',
+    );
+    expect(hotkeysHtml).not.toContain(
+      'data-testid="kveria-gpu-status-summary"',
+    );
+
+    store.getState().setSettingsSection("hardware");
+    const hardwareHtml = renderToStaticMarkup(<KveriaApp store={store} />);
+    expect(hardwareHtml).toContain('data-testid="kveria-gpu-status-summary"');
+    expect(hardwareHtml).not.toContain(
+      'data-testid="kveria-hotkeys-conflict-banner"',
+    );
   });
 
   test("9. hydrateFromBridge, createNewNote, saveActiveNote, and setPtyCapabilityApproved integrate with Electron bridge and handle failures", async () => {
@@ -1027,5 +1052,329 @@ describe("Workbench UX (VaultExplorer, EvidenceInspector, RecoveryBar, SettingsD
     expect(store.getState().vaultGrepResult?.matches[0]?.relativePath).toBe(
       "bridge.md",
     );
+  });
+
+  test("13. KVR-0029: fixed-height jargon-free Onboarding, offscreen canvas compression, custom hex palette, full Emoji scroll, and single-pane Settings", async () => {
+    const {
+      AccentColorPalette,
+      EmojiAvatarPicker,
+      SettingsDialog,
+      compressRasterImageFile,
+      searchOfflineEmojis,
+    } = await import("../../apps/desktop/src/workbench/index.ts");
+    const { validateProfileUpdateRequest } =
+      await import("../../apps/desktop/electron/index.ts");
+    const { isValidAccentSeed, normalizeHexColor } =
+      await import("@kveria/core");
+
+    // 1) Fixed-height Onboarding without <IconPalette /> and plain copy in en & zh-CN
+    const forbiddenJargon = [
+      "KVCS",
+      "QCCE",
+      "byte span",
+      "capability lattice",
+      "K-5",
+      "Default Profile",
+      "原文跨度",
+      "提交边界",
+      "权限格",
+    ];
+    for (const locale of ["en", "zh-CN"] as const) {
+      for (const step of ["locale", "theme", "vault-tour", "finish"] as const) {
+        const obStore = createWorkbenchStore({ isFirstLaunch: true, locale });
+        obStore.getState().setOnboardingStep(step);
+        const obHtml = renderToStaticMarkup(<KveriaApp store={obStore} />);
+        expect(obHtml).toContain('data-testid="kveria-onboarding-dialog"');
+        expect(obHtml).toContain('data-testid="kveria-onboarding-body"');
+        expect(obHtml).toContain('data-testid="kveria-onboarding-footer"');
+        expect(obHtml).toContain("h-[34rem]");
+        expect(obHtml).toContain("overflow-y-auto");
+        expect(obHtml).not.toContain("lucide-palette");
+        for (const term of forbiddenJargon) {
+          expect(obHtml).not.toContain(term);
+        }
+      }
+    }
+
+    // 2) Offscreen canvas PNG/JPEG/WEBP compression + 10 MB accept + 180 KB GIF cap + SVG reject + non-DOM guard
+    const svgFile = new File(["<svg onload=alert(1)></svg>"], "evil.svg", {
+      type: "image/svg+xml",
+    });
+    expect(await compressRasterImageFile(svgFile)).toEqual({
+      ok: false,
+      reason: "invalid-type",
+    });
+
+    const tooLargePng = new File(
+      [new Uint8Array(10 * 1024 * 1024 + 1)],
+      "huge.png",
+      { type: "image/png" },
+    );
+    expect(await compressRasterImageFile(tooLargePng)).toEqual({
+      ok: false,
+      reason: "too-large",
+    });
+
+    const tooLargeGif = new File([new Uint8Array(181 * 1024)], "anim.gif", {
+      type: "image/gif",
+    });
+    expect(await compressRasterImageFile(tooLargeGif)).toEqual({
+      ok: false,
+      reason: "too-large",
+    });
+
+    let gifCanvasCalled = false;
+    const smallGif = new File([new Uint8Array(1024)], "ok.gif", {
+      type: "image/gif",
+    });
+    const gifRes = await compressRasterImageFile(smallGif, {
+      readAsDataUrl: () =>
+        Promise.resolve("data:image/gif;base64,R0lGODlhAQAB"),
+      createCanvas: () => {
+        gifCanvasCalled = true;
+        return null;
+      },
+    });
+    expect(gifRes).toEqual({
+      ok: true,
+      dataUrl: "data:image/gif;base64,R0lGODlhAQAB",
+    });
+    expect(gifCanvasCalled).toBe(false);
+
+    // Non-DOM runtime returns dom-unavailable cleanly without throwing
+    const largeJpeg = new File([new Uint8Array(3 * 1024 * 1024)], "photo.jpg", {
+      type: "image/jpeg",
+    });
+    const noDomRes = await compressRasterImageFile(largeJpeg, {
+      readAsDataUrl: () => Promise.resolve("data:image/jpeg;base64,AAAA"),
+    });
+    expect(noDomRes).toEqual({ ok: false, reason: "dom-unavailable" });
+
+    // Mocked offscreen canvas resizes 1200x800 -> 256x171 and compresses <= 180 KB
+    const canvasDraws: Array<{ width: number; height: number }> = [];
+    const encodedSmallJpeg = `data:image/jpeg;base64,${"A".repeat(4096)}`;
+    const encodedHugeJpeg = `data:image/jpeg;base64,${"A".repeat(260_000)}`;
+    const compressedRes = await compressRasterImageFile(largeJpeg, {
+      readAsDataUrl: () => Promise.resolve("data:image/jpeg;base64,AAAA"),
+      loadImage: () =>
+        Promise.resolve({ width: 1200, height: 800, source: {} }),
+      createCanvas: (width, height) => {
+        canvasDraws.push({ width, height });
+        return {
+          width,
+          height,
+          getContext: () => ({
+            clearRect: () => undefined,
+            drawImage: () => undefined,
+          }),
+          toDataURL: (_mime, quality) =>
+            quality !== undefined && quality <= 0.8
+              ? encodedSmallJpeg
+              : encodedHugeJpeg,
+        };
+      },
+    });
+    expect(compressedRes).toEqual({ ok: true, dataUrl: encodedSmallJpeg });
+    expect(canvasDraws[0]).toEqual({ width: 256, height: 171 });
+
+    // 3) Custom Color Palette + hex validation + theme-applier + IPC validation
+    expect(normalizeHexColor("#ABC")).toBe("#aabbcc");
+    expect(normalizeHexColor("#10B981")).toBe("#10b981");
+    expect(normalizeHexColor("red; evil")).toBeNull();
+    expect(isValidAccentSeed("#10b981")).toBe(true);
+    expect(isValidAccentSeed("not-a-color")).toBe(false);
+
+    const paletteHtml = renderToStaticMarkup(
+      <AccentColorPalette
+        locale="en"
+        label="Theme Accent"
+        selectedAccent="#10b981"
+        swatchTestIdPrefix="kveria-accent-seed"
+        onSelectAccent={() => undefined}
+      />,
+    );
+    expect(paletteHtml).toContain('type="color"');
+    expect(paletteHtml).toContain('value="#10b981"');
+    expect(paletteHtml).toContain('data-testid="kveria-accent-hex-input"');
+
+    const themeProps = new Map<string, string>();
+    const removedProps: string[] = [];
+    const fakeThemeDoc = {
+      documentElement: {
+        dataset: {} as Record<string, string>,
+        style: {
+          setProperty(name: string, val: string) {
+            themeProps.set(name, val);
+          },
+          removeProperty(name: string) {
+            removedProps.push(name);
+            themeProps.delete(name);
+          },
+        },
+      },
+    } as unknown as Document;
+
+    applyProfileAppearanceToDocument(
+      {
+        theme: "light",
+        appearance: {
+          accentSeed: "#10b981",
+          uiFontFamily: "Inter, sans-serif",
+          uiFontSizePx: 14,
+          editorFontFamily: "Inter, sans-serif",
+          editorFontSizePx: 15,
+          editorLineHeight: 1.65,
+          monoFontFamily: "JetBrains Mono, monospace",
+          monoFontSizePx: 13,
+          readableLineWidth: "medium",
+          density: "comfortable",
+        },
+      },
+      fakeThemeDoc,
+    );
+    expect(fakeThemeDoc.documentElement.dataset.accent).toBe("#10b981");
+    expect(themeProps.has("--md-primary-hue")).toBe(true);
+    expect(themeProps.has("--md-primary-chroma")).toBe(true);
+
+    applyProfileAppearanceToDocument(
+      {
+        theme: "light",
+        appearance: {
+          accentSeed: "emerald",
+          uiFontFamily: "Inter, sans-serif",
+          uiFontSizePx: 14,
+          editorFontFamily: "Inter, sans-serif",
+          editorFontSizePx: 15,
+          editorLineHeight: 1.65,
+          monoFontFamily: "JetBrains Mono, monospace",
+          monoFontSizePx: 13,
+          readableLineWidth: "medium",
+          density: "comfortable",
+        },
+      },
+      fakeThemeDoc,
+    );
+    expect(removedProps).toContain("--md-primary-hue");
+    expect(removedProps).toContain("--md-primary-chroma");
+
+    const validatedHexIpc = validateProfileUpdateRequest({
+      appearance: { accentSeed: "#10B981" },
+      avatar: { kind: "initials", value: "KV", accentSeed: "#FF5500" },
+      itemCustomizations: {
+        "notes/a.md": { colorToken: "#22AA88" },
+      },
+    });
+    expect(validatedHexIpc.appearance?.accentSeed).toBe("#10b981");
+    expect(validatedHexIpc.avatar?.accentSeed).toBe("#ff5500");
+    expect(validatedHexIpc.itemCustomizations?.["notes/a.md"]?.colorToken).toBe(
+      "#22aa88",
+    );
+    expect(() =>
+      validateProfileUpdateRequest({
+        appearance: { accentSeed: "red; background:url(x)" },
+      }),
+    ).toThrow();
+
+    // 4) Full scrollable Emoji Picker + category/search filtering
+    const allCatalog = searchOfflineEmojis("");
+    expect(allCatalog.length).toBeGreaterThan(1800);
+    const animalCatalog = searchOfflineEmojis(
+      "",
+      undefined,
+      "Animals & Nature",
+    );
+    expect(animalCatalog.every((e) => e.group === "Animals & Nature")).toBe(
+      true,
+    );
+    const foxInAnimals = searchOfflineEmojis(
+      "fox",
+      undefined,
+      "Animals & Nature",
+    );
+    expect(foxInAnimals.some((e) => e.emoji === "🦊")).toBe(true);
+
+    const pickerHtml = renderToStaticMarkup(
+      <EmojiAvatarPicker
+        locale="en"
+        mode="avatar"
+        selectedEmoji="🦊"
+        accentSeed="#10b981"
+        onSelectEmoji={() => undefined}
+        onSelectImage={() => undefined}
+        onChangeInitials={() => undefined}
+        onSelectAccent={() => undefined}
+      />,
+    );
+    expect(pickerHtml).toContain('data-testid="kveria-emoji-grid"');
+    expect(pickerHtml).toContain('data-testid="kveria-emoji-category-all"');
+    expect(pickerHtml).toContain('data-testid="kveria-emoji-category-animals"');
+    expect(pickerHtml).toContain('data-testid="kveria-avatar-color-picker"');
+    expect(pickerHtml).toContain('data-testid="kveria-avatar-hex-input"');
+    const renderedEmojiCount =
+      pickerHtml.match(/data-testid="kveria-emoji-option-/g)?.length ?? 0;
+    expect(renderedEmojiCount).toBe(allCatalog.length);
+
+    // 5) Single-pane active-section rendering in SettingsDialog
+    const sections = [
+      "appearance",
+      "editor",
+      "hotkeys",
+      "privacy",
+      "plugins",
+      "hardware",
+    ] as const;
+    const settingsStore = createWorkbenchStore({
+      isFirstLaunch: false,
+      locale: "en",
+    });
+    for (const activeSection of sections) {
+      const sHtml = renderToStaticMarkup(
+        <SettingsDialog
+          open
+          activeSection={activeSection}
+          locale="en"
+          theme="light"
+          appearance={settingsStore.getState().appearance}
+          avatar={settingsStore.getState().avatar}
+          editorBehavior={settingsStore.getState().editorBehavior}
+          vimPreviewEnabled={false}
+          keymapOverrides={{}}
+          hardwareAcceleration
+          hardwareAccelerationRestartRequired={false}
+          gpuStatus={null}
+          privacyCost={settingsStore.getState().privacyCostSettings}
+          plugins={settingsStore.getState().installedPlugins}
+          pluginNotice={null}
+          pluginError={null}
+          onClose={() => undefined}
+          onSelectSection={() => undefined}
+          onSelectLocale={() => undefined}
+          onSelectTheme={() => undefined}
+          onUpdateAppearance={() => undefined}
+          onUpdateAvatar={() => undefined}
+          onUpdateEditorBehavior={() => undefined}
+          onToggleVimPreview={() => undefined}
+          onUpdateKeymapOverrides={() => undefined}
+          onToggleHardwareAcceleration={() => undefined}
+          onRunVaultDoctor={() => undefined}
+          onUpdatePrivacyCost={() => undefined}
+          onTogglePlugin={() => undefined}
+          onImportKvpkg={() => undefined}
+          onDismissPluginBanner={() => undefined}
+        />,
+      );
+      expect(sHtml).toContain('role="tablist"');
+      expect(sHtml).toContain('role="tabpanel"');
+      expect(sHtml).toContain(
+        `data-testid="kveria-settings-section-${activeSection}"`,
+      );
+      for (const other of sections) {
+        if (other !== activeSection) {
+          expect(sHtml).not.toContain(
+            `data-testid="kveria-settings-section-${other}"`,
+          );
+        }
+      }
+    }
   });
 });

@@ -241,7 +241,7 @@ async function completeOnboardingToQuickstart(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(
     page.getByRole("heading", {
-      name: "Meet Kveria Vaults & Evidence-First AI",
+      name: "How Your Vault Works",
     }),
   ).toBeVisible();
 
@@ -310,19 +310,19 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     await page.getByRole("button", { name: "Continue" }).click();
     await expect(
       page.getByRole("heading", {
-        name: "Meet Kveria Vaults & Evidence-First AI",
+        name: "How Your Vault Works",
       }),
     ).toBeVisible();
     await expect(
       page.getByText(
-        /Multi-directory references keep project folders untouched/,
+        /Keep your existing folders untouched while viewing and organizing/,
       ),
     ).toBeVisible();
 
     // Step 3 -> Step 4 (Quickstart Vault)
     await page.getByRole("button", { name: "Continue" }).click();
     await expect(
-      page.getByRole("heading", { name: "Initialize Default Profile" }),
+      page.getByRole("heading", { name: "You're Ready to Go" }),
     ).toBeVisible();
     await page.getByRole("button", { name: "Create Quickstart Vault" }).click();
 
@@ -591,7 +591,8 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     });
     expect(isModal).toBe(true);
 
-    // Toggle Air-Gapped mode.
+    // Toggle Air-Gapped mode (Privacy section).
+    await dialog.getByTestId("kveria-settings-nav-privacy").click();
     const airGapSwitch = dialog.getByRole("switch", {
       name: "Air-Gapped / Intranet-Only Mode",
     });
@@ -607,7 +608,8 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     await runtimeSelect.selectOption("external-acp");
     await expect(runtimeSelect).toHaveValue("external-acp");
 
-    // Toggle plugin switch and import local .kvpkg bundle.
+    // Toggle plugin switch and import local .kvpkg bundle (Plugins section).
+    await dialog.getByTestId("kveria-settings-nav-plugins").click();
     const cbzSwitch = dialog.getByRole("switch", {
       name: "Toggle Plugin: CBZ & ComicInfo Reader",
     });
@@ -626,7 +628,8 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
       dialog.getByTestId("kveria-plugin-entry-local-comic-upscaler"),
     ).toBeVisible();
 
-    // Switch Color Theme to Dark and Interface Language to zh-CN.
+    // Switch Color Theme to Dark and Interface Language to zh-CN (Appearance section).
+    await dialog.getByTestId("kveria-settings-nav-appearance").click();
     await dialog.getByLabel("Color Theme").selectOption("dark");
     await dialog.getByLabel("Interface Language").selectOption("zh-CN");
     await expect(

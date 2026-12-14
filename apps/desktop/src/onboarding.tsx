@@ -11,7 +11,7 @@ import {
   ProfileAvatarBadge,
 } from "./workbench/EmojiAvatarPicker.tsx";
 import { getWorkbenchTranslations } from "./workbench/i18n.ts";
-import { IconCheck, IconFolderOpen, IconPalette } from "./workbench/Icons.tsx";
+import { IconCheck, IconFolderOpen } from "./workbench/Icons.tsx";
 import { getKveriaBridge } from "./workbench/types.ts";
 
 /** Props accepted by `OnboardingWizard`. */
@@ -83,17 +83,20 @@ export function OnboardingWizard({
     <dialog
       open
       aria-label={t("onboardingDialogLabel")}
-      className="kveria-card mx-auto my-8 w-full max-w-2xl p-6"
+      data-testid="kveria-onboarding-dialog"
+      className="kveria-onboarding-dialog kveria-card mx-auto my-6 flex h-[34rem] max-h-[calc(100vh-3rem)] w-full max-w-2xl flex-col overflow-hidden p-0"
       style={{
         backgroundColor: "var(--surface-elevated)",
         borderColor: "var(--border-subtle)",
         color: "var(--text-primary)",
       }}
     >
-      <header className="mb-5 flex items-center justify-between">
+      <header
+        className="flex shrink-0 items-center justify-between border-b px-6 py-4"
+        style={{ borderColor: "var(--border-subtle)" }}
+      >
         <span className="inline-flex items-center gap-2 text-sm font-semibold">
           <ProfileAvatarBadge avatar={state.avatar} size="md" />
-          <IconPalette size={16} />
           <span>{t("appTitle")}</span>
         </span>
         <span
@@ -104,233 +107,243 @@ export function OnboardingWizard({
         </span>
       </header>
 
-      {state.onboardingStep === "locale" && (
-        <section className="space-y-4">
-          <h1 className="text-xl font-bold">
-            {t("onboardingStepLanguageTitle")}
-          </h1>
-          <p className="text-sm" style={{ color: "var(--text-muted)" }}>
-            {t("onboardingStepLanguageBody")}
-          </p>
-          <div className="grid grid-cols-2 gap-3" role="radiogroup">
-            {locales.map((item) => {
-              const selected = state.locale === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  aria-pressed={selected}
-                  onClick={() => state.selectLocale(item.id)}
-                  className="kveria-choice-card px-4 py-3 text-left text-sm font-medium"
-                >
-                  <span>{item.label}</span>
-                  {selected && (
-                    <span className="inline-flex shrink-0">
-                      <IconCheck size={16} />
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {state.onboardingStep === "theme" && (
-        <section className="space-y-4">
-          <h1 className="text-xl font-bold">{t("onboardingStepThemeTitle")}</h1>
-          <p className="text-sm" style={{ color: "var(--text-muted)" }}>
-            {t("onboardingStepThemeBody")}
-          </p>
-          <div className="grid grid-cols-3 gap-3" role="radiogroup">
-            {themes.map((item) => {
-              const selected = state.theme === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  aria-pressed={selected}
-                  onClick={() => state.selectTheme(item.id)}
-                  className="kveria-choice-card px-3.5 py-2.5 text-sm font-medium"
-                >
-                  <span>{item.label}</span>
-                  {selected && (
-                    <span className="inline-flex shrink-0">
-                      <IconCheck size={15} />
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="space-y-2 pt-2">
-            <div className="flex items-center gap-2 text-xs font-semibold">
-              <ProfileAvatarBadge avatar={state.avatar} size="sm" />
-              <span>{uxT.profileAvatarSectionLabel}</span>
+      <div
+        data-testid="kveria-onboarding-body"
+        className="min-h-0 flex-1 overflow-y-auto px-6 py-5"
+      >
+        {state.onboardingStep === "locale" && (
+          <section className="space-y-4">
+            <h1 className="text-xl font-bold">
+              {t("onboardingStepLanguageTitle")}
+            </h1>
+            <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+              {t("onboardingStepLanguageBody")}
+            </p>
+            <div className="grid grid-cols-2 gap-3" role="radiogroup">
+              {locales.map((item) => {
+                const selected = state.locale === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => state.selectLocale(item.id)}
+                    className="kveria-choice-card px-4 py-3 text-left text-sm font-medium"
+                  >
+                    <span>{item.label}</span>
+                    {selected && (
+                      <span className="inline-flex shrink-0">
+                        <IconCheck size={16} />
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
-            <EmojiAvatarPicker
-              locale={state.locale}
-              mode="avatar"
-              selectedEmoji={
-                state.avatar.kind === "emoji" ? state.avatar.value : undefined
-              }
-              selectedImageDataUrl={
-                state.avatar.kind === "image" ? state.avatar.value : undefined
-              }
-              initialsValue={
-                state.avatar.kind === "initials" ? state.avatar.value : "KV"
-              }
-              accentSeed={state.avatar.accentSeed ?? "indigo"}
-              onSelectEmoji={(emoji) =>
-                state.updateAvatar({
-                  kind: "emoji",
-                  value: emoji,
-                  accentSeed: state.avatar.accentSeed ?? "indigo",
-                })
-              }
-              onSelectImage={(dataUrl) =>
-                state.updateAvatar({
-                  kind: "image",
-                  value: dataUrl,
-                  accentSeed: state.avatar.accentSeed ?? "indigo",
-                })
-              }
-              onChangeInitials={(initials) =>
-                state.updateAvatar({
-                  kind: "initials",
-                  value: initials.trim().length > 0 ? initials : "KV",
-                  accentSeed: state.avatar.accentSeed ?? "indigo",
-                })
-              }
-              onSelectAccent={(accent) =>
-                state.updateAvatar({
-                  ...state.avatar,
-                  accentSeed: accent === "default" ? "indigo" : accent,
-                })
-              }
-              onReset={() => state.updateAvatar({ ...DEFAULT_PROFILE_AVATAR })}
-            />
-          </div>
-        </section>
-      )}
+          </section>
+        )}
 
-      {state.onboardingStep === "vault-tour" && (
-        <section className="space-y-3">
-          <h1 className="text-xl font-bold">
-            {t("onboardingStepVaultTourTitle")}
-          </h1>
-          <p className="text-sm" style={{ color: "var(--text-muted)" }}>
-            {t("onboardingStepVaultTourBody")}
-          </p>
-          <ul className="list-disc space-y-2 pl-5 text-sm">
-            <li>{t("onboardingVaultBulletCentralized")}</li>
-            <li>{t("onboardingVaultBulletEvidence")}</li>
-            <li>{t("onboardingVaultBulletSandbox")}</li>
-          </ul>
-        </section>
-      )}
+        {state.onboardingStep === "theme" && (
+          <section className="space-y-4">
+            <h1 className="text-xl font-bold">
+              {t("onboardingStepThemeTitle")}
+            </h1>
+            <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+              {t("onboardingStepThemeBody")}
+            </p>
+            <div className="grid grid-cols-3 gap-3" role="radiogroup">
+              {themes.map((item) => {
+                const selected = state.theme === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => state.selectTheme(item.id)}
+                    className="kveria-choice-card px-3.5 py-2.5 text-sm font-medium"
+                  >
+                    <span>{item.label}</span>
+                    {selected && (
+                      <span className="inline-flex shrink-0">
+                        <IconCheck size={15} />
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
 
-      {state.onboardingStep === "finish" && (
-        <section className="space-y-4">
-          <h1 className="text-xl font-bold">
-            {t("onboardingStepFinishTitle")}
-          </h1>
-          <p className="text-sm" style={{ color: "var(--text-muted)" }}>
-            {t("onboardingStepFinishBody")}
-          </p>
+            <div className="space-y-2 pt-2">
+              <div className="flex items-center gap-2 text-xs font-semibold">
+                <ProfileAvatarBadge avatar={state.avatar} size="sm" />
+                <span>{uxT.profileAvatarSectionLabel}</span>
+              </div>
+              <EmojiAvatarPicker
+                locale={state.locale}
+                mode="avatar"
+                selectedEmoji={
+                  state.avatar.kind === "emoji" ? state.avatar.value : undefined
+                }
+                selectedImageDataUrl={
+                  state.avatar.kind === "image" ? state.avatar.value : undefined
+                }
+                initialsValue={
+                  state.avatar.kind === "initials" ? state.avatar.value : "KV"
+                }
+                accentSeed={state.avatar.accentSeed ?? "indigo"}
+                onSelectEmoji={(emoji) =>
+                  state.updateAvatar({
+                    kind: "emoji",
+                    value: emoji,
+                    accentSeed: state.avatar.accentSeed ?? "indigo",
+                  })
+                }
+                onSelectImage={(dataUrl) =>
+                  state.updateAvatar({
+                    kind: "image",
+                    value: dataUrl,
+                    accentSeed: state.avatar.accentSeed ?? "indigo",
+                  })
+                }
+                onChangeInitials={(initials) =>
+                  state.updateAvatar({
+                    kind: "initials",
+                    value: initials.trim().length > 0 ? initials : "KV",
+                    accentSeed: state.avatar.accentSeed ?? "indigo",
+                  })
+                }
+                onSelectAccent={(accent) =>
+                  state.updateAvatar({
+                    ...state.avatar,
+                    accentSeed: accent === "default" ? "indigo" : accent,
+                  })
+                }
+                onReset={() =>
+                  state.updateAvatar({ ...DEFAULT_PROFILE_AVATAR })
+                }
+              />
+            </div>
+          </section>
+        )}
 
-          <div
-            className="space-y-2 rounded-xl border p-3 text-xs"
-            style={{
-              backgroundColor: "var(--surface-panel)",
-              borderColor: "var(--border-subtle)",
-            }}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <button
-                type="button"
-                data-testid="kveria-onboarding-browse-folder"
-                onClick={() => {
-                  void handleBrowseFolder();
-                }}
-                className="kveria-btn kveria-btn-tonal px-3 py-1.5 text-xs font-medium"
-              >
-                <IconFolderOpen size={14} />
-                <span>{uxT.onboardingBrowseFolderButton}</span>
-              </button>
-              {state.onboardingSelectedVaultDir !== null && (
-                <span
-                  data-testid="kveria-onboarding-selected-folder"
-                  className="truncate font-mono text-[11px]"
-                  style={{ color: "var(--text-muted)" }}
+        {state.onboardingStep === "vault-tour" && (
+          <section className="space-y-3">
+            <h1 className="text-xl font-bold">
+              {t("onboardingStepVaultTourTitle")}
+            </h1>
+            <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+              {t("onboardingStepVaultTourBody")}
+            </p>
+            <ul className="list-disc space-y-2 pl-5 text-sm">
+              <li>{t("onboardingVaultBulletCentralized")}</li>
+              <li>{t("onboardingVaultBulletEvidence")}</li>
+              <li>{t("onboardingVaultBulletSandbox")}</li>
+            </ul>
+          </section>
+        )}
+
+        {state.onboardingStep === "finish" && (
+          <section className="space-y-4">
+            <h1 className="text-xl font-bold">
+              {t("onboardingStepFinishTitle")}
+            </h1>
+            <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+              {t("onboardingStepFinishBody")}
+            </p>
+
+            <div
+              className="space-y-2 rounded-xl border p-3 text-xs"
+              style={{
+                backgroundColor: "var(--surface-panel)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  data-testid="kveria-onboarding-browse-folder"
+                  onClick={() => {
+                    void handleBrowseFolder();
+                  }}
+                  className="kveria-btn kveria-btn-tonal px-3 py-1.5 text-xs font-medium"
                 >
-                  {uxT.onboardingSelectedFolderLabel}:{" "}
-                  {state.onboardingSelectedVaultDir}
-                </span>
+                  <IconFolderOpen size={14} />
+                  <span>{uxT.onboardingBrowseFolderButton}</span>
+                </button>
+                {state.onboardingSelectedVaultDir !== null && (
+                  <span
+                    data-testid="kveria-onboarding-selected-folder"
+                    className="truncate font-mono text-[11px]"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    {uxT.onboardingSelectedFolderLabel}:{" "}
+                    {state.onboardingSelectedVaultDir}
+                  </span>
+                )}
+              </div>
+
+              {manualVaultDirOpen && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <label
+                    htmlFor="kveria-onboarding-folder-input"
+                    className="sr-only"
+                  >
+                    {uxT.onboardingSelectedFolderLabel}
+                  </label>
+                  <input
+                    id="kveria-onboarding-folder-input"
+                    type="text"
+                    value={manualVaultDirInput}
+                    onChange={(event) => {
+                      const val = event.target.value;
+                      setManualVaultDirInput(val);
+                      state.setOnboardingSelectedVaultDir(
+                        val.trim().length > 0 ? val.trim() : null,
+                      );
+                    }}
+                    placeholder="$KVERIA_VAULT_PATH/my-vault"
+                    className="min-h-7 flex-1 rounded-lg border px-2.5 py-1 text-xs"
+                    style={{
+                      backgroundColor: "var(--surface-canvas)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  />
+                </div>
               )}
             </div>
 
-            {manualVaultDirOpen && (
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <label
-                  htmlFor="kveria-onboarding-folder-input"
-                  className="sr-only"
-                >
-                  {uxT.onboardingSelectedFolderLabel}
-                </label>
-                <input
-                  id="kveria-onboarding-folder-input"
-                  type="text"
-                  value={manualVaultDirInput}
-                  onChange={(event) => {
-                    const val = event.target.value;
-                    setManualVaultDirInput(val);
-                    state.setOnboardingSelectedVaultDir(
-                      val.trim().length > 0 ? val.trim() : null,
-                    );
-                  }}
-                  placeholder="$KVERIA_VAULT_PATH/my-vault"
-                  className="min-h-7 flex-1 rounded-lg border px-2.5 py-1 text-xs"
-                  style={{
-                    backgroundColor: "var(--surface-canvas)",
-                    borderColor: "var(--border-subtle)",
-                  }}
-                />
-              </div>
-            )}
-          </div>
-
-          <div className="flex flex-wrap gap-3">
-            <button
-              type="button"
-              onClick={() =>
-                state.completeOnboarding({ createQuickstart: false })
-              }
-              className="kveria-btn px-4 py-2 text-sm font-medium"
-            >
-              {t("onboardingStartEmpty")}
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                state.completeOnboarding({
-                  createQuickstart: true,
-                  ...(state.onboardingSelectedVaultDir !== null
-                    ? { vaultRootUri: state.onboardingSelectedVaultDir }
-                    : {}),
-                })
-              }
-              className="kveria-btn kveria-btn-primary px-5 py-2 text-sm font-semibold"
-            >
-              {t("onboardingCreateQuickstartVault")}
-            </button>
-          </div>
-        </section>
-      )}
+            <div className="flex flex-wrap gap-3">
+              <button
+                type="button"
+                onClick={() =>
+                  state.completeOnboarding({ createQuickstart: false })
+                }
+                className="kveria-btn px-4 py-2 text-sm font-medium"
+              >
+                {t("onboardingStartEmpty")}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  state.completeOnboarding({
+                    createQuickstart: true,
+                    ...(state.onboardingSelectedVaultDir !== null
+                      ? { vaultRootUri: state.onboardingSelectedVaultDir }
+                      : {}),
+                  })
+                }
+                className="kveria-btn kveria-btn-primary px-5 py-2 text-sm font-semibold"
+              >
+                {t("onboardingCreateQuickstartVault")}
+              </button>
+            </div>
+          </section>
+        )}
+      </div>
 
       <footer
-        className="mt-6 flex justify-between border-t pt-4"
+        data-testid="kveria-onboarding-footer"
+        className="flex shrink-0 items-center justify-between border-t px-6 py-4"
         style={{ borderColor: "var(--border-subtle)" }}
       >
         <button

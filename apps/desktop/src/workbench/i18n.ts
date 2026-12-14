@@ -301,8 +301,25 @@ export interface WorkbenchTranslationCatalog {
   readonly emojiPickerQuickPicksLabel: string;
   readonly emojiPickerEmpty: string;
   readonly emojiPickerUploadImage: string;
+  readonly emojiPickerCompressingLabel: string;
   readonly emojiPickerInvalidImageError: string;
   readonly emojiPickerReset: string;
+  readonly emojiPickerCategoryTabsLabel: string;
+  readonly emojiPickerCategoryAll: string;
+  readonly emojiPickerCategorySmileys: string;
+  readonly emojiPickerCategoryPeople: string;
+  readonly emojiPickerCategoryAnimals: string;
+  readonly emojiPickerCategoryFood: string;
+  readonly emojiPickerCategoryTravel: string;
+  readonly emojiPickerCategoryActivities: string;
+  readonly emojiPickerCategoryObjects: string;
+  readonly emojiPickerCategorySymbols: string;
+  readonly emojiPickerCategoryFlags: string;
+  readonly emojiPickerGridLabel: string;
+  readonly emojiPickerCountFormat: string;
+  readonly colorPaletteNativeLabel: string;
+  readonly colorPaletteHexLabel: string;
+  readonly colorPaletteHexInvalid: string;
   readonly explorerModeTabsLabel: string;
   readonly explorerModeTree: string;
   readonly explorerModeClusters: string;
@@ -670,9 +687,26 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     emojiPickerQuickPicksLabel: "Quick picks",
     emojiPickerEmpty: "No emojis match your search.",
     emojiPickerUploadImage: "Upload PNG / JPEG / WEBP / GIF",
+    emojiPickerCompressingLabel: "Optimizing image...",
     emojiPickerInvalidImageError:
-      "Image must be a PNG, JPEG, WEBP, or GIF file under 180 KB (SVG is disabled).",
+      "Choose a PNG, JPEG, or WEBP up to 10 MB, or a GIF under 180 KB (SVG is disabled).",
     emojiPickerReset: "Reset to Default",
+    emojiPickerCategoryTabsLabel: "Emoji categories",
+    emojiPickerCategoryAll: "All",
+    emojiPickerCategorySmileys: "Smileys",
+    emojiPickerCategoryPeople: "People",
+    emojiPickerCategoryAnimals: "Nature",
+    emojiPickerCategoryFood: "Food",
+    emojiPickerCategoryTravel: "Travel",
+    emojiPickerCategoryActivities: "Activities",
+    emojiPickerCategoryObjects: "Objects",
+    emojiPickerCategorySymbols: "Symbols",
+    emojiPickerCategoryFlags: "Flags",
+    emojiPickerGridLabel: "Emoji catalog",
+    emojiPickerCountFormat: "{count} emojis",
+    colorPaletteNativeLabel: "Custom color picker",
+    colorPaletteHexLabel: "Hex color",
+    colorPaletteHexInvalid: "Enter a valid hex color like #6366f1.",
     explorerModeTabsLabel: "Vault Explorer views",
     explorerModeTree: "Tree",
     explorerModeClusters: "Clusters",
@@ -1028,9 +1062,26 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     emojiPickerQuickPicksLabel: "常用精选",
     emojiPickerEmpty: "没有匹配的表情。",
     emojiPickerUploadImage: "上传 PNG / JPEG / WEBP / GIF",
+    emojiPickerCompressingLabel: "正在优化图片...",
     emojiPickerInvalidImageError:
-      "图片必须为 180 KB 以内的 PNG、JPEG、WEBP 或 GIF（已禁用 SVG）。",
+      "请选择 10 MB 以内的 PNG、JPEG、WEBP，或 180 KB 以内的 GIF 图片（已禁用 SVG）。",
     emojiPickerReset: "恢复默认",
+    emojiPickerCategoryTabsLabel: "表情分类",
+    emojiPickerCategoryAll: "全部",
+    emojiPickerCategorySmileys: "笑脸",
+    emojiPickerCategoryPeople: "人物",
+    emojiPickerCategoryAnimals: "自然",
+    emojiPickerCategoryFood: "饮食",
+    emojiPickerCategoryTravel: "旅行",
+    emojiPickerCategoryActivities: "活动",
+    emojiPickerCategoryObjects: "物品",
+    emojiPickerCategorySymbols: "符号",
+    emojiPickerCategoryFlags: "旗帜",
+    emojiPickerGridLabel: "全部表情列表",
+    emojiPickerCountFormat: "{count} 个表情",
+    colorPaletteNativeLabel: "自定义取色器",
+    colorPaletteHexLabel: "十六进制色值",
+    colorPaletteHexInvalid: "请输入有效的十六进制颜色，例如 #6366f1。",
     explorerModeTabsLabel: "Vault 浏览器视图",
     explorerModeTree: "目录树",
     explorerModeClusters: "虚拟分组",
