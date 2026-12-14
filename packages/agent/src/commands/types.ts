@@ -7,6 +7,13 @@ import type {
   SessionGoalRecord,
   SessionGoalStatus,
 } from "@kveria/storage";
+import type { SkillCatalog } from "../skills/catalog.ts";
+import type {
+  DiscoverSkillsOptions,
+  SkillDescriptor,
+  SkillDiscoveryDiagnostic,
+  SkillSummary,
+} from "../skills/types.ts";
 
 /** UI or CLI surface where a catalog command can be discovered and executed. */
 export type CommandSurface = "chat" | "palette" | "cli";
@@ -366,10 +373,96 @@ export interface CoreCommandContext {
   readonly surface?: CommandSurface;
   /** Optional Three-Zone context inspection/compaction state provider for `/compact`. */
   readonly compactContextProvider?: CompactContextProvider;
+  /** Optional capability-gated MCP client manager used by `/mcp` handlers. */
+  readonly mcpClientManager?: McpClientManagerLike;
+  /** Optional on-demand `SKILL.md` catalog used by `/skills` handlers. */
+  readonly skillCatalog?: SkillCatalog;
+  /** Optional discovery options used when `/skills` initializes or refreshes a catalog. */
+  readonly discoverSkillsOptions?: DiscoverSkillsOptions;
   /** Optional deterministic identifier generator used for sessions and compaction records. */
   readonly createId?: (prefix: string) => string;
   /** Optional ISO-8601 clock callback. */
   readonly nowIso?: () => string;
+}
+
+/** Structural MCP tool descriptor compatible with `@kveria/mcp` without package coupling. */
+export interface McpDiscoveredToolLike {
+  readonly serverId: string;
+  readonly name: string;
+  readonly qualifiedName: string;
+  readonly description?: string;
+  readonly inputSchema: Record<string, unknown>;
+  readonly annotations?: Readonly<Record<string, unknown>>;
+}
+
+/** Structural attached MCP server snapshot compatible with `@kveria/mcp`. */
+export interface McpAttachedServerInfoLike {
+  readonly id: string;
+  readonly displayName: string;
+  readonly transportType: "stdio" | "remote" | "custom";
+  readonly status: "connected" | "disconnected" | "error";
+  readonly target: string;
+  readonly resolvedCommand?: string;
+  readonly capability: string;
+  readonly attachedAt: string;
+  readonly tools: readonly McpDiscoveredToolLike[];
+  readonly serverVersion?: {
+    readonly name: string;
+    readonly version?: string;
+  };
+  readonly instructions?: string;
+  readonly scrubbedEnvKeys?: readonly string[];
+  readonly lastError?: string;
+}
+
+/** Structural attachment input accepted by `McpClientManagerLike.attach`. */
+export interface McpServerAttachmentInputLike {
+  readonly id: string;
+  readonly displayName?: string;
+  readonly transport:
+    | {
+        readonly type: "stdio";
+        readonly command: string;
+        readonly args?: readonly string[];
+        readonly allowedEnvKeys?: readonly string[];
+      }
+    | {
+        readonly type: "remote";
+        readonly url: string;
+        readonly protocol?: "streamable-http" | "sse";
+      };
+  readonly replace?: boolean;
+}
+
+/** Structural MCP client status snapshot compatible with `@kveria/mcp`. */
+export interface McpManagerStatusSnapshotLike {
+  readonly attachedCount: number;
+  readonly totalToolCount: number;
+  readonly globalPluginsEnabled: boolean;
+  readonly airGappedIntranetOnly: boolean;
+  readonly servers: readonly McpAttachedServerInfoLike[];
+}
+
+/**
+ * Structural interface satisfied by `@kveria/mcp`'s `McpClientManager` so
+ * `@kveria/agent` remains strictly acyclic in the monorepo dependency DAG.
+ */
+export interface McpClientManagerLike {
+  attach(
+    config: McpServerAttachmentInputLike,
+  ): Promise<McpAttachedServerInfoLike>;
+  detach(serverId: string): Promise<{
+    readonly id: string;
+    readonly detached: boolean;
+    readonly removedToolCount: number;
+  }>;
+  listServers(): readonly McpAttachedServerInfoLike[];
+  getServer(serverId: string): McpAttachedServerInfoLike | undefined;
+  listTools(options?: {
+    readonly serverId?: string;
+    readonly refresh?: boolean;
+  }): Promise<readonly McpDiscoveredToolLike[]>;
+  getStatus(serverId?: string): McpManagerStatusSnapshotLike;
 }
 
 /** Summary entry returned by `/session list`. */
@@ -479,10 +572,40 @@ export interface GoalCommandResult {
   readonly summary: string;
 }
 
-/** Union of built-in core command results emitted by `KVR-0042` handlers. */
+/** Structured result produced by `/mcp` subcommands. */
+export interface McpCommandResult {
+  readonly command: "mcp";
+  readonly action: "list" | "attach" | "detach" | "tools" | "status";
+  readonly mutatesDiskFiles: false;
+  readonly server?: McpAttachedServerInfoLike;
+  readonly servers?: readonly McpAttachedServerInfoLike[];
+  readonly tools?: readonly McpDiscoveredToolLike[];
+  readonly status?: McpManagerStatusSnapshotLike;
+  readonly detachedId?: string;
+  readonly removedToolCount?: number;
+  readonly summary: string;
+}
+
+/** Structured result produced by `/skills` subcommands. */
+export interface SkillsCommandResult {
+  readonly command: "skills";
+  readonly action: "list" | "show" | "use" | "clear";
+  readonly mutatesDiskFiles: false;
+  readonly sessionId: string | null;
+  readonly skills?: readonly SkillSummary[];
+  readonly skill?: SkillDescriptor;
+  readonly activeSkills?: readonly SkillDescriptor[];
+  readonly clearedCount?: number;
+  readonly diagnostics?: readonly SkillDiscoveryDiagnostic[];
+  readonly summary: string;
+}
+
+/** Union of built-in core and extension command results. */
 export type CoreCommandResult =
   | SessionCommandResult
   | ForkCommandResult
   | RewindCommandResult
   | CompactCommandResult
-  | GoalCommandResult;
+  | GoalCommandResult
+  | McpCommandResult
+  | SkillsCommandResult;

@@ -28,6 +28,7 @@ export {
 } from "@kveria/core";
 export * from "./agent/index.ts";
 export * from "./commands/index.ts";
+export * from "./skills/index.ts";
 export * from "./acp/index.ts";
 
 /** Current `@kveria/agent` package release version. */

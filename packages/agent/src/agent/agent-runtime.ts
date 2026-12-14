@@ -40,6 +40,8 @@ import {
   type L0SourceSpan,
   type SelectDeterministicL0SpansResult,
 } from "@kveria/retrieval";
+import { formatMatchedSkillsForTrailingTurn } from "../skills/discovery.ts";
+import type { SkillDescriptor } from "../skills/types.ts";
 import {
   invokeOpenAiCompatibleChat,
   type OpenAiChatMessage,
@@ -830,6 +832,52 @@ export function createBuiltInAgentRuntime(
     return spanResult;
   }
 
+  function appendSkillFacts(
+    semiStaticFacts: SnapshotFact[],
+    request: AgentTurnRequest,
+    sessionId: string | undefined,
+  ): readonly string[] {
+    const selected: SkillDescriptor[] = [];
+    const seen = new Set<string>();
+
+    for (const explicitSkill of request.activeSkills ?? []) {
+      if (!seen.has(explicitSkill.name)) {
+        seen.add(explicitSkill.name);
+        selected.push(explicitSkill);
+      }
+    }
+
+    if (options.skillCatalog !== undefined) {
+      const matched = options.skillCatalog.matchForPrompt(request.question, {
+        sessionId,
+        includeTriggerMatches: request.autoMatchSkills,
+        maxSkills: options.skillMaxCount,
+        maxBytes: options.skillMaxBytes,
+      });
+      for (const hit of matched) {
+        if (!seen.has(hit.skill.name)) {
+          seen.add(hit.skill.name);
+          selected.push(hit.skill);
+        }
+      }
+    }
+
+    if (selected.length === 0) {
+      return [];
+    }
+
+    const formatted = formatMatchedSkillsForTrailingTurn(selected, {
+      maxBytes: options.skillMaxBytes,
+    });
+    if (formatted.length > 0) {
+      semiStaticFacts.push({
+        key: "active_skills",
+        value: formatted,
+      });
+    }
+    return selected.map((skill) => skill.name);
+  }
+
   return {
     provider: options.provider,
 
@@ -847,10 +895,17 @@ export function createBuiltInAgentRuntime(
         ...(request.semiStaticFacts ?? []),
       ];
       appendL0CoverageFacts(semiStaticFacts, request);
+      const effectiveAgentContext =
+        request.agentContext ?? options.agentContext;
+      appendSkillFacts(
+        semiStaticFacts,
+        request,
+        resolveSessionId(effectiveAgentContext),
+      );
       const { compiled } = compileTurnContext(
         boundUser.entry,
         semiStaticFacts,
-        request.agentContext ?? options.agentContext,
+        effectiveAgentContext,
         request,
       );
       const effectiveMaxOutputTokens = resolveEffectiveMaxOutputTokens(
@@ -904,6 +959,11 @@ export function createBuiltInAgentRuntime(
       const l0SpanResult = appendL0CoverageFacts(semiStaticFacts, request);
       const l0FallbackSpans: readonly L0SourceSpan[] | undefined =
         l0SpanResult?.spans;
+      const activatedSkillNames = appendSkillFacts(
+        semiStaticFacts,
+        request,
+        effectiveSessionId,
+      );
       if (!options.provider.featureFlags.toolCalling) {
         preRetrievedCards = await retrieveLocalEvidence(
           request.question,
@@ -1265,6 +1325,7 @@ export function createBuiltInAgentRuntime(
             ? { coverage: l0SpanResult.coverage }
             : {}),
           ...(l0FallbackSpans !== undefined ? { l0FallbackSpans } : {}),
+          ...(activatedSkillNames.length > 0 ? { activatedSkillNames } : {}),
         };
       }
 
@@ -1342,6 +1403,7 @@ export function createBuiltInAgentRuntime(
           ? { coverage: l0SpanResult.coverage }
           : {}),
         ...(l0FallbackSpans !== undefined ? { l0FallbackSpans } : {}),
+        ...(activatedSkillNames.length > 0 ? { activatedSkillNames } : {}),
       };
     },
 

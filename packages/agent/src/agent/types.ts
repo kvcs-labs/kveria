@@ -30,6 +30,8 @@ import type {
   VaultBlobStore,
   VaultDatabase,
 } from "@kveria/storage";
+import type { SkillCatalog } from "../skills/catalog.ts";
+import type { SkillDescriptor } from "../skills/types.ts";
 import type { PromptRevisionManager } from "./prompt-revisions.ts";
 
 /** Fetch transport accepted by the OpenAI adapter (standard or host-scoped). */
@@ -73,6 +75,10 @@ export interface AgentTurnRequest {
   readonly l0SpanBudgetBytes?: number;
   /** Optional locale override (`"en"` or `"zh-CN"`) for honest coverage disclosure metadata. */
   readonly locale?: LocaleId;
+  /** Optional explicit `SkillDescriptor` list injected into the trailing turn (`Zone 2`). */
+  readonly activeSkills?: readonly SkillDescriptor[];
+  /** Whether to also match frontmatter `triggers` from `skillCatalog` (default `true`). */
+  readonly autoMatchSkills?: boolean;
 }
 
 /** Result returned by `BuiltInAgentRuntime.runTurn`. */
@@ -125,6 +131,8 @@ export interface AgentTurnResult {
   readonly coverage?: VaultCoverageReport | QueryCoverageMetadata;
   /** Deterministic `[unextracted-source-span]` L0 spans injected into trailing Zone 2. */
   readonly l0FallbackSpans?: readonly L0SourceSpan[];
+  /** Skill names injected into the trailing turn (`Zone 2`) for this turn. */
+  readonly activatedSkillNames?: readonly string[];
 }
 
 /** Construction options for `createBuiltInAgentRuntime`. */
@@ -180,4 +188,10 @@ export interface BuiltInAgentRuntimeOptions {
   readonly sessionId?: string;
   /** Vault identifier used when auto-initializing a missing session in `harnessDatabase`. */
   readonly vaultId?: string;
+  /** Optional `SkillCatalog` for on-demand `SKILL.md` trailing-turn injection (`Option 4A`). */
+  readonly skillCatalog?: SkillCatalog;
+  /** Optional maximum UTF-8 byte budget for injected `[Active Skills]` trailing block. */
+  readonly skillMaxBytes?: number;
+  /** Optional maximum number of skills injected per trailing turn. */
+  readonly skillMaxCount?: number;
 }

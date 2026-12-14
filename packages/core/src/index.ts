@@ -4,6 +4,7 @@ export * from "./vault/manifest.ts";
 export * from "./vault/path-utils.ts";
 export * from "./vault/keybindings.ts";
 export * from "./security/lattice.ts";
+export * from "./security/subprocess-guards.ts";
 export * from "./context/three-zone.ts";
 export * from "./retrieval/fuzzy-and-grep-browser.ts";
 export * from "./retrieval/l1-eligibility.ts";
