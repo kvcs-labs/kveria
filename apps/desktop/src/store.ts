@@ -98,6 +98,7 @@ import {
 } from "./workbench/i18n.ts";
 import {
   getKveriaBridge,
+  type BridgePluginListItem,
   type DroppedFileEntry,
   type EvidenceCard,
   type EvidenceFilter,
@@ -108,6 +109,7 @@ import {
   type GraphProvenanceTarget,
   type InstalledPluginEntry,
   type KveriaRendererBridge,
+  type PluginFaultStatus,
   type PrivacyCostSettings,
   type RecoveryActionId,
   type SettingsSectionId,
@@ -227,6 +229,7 @@ export interface WorkbenchState {
   readonly settingsSection: SettingsSectionId;
   readonly privacyCostSettings: PrivacyCostSettings;
   readonly installedPlugins: readonly InstalledPluginEntry[];
+  readonly pendingConsentPluginId: string | null;
   readonly pluginNotice: string | null;
   readonly pluginError: string | null;
   hydrateFromBridge: (preferredNotePath?: string) => Promise<void>;
@@ -431,7 +434,20 @@ export interface WorkbenchState {
   setSettingsOpen: (open: boolean, section?: SettingsSectionId) => void;
   setSettingsSection: (section: SettingsSectionId) => void;
   updatePrivacyCostSettings: (patch: Partial<PrivacyCostSettings>) => void;
-  togglePluginEnabled: (pluginId: string) => void;
+  togglePluginEnabled: (pluginId: string) => Promise<void> | void;
+  togglePluginVaultOverride: (
+    pluginId: string,
+    enabledInVault: boolean,
+  ) => Promise<void>;
+  refreshPluginsFromBridge: () => Promise<void>;
+  openPluginConsentDialog: (pluginId: string) => void;
+  closePluginConsentDialog: () => void;
+  approvePluginConsent: (
+    pluginId: string,
+    capabilities?: readonly string[],
+  ) => Promise<boolean>;
+  cancelPluginConsent: (pluginId: string) => Promise<void>;
+  retryPlugin: (pluginId: string) => Promise<boolean>;
   importLocalKvpkgPlugin: (bundlePathOrName: string) => Promise<boolean>;
   dismissPluginBanner: () => void;
 }
@@ -474,6 +490,53 @@ export interface WorkbenchStoreOptions {
   readonly ptySessions?: readonly PtySessionRecord[];
   readonly privacyCostSettings?: PrivacyCostSettings;
   readonly installedPlugins?: readonly InstalledPluginEntry[];
+  readonly pendingConsentPluginId?: string | null;
+}
+
+function mapBridgePluginToEntry(
+  item: BridgePluginListItem,
+): InstalledPluginEntry {
+  const faultStatus: PluginFaultStatus =
+    item.status === "error" || item.status === "escalation_paused"
+      ? "degraded"
+      : item.status === "active"
+        ? "healthy"
+        : "disabled";
+  return {
+    id: item.pluginId,
+    name: item.name,
+    version: item.version,
+    runtime: item.runtime,
+    license: item.license,
+    sha256: item.bundleSha256 || item.manifestSha256,
+    capabilities: item.requestedCapabilities,
+    faultStatus,
+    enabled: item.enabled,
+    activationStatus: item.status,
+    consentSummary: item.consentSummary,
+    ...(item.capabilityDiff !== undefined
+      ? { capabilityDiff: item.capabilityDiff }
+      : {}),
+    grantedCapabilities: item.grantedCapabilities,
+    ...(item.networkAllow !== undefined
+      ? { networkAllow: item.networkAllow }
+      : {}),
+    ...(item.vaultEnabled !== undefined
+      ? { vaultEnabled: item.vaultEnabled }
+      : {}),
+    ...(item.error !== undefined ? { error: item.error } : {}),
+  };
+}
+
+function upsertPluginEntry(
+  plugins: readonly InstalledPluginEntry[],
+  nextEntry: InstalledPluginEntry,
+): readonly InstalledPluginEntry[] {
+  const idx = plugins.findIndex((p) => p.id === nextEntry.id);
+  if (idx < 0) {
+    return [...plugins, nextEntry];
+  }
+  return plugins.map((p, i) => (i === idx ? nextEntry : p));
 }
 
 function toggleFolderInTree(
@@ -1289,6 +1352,7 @@ export function createWorkbenchStore(
       privacyCostSettings:
         initial.privacyCostSettings ?? DEFAULT_PRIVACY_COST_SETTINGS,
       installedPlugins: initial.installedPlugins ?? DEMO_INSTALLED_PLUGINS,
+      pendingConsentPluginId: initial.pendingConsentPluginId ?? null,
       pluginNotice: null,
       pluginError: null,
 
@@ -1389,6 +1453,9 @@ export function createWorkbenchStore(
             ) {
               await get().loadNotePathIntoBuffer(preferredNotePath);
             }
+          }
+          if (bridge.listPlugins !== undefined) {
+            await get().refreshPluginsFromBridge();
           }
         } catch {
           set({ hydrated: true });
@@ -2880,6 +2947,9 @@ export function createWorkbenchStore(
             if (get().activeTabId === "graph") {
               refreshGraphIfNeeded(false);
             }
+            if (bridge.listPlugins !== undefined) {
+              await get().refreshPluginsFromBridge();
+            }
             return true;
           } catch {
             return false;
@@ -2926,6 +2996,9 @@ export function createWorkbenchStore(
             await syncVaultTreeFromBridge(bridge, res.manifest.id);
             if (get().activeTabId === "graph") {
               refreshGraphIfNeeded(false);
+            }
+            if (bridge.listPlugins !== undefined) {
+              await get().refreshPluginsFromBridge();
             }
             return true;
           } catch (err: unknown) {
@@ -4357,20 +4430,306 @@ export function createWorkbenchStore(
         }
       },
 
+      refreshPluginsFromBridge: async () => {
+        const bridge = getKveriaBridge();
+        if (bridge?.listPlugins === undefined) {
+          return;
+        }
+        try {
+          const vaultId = get().activeVault?.id;
+          const res = await bridge.listPlugins(
+            vaultId !== undefined ? { vaultId } : undefined,
+          );
+          const entries = res.plugins.map(mapBridgePluginToEntry);
+          const escalated = entries.find(
+            (p) => p.activationStatus === "escalation_paused",
+          );
+          set((prev) => ({
+            installedPlugins: entries,
+            pendingConsentPluginId:
+              prev.pendingConsentPluginId ?? escalated?.id ?? null,
+          }));
+        } catch (err: unknown) {
+          set({
+            pluginError: sanitizeUserErrorMessage(err, get().locale),
+          });
+        }
+      },
+
+      openPluginConsentDialog: (pluginId) => {
+        set({ pendingConsentPluginId: pluginId });
+      },
+
+      closePluginConsentDialog: () => {
+        set({ pendingConsentPluginId: null });
+      },
+
       togglePluginEnabled: (pluginId) => {
-        set((prev) => ({
-          installedPlugins: prev.installedPlugins.map((plugin) => {
-            if (plugin.id !== pluginId) {
-              return plugin;
-            }
-            const nextEnabled = !plugin.enabled;
-            return {
-              ...plugin,
-              enabled: nextEnabled,
-              faultStatus: nextEnabled ? "healthy" : "disabled",
-            };
-          }),
-        }));
+        const state = get();
+        const t = getWorkbenchTranslations(state.locale);
+        const current = state.installedPlugins.find((p) => p.id === pluginId);
+        if (current === undefined) {
+          return;
+        }
+
+        const bridge = getKveriaBridge();
+        if (
+          bridge?.enablePlugin === undefined ||
+          bridge?.disablePlugin === undefined
+        ) {
+          set((prev) => ({
+            installedPlugins: prev.installedPlugins.map((plugin) => {
+              if (plugin.id !== pluginId) {
+                return plugin;
+              }
+              const nextEnabled = !plugin.enabled;
+              return {
+                ...plugin,
+                enabled: nextEnabled,
+                faultStatus: nextEnabled ? "healthy" : "disabled",
+                activationStatus: nextEnabled ? "active" : "disabled",
+              };
+            }),
+          }));
+          return;
+        }
+
+        if (current.enabled) {
+          return bridge.disablePlugin({ pluginId, scope: "profile" }).then(
+            (res) => {
+              const updated = mapBridgePluginToEntry(res.plugin);
+              set((prev) => ({
+                installedPlugins: upsertPluginEntry(
+                  prev.installedPlugins,
+                  updated,
+                ),
+                pendingConsentPluginId:
+                  prev.pendingConsentPluginId === pluginId
+                    ? null
+                    : prev.pendingConsentPluginId,
+                pluginNotice: t.settingsPluginDisabledNotice,
+                pluginError: null,
+              }));
+            },
+            (err: unknown) => {
+              set({
+                pluginNotice: null,
+                pluginError: sanitizeUserErrorMessage(err, get().locale),
+              });
+            },
+          );
+        }
+
+        return bridge.enablePlugin({ pluginId, scope: "profile" }).then(
+          (res) => {
+            const updated = mapBridgePluginToEntry(res.plugin);
+            const needsConsent =
+              res.status === "consent_required" ||
+              res.status === "escalation_paused";
+            set((prev) => ({
+              installedPlugins: upsertPluginEntry(
+                prev.installedPlugins,
+                updated,
+              ),
+              pendingConsentPluginId: needsConsent
+                ? pluginId
+                : prev.pendingConsentPluginId,
+              pluginNotice:
+                res.status === "active"
+                  ? t.settingsPluginActivatedNotice
+                  : null,
+              pluginError:
+                res.status === "error"
+                  ? sanitizeUserErrorMessage(
+                      res.error ?? "INTERNAL_ERROR",
+                      get().locale,
+                    )
+                  : null,
+            }));
+          },
+          (err: unknown) => {
+            set({
+              pluginNotice: null,
+              pluginError: sanitizeUserErrorMessage(err, get().locale),
+            });
+          },
+        );
+      },
+
+      togglePluginVaultOverride: async (pluginId, enabledInVault) => {
+        const state = get();
+        const vaultId = state.activeVault?.id;
+        if (vaultId === undefined) {
+          return;
+        }
+        const bridge = getKveriaBridge();
+        if (
+          bridge?.enablePlugin === undefined ||
+          bridge?.disablePlugin === undefined
+        ) {
+          set((prev) => ({
+            installedPlugins: prev.installedPlugins.map((plugin) =>
+              plugin.id === pluginId
+                ? { ...plugin, vaultEnabled: enabledInVault }
+                : plugin,
+            ),
+          }));
+          return;
+        }
+        try {
+          const res = enabledInVault
+            ? await bridge.enablePlugin({ pluginId, scope: "vault", vaultId })
+            : await bridge.disablePlugin({
+                pluginId,
+                scope: "vault",
+                vaultId,
+              });
+          const updated = mapBridgePluginToEntry(res.plugin);
+          set((prev) => ({
+            installedPlugins: upsertPluginEntry(prev.installedPlugins, updated),
+            pluginError: null,
+          }));
+        } catch (err: unknown) {
+          set({
+            pluginNotice: null,
+            pluginError: sanitizeUserErrorMessage(err, get().locale),
+          });
+        }
+      },
+
+      approvePluginConsent: async (pluginId, capabilities) => {
+        const state = get();
+        const t = getWorkbenchTranslations(state.locale);
+        const bridge = getKveriaBridge();
+        if (bridge?.grantPluginCapabilities === undefined) {
+          set((prev) => ({
+            installedPlugins: prev.installedPlugins.map((p) =>
+              p.id === pluginId
+                ? {
+                    ...p,
+                    enabled: true,
+                    faultStatus: "healthy",
+                    activationStatus: "active",
+                    grantedCapabilities: capabilities ?? p.capabilities,
+                    capabilityDiff: undefined,
+                    error: undefined,
+                  }
+                : p,
+            ),
+            pendingConsentPluginId: null,
+            pluginNotice: t.settingsPluginActivatedNotice,
+            pluginError: null,
+          }));
+          return true;
+        }
+        try {
+          const res = await bridge.grantPluginCapabilities({
+            pluginId,
+            ...(capabilities !== undefined ? { capabilities } : {}),
+            autoActivate: true,
+          });
+          const updated = mapBridgePluginToEntry(res.plugin);
+          set((prev) => ({
+            installedPlugins: upsertPluginEntry(prev.installedPlugins, updated),
+            pendingConsentPluginId: null,
+            pluginNotice:
+              res.status === "active" ? t.settingsPluginActivatedNotice : null,
+            pluginError:
+              res.status === "error"
+                ? sanitizeUserErrorMessage(
+                    res.error ?? "INTERNAL_ERROR",
+                    get().locale,
+                  )
+                : null,
+          }));
+          return res.status === "active";
+        } catch (err: unknown) {
+          set({
+            pendingConsentPluginId: null,
+            pluginNotice: null,
+            pluginError: sanitizeUserErrorMessage(err, get().locale),
+          });
+          return false;
+        }
+      },
+
+      cancelPluginConsent: async (pluginId) => {
+        const state = get();
+        const plugin = state.installedPlugins.find((p) => p.id === pluginId);
+        set({ pendingConsentPluginId: null });
+        if (
+          plugin?.capabilityDiff?.reason === "initial-consent" &&
+          getKveriaBridge()?.disablePlugin !== undefined
+        ) {
+          try {
+            const res = await getKveriaBridge()!.disablePlugin!({
+              pluginId,
+              scope: "profile",
+            });
+            const updated = mapBridgePluginToEntry(res.plugin);
+            set((prev) => ({
+              installedPlugins: upsertPluginEntry(
+                prev.installedPlugins,
+                updated,
+              ),
+            }));
+          } catch {
+            // Keep dialog closed cleanly.
+          }
+        }
+      },
+
+      retryPlugin: async (pluginId) => {
+        const state = get();
+        const t = getWorkbenchTranslations(state.locale);
+        const bridge = getKveriaBridge();
+        if (bridge?.retryPlugin === undefined) {
+          set((prev) => ({
+            installedPlugins: prev.installedPlugins.map((p) =>
+              p.id === pluginId
+                ? {
+                    ...p,
+                    enabled: true,
+                    faultStatus: "healthy",
+                    activationStatus: "active",
+                    error: undefined,
+                  }
+                : p,
+            ),
+            pluginNotice: t.settingsPluginActivatedNotice,
+            pluginError: null,
+          }));
+          return true;
+        }
+        try {
+          const res = await bridge.retryPlugin({ pluginId });
+          const updated = mapBridgePluginToEntry(res.plugin);
+          const needsConsent =
+            res.status === "consent_required" ||
+            res.status === "escalation_paused";
+          set((prev) => ({
+            installedPlugins: upsertPluginEntry(prev.installedPlugins, updated),
+            pendingConsentPluginId: needsConsent
+              ? pluginId
+              : prev.pendingConsentPluginId,
+            pluginNotice:
+              res.status === "active" ? t.settingsPluginActivatedNotice : null,
+            pluginError:
+              res.status === "error"
+                ? sanitizeUserErrorMessage(
+                    res.error ?? "INTERNAL_ERROR",
+                    get().locale,
+                  )
+                : null,
+          }));
+          return res.status === "active";
+        } catch (err: unknown) {
+          set({
+            pluginNotice: null,
+            pluginError: sanitizeUserErrorMessage(err, get().locale),
+          });
+          return false;
+        }
       },
 
       importLocalKvpkgPlugin: (bundlePathOrName) => {
@@ -4410,6 +4769,7 @@ export function createWorkbenchStore(
           capabilities: ["reader.archive", "fs.read.vault"],
           faultStatus: "healthy",
           enabled: true,
+          activationStatus: "active",
           sourceBundleName: basename,
         };
 
@@ -4421,7 +4781,36 @@ export function createWorkbenchStore(
               bundlePath: trimmed,
             })
             .then(
-              (result) => {
+              async (result) => {
+                const lifecycle =
+                  typeof result === "object" &&
+                  result !== null &&
+                  "lifecycle" in result
+                    ? (
+                        result as {
+                          readonly lifecycle?: BridgePluginListItem;
+                        }
+                      ).lifecycle
+                    : undefined;
+                if (lifecycle !== undefined) {
+                  const mapped = mapBridgePluginToEntry(lifecycle);
+                  const needsConsent =
+                    mapped.activationStatus === "escalation_paused" ||
+                    mapped.activationStatus === "consent_required";
+                  set((prev) => ({
+                    installedPlugins: upsertPluginEntry(
+                      prev.installedPlugins,
+                      mapped,
+                    ),
+                    pendingConsentPluginId: needsConsent
+                      ? mapped.id
+                      : prev.pendingConsentPluginId,
+                    pluginNotice: t.settingsImportKvpkgSuccess,
+                    pluginError: null,
+                  }));
+                  return true;
+                }
+
                 const record =
                   typeof result === "object" &&
                   result !== null &&
@@ -4444,8 +4833,11 @@ export function createWorkbenchStore(
                     : fallbackEntry.id;
                 const resolvedRuntime =
                   record?.runtime === "worker" ||
+                  record?.runtime === "js-utility" ||
                   record?.runtime === "wasm" ||
-                  record?.runtime === "mcp"
+                  record?.runtime === "mcp" ||
+                  record?.runtime === "sidecar" ||
+                  record?.runtime === "remote"
                     ? record.runtime
                     : fallbackEntry.runtime;
                 const resolvedCapabilities = Array.isArray(record?.capabilities)
@@ -4478,6 +4870,9 @@ export function createWorkbenchStore(
                   pluginNotice: t.settingsImportKvpkgSuccess,
                   pluginError: null,
                 });
+                if (bridge.listPlugins !== undefined) {
+                  await get().refreshPluginsFromBridge();
+                }
                 return true;
               },
               (err: unknown) => {

@@ -1,4 +1,5 @@
 import { SUPPORTED_LOCALES, type LocaleId } from "../i18n/index.ts";
+import type { CapabilityGrantMode } from "../security/lattice.ts";
 import {
   isVaultRelativeRootUri,
   normalizeVaultRelativePath,
@@ -177,6 +178,46 @@ export interface CreateManagedVaultHomeSourceOptions {
   readonly excludeGlobs?: readonly string[];
 }
 
+/** Recorded user consent baseline for a plugin inside a Profile. */
+export interface ProfilePluginConsentRecord {
+  /** Capabilities explicitly approved by the user during consent. */
+  readonly approvedCapabilities: readonly string[];
+  /** Plugin semantic version that was consented to. */
+  readonly approvedVersion?: string;
+  /** Lowercase SHA-256 hex digest of `manifest.json` when consent was granted. */
+  readonly approvedManifestSha256?: string;
+  /** ISO-8601 UTC timestamp when user consent was recorded. */
+  readonly consentedAt: string;
+}
+
+/** Baseline plugin configuration and capability grants stored in a Profile. */
+export interface ProfilePluginEntry {
+  /** Whether the plugin is enabled by default in this Profile. */
+  readonly enabled: boolean;
+  /** Per-capability grant postures (`"allow"`, `"prompt"`, or `"deny"`). */
+  readonly grants: Readonly<Record<string, CapabilityGrantMode>>;
+  /** Optional allowlist of Vault IDs where this plugin may run. */
+  readonly allowedVaultIds?: readonly string[];
+  /** Optional baseline allowlist of `SourceRef` IDs permitted to this plugin. */
+  readonly allowedSourceRefIds?: readonly string[];
+  /** Optional pinned `.kvpkg` bundle SHA-256 digest required before activation. */
+  readonly pinnedBundleSha256?: string;
+  /** Optional pinned `manifest.json` SHA-256 digest required before activation. */
+  readonly pinnedManifestSha256?: string;
+  /** Previously recorded one-shot user consent metadata for upgrade diffing. */
+  readonly consent?: ProfilePluginConsentRecord;
+}
+
+/** Per-Vault plugin override strictly narrowing Profile defaults. */
+export interface VaultPluginOverride {
+  /** Optional Vault-level disable switch (`true` cannot override Profile `false`). */
+  readonly enabled?: boolean;
+  /** Optional per-capability grant narrowing (`Vault` can only restrict, never escalate). */
+  readonly grants?: Readonly<Record<string, CapabilityGrantMode>>;
+  /** Optional Vault-specific `SourceRef` ID allowlist confining filesystem access. */
+  readonly allowedSourceRefIds?: readonly string[];
+}
+
 /** Centralized Vault manifest (`*.vault.jsonc`) descriptor. */
 export interface VaultManifest {
   readonly schemaVersion: 1;
@@ -188,6 +229,7 @@ export interface VaultManifest {
   readonly defaultTargetSourceId?: string;
   readonly newFilePlacement?: VaultNewFilePlacement;
   readonly kvcsCommitHorizon?: number;
+  readonly pluginOverrides?: Readonly<Record<string, VaultPluginOverride>>;
 }
 
 /** Default LLM provider descriptor stored inside a user profile. */
@@ -221,6 +263,8 @@ export interface ProfileConfig {
   readonly explorerViewMode?: ExplorerViewMode;
   readonly hardwareAcceleration?: boolean;
   readonly airGapped?: boolean;
+  readonly globalPluginsEnabled?: boolean;
+  readonly plugins?: Readonly<Record<string, ProfilePluginEntry>>;
 }
 
 /** Validation outcome for a `VaultManifest` payload. */
@@ -287,6 +331,13 @@ const VALID_EXPLORER_VIEW_MODES: ReadonlySet<string> = new Set([
 const SAFE_IMAGE_DATA_URL_RE =
   /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
 const SAFE_GROUP_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const SAFE_PLUGIN_ID_RE = /^[a-z0-9]+(\.[a-z0-9-]+){1,5}$/;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+const VALID_GRANT_MODES: ReadonlySet<string> = new Set([
+  "allow",
+  "prompt",
+  "deny",
+]);
 const FORBIDDEN_RECORD_KEYS: ReadonlySet<string> = new Set([
   "__proto__",
   "constructor",
@@ -567,7 +618,241 @@ function normalizeVaultFileGroups(raw: unknown): readonly VaultFileGroup[] {
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value) as object | null;
+  return proto === Object.prototype || proto === null;
+}
+
+function isSafeSourceRefId(value: string): boolean {
+  const trimmed = value.trim();
+  return (
+    trimmed.length > 0 &&
+    !hasControlCharsOrNul(trimmed) &&
+    !FORBIDDEN_RECORD_KEYS.has(trimmed) &&
+    !trimmed.includes("/") &&
+    !trimmed.includes("\\") &&
+    trimmed !== "." &&
+    trimmed !== ".."
+  );
+}
+
+function normalizeSafeStringList(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) {
+    return undefined;
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") {
+      continue;
+    }
+    const trimmed = item.trim();
+    if (
+      trimmed.length > 0 &&
+      !hasControlCharsOrNul(trimmed) &&
+      !FORBIDDEN_RECORD_KEYS.has(trimmed) &&
+      !seen.has(trimmed)
+    ) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+function normalizePluginGrants(
+  raw: unknown,
+): Record<string, CapabilityGrantMode> {
+  const out: Record<string, CapabilityGrantMode> = {};
+  if (!isPlainRecord(raw)) {
+    return out;
+  }
+  for (const key of Object.getOwnPropertyNames(raw)) {
+    if (FORBIDDEN_RECORD_KEYS.has(key)) {
+      continue;
+    }
+    const cleanKey = key.trim();
+    if (
+      cleanKey.length === 0 ||
+      FORBIDDEN_RECORD_KEYS.has(cleanKey) ||
+      hasControlCharsOrNul(cleanKey)
+    ) {
+      continue;
+    }
+    const mode = raw[key];
+    if (typeof mode === "string" && VALID_GRANT_MODES.has(mode)) {
+      out[cleanKey] = mode as CapabilityGrantMode;
+    }
+  }
+  return out;
+}
+
+function normalizePluginConsentRecord(
+  raw: unknown,
+): ProfilePluginConsentRecord | undefined {
+  if (!isPlainRecord(raw)) {
+    return undefined;
+  }
+  const approvedCapabilities = normalizeSafeStringList(
+    raw.approvedCapabilities,
+  );
+  if (approvedCapabilities === undefined) {
+    return undefined;
+  }
+  const consentedAt =
+    typeof raw.consentedAt === "string" &&
+    raw.consentedAt.trim().length > 0 &&
+    !hasControlCharsOrNul(raw.consentedAt)
+      ? raw.consentedAt.trim()
+      : new Date(0).toISOString();
+  const approvedVersion =
+    typeof raw.approvedVersion === "string" &&
+    raw.approvedVersion.trim().length > 0 &&
+    !hasControlCharsOrNul(raw.approvedVersion)
+      ? raw.approvedVersion.trim()
+      : undefined;
+  const approvedManifestSha256 =
+    typeof raw.approvedManifestSha256 === "string" &&
+    SHA256_HEX_RE.test(raw.approvedManifestSha256.trim())
+      ? raw.approvedManifestSha256.trim().toLowerCase()
+      : undefined;
+  return {
+    approvedCapabilities,
+    ...(approvedVersion !== undefined ? { approvedVersion } : {}),
+    ...(approvedManifestSha256 !== undefined ? { approvedManifestSha256 } : {}),
+    consentedAt,
+  };
+}
+
+function normalizeProfilePlugins(
+  raw: unknown,
+): Record<string, ProfilePluginEntry> {
+  const out: Record<string, ProfilePluginEntry> = {};
+  if (!isPlainRecord(raw)) {
+    return out;
+  }
+  for (const key of Object.getOwnPropertyNames(raw)) {
+    if (FORBIDDEN_RECORD_KEYS.has(key)) {
+      continue;
+    }
+    const cleanId = key.trim();
+    if (!SAFE_PLUGIN_ID_RE.test(cleanId)) {
+      continue;
+    }
+    const entry = raw[key];
+    if (!isPlainRecord(entry)) {
+      continue;
+    }
+    const enabled = typeof entry.enabled === "boolean" ? entry.enabled : false;
+    const grants = normalizePluginGrants(entry.grants);
+    const allowedVaultIds = normalizeSafeStringList(entry.allowedVaultIds);
+    const allowedSourceRefIds = normalizeSafeStringList(
+      entry.allowedSourceRefIds,
+    );
+    const pinnedBundleSha256 =
+      typeof entry.pinnedBundleSha256 === "string" &&
+      SHA256_HEX_RE.test(entry.pinnedBundleSha256.trim())
+        ? entry.pinnedBundleSha256.trim().toLowerCase()
+        : undefined;
+    const pinnedManifestSha256 =
+      typeof entry.pinnedManifestSha256 === "string" &&
+      SHA256_HEX_RE.test(entry.pinnedManifestSha256.trim())
+        ? entry.pinnedManifestSha256.trim().toLowerCase()
+        : undefined;
+    const consent = normalizePluginConsentRecord(entry.consent);
+    out[cleanId] = {
+      enabled,
+      grants,
+      ...(allowedVaultIds !== undefined ? { allowedVaultIds } : {}),
+      ...(allowedSourceRefIds !== undefined ? { allowedSourceRefIds } : {}),
+      ...(pinnedBundleSha256 !== undefined ? { pinnedBundleSha256 } : {}),
+      ...(pinnedManifestSha256 !== undefined ? { pinnedManifestSha256 } : {}),
+      ...(consent !== undefined ? { consent } : {}),
+    };
+  }
+  return out;
+}
+
+function normalizeVaultPluginOverrides(
+  raw: unknown,
+  manifestLabel: string,
+): Record<string, VaultPluginOverride> {
+  if (!isPlainRecord(raw)) {
+    throw new Error(
+      `Invalid vault manifest at ${manifestLabel}: "pluginOverrides" must be an object.`,
+    );
+  }
+  const out: Record<string, VaultPluginOverride> = {};
+  for (const key of Object.getOwnPropertyNames(raw)) {
+    if (FORBIDDEN_RECORD_KEYS.has(key)) {
+      throw new Error(
+        `Invalid vault manifest at ${manifestLabel}: forbidden pluginOverrides key "${key}".`,
+      );
+    }
+    if (!SAFE_PLUGIN_ID_RE.test(key)) {
+      throw new Error(
+        `Invalid vault manifest at ${manifestLabel}: invalid pluginId "${key}" in pluginOverrides.`,
+      );
+    }
+    const entry = raw[key];
+    if (!isPlainRecord(entry)) {
+      throw new Error(
+        `Invalid vault manifest at ${manifestLabel}: pluginOverrides["${key}"] must be an object.`,
+      );
+    }
+    if (entry.enabled !== undefined && typeof entry.enabled !== "boolean") {
+      throw new Error(
+        `Invalid vault manifest at ${manifestLabel}: pluginOverrides["${key}"].enabled must be a boolean.`,
+      );
+    }
+    let grants: Record<string, CapabilityGrantMode> | undefined;
+    if (entry.grants !== undefined) {
+      if (!isPlainRecord(entry.grants)) {
+        throw new Error(
+          `Invalid vault manifest at ${manifestLabel}: pluginOverrides["${key}"].grants must be an object.`,
+        );
+      }
+      grants = {};
+      for (const cap of Object.getOwnPropertyNames(entry.grants)) {
+        if (FORBIDDEN_RECORD_KEYS.has(cap)) {
+          throw new Error(
+            `Invalid vault manifest at ${manifestLabel}: forbidden grant key "${cap}".`,
+          );
+        }
+        const mode = entry.grants[cap];
+        if (typeof mode !== "string" || !VALID_GRANT_MODES.has(mode)) {
+          throw new Error(
+            `Invalid vault manifest at ${manifestLabel}: pluginOverrides["${key}"].grants["${cap}"] must be "allow", "prompt", or "deny".`,
+          );
+        }
+        grants[cap] = mode as CapabilityGrantMode;
+      }
+    }
+    let allowedSourceRefIds: string[] | undefined;
+    if (entry.allowedSourceRefIds !== undefined) {
+      if (!isStringArray(entry.allowedSourceRefIds)) {
+        throw new Error(
+          `Invalid vault manifest at ${manifestLabel}: pluginOverrides["${key}"].allowedSourceRefIds must be an array of strings.`,
+        );
+      }
+      for (const id of entry.allowedSourceRefIds) {
+        if (!isSafeSourceRefId(id)) {
+          throw new Error(
+            `Invalid vault manifest at ${manifestLabel}: pluginOverrides["${key}"].allowedSourceRefIds contains invalid identifier "${id}".`,
+          );
+        }
+      }
+      allowedSourceRefIds = normalizeSafeStringList(entry.allowedSourceRefIds);
+    }
+    out[key] = {
+      ...(entry.enabled !== undefined ? { enabled: entry.enabled } : {}),
+      ...(grants !== undefined ? { grants } : {}),
+      ...(allowedSourceRefIds !== undefined ? { allowedSourceRefIds } : {}),
+    };
+  }
+  return out;
 }
 
 function pickNonEmptyString(value: unknown, fallback: string): string {
@@ -810,6 +1095,11 @@ export function normalizeProfileConfig(raw: unknown): ProfileConfig {
         ? raw.hardwareAcceleration
         : true,
     airGapped: typeof raw.airGapped === "boolean" ? raw.airGapped : false,
+    globalPluginsEnabled:
+      typeof raw.globalPluginsEnabled === "boolean"
+        ? raw.globalPluginsEnabled
+        : true,
+    plugins: normalizeProfilePlugins(raw.plugins),
   };
 }
 
@@ -841,6 +1131,8 @@ export function createDefaultProfile(
     explorerViewMode: "tree",
     hardwareAcceleration: true,
     airGapped: false,
+    globalPluginsEnabled: true,
+    plugins: {},
   };
 }
 
@@ -1218,6 +1510,11 @@ export function parseValidatedVaultManifestRecord(
     });
   }
 
+  const pluginOverrides =
+    parsed.pluginOverrides !== undefined
+      ? normalizeVaultPluginOverrides(parsed.pluginOverrides, manifestLabel)
+      : undefined;
+
   const normalizedManifest: VaultManifest = {
     schemaVersion: parsed.schemaVersion as 1,
     id: parsed.id,
@@ -1234,6 +1531,7 @@ export function parseValidatedVaultManifestRecord(
     ...(parsed.kvcsCommitHorizon !== undefined
       ? { kvcsCommitHorizon: parsed.kvcsCommitHorizon as number }
       : {}),
+    ...(pluginOverrides !== undefined ? { pluginOverrides } : {}),
   };
 
   const validation = validateVaultManifest(normalizedManifest);
@@ -1378,6 +1676,69 @@ export function validateVaultManifest(
     (!Number.isInteger(input.kvcsCommitHorizon) || input.kvcsCommitHorizon < 0)
   ) {
     errors.push("kvcsCommitHorizon must be a non-negative integer.");
+  }
+  if (input.pluginOverrides !== undefined) {
+    if (!isPlainRecord(input.pluginOverrides)) {
+      errors.push("pluginOverrides must be a plain object.");
+    } else {
+      for (const pluginId of Object.getOwnPropertyNames(
+        input.pluginOverrides,
+      )) {
+        if (FORBIDDEN_RECORD_KEYS.has(pluginId)) {
+          errors.push(`Forbidden pluginOverrides key: ${pluginId}`);
+          continue;
+        }
+        if (!SAFE_PLUGIN_ID_RE.test(pluginId)) {
+          errors.push(`Invalid pluginId in pluginOverrides: ${pluginId}`);
+          continue;
+        }
+        const entry = (input.pluginOverrides as Record<string, unknown>)[
+          pluginId
+        ];
+        if (!isPlainRecord(entry)) {
+          errors.push(`pluginOverrides.${pluginId} must be an object.`);
+          continue;
+        }
+        if (entry.enabled !== undefined && typeof entry.enabled !== "boolean") {
+          errors.push(`pluginOverrides.${pluginId}.enabled must be a boolean.`);
+        }
+        if (entry.grants !== undefined) {
+          if (!isPlainRecord(entry.grants)) {
+            errors.push(
+              `pluginOverrides.${pluginId}.grants must be an object.`,
+            );
+          } else {
+            for (const cap of Object.getOwnPropertyNames(entry.grants)) {
+              if (FORBIDDEN_RECORD_KEYS.has(cap)) {
+                errors.push(`Forbidden grant key in pluginOverrides: ${cap}`);
+                continue;
+              }
+              const mode = entry.grants[cap];
+              if (typeof mode !== "string" || !VALID_GRANT_MODES.has(mode)) {
+                errors.push(
+                  `pluginOverrides.${pluginId}.grants.${cap} must be "allow", "prompt", or "deny".`,
+                );
+              }
+            }
+          }
+        }
+        if (entry.allowedSourceRefIds !== undefined) {
+          if (!isStringArray(entry.allowedSourceRefIds)) {
+            errors.push(
+              `pluginOverrides.${pluginId}.allowedSourceRefIds must be an array of strings.`,
+            );
+          } else {
+            for (const sourceId of entry.allowedSourceRefIds) {
+              if (!isSafeSourceRefId(sourceId)) {
+                errors.push(
+                  `pluginOverrides.${pluginId}.allowedSourceRefIds contains invalid identifier "${sourceId}".`,
+                );
+              }
+            }
+          }
+        }
+      }
+    }
   }
   return {
     valid: errors.length === 0,

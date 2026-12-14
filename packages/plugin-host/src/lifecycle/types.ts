@@ -2,7 +2,10 @@ import type {
   CapabilityGrantMode,
   EnvMap,
   LatticeLayerName,
+  ProfilePluginConsentRecord,
+  ProfilePluginEntry,
   SourceRefAccessMode,
+  VaultPluginOverride,
 } from "@kveria/core";
 import type { PluginHostDispatcher } from "../host/dispatcher.ts";
 import type {
@@ -27,37 +30,12 @@ export type PluginLifecycleState =
 /** Reason why a plugin is paused in `"pending-consent"` state. */
 export type PluginConsentReason = "initial-consent" | "capability-escalation";
 
-export type { SourceRefAccessMode };
-
-/** Recorded user consent baseline for a plugin inside a Profile. */
-export interface ProfilePluginConsentRecord {
-  /** Capabilities explicitly approved by the user during consent. */
-  readonly approvedCapabilities: readonly string[];
-  /** Plugin semantic version that was consented to. */
-  readonly approvedVersion?: string;
-  /** Lowercase SHA-256 hex digest of `manifest.json` when consent was granted. */
-  readonly approvedManifestSha256?: string;
-  /** ISO-8601 UTC timestamp when user consent was recorded. */
-  readonly consentedAt: string;
-}
-
-/** Baseline plugin configuration and capability grants stored in a Profile. */
-export interface ProfilePluginEntry {
-  /** Whether the plugin is enabled by default in this Profile. */
-  readonly enabled: boolean;
-  /** Per-capability grant postures (`"allow"`, `"prompt"`, or `"deny"`). */
-  readonly grants: Readonly<Record<string, CapabilityGrantMode>>;
-  /** Optional allowlist of Vault IDs where this plugin may run. */
-  readonly allowedVaultIds?: readonly string[];
-  /** Optional baseline allowlist of `SourceRef` IDs permitted to this plugin. */
-  readonly allowedSourceRefIds?: readonly string[];
-  /** Optional pinned `.kvpkg` bundle SHA-256 digest required before activation. */
-  readonly pinnedBundleSha256?: string;
-  /** Optional pinned `manifest.json` SHA-256 digest required before activation. */
-  readonly pinnedManifestSha256?: string;
-  /** Previously recorded one-shot user consent metadata for upgrade diffing. */
-  readonly consent?: ProfilePluginConsentRecord;
-}
+export type {
+  ProfilePluginConsentRecord,
+  ProfilePluginEntry,
+  SourceRefAccessMode,
+  VaultPluginOverride,
+};
 
 /** Profile-level plugin configuration composed with Vault overrides. */
 export interface ProfilePluginPolicyConfig {
@@ -69,16 +47,6 @@ export interface ProfilePluginPolicyConfig {
   readonly airGapped?: boolean;
   /** Per-plugin Profile defaults keyed by reverse-DNS `pluginId`. */
   readonly plugins: Readonly<Record<string, ProfilePluginEntry>>;
-}
-
-/** Per-Vault plugin override strictly narrowing Profile defaults. */
-export interface VaultPluginOverride {
-  /** Optional Vault-level disable switch (`true` cannot override Profile `false`). */
-  readonly enabled?: boolean;
-  /** Optional per-capability grant narrowing (`Vault` can only restrict, never escalate). */
-  readonly grants?: Readonly<Record<string, CapabilityGrantMode>>;
-  /** Optional Vault-specific `SourceRef` ID allowlist confining filesystem access. */
-  readonly allowedSourceRefIds?: readonly string[];
 }
 
 /** Vault-level plugin policy overrides and `SourceRef` access metadata. */
@@ -373,6 +341,8 @@ export interface GlobalPluginRegistryInterface {
 export interface ApprovePluginConsentOptions {
   /** Subset or full list of capabilities to approve (defaults to all requested capabilities). */
   readonly capabilities?: readonly string[];
+  /** Optional expected lowercase SHA-256 hex digest of `manifest.json` to prevent TOCTOU pre-seeding. */
+  readonly expectedManifestSha256?: string;
   /** Whether to immediately activate the plugin after recording consent (defaults to `true`). */
   readonly autoActivate?: boolean;
 }

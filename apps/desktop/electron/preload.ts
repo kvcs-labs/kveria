@@ -21,8 +21,18 @@ import type {
   GraphProjectRequest,
   GraphProjectResponse,
   PathsResolveResult,
+  PluginDisableRequest,
+  PluginDisableResult,
+  PluginEnableRequest,
+  PluginEnableResult,
+  PluginGrantCapabilitiesRequest,
+  PluginGrantCapabilitiesResult,
   PluginInstallLocalRequest,
   PluginInstallLocalResult,
+  PluginListRequest,
+  PluginListResult,
+  PluginRetryRequest,
+  PluginRetryResult,
   ProfileGetRequest,
   ProfileGetResult,
   ProfileUpdateRequest,
@@ -119,6 +129,13 @@ export interface KveriaPreloadApi {
   installLocalPlugin(
     request: PluginInstallLocalRequest,
   ): Promise<PluginInstallLocalResult>;
+  listPlugins(request?: PluginListRequest): Promise<PluginListResult>;
+  enablePlugin(request: PluginEnableRequest): Promise<PluginEnableResult>;
+  disablePlugin(request: PluginDisableRequest): Promise<PluginDisableResult>;
+  grantPluginCapabilities(
+    request: PluginGrantCapabilitiesRequest,
+  ): Promise<PluginGrantCapabilitiesResult>;
+  retryPlugin(request: PluginRetryRequest): Promise<PluginRetryResult>;
   openDialogPath(request: DialogOpenPathRequest): Promise<DialogOpenPathResult>;
   getProfile(request?: ProfileGetRequest): Promise<ProfileGetResult>;
   updateProfile(request: ProfileUpdateRequest): Promise<ProfileUpdateResult>;
@@ -268,6 +285,19 @@ export function createKveriaPreloadApi(
         IPC_CHANNELS.pluginInstallLocal,
         request,
       ),
+    listPlugins: (request) =>
+      invokeChannel<PluginListResult>(IPC_CHANNELS.pluginList, request),
+    enablePlugin: (request) =>
+      invokeChannel<PluginEnableResult>(IPC_CHANNELS.pluginEnable, request),
+    disablePlugin: (request) =>
+      invokeChannel<PluginDisableResult>(IPC_CHANNELS.pluginDisable, request),
+    grantPluginCapabilities: (request) =>
+      invokeChannel<PluginGrantCapabilitiesResult>(
+        IPC_CHANNELS.pluginGrantCapabilities,
+        request,
+      ),
+    retryPlugin: (request) =>
+      invokeChannel<PluginRetryResult>(IPC_CHANNELS.pluginRetry, request),
     openDialogPath: (request) =>
       invokeChannel<DialogOpenPathResult>(IPC_CHANNELS.dialogOpenPath, request),
     getProfile: (request) =>

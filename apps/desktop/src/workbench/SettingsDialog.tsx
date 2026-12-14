@@ -32,7 +32,10 @@ import {
   EmojiAvatarPicker,
   ProfileAvatarBadge,
 } from "./EmojiAvatarPicker.tsx";
-import { getWorkbenchTranslations } from "./i18n.ts";
+import {
+  describePluginCapabilityPlainLanguage,
+  getWorkbenchTranslations,
+} from "./i18n.ts";
 import {
   IconCpu,
   IconEdit,
@@ -41,11 +44,13 @@ import {
   IconPlug,
   IconShield,
 } from "./Icons.tsx";
+import { PluginConsentDialog } from "./PluginConsentDialog.tsx";
 import {
   getKveriaBridge,
   type AgentRuntimePreference,
   type GpuStatusSummary,
   type InstalledPluginEntry,
+  type PluginActivationStatus,
   type PluginFaultStatus,
   type PrivacyCostSettings,
   type SettingsSectionId,
@@ -68,6 +73,8 @@ export interface SettingsDialogProps {
   readonly gpuStatus: GpuStatusSummary | null;
   readonly privacyCost: PrivacyCostSettings;
   readonly plugins: readonly InstalledPluginEntry[];
+  readonly activeVaultId?: string | null;
+  readonly pendingConsentPluginId?: string | null;
   readonly pluginNotice: string | null;
   readonly pluginError: string | null;
   readonly onClose: () => void;
@@ -90,6 +97,17 @@ export interface SettingsDialogProps {
   readonly onRunVaultDoctor: () => void;
   readonly onUpdatePrivacyCost: (patch: Partial<PrivacyCostSettings>) => void;
   readonly onTogglePlugin: (pluginId: string) => void;
+  readonly onTogglePluginVault?: (
+    pluginId: string,
+    enabledInVault: boolean,
+  ) => void;
+  readonly onRetryPlugin?: (pluginId: string) => void;
+  readonly onReviewPluginConsent?: (pluginId: string) => void;
+  readonly onApprovePluginConsent?: (
+    pluginId: string,
+    capabilities?: readonly string[],
+  ) => void;
+  readonly onCancelPluginConsent?: (pluginId: string) => void;
   readonly onImportKvpkg: (bundlePathOrName: string) => void;
   readonly onDismissPluginBanner: () => void;
 }
@@ -175,6 +193,37 @@ function getFaultStatusLabel(
   }
 }
 
+function resolvePluginActivationStatus(
+  plugin: InstalledPluginEntry,
+): PluginActivationStatus {
+  if (plugin.activationStatus !== undefined) {
+    return plugin.activationStatus;
+  }
+  if (plugin.faultStatus === "degraded") {
+    return "error";
+  }
+  return plugin.enabled ? "active" : "disabled";
+}
+
+function getActivationStatusBadgeMeta(
+  status: PluginActivationStatus,
+  locale: LocaleId,
+): { readonly label: string; readonly icon: string } {
+  const t = getWorkbenchTranslations(locale);
+  switch (status) {
+    case "active":
+      return { label: t.settingsPluginStatusActive, icon: "●" };
+    case "disabled":
+      return { label: t.settingsPluginStatusDisabled, icon: "○" };
+    case "consent_required":
+      return { label: t.settingsPluginStatusConsentRequired, icon: "!" };
+    case "escalation_paused":
+      return { label: t.settingsPluginStatusEscalationPaused, icon: "⏸" };
+    case "error":
+      return { label: t.settingsPluginStatusError, icon: "✕" };
+  }
+}
+
 /**
  * Material Design 3 sidebar-tabbed native modal `<dialog>` housing 6 organized
  * customization & governance sections (Obsidian-style single-pane rendering):
@@ -208,6 +257,8 @@ export function SettingsDialog({
   gpuStatus,
   privacyCost,
   plugins,
+  activeVaultId = null,
+  pendingConsentPluginId = null,
   pluginNotice,
   pluginError,
   onClose,
@@ -224,6 +275,11 @@ export function SettingsDialog({
   onRunVaultDoctor,
   onUpdatePrivacyCost,
   onTogglePlugin,
+  onTogglePluginVault,
+  onRetryPlugin,
+  onReviewPluginConsent,
+  onApprovePluginConsent,
+  onCancelPluginConsent,
   onImportKvpkg,
   onDismissPluginBanner,
 }: SettingsDialogProps) {
@@ -474,777 +530,448 @@ export function SettingsDialog({
   );
 
   const hasNativeDialog = getKveriaBridge()?.openDialogPath !== undefined;
+  const pendingConsentPlugin =
+    pendingConsentPluginId !== null
+      ? (plugins.find((p) => p.id === pendingConsentPluginId) ?? null)
+      : null;
 
   return (
-    <dialog
-      ref={dialogRef}
-      {...ssrOpenProp}
-      {...({ closedby: "any" } as Record<string, string>)}
-      aria-labelledby={titleId}
-      data-testid="kveria-settings-dialog"
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
-      }}
-      onClose={() => {
-        if (open) {
+    <>
+      <dialog
+        ref={dialogRef}
+        {...ssrOpenProp}
+        {...({ closedby: "any" } as Record<string, string>)}
+        aria-labelledby={titleId}
+        data-testid="kveria-settings-dialog"
+        onCancel={(event) => {
+          event.preventDefault();
           onClose();
-        }
-      }}
-      className="kveria-settings-dialog mx-auto my-auto h-[min(42rem,86vh)] w-full max-w-5xl overflow-hidden border p-0"
-      style={{
-        backgroundColor: "var(--surface-elevated)",
-        borderColor: "var(--border-subtle)",
-        color: "var(--text-primary)",
-      }}
-    >
-      <header
-        className="flex shrink-0 items-center justify-between gap-4 border-b px-6 py-4"
-        style={{ borderColor: "var(--border-subtle)" }}
+        }}
+        onClose={() => {
+          if (open) {
+            onClose();
+          }
+        }}
+        className="kveria-settings-dialog mx-auto my-auto h-[min(42rem,86vh)] w-full max-w-5xl overflow-hidden border p-0"
+        style={{
+          backgroundColor: "var(--surface-elevated)",
+          borderColor: "var(--border-subtle)",
+          color: "var(--text-primary)",
+        }}
       >
-        <h1 id={titleId} className="text-lg font-bold">
-          {t.settingsDialogTitle}
-        </h1>
-        <button
-          type="button"
-          autoFocus
-          onClick={onClose}
-          className="kveria-btn min-h-7 min-w-6 px-3.5 py-1 text-xs font-semibold"
+        <header
+          className="flex shrink-0 items-center justify-between gap-4 border-b px-6 py-4"
+          style={{ borderColor: "var(--border-subtle)" }}
         >
-          {t.settingsCloseButton}
-        </button>
-      </header>
-
-      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-        <nav
-          aria-label={t.settingsNavAriaLabel}
-          className="shrink-0 border-b p-3 md:w-56 md:border-r md:border-b-0"
-          style={{
-            backgroundColor: "var(--surface-panel)",
-            borderColor: "var(--border-subtle)",
-          }}
-        >
-          <div
-            role="tablist"
-            aria-orientation="vertical"
-            aria-label={t.settingsNavAriaLabel}
-            className="space-y-1"
+          <h1 id={titleId} className="text-lg font-bold">
+            {t.settingsDialogTitle}
+          </h1>
+          <button
+            type="button"
+            autoFocus
+            onClick={onClose}
+            className="kveria-btn min-h-7 min-w-6 px-3.5 py-1 text-xs font-semibold"
           >
-            {navItems.map((nav, index) => {
-              const Icon = nav.icon;
-              const isCurrent = activeSection === nav.id;
-              return (
-                <button
-                  key={nav.id}
-                  id={`kveria-settings-tab-${nav.id}`}
-                  ref={(el) => {
-                    navTabRefs.current[nav.id] = el;
-                  }}
-                  type="button"
-                  role="tab"
-                  aria-selected={isCurrent}
-                  aria-controls={panelId}
-                  tabIndex={isCurrent ? 0 : -1}
-                  data-testid={`kveria-settings-nav-${nav.id}`}
-                  data-active={isCurrent ? "true" : "false"}
-                  onClick={() => onSelectSection(nav.id)}
-                  onKeyDown={(event) => handleNavKeyDown(event, index)}
-                  className="kveria-settings-nav-btn"
-                >
-                  <Icon size={15} />
-                  <span>{nav.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </nav>
+            {t.settingsCloseButton}
+          </button>
+        </header>
 
-        <div
-          ref={contentPaneRef}
-          id={panelId}
-          role="tabpanel"
-          aria-labelledby={`kveria-settings-tab-${activeSection}`}
-          data-testid="kveria-settings-content-pane"
-          className="min-h-0 flex-1 overflow-y-auto p-6 text-xs"
-        >
-          {/* Section 1: Appearance & Fonts */}
-          {activeSection === "appearance" && (
-            <section
-              data-testid="kveria-settings-section-appearance"
-              aria-label={t.settingsAppearanceSection}
-              className="kveria-card space-y-4 p-4"
+        <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+          <nav
+            aria-label={t.settingsNavAriaLabel}
+            className="shrink-0 border-b p-3 md:w-56 md:border-r md:border-b-0"
+            style={{
+              backgroundColor: "var(--surface-panel)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <div
+              role="tablist"
+              aria-orientation="vertical"
+              aria-label={t.settingsNavAriaLabel}
+              className="space-y-1"
             >
-              <h2 className="text-sm font-semibold">
-                {t.settingsAppearanceSection}
-              </h2>
-
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label
-                    htmlFor={localeSelectId}
-                    className="mb-1 block font-medium"
-                  >
-                    {t.settingsLocaleLabel}
-                  </label>
-                  <select
-                    id={localeSelectId}
-                    value={locale}
-                    onChange={(event) =>
-                      onSelectLocale(event.target.value as LocaleId)
-                    }
-                    className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
-                    style={{
-                      backgroundColor: "var(--surface-canvas)",
-                      borderColor: "var(--border-subtle)",
-                      color: "var(--text-primary)",
+              {navItems.map((nav, index) => {
+                const Icon = nav.icon;
+                const isCurrent = activeSection === nav.id;
+                return (
+                  <button
+                    key={nav.id}
+                    id={`kveria-settings-tab-${nav.id}`}
+                    ref={(el) => {
+                      navTabRefs.current[nav.id] = el;
                     }}
+                    type="button"
+                    role="tab"
+                    aria-selected={isCurrent}
+                    aria-controls={panelId}
+                    tabIndex={isCurrent ? 0 : -1}
+                    data-testid={`kveria-settings-nav-${nav.id}`}
+                    data-active={isCurrent ? "true" : "false"}
+                    onClick={() => onSelectSection(nav.id)}
+                    onKeyDown={(event) => handleNavKeyDown(event, index)}
+                    className="kveria-settings-nav-btn"
                   >
-                    <option value="en">English (en)</option>
-                    <option value="zh-CN">简体中文 (zh-CN)</option>
-                  </select>
-                </div>
+                    <Icon size={15} />
+                    <span>{nav.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
 
-                <div>
-                  <label
-                    htmlFor={themeSelectId}
-                    className="mb-1 block font-medium"
-                  >
-                    {t.settingsThemeLabel}
-                  </label>
-                  <select
-                    id={themeSelectId}
-                    value={theme}
-                    onChange={(event) =>
-                      onSelectTheme(event.target.value as ThemeMode)
-                    }
-                    className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
-                    style={{
-                      backgroundColor: "var(--surface-canvas)",
-                      borderColor: "var(--border-subtle)",
-                      color: "var(--text-primary)",
-                    }}
-                  >
-                    <option value="system">{t.settingsThemeSystem}</option>
-                    <option value="light">{t.settingsThemeLight}</option>
-                    <option value="dark">{t.settingsThemeDark}</option>
-                  </select>
-                </div>
-              </div>
-
-              <div
-                className="space-y-2"
-                data-testid="kveria-settings-avatar-block"
+          <div
+            ref={contentPaneRef}
+            id={panelId}
+            role="tabpanel"
+            aria-labelledby={`kveria-settings-tab-${activeSection}`}
+            data-testid="kveria-settings-content-pane"
+            className="min-h-0 flex-1 overflow-y-auto p-6 text-xs"
+          >
+            {/* Section 1: Appearance & Fonts */}
+            {activeSection === "appearance" && (
+              <section
+                data-testid="kveria-settings-section-appearance"
+                aria-label={t.settingsAppearanceSection}
+                className="kveria-card space-y-4 p-4"
               >
-                <div className="flex items-center gap-2 font-medium">
-                  <ProfileAvatarBadge avatar={avatar} size="md" />
-                  <span>{t.profileAvatarSectionLabel}</span>
-                </div>
-                {onUpdateAvatar !== undefined && (
-                  <EmojiAvatarPicker
-                    locale={locale}
-                    mode="avatar"
-                    selectedEmoji={
-                      avatar.kind === "emoji" ? avatar.value : undefined
-                    }
-                    selectedImageDataUrl={
-                      avatar.kind === "image" ? avatar.value : undefined
-                    }
-                    initialsValue={
-                      avatar.kind === "initials" ? avatar.value : "KV"
-                    }
-                    accentSeed={avatar.accentSeed ?? "indigo"}
-                    onSelectEmoji={(emoji) =>
-                      onUpdateAvatar({
-                        kind: "emoji",
-                        value: emoji,
-                        accentSeed: avatar.accentSeed ?? "indigo",
-                      })
-                    }
-                    onSelectImage={(dataUrl) =>
-                      onUpdateAvatar({
-                        kind: "image",
-                        value: dataUrl,
-                        accentSeed: avatar.accentSeed ?? "indigo",
-                      })
-                    }
-                    onChangeInitials={(initials) =>
-                      onUpdateAvatar({
-                        kind: "initials",
-                        value: initials.trim().length > 0 ? initials : "KV",
-                        accentSeed: avatar.accentSeed ?? "indigo",
-                      })
-                    }
-                    onSelectAccent={(accent) =>
-                      onUpdateAvatar({
-                        ...avatar,
-                        accentSeed: accent === "default" ? "indigo" : accent,
-                      })
-                    }
-                    onReset={() =>
-                      onUpdateAvatar({ ...DEFAULT_PROFILE_AVATAR })
-                    }
-                  />
-                )}
-              </div>
+                <h2 className="text-sm font-semibold">
+                  {t.settingsAppearanceSection}
+                </h2>
 
-              <AccentColorPalette
-                locale={locale}
-                label={t.settingsAccentSeedLabel}
-                selectedAccent={appearance.accentSeed}
-                presetLabels={accentLabels}
-                swatchTestIdPrefix="kveria-accent-seed"
-                nativePickerTestId="kveria-theme-accent-color-picker"
-                hexInputTestId="kveria-theme-accent-hex-input"
-                onSelectAccent={(accent) => {
-                  if (accent !== "default") {
-                    onUpdateAppearance({ accentSeed: accent });
-                  }
-                }}
-              />
-
-              <div className="grid gap-4 sm:grid-cols-3">
-                <div>
-                  <label
-                    htmlFor={uiFontPresetId}
-                    className="mb-1 block font-medium"
-                  >
-                    {t.settingsUiFontPresetLabel}
-                  </label>
-                  <select
-                    id={uiFontPresetId}
-                    value={
-                      UI_FONT_PRESETS.find(
-                        (p) => p.value === appearance.uiFontFamily,
-                      )?.value ?? "custom"
-                    }
-                    onChange={(event) => {
-                      if (event.target.value !== "custom") {
-                        onUpdateAppearance({
-                          uiFontFamily: event.target.value,
-                        });
-                      }
-                    }}
-                    className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
-                    style={{
-                      backgroundColor: "var(--surface-canvas)",
-                      borderColor: "var(--border-subtle)",
-                    }}
-                  >
-                    {UI_FONT_PRESETS.map((p) => (
-                      <option key={p.id} value={p.value}>
-                        {p.label}
-                      </option>
-                    ))}
-                    <option value="custom">{t.settingsOptionCustom}</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor={uiFontCustomId}
-                    className="mb-1 block font-medium"
-                  >
-                    {t.settingsUiFontCustomLabel}
-                  </label>
-                  <input
-                    id={uiFontCustomId}
-                    type="text"
-                    value={appearance.uiFontFamily}
-                    onChange={(event) =>
-                      onUpdateAppearance({ uiFontFamily: event.target.value })
-                    }
-                    className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
-                    style={{
-                      backgroundColor: "var(--surface-canvas)",
-                      borderColor: "var(--border-subtle)",
-                    }}
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor={uiFontSizeId}
-                    className="mb-1 block font-medium"
-                  >
-                    {t.settingsUiFontSizeLabel} ({appearance.uiFontSizePx}px)
-                  </label>
-                  <input
-                    id={uiFontSizeId}
-                    type="range"
-                    min={12}
-                    max={18}
-                    step={1}
-                    value={appearance.uiFontSizePx}
-                    onChange={(event) =>
-                      onUpdateAppearance({
-                        uiFontSizePx: Number(event.target.value),
-                      })
-                    }
-                    className="w-full"
-                  />
-                </div>
-              </div>
-
-              <div className="grid gap-4 sm:grid-cols-3">
-                <div>
-                  <label
-                    htmlFor={editorFontPresetId}
-                    className="mb-1 block font-medium"
-                  >
-                    {t.settingsEditorFontPresetLabel}
-                  </label>
-                  <select
-                    id={editorFontPresetId}
-                    value={
-                      EDITOR_FONT_PRESETS.find(
-                        (p) => p.value === appearance.editorFontFamily,
-                      )?.value ?? "custom"
-                    }
-                    onChange={(event) => {
-                      if (event.target.value !== "custom") {
-                        onUpdateAppearance({
-                          editorFontFamily: event.target.value,
-                        });
-                      }
-                    }}
-                    className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
-                    style={{
-                      backgroundColor: "var(--surface-canvas)",
-                      borderColor: "var(--border-subtle)",
-                    }}
-                  >
-                    {EDITOR_FONT_PRESETS.map((p) => (
-                      <option key={p.id} value={p.value}>
-                        {p.label}
-                      </option>
-                    ))}
-                    <option value="custom">{t.settingsOptionCustom}</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor={editorFontCustomId}
-                    className="mb-1 block font-medium"
-                  >
-                    {t.settingsEditorFontCustomLabel}
-                  </label>
-                  <input
-                    id={editorFontCustomId}
-                    type="text"
-                    value={appearance.editorFontFamily}
-                    onChange={(event) =>
-                      onUpdateAppearance({
-                        editorFontFamily: event.target.value,
-                      })
-                    }
-                    className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
-                    style={{
-                      backgroundColor: "var(--surface-canvas)",
-                      borderColor: "var(--border-subtle)",
-                    }}
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor={editorFontSizeId}
-                    className="mb-1 block font-medium"
-                  >
-                    {t.settingsEditorFontSizeLabel} (
-                    {appearance.editorFontSizePx}
-                    px)
-                  </label>
-                  <input
-                    id={editorFontSizeId}
-                    type="range"
-                    min={13}
-                    max={24}
-                    step={1}
-                    value={appearance.editorFontSizePx}
-                    onChange={(event) =>
-                      onUpdateAppearance({
-                        editorFontSizePx: Number(event.target.value),
-                      })
-                    }
-                    className="w-full"
-                  />
-                </div>
-              </div>
-
-              <div className="grid gap-4 sm:grid-cols-4">
-                <div>
-                  <label
-                    htmlFor={editorLineHeightId}
-                    className="mb-1 block font-medium"
-                  >
-                    {t.settingsEditorLineHeightLabel} (
-                    {appearance.editorLineHeight.toFixed(2)})
-                  </label>
-                  <input
-                    id={editorLineHeightId}
-                    type="range"
-                    min={1.4}
-                    max={2.0}
-                    step={0.05}
-                    value={appearance.editorLineHeight}
-                    onChange={(event) =>
-                      onUpdateAppearance({
-                        editorLineHeight: Number(event.target.value),
-                      })
-                    }
-                    className="w-full"
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor={editorWidthId}
-                    className="mb-1 block font-medium"
-                  >
-                    {t.settingsEditorWidthLabel}
-                  </label>
-                  <select
-                    id={editorWidthId}
-                    value={appearance.readableLineWidth}
-                    onChange={(event) =>
-                      onUpdateAppearance({
-                        readableLineWidth: event.target.value as LineWidthMode,
-                      })
-                    }
-                    className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
-                    style={{
-                      backgroundColor: "var(--surface-canvas)",
-                      borderColor: "var(--border-subtle)",
-                    }}
-                  >
-                    <option value="narrow">
-                      {t.settingsEditorWidthNarrow}
-                    </option>
-                    <option value="medium">
-                      {t.settingsEditorWidthMedium}
-                    </option>
-                    <option value="wide">{t.settingsEditorWidthWide}</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor={densitySelectId}
-                    className="mb-1 block font-medium"
-                  >
-                    {t.settingsDensityLabel}
-                  </label>
-                  <select
-                    id={densitySelectId}
-                    value={appearance.density}
-                    onChange={(event) =>
-                      onUpdateAppearance({
-                        density: event.target.value as InterfaceDensity,
-                      })
-                    }
-                    className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
-                    style={{
-                      backgroundColor: "var(--surface-canvas)",
-                      borderColor: "var(--border-subtle)",
-                    }}
-                  >
-                    <option value="comfortable">
-                      {t.settingsDensityComfortable}
-                    </option>
-                    <option value="compact">{t.settingsDensityCompact}</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor={cornerStyleSelectId}
-                    className="mb-1 block font-medium"
-                  >
-                    {t.settingsCornerStyleLabel}
-                  </label>
-                  <select
-                    id={cornerStyleSelectId}
-                    value={appearance.cornerStyle ?? "m3"}
-                    onChange={(event) =>
-                      onUpdateAppearance({
-                        cornerStyle: event.target.value as CornerStyle,
-                      })
-                    }
-                    className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
-                    style={{
-                      backgroundColor: "var(--surface-canvas)",
-                      borderColor: "var(--border-subtle)",
-                    }}
-                  >
-                    <option value="sharp">{t.settingsCornerSharp}</option>
-                    <option value="m3">{t.settingsCornerM3}</option>
-                    <option value="pill">{t.settingsCornerPill}</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label
-                    htmlFor={motionSpeedSelectId}
-                    className="mb-1 block font-medium"
-                  >
-                    {t.settingsMotionSpeedLabel}
-                  </label>
-                  <select
-                    id={motionSpeedSelectId}
-                    data-testid="kveria-motion-speed-select"
-                    value={appearance.motionSpeed ?? "standard"}
-                    onChange={(event) =>
-                      onUpdateAppearance({
-                        motionSpeed: event.target.value as MotionSpeedMode,
-                      })
-                    }
-                    className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
-                    style={{
-                      backgroundColor: "var(--surface-canvas)",
-                      borderColor: "var(--border-subtle)",
-                    }}
-                  >
-                    <option value="snappy">{t.settingsMotionSnappy}</option>
-                    <option value="standard">{t.settingsMotionStandard}</option>
-                    <option value="slow">{t.settingsMotionSlow}</option>
-                    <option value="reduced">{t.settingsMotionReduced}</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid gap-4 sm:grid-cols-3">
-                <div>
-                  <label
-                    htmlFor={monoFontPresetId}
-                    className="mb-1 block font-medium"
-                  >
-                    {t.settingsMonoFontPresetLabel}
-                  </label>
-                  <select
-                    id={monoFontPresetId}
-                    value={
-                      MONO_FONT_PRESETS.find(
-                        (p) => p.value === appearance.monoFontFamily,
-                      )?.value ?? "custom"
-                    }
-                    onChange={(event) => {
-                      if (event.target.value !== "custom") {
-                        onUpdateAppearance({
-                          monoFontFamily: event.target.value,
-                        });
-                      }
-                    }}
-                    className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
-                    style={{
-                      backgroundColor: "var(--surface-canvas)",
-                      borderColor: "var(--border-subtle)",
-                    }}
-                  >
-                    {MONO_FONT_PRESETS.map((p) => (
-                      <option key={p.id} value={p.value}>
-                        {p.label}
-                      </option>
-                    ))}
-                    <option value="custom">{t.settingsOptionCustom}</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor={monoFontCustomId}
-                    className="mb-1 block font-medium"
-                  >
-                    {t.settingsMonoFontCustomLabel}
-                  </label>
-                  <input
-                    id={monoFontCustomId}
-                    type="text"
-                    value={appearance.monoFontFamily}
-                    onChange={(event) =>
-                      onUpdateAppearance({ monoFontFamily: event.target.value })
-                    }
-                    className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
-                    style={{
-                      backgroundColor: "var(--surface-canvas)",
-                      borderColor: "var(--border-subtle)",
-                    }}
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor={monoFontSizeId}
-                    className="mb-1 block font-medium"
-                  >
-                    {t.settingsMonoFontSizeLabel} ({appearance.monoFontSizePx}
-                    px)
-                  </label>
-                  <input
-                    id={monoFontSizeId}
-                    type="range"
-                    min={11}
-                    max={18}
-                    step={1}
-                    value={appearance.monoFontSizePx}
-                    onChange={(event) =>
-                      onUpdateAppearance({
-                        monoFontSizePx: Number(event.target.value),
-                      })
-                    }
-                    className="w-full"
-                  />
-                </div>
-              </div>
-            </section>
-          )}
-
-          {/* Section 2: Editor & Files */}
-          {activeSection === "editor" && (
-            <section
-              data-testid="kveria-settings-section-editor"
-              aria-label={t.settingsEditorSection}
-              className="kveria-card space-y-3 p-4"
-            >
-              <h2 className="text-sm font-semibold">
-                {t.settingsEditorSection}
-              </h2>
-
-              <div>
-                <label
-                  htmlFor={defaultViewModeId}
-                  className="mb-1 block font-medium"
-                >
-                  {t.settingsDefaultViewModeLabel}
-                </label>
-                <select
-                  id={defaultViewModeId}
-                  value={editorBehavior.defaultViewMode}
-                  onChange={(event) =>
-                    onUpdateEditorBehavior({
-                      defaultViewMode: event.target
-                        .value as EditorDefaultViewMode,
-                    })
-                  }
-                  className="min-h-8 w-full max-w-xs rounded-lg border px-2.5 py-1 text-xs"
-                  style={{
-                    backgroundColor: "var(--surface-canvas)",
-                    borderColor: "var(--border-subtle)",
-                  }}
-                >
-                  <option value="live-preview">
-                    {t.settingsViewModeLivePreview}
-                  </option>
-                  <option value="source">{t.settingsViewModeSource}</option>
-                  <option value="reading">{t.settingsViewModeReading}</option>
-                </select>
-              </div>
-
-              <div className="grid gap-2.5 sm:grid-cols-2">
-                {renderBooleanSwitch(
-                  autoSaveSwitchId,
-                  t.settingsAutoSaveLabel,
-                  editorBehavior.autoSave,
-                  (next) => onUpdateEditorBehavior({ autoSave: next }),
-                )}
-                {renderBooleanSwitch(
-                  inlineTitleSwitchId,
-                  t.settingsShowInlineTitleLabel,
-                  editorBehavior.showInlineTitle,
-                  (next) => onUpdateEditorBehavior({ showInlineTitle: next }),
-                )}
-                {renderBooleanSwitch(
-                  lineNumbersSwitchId,
-                  t.settingsShowLineNumbersLabel,
-                  editorBehavior.showLineNumbers,
-                  (next) => onUpdateEditorBehavior({ showLineNumbers: next }),
-                  "kveria-switch-line-numbers",
-                )}
-                {renderBooleanSwitch(
-                  autoPairSwitchId,
-                  t.settingsAutoPairBracketsLabel,
-                  editorBehavior.autoPairBrackets,
-                  (next) => onUpdateEditorBehavior({ autoPairBrackets: next }),
-                )}
-                {renderBooleanSwitch(
-                  spellcheckSwitchId,
-                  t.settingsSpellcheckLabel,
-                  editorBehavior.spellcheck,
-                  (next) => onUpdateEditorBehavior({ spellcheck: next }),
-                )}
-                {renderBooleanSwitch(
-                  vimSwitchId,
-                  t.settingsVimModeLabel,
-                  vimPreviewEnabled,
-                  (next) => onToggleVimPreview(next),
-                )}
-              </div>
-            </section>
-          )}
-
-          {/* Section 3: Hotkeys */}
-          {activeSection === "hotkeys" && (
-            <section
-              data-testid="kveria-settings-section-hotkeys"
-              aria-label={t.settingsHotkeysSection}
-              className="kveria-card space-y-3 p-4"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-sm font-semibold">
-                    {t.settingsHotkeysSection}
-                  </h2>
-                  <p style={{ color: "var(--text-muted)" }}>
-                    {t.settingsHotkeysDescription}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  data-testid="kveria-hotkeys-reset"
-                  onClick={() => {
-                    setHotkeyDrafts({});
-                    setHotkeyFormatError(null);
-                    void onUpdateKeymapOverrides({});
-                  }}
-                  className="kveria-btn px-3 py-1 text-xs font-medium"
-                >
-                  {t.settingsHotkeysResetButton}
-                </button>
-              </div>
-
-              <div
-                className="space-y-2.5 rounded-lg border p-3"
-                style={{
-                  backgroundColor: "var(--surface-panel)",
-                  borderColor: "var(--border-subtle)",
-                }}
-              >
-                <h3 className="text-xs font-semibold">
-                  {t.settingsWorkspaceWmHeading}
-                </h3>
-                <p
-                  className="text-[11px]"
-                  style={{ color: "var(--text-muted)" }}
-                >
-                  {t.settingsWmGestureHint}
-                </p>
-                <div className="grid gap-3 sm:grid-cols-2">
+                <div className="grid gap-4 sm:grid-cols-2">
                   <div>
                     <label
-                      htmlFor={wmModKeySelectId}
+                      htmlFor={localeSelectId}
                       className="mb-1 block font-medium"
                     >
-                      {t.settingsWmModKeyLabel}
+                      {t.settingsLocaleLabel}
                     </label>
                     <select
-                      id={wmModKeySelectId}
-                      data-testid="kveria-wm-modkey-select"
-                      value={workspaceWm.modKey}
+                      id={localeSelectId}
+                      value={locale}
                       onChange={(event) =>
-                        onUpdateWorkspaceWm?.({
-                          modKey: event.target.value as ProfileWorkspaceModKey,
+                        onSelectLocale(event.target.value as LocaleId)
+                      }
+                      className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
+                      style={{
+                        backgroundColor: "var(--surface-canvas)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--text-primary)",
+                      }}
+                    >
+                      <option value="en">English (en)</option>
+                      <option value="zh-CN">简体中文 (zh-CN)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor={themeSelectId}
+                      className="mb-1 block font-medium"
+                    >
+                      {t.settingsThemeLabel}
+                    </label>
+                    <select
+                      id={themeSelectId}
+                      value={theme}
+                      onChange={(event) =>
+                        onSelectTheme(event.target.value as ThemeMode)
+                      }
+                      className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
+                      style={{
+                        backgroundColor: "var(--surface-canvas)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--text-primary)",
+                      }}
+                    >
+                      <option value="system">{t.settingsThemeSystem}</option>
+                      <option value="light">{t.settingsThemeLight}</option>
+                      <option value="dark">{t.settingsThemeDark}</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div
+                  className="space-y-2"
+                  data-testid="kveria-settings-avatar-block"
+                >
+                  <div className="flex items-center gap-2 font-medium">
+                    <ProfileAvatarBadge avatar={avatar} size="md" />
+                    <span>{t.profileAvatarSectionLabel}</span>
+                  </div>
+                  {onUpdateAvatar !== undefined && (
+                    <EmojiAvatarPicker
+                      locale={locale}
+                      mode="avatar"
+                      selectedEmoji={
+                        avatar.kind === "emoji" ? avatar.value : undefined
+                      }
+                      selectedImageDataUrl={
+                        avatar.kind === "image" ? avatar.value : undefined
+                      }
+                      initialsValue={
+                        avatar.kind === "initials" ? avatar.value : "KV"
+                      }
+                      accentSeed={avatar.accentSeed ?? "indigo"}
+                      onSelectEmoji={(emoji) =>
+                        onUpdateAvatar({
+                          kind: "emoji",
+                          value: emoji,
+                          accentSeed: avatar.accentSeed ?? "indigo",
+                        })
+                      }
+                      onSelectImage={(dataUrl) =>
+                        onUpdateAvatar({
+                          kind: "image",
+                          value: dataUrl,
+                          accentSeed: avatar.accentSeed ?? "indigo",
+                        })
+                      }
+                      onChangeInitials={(initials) =>
+                        onUpdateAvatar({
+                          kind: "initials",
+                          value: initials.trim().length > 0 ? initials : "KV",
+                          accentSeed: avatar.accentSeed ?? "indigo",
+                        })
+                      }
+                      onSelectAccent={(accent) =>
+                        onUpdateAvatar({
+                          ...avatar,
+                          accentSeed: accent === "default" ? "indigo" : accent,
+                        })
+                      }
+                      onReset={() =>
+                        onUpdateAvatar({ ...DEFAULT_PROFILE_AVATAR })
+                      }
+                    />
+                  )}
+                </div>
+
+                <AccentColorPalette
+                  locale={locale}
+                  label={t.settingsAccentSeedLabel}
+                  selectedAccent={appearance.accentSeed}
+                  presetLabels={accentLabels}
+                  swatchTestIdPrefix="kveria-accent-seed"
+                  nativePickerTestId="kveria-theme-accent-color-picker"
+                  hexInputTestId="kveria-theme-accent-hex-input"
+                  onSelectAccent={(accent) => {
+                    if (accent !== "default") {
+                      onUpdateAppearance({ accentSeed: accent });
+                    }
+                  }}
+                />
+
+                <div className="grid gap-4 sm:grid-cols-3">
+                  <div>
+                    <label
+                      htmlFor={uiFontPresetId}
+                      className="mb-1 block font-medium"
+                    >
+                      {t.settingsUiFontPresetLabel}
+                    </label>
+                    <select
+                      id={uiFontPresetId}
+                      value={
+                        UI_FONT_PRESETS.find(
+                          (p) => p.value === appearance.uiFontFamily,
+                        )?.value ?? "custom"
+                      }
+                      onChange={(event) => {
+                        if (event.target.value !== "custom") {
+                          onUpdateAppearance({
+                            uiFontFamily: event.target.value,
+                          });
+                        }
+                      }}
+                      className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
+                      style={{
+                        backgroundColor: "var(--surface-canvas)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    >
+                      {UI_FONT_PRESETS.map((p) => (
+                        <option key={p.id} value={p.value}>
+                          {p.label}
+                        </option>
+                      ))}
+                      <option value="custom">{t.settingsOptionCustom}</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor={uiFontCustomId}
+                      className="mb-1 block font-medium"
+                    >
+                      {t.settingsUiFontCustomLabel}
+                    </label>
+                    <input
+                      id={uiFontCustomId}
+                      type="text"
+                      value={appearance.uiFontFamily}
+                      onChange={(event) =>
+                        onUpdateAppearance({ uiFontFamily: event.target.value })
+                      }
+                      className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
+                      style={{
+                        backgroundColor: "var(--surface-canvas)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor={uiFontSizeId}
+                      className="mb-1 block font-medium"
+                    >
+                      {t.settingsUiFontSizeLabel} ({appearance.uiFontSizePx}px)
+                    </label>
+                    <input
+                      id={uiFontSizeId}
+                      type="range"
+                      min={12}
+                      max={18}
+                      step={1}
+                      value={appearance.uiFontSizePx}
+                      onChange={(event) =>
+                        onUpdateAppearance({
+                          uiFontSizePx: Number(event.target.value),
+                        })
+                      }
+                      className="w-full"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid gap-4 sm:grid-cols-3">
+                  <div>
+                    <label
+                      htmlFor={editorFontPresetId}
+                      className="mb-1 block font-medium"
+                    >
+                      {t.settingsEditorFontPresetLabel}
+                    </label>
+                    <select
+                      id={editorFontPresetId}
+                      value={
+                        EDITOR_FONT_PRESETS.find(
+                          (p) => p.value === appearance.editorFontFamily,
+                        )?.value ?? "custom"
+                      }
+                      onChange={(event) => {
+                        if (event.target.value !== "custom") {
+                          onUpdateAppearance({
+                            editorFontFamily: event.target.value,
+                          });
+                        }
+                      }}
+                      className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
+                      style={{
+                        backgroundColor: "var(--surface-canvas)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    >
+                      {EDITOR_FONT_PRESETS.map((p) => (
+                        <option key={p.id} value={p.value}>
+                          {p.label}
+                        </option>
+                      ))}
+                      <option value="custom">{t.settingsOptionCustom}</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor={editorFontCustomId}
+                      className="mb-1 block font-medium"
+                    >
+                      {t.settingsEditorFontCustomLabel}
+                    </label>
+                    <input
+                      id={editorFontCustomId}
+                      type="text"
+                      value={appearance.editorFontFamily}
+                      onChange={(event) =>
+                        onUpdateAppearance({
+                          editorFontFamily: event.target.value,
+                        })
+                      }
+                      className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
+                      style={{
+                        backgroundColor: "var(--surface-canvas)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor={editorFontSizeId}
+                      className="mb-1 block font-medium"
+                    >
+                      {t.settingsEditorFontSizeLabel} (
+                      {appearance.editorFontSizePx}
+                      px)
+                    </label>
+                    <input
+                      id={editorFontSizeId}
+                      type="range"
+                      min={13}
+                      max={24}
+                      step={1}
+                      value={appearance.editorFontSizePx}
+                      onChange={(event) =>
+                        onUpdateAppearance({
+                          editorFontSizePx: Number(event.target.value),
+                        })
+                      }
+                      className="w-full"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid gap-4 sm:grid-cols-4">
+                  <div>
+                    <label
+                      htmlFor={editorLineHeightId}
+                      className="mb-1 block font-medium"
+                    >
+                      {t.settingsEditorLineHeightLabel} (
+                      {appearance.editorLineHeight.toFixed(2)})
+                    </label>
+                    <input
+                      id={editorLineHeightId}
+                      type="range"
+                      min={1.4}
+                      max={2.0}
+                      step={0.05}
+                      value={appearance.editorLineHeight}
+                      onChange={(event) =>
+                        onUpdateAppearance({
+                          editorLineHeight: Number(event.target.value),
+                        })
+                      }
+                      className="w-full"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor={editorWidthId}
+                      className="mb-1 block font-medium"
+                    >
+                      {t.settingsEditorWidthLabel}
+                    </label>
+                    <select
+                      id={editorWidthId}
+                      value={appearance.readableLineWidth}
+                      onChange={(event) =>
+                        onUpdateAppearance({
+                          readableLineWidth: event.target
+                            .value as LineWidthMode,
                         })
                       }
                       className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
@@ -1253,662 +980,1138 @@ export function SettingsDialog({
                         borderColor: "var(--border-subtle)",
                       }}
                     >
-                      <option value="Alt">{t.settingsWmModKeyAlt}</option>
-                      <option value="Meta">{t.settingsWmModKeyMeta}</option>
+                      <option value="narrow">
+                        {t.settingsEditorWidthNarrow}
+                      </option>
+                      <option value="medium">
+                        {t.settingsEditorWidthMedium}
+                      </option>
+                      <option value="wide">{t.settingsEditorWidthWide}</option>
                     </select>
                   </div>
-                  <div className="flex items-end">
-                    {renderBooleanSwitch(
-                      wmDragToDockSwitchId,
-                      t.settingsWmDragToDockLabel,
-                      workspaceWm.enableDragToDock,
-                      (next) =>
-                        onUpdateWorkspaceWm?.({ enableDragToDock: next }),
-                      "kveria-switch-drag-to-dock",
-                    )}
-                  </div>
-                </div>
-              </div>
 
-              {hotkeyFormatError !== null && (
-                <div
-                  role="alert"
-                  className="rounded-lg border px-3 py-2 text-xs"
-                  style={{
-                    borderColor: "var(--status-danger)",
-                    color: "var(--status-danger)",
-                  }}
-                >
-                  {hotkeyFormatError}
-                </div>
-              )}
-
-              {keybindingConflicts.length > 0 && (
-                <div
-                  role="alert"
-                  data-testid="kveria-hotkeys-conflict-banner"
-                  className="rounded-lg border px-3 py-2 text-xs"
-                  style={{
-                    backgroundColor: "var(--surface-k5-highlight)",
-                    borderColor: "var(--status-danger)",
-                    color: "var(--status-danger)",
-                  }}
-                >
-                  <strong>{t.settingsHotkeysConflictAlert}:</strong>{" "}
-                  {keybindingConflicts
-                    .map(
-                      (c) =>
-                        `${c.normalizedChord} (${c.primaryCommandId} vs ${c.conflictingCommandId})`,
-                    )
-                    .join("; ")}
-                </div>
-              )}
-
-              <div className="space-y-2">
-                {resolvedBindings.map((binding) => {
-                  const draftVal =
-                    hotkeyDrafts[binding.commandId] ?? binding.chord;
-                  const inputId = `kveria-hotkey-${binding.commandId}`;
-                  return (
-                    <div
-                      key={binding.commandId}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2.5"
+                  <div>
+                    <label
+                      htmlFor={densitySelectId}
+                      className="mb-1 block font-medium"
+                    >
+                      {t.settingsDensityLabel}
+                    </label>
+                    <select
+                      id={densitySelectId}
+                      value={appearance.density}
+                      onChange={(event) =>
+                        onUpdateAppearance({
+                          density: event.target.value as InterfaceDensity,
+                        })
+                      }
+                      className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
                       style={{
-                        backgroundColor: "var(--surface-panel)",
+                        backgroundColor: "var(--surface-canvas)",
                         borderColor: "var(--border-subtle)",
                       }}
                     >
-                      <div className="min-w-0 flex-1">
-                        <label htmlFor={inputId} className="block font-medium">
-                          {binding.description}
-                        </label>
-                        <span
-                          className="font-mono text-[10px]"
-                          style={{ color: "var(--text-muted)" }}
-                        >
-                          {binding.commandId} · {binding.when}
-                        </span>
-                      </div>
-                      <input
-                        id={inputId}
-                        type="text"
-                        value={draftVal}
-                        onChange={(event) => {
-                          const val = event.target.value;
-                          setHotkeyDrafts((prev) => ({
-                            ...prev,
-                            [binding.commandId]: val,
-                          }));
-                        }}
-                        onBlur={(event) =>
-                          handleHotkeyCommit(
-                            binding.commandId,
-                            event.target.value,
-                          )
+                      <option value="comfortable">
+                        {t.settingsDensityComfortable}
+                      </option>
+                      <option value="compact">
+                        {t.settingsDensityCompact}
+                      </option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor={cornerStyleSelectId}
+                      className="mb-1 block font-medium"
+                    >
+                      {t.settingsCornerStyleLabel}
+                    </label>
+                    <select
+                      id={cornerStyleSelectId}
+                      value={appearance.cornerStyle ?? "m3"}
+                      onChange={(event) =>
+                        onUpdateAppearance({
+                          cornerStyle: event.target.value as CornerStyle,
+                        })
+                      }
+                      className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
+                      style={{
+                        backgroundColor: "var(--surface-canvas)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    >
+                      <option value="sharp">{t.settingsCornerSharp}</option>
+                      <option value="m3">{t.settingsCornerM3}</option>
+                      <option value="pill">{t.settingsCornerPill}</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor={motionSpeedSelectId}
+                      className="mb-1 block font-medium"
+                    >
+                      {t.settingsMotionSpeedLabel}
+                    </label>
+                    <select
+                      id={motionSpeedSelectId}
+                      data-testid="kveria-motion-speed-select"
+                      value={appearance.motionSpeed ?? "standard"}
+                      onChange={(event) =>
+                        onUpdateAppearance({
+                          motionSpeed: event.target.value as MotionSpeedMode,
+                        })
+                      }
+                      className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
+                      style={{
+                        backgroundColor: "var(--surface-canvas)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    >
+                      <option value="snappy">{t.settingsMotionSnappy}</option>
+                      <option value="standard">
+                        {t.settingsMotionStandard}
+                      </option>
+                      <option value="slow">{t.settingsMotionSlow}</option>
+                      <option value="reduced">{t.settingsMotionReduced}</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid gap-4 sm:grid-cols-3">
+                  <div>
+                    <label
+                      htmlFor={monoFontPresetId}
+                      className="mb-1 block font-medium"
+                    >
+                      {t.settingsMonoFontPresetLabel}
+                    </label>
+                    <select
+                      id={monoFontPresetId}
+                      value={
+                        MONO_FONT_PRESETS.find(
+                          (p) => p.value === appearance.monoFontFamily,
+                        )?.value ?? "custom"
+                      }
+                      onChange={(event) => {
+                        if (event.target.value !== "custom") {
+                          onUpdateAppearance({
+                            monoFontFamily: event.target.value,
+                          });
                         }
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter") {
-                            event.preventDefault();
-                            handleHotkeyCommit(
-                              binding.commandId,
-                              event.currentTarget.value,
-                            );
-                          }
-                        }}
-                        className="min-h-7 w-36 rounded border px-2 py-1 font-mono text-xs"
+                      }}
+                      className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
+                      style={{
+                        backgroundColor: "var(--surface-canvas)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    >
+                      {MONO_FONT_PRESETS.map((p) => (
+                        <option key={p.id} value={p.value}>
+                          {p.label}
+                        </option>
+                      ))}
+                      <option value="custom">{t.settingsOptionCustom}</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor={monoFontCustomId}
+                      className="mb-1 block font-medium"
+                    >
+                      {t.settingsMonoFontCustomLabel}
+                    </label>
+                    <input
+                      id={monoFontCustomId}
+                      type="text"
+                      value={appearance.monoFontFamily}
+                      onChange={(event) =>
+                        onUpdateAppearance({
+                          monoFontFamily: event.target.value,
+                        })
+                      }
+                      className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
+                      style={{
+                        backgroundColor: "var(--surface-canvas)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor={monoFontSizeId}
+                      className="mb-1 block font-medium"
+                    >
+                      {t.settingsMonoFontSizeLabel} ({appearance.monoFontSizePx}
+                      px)
+                    </label>
+                    <input
+                      id={monoFontSizeId}
+                      type="range"
+                      min={11}
+                      max={18}
+                      step={1}
+                      value={appearance.monoFontSizePx}
+                      onChange={(event) =>
+                        onUpdateAppearance({
+                          monoFontSizePx: Number(event.target.value),
+                        })
+                      }
+                      className="w-full"
+                    />
+                  </div>
+                </div>
+              </section>
+            )}
+
+            {/* Section 2: Editor & Files */}
+            {activeSection === "editor" && (
+              <section
+                data-testid="kveria-settings-section-editor"
+                aria-label={t.settingsEditorSection}
+                className="kveria-card space-y-3 p-4"
+              >
+                <h2 className="text-sm font-semibold">
+                  {t.settingsEditorSection}
+                </h2>
+
+                <div>
+                  <label
+                    htmlFor={defaultViewModeId}
+                    className="mb-1 block font-medium"
+                  >
+                    {t.settingsDefaultViewModeLabel}
+                  </label>
+                  <select
+                    id={defaultViewModeId}
+                    value={editorBehavior.defaultViewMode}
+                    onChange={(event) =>
+                      onUpdateEditorBehavior({
+                        defaultViewMode: event.target
+                          .value as EditorDefaultViewMode,
+                      })
+                    }
+                    className="min-h-8 w-full max-w-xs rounded-lg border px-2.5 py-1 text-xs"
+                    style={{
+                      backgroundColor: "var(--surface-canvas)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  >
+                    <option value="live-preview">
+                      {t.settingsViewModeLivePreview}
+                    </option>
+                    <option value="source">{t.settingsViewModeSource}</option>
+                    <option value="reading">{t.settingsViewModeReading}</option>
+                  </select>
+                </div>
+
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  {renderBooleanSwitch(
+                    autoSaveSwitchId,
+                    t.settingsAutoSaveLabel,
+                    editorBehavior.autoSave,
+                    (next) => onUpdateEditorBehavior({ autoSave: next }),
+                  )}
+                  {renderBooleanSwitch(
+                    inlineTitleSwitchId,
+                    t.settingsShowInlineTitleLabel,
+                    editorBehavior.showInlineTitle,
+                    (next) => onUpdateEditorBehavior({ showInlineTitle: next }),
+                  )}
+                  {renderBooleanSwitch(
+                    lineNumbersSwitchId,
+                    t.settingsShowLineNumbersLabel,
+                    editorBehavior.showLineNumbers,
+                    (next) => onUpdateEditorBehavior({ showLineNumbers: next }),
+                    "kveria-switch-line-numbers",
+                  )}
+                  {renderBooleanSwitch(
+                    autoPairSwitchId,
+                    t.settingsAutoPairBracketsLabel,
+                    editorBehavior.autoPairBrackets,
+                    (next) =>
+                      onUpdateEditorBehavior({ autoPairBrackets: next }),
+                  )}
+                  {renderBooleanSwitch(
+                    spellcheckSwitchId,
+                    t.settingsSpellcheckLabel,
+                    editorBehavior.spellcheck,
+                    (next) => onUpdateEditorBehavior({ spellcheck: next }),
+                  )}
+                  {renderBooleanSwitch(
+                    vimSwitchId,
+                    t.settingsVimModeLabel,
+                    vimPreviewEnabled,
+                    (next) => onToggleVimPreview(next),
+                  )}
+                </div>
+              </section>
+            )}
+
+            {/* Section 3: Hotkeys */}
+            {activeSection === "hotkeys" && (
+              <section
+                data-testid="kveria-settings-section-hotkeys"
+                aria-label={t.settingsHotkeysSection}
+                className="kveria-card space-y-3 p-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold">
+                      {t.settingsHotkeysSection}
+                    </h2>
+                    <p style={{ color: "var(--text-muted)" }}>
+                      {t.settingsHotkeysDescription}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="kveria-hotkeys-reset"
+                    onClick={() => {
+                      setHotkeyDrafts({});
+                      setHotkeyFormatError(null);
+                      void onUpdateKeymapOverrides({});
+                    }}
+                    className="kveria-btn px-3 py-1 text-xs font-medium"
+                  >
+                    {t.settingsHotkeysResetButton}
+                  </button>
+                </div>
+
+                <div
+                  className="space-y-2.5 rounded-lg border p-3"
+                  style={{
+                    backgroundColor: "var(--surface-panel)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <h3 className="text-xs font-semibold">
+                    {t.settingsWorkspaceWmHeading}
+                  </h3>
+                  <p
+                    className="text-[11px]"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    {t.settingsWmGestureHint}
+                  </p>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label
+                        htmlFor={wmModKeySelectId}
+                        className="mb-1 block font-medium"
+                      >
+                        {t.settingsWmModKeyLabel}
+                      </label>
+                      <select
+                        id={wmModKeySelectId}
+                        data-testid="kveria-wm-modkey-select"
+                        value={workspaceWm.modKey}
+                        onChange={(event) =>
+                          onUpdateWorkspaceWm?.({
+                            modKey: event.target
+                              .value as ProfileWorkspaceModKey,
+                          })
+                        }
+                        className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
                         style={{
                           backgroundColor: "var(--surface-canvas)",
                           borderColor: "var(--border-subtle)",
                         }}
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          )}
-
-          {/* Section 4: Privacy, Cost & AI */}
-          {activeSection === "privacy" && (
-            <section
-              data-testid="kveria-settings-section-privacy"
-              aria-label={t.settingsPrivacySection}
-              className="kveria-card space-y-3 p-4"
-            >
-              <h2 className="text-sm font-semibold">
-                {t.settingsPrivacySection}
-              </h2>
-
-              <div
-                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3"
-                style={{
-                  backgroundColor: "var(--surface-panel)",
-                  borderColor: "var(--border-subtle)",
-                }}
-              >
-                <div className="space-y-0.5">
-                  <label
-                    id={airGapLabelId}
-                    htmlFor={airGapSwitchId}
-                    className="block font-semibold"
-                  >
-                    {t.settingsAirGapLabel}
-                  </label>
-                  <p style={{ color: "var(--text-muted)" }}>
-                    {t.settingsAirGapDescription}
-                  </p>
-                </div>
-                <button
-                  id={airGapSwitchId}
-                  type="button"
-                  role="switch"
-                  aria-checked={privacyCost.airGapped}
-                  aria-labelledby={airGapLabelId}
-                  onClick={() =>
-                    onUpdatePrivacyCost({ airGapped: !privacyCost.airGapped })
-                  }
-                  className="min-h-7 min-w-12 rounded-full border px-3 py-1 text-xs font-semibold"
-                  style={{
-                    backgroundColor: privacyCost.airGapped
-                      ? "var(--accent-primary)"
-                      : "var(--surface-elevated)",
-                    borderColor: privacyCost.airGapped
-                      ? "var(--accent-primary)"
-                      : "var(--border-subtle)",
-                    color: privacyCost.airGapped
-                      ? "var(--md-on-primary)"
-                      : "var(--text-primary)",
-                  }}
-                >
-                  {privacyCost.airGapped
-                    ? t.settingsStateOn
-                    : t.settingsStateOff}
-                </button>
-              </div>
-
-              {privacyCost.airGapped && (
-                <p
-                  role="status"
-                  data-testid="kveria-airgap-notice"
-                  className="rounded-lg border px-3 py-2 text-xs"
-                  style={{
-                    backgroundColor: "var(--surface-k5-highlight)",
-                    borderColor: "var(--border-k5-highlight)",
-                  }}
-                >
-                  {t.settingsAirGapActiveNotice}
-                </p>
-              )}
-
-              <div className="grid gap-4 sm:grid-cols-3">
-                <div>
-                  <label
-                    htmlFor={confirmUsdId}
-                    className="mb-1 block font-medium"
-                  >
-                    {t.settingsConfirmThresholdLabel}
-                  </label>
-                  <input
-                    id={confirmUsdId}
-                    type="number"
-                    min="0"
-                    step="0.05"
-                    value={privacyCost.confirmationThresholdUsd}
-                    onChange={(event) => {
-                      const parsed = Number.parseFloat(event.target.value);
-                      if (Number.isFinite(parsed) && parsed >= 0) {
-                        onUpdatePrivacyCost({
-                          confirmationThresholdUsd: parsed,
-                        });
-                      }
-                    }}
-                    className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
-                    style={{
-                      backgroundColor: "var(--surface-canvas)",
-                      borderColor: "var(--border-subtle)",
-                    }}
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor={turnCapUsdId}
-                    className="mb-1 block font-medium"
-                  >
-                    {t.settingsTurnCapLabel}
-                  </label>
-                  <input
-                    id={turnCapUsdId}
-                    type="number"
-                    min="0.05"
-                    step="0.05"
-                    value={privacyCost.perTurnCapUsd}
-                    onChange={(event) => {
-                      const parsed = Number.parseFloat(event.target.value);
-                      if (Number.isFinite(parsed) && parsed > 0) {
-                        onUpdatePrivacyCost({ perTurnCapUsd: parsed });
-                      }
-                    }}
-                    className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
-                    style={{
-                      backgroundColor: "var(--surface-canvas)",
-                      borderColor: "var(--border-subtle)",
-                    }}
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor={runtimeSelectId}
-                    className="mb-1 block font-medium"
-                  >
-                    {t.settingsAgentRuntimeLabel}
-                  </label>
-                  <select
-                    id={runtimeSelectId}
-                    value={privacyCost.agentRuntime}
-                    onChange={(event) =>
-                      onUpdatePrivacyCost({
-                        agentRuntime: event.target
-                          .value as AgentRuntimePreference,
-                      })
-                    }
-                    className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
-                    style={{
-                      backgroundColor: "var(--surface-canvas)",
-                      borderColor: "var(--border-subtle)",
-                    }}
-                  >
-                    <option value="built-in">{t.settingsRuntimeBuiltIn}</option>
-                    <option value="external-acp">
-                      {t.settingsRuntimeExternalAcp}
-                    </option>
-                  </select>
-                </div>
-              </div>
-            </section>
-          )}
-
-          {/* Section 5: Plugins (.kvpkg) */}
-          {activeSection === "plugins" && (
-            <section
-              data-testid="kveria-settings-section-plugins"
-              aria-label={t.settingsPluginsSection}
-              className="kveria-card space-y-3 p-4"
-            >
-              <h2 className="text-sm font-semibold">
-                {t.settingsPluginsSection}
-              </h2>
-
-              {pluginNotice !== null && (
-                <div
-                  role="status"
-                  aria-live="polite"
-                  data-testid="kveria-plugin-notice"
-                  className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs"
-                  style={{
-                    backgroundColor: "var(--surface-panel)",
-                    borderColor: "var(--accent-primary)",
-                  }}
-                >
-                  <span>{pluginNotice}</span>
-                  <button
-                    type="button"
-                    onClick={onDismissPluginBanner}
-                    className="kveria-btn min-h-6 min-w-6 px-2 py-0.5 text-[11px]"
-                  >
-                    {t.recoveryDismissBanner}
-                  </button>
-                </div>
-              )}
-
-              {pluginError !== null && (
-                <div
-                  role="alert"
-                  data-testid="kveria-plugin-error"
-                  className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs"
-                  style={{
-                    backgroundColor: "var(--surface-panel)",
-                    borderColor: "var(--status-danger)",
-                    color: "var(--status-danger)",
-                  }}
-                >
-                  <span>{pluginError}</span>
-                  <button
-                    type="button"
-                    onClick={onDismissPluginBanner}
-                    className="kveria-btn min-h-6 min-w-6 px-2 py-0.5 text-[11px]"
-                    style={{ borderColor: "var(--status-danger)" }}
-                  >
-                    {t.recoveryDismissBanner}
-                  </button>
-                </div>
-              )}
-
-              <div className="space-y-2.5">
-                {plugins.map((plugin) => (
-                  <article
-                    key={plugin.id}
-                    data-testid={`kveria-plugin-entry-${plugin.id}`}
-                    className="space-y-2 rounded-lg border p-3"
-                    style={{
-                      backgroundColor: "var(--surface-panel)",
-                      borderColor: "var(--border-subtle)",
-                    }}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold">{plugin.name}</span>
-                        <span
-                          className="rounded border px-1.5 py-0.5 text-[11px]"
-                          style={{ borderColor: "var(--border-subtle)" }}
-                        >
-                          v{plugin.version}
-                        </span>
-                        <span
-                          className="rounded border px-1.5 py-0.5 text-[11px]"
-                          style={{ borderColor: "var(--border-subtle)" }}
-                        >
-                          {t.settingsPluginRuntimeLabel}: {plugin.runtime}
-                        </span>
-                        <span
-                          className="rounded border px-1.5 py-0.5 text-[11px]"
-                          style={{ borderColor: "var(--border-subtle)" }}
-                        >
-                          {t.settingsPluginLicenseLabel}: {plugin.license}
-                        </span>
-                      </div>
-
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={plugin.enabled}
-                        aria-label={`${t.settingsPluginTogglePrefix}: ${plugin.name}`}
-                        onClick={() => onTogglePlugin(plugin.id)}
-                        className="min-h-7 min-w-12 rounded-full border px-2.5 py-1 text-xs font-semibold"
-                        style={{
-                          backgroundColor: plugin.enabled
-                            ? "var(--accent-primary)"
-                            : "var(--surface-elevated)",
-                          borderColor: plugin.enabled
-                            ? "var(--accent-primary)"
-                            : "var(--border-subtle)",
-                          color: plugin.enabled
-                            ? "var(--md-on-primary)"
-                            : "var(--text-primary)",
-                        }}
                       >
-                        {plugin.enabled
-                          ? t.settingsStateOn
-                          : t.settingsStateOff}
-                      </button>
+                        <option value="Alt">{t.settingsWmModKeyAlt}</option>
+                        <option value="Meta">{t.settingsWmModKeyMeta}</option>
+                      </select>
                     </div>
+                    <div className="flex items-end">
+                      {renderBooleanSwitch(
+                        wmDragToDockSwitchId,
+                        t.settingsWmDragToDockLabel,
+                        workspaceWm.enableDragToDock,
+                        (next) =>
+                          onUpdateWorkspaceWm?.({ enableDragToDock: next }),
+                        "kveria-switch-drag-to-dock",
+                      )}
+                    </div>
+                  </div>
+                </div>
 
-                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                      <span
-                        className="rounded border px-1.5 py-0.5 font-mono"
-                        title={plugin.sha256}
+                {hotkeyFormatError !== null && (
+                  <div
+                    role="alert"
+                    className="rounded-lg border px-3 py-2 text-xs"
+                    style={{
+                      borderColor: "var(--status-danger)",
+                      color: "var(--status-danger)",
+                    }}
+                  >
+                    {hotkeyFormatError}
+                  </div>
+                )}
+
+                {keybindingConflicts.length > 0 && (
+                  <div
+                    role="alert"
+                    data-testid="kveria-hotkeys-conflict-banner"
+                    className="rounded-lg border px-3 py-2 text-xs"
+                    style={{
+                      backgroundColor: "var(--surface-k5-highlight)",
+                      borderColor: "var(--status-danger)",
+                      color: "var(--status-danger)",
+                    }}
+                  >
+                    <strong>{t.settingsHotkeysConflictAlert}:</strong>{" "}
+                    {keybindingConflicts
+                      .map(
+                        (c) =>
+                          `${c.normalizedChord} (${c.primaryCommandId} vs ${c.conflictingCommandId})`,
+                      )
+                      .join("; ")}
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  {resolvedBindings.map((binding) => {
+                    const draftVal =
+                      hotkeyDrafts[binding.commandId] ?? binding.chord;
+                    const inputId = `kveria-hotkey-${binding.commandId}`;
+                    return (
+                      <div
+                        key={binding.commandId}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2.5"
                         style={{
-                          backgroundColor: "var(--surface-code)",
+                          backgroundColor: "var(--surface-panel)",
                           borderColor: "var(--border-subtle)",
                         }}
                       >
-                        {t.settingsPluginDigestLabel}:{" "}
-                        {plugin.sha256.slice(0, 12)}
-                      </span>
-                      <span
-                        data-fault-status={plugin.faultStatus}
-                        className="rounded border px-1.5 py-0.5 font-medium"
-                        style={{ borderColor: "var(--border-subtle)" }}
-                      >
-                        {getFaultStatusLabel(plugin.faultStatus, locale)}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                      <span style={{ color: "var(--text-muted)" }}>
-                        {t.settingsPluginCapabilitiesLabel}:
-                      </span>
-                      {plugin.capabilities.map((cap) => (
-                        <span
-                          key={cap}
-                          className="rounded border px-1.5 py-0.5 font-mono"
+                        <div className="min-w-0 flex-1">
+                          <label
+                            htmlFor={inputId}
+                            className="block font-medium"
+                          >
+                            {binding.description}
+                          </label>
+                          <span
+                            className="font-mono text-[10px]"
+                            style={{ color: "var(--text-muted)" }}
+                          >
+                            {binding.commandId} · {binding.when}
+                          </span>
+                        </div>
+                        <input
+                          id={inputId}
+                          type="text"
+                          value={draftVal}
+                          onChange={(event) => {
+                            const val = event.target.value;
+                            setHotkeyDrafts((prev) => ({
+                              ...prev,
+                              [binding.commandId]: val,
+                            }));
+                          }}
+                          onBlur={(event) =>
+                            handleHotkeyCommit(
+                              binding.commandId,
+                              event.target.value,
+                            )
+                          }
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter") {
+                              event.preventDefault();
+                              handleHotkeyCommit(
+                                binding.commandId,
+                                event.currentTarget.value,
+                              );
+                            }
+                          }}
+                          className="min-h-7 w-36 rounded border px-2 py-1 font-mono text-xs"
                           style={{
-                            backgroundColor: "var(--surface-elevated)",
+                            backgroundColor: "var(--surface-canvas)",
                             borderColor: "var(--border-subtle)",
                           }}
-                        >
-                          {cap}
-                        </span>
-                      ))}
-                    </div>
-                  </article>
-                ))}
-              </div>
-
-              <form
-                onSubmit={handleKvpkgSubmit}
-                className="space-y-2 rounded-lg border p-3"
-                style={{
-                  backgroundColor: "var(--surface-panel)",
-                  borderColor: "var(--border-subtle)",
-                }}
-              >
-                <div className="font-semibold">
-                  {t.settingsImportKvpkgHeading}
+                        />
+                      </div>
+                    );
+                  })}
                 </div>
-                <label htmlFor={kvpkgInputId} className="block text-[11px]">
-                  {t.settingsImportKvpkgPathLabel}
-                </label>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    id={kvpkgInputId}
-                    type="text"
-                    value={kvpkgPathInput}
-                    onChange={(event) => setKvpkgPathInput(event.target.value)}
-                    placeholder={t.settingsImportKvpkgPathPlaceholder}
-                    className="min-h-8 min-w-48 flex-1 rounded-lg border px-2.5 py-1 text-xs"
-                    style={{
-                      backgroundColor: "var(--surface-canvas)",
-                      borderColor: "var(--border-subtle)",
-                    }}
-                  />
-                  <button
-                    type="submit"
-                    className="kveria-btn kveria-btn-primary min-h-8 min-w-6 px-3.5 py-1 text-xs font-semibold"
-                  >
-                    {t.settingsImportKvpkgButton}
-                  </button>
-                  {hasNativeDialog && (
-                    <button
-                      type="button"
-                      data-testid="kveria-kvpkg-native-browse"
-                      onClick={() => {
-                        void handleNativeKvpkgBrowse();
-                      }}
-                      className="kveria-btn min-h-8 px-3 py-1 text-xs"
-                    >
-                      {t.settingsImportKvpkgBrowseNative}
-                    </button>
-                  )}
-                  <span className="kveria-file-picker-wrap inline-flex">
+              </section>
+            )}
+
+            {/* Section 4: Privacy, Cost & AI */}
+            {activeSection === "privacy" && (
+              <section
+                data-testid="kveria-settings-section-privacy"
+                aria-label={t.settingsPrivacySection}
+                className="kveria-card space-y-3 p-4"
+              >
+                <h2 className="text-sm font-semibold">
+                  {t.settingsPrivacySection}
+                </h2>
+
+                <div
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3"
+                  style={{
+                    backgroundColor: "var(--surface-panel)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <div className="space-y-0.5">
                     <label
-                      htmlFor={kvpkgPickerId}
-                      className="kveria-btn min-h-8 min-w-6 cursor-pointer px-3 py-1.5 text-xs"
+                      id={airGapLabelId}
+                      htmlFor={airGapSwitchId}
+                      className="block font-semibold"
                     >
-                      {t.settingsImportKvpkgPickerLabel}
+                      {t.settingsAirGapLabel}
+                    </label>
+                    <p style={{ color: "var(--text-muted)" }}>
+                      {t.settingsAirGapDescription}
+                    </p>
+                  </div>
+                  <button
+                    id={airGapSwitchId}
+                    type="button"
+                    role="switch"
+                    aria-checked={privacyCost.airGapped}
+                    aria-labelledby={airGapLabelId}
+                    onClick={() =>
+                      onUpdatePrivacyCost({ airGapped: !privacyCost.airGapped })
+                    }
+                    className="min-h-7 min-w-12 rounded-full border px-3 py-1 text-xs font-semibold"
+                    style={{
+                      backgroundColor: privacyCost.airGapped
+                        ? "var(--accent-primary)"
+                        : "var(--surface-elevated)",
+                      borderColor: privacyCost.airGapped
+                        ? "var(--accent-primary)"
+                        : "var(--border-subtle)",
+                      color: privacyCost.airGapped
+                        ? "var(--md-on-primary)"
+                        : "var(--text-primary)",
+                    }}
+                  >
+                    {privacyCost.airGapped
+                      ? t.settingsStateOn
+                      : t.settingsStateOff}
+                  </button>
+                </div>
+
+                {privacyCost.airGapped && (
+                  <p
+                    role="status"
+                    data-testid="kveria-airgap-notice"
+                    className="rounded-lg border px-3 py-2 text-xs"
+                    style={{
+                      backgroundColor: "var(--surface-k5-highlight)",
+                      borderColor: "var(--border-k5-highlight)",
+                    }}
+                  >
+                    {t.settingsAirGapActiveNotice}
+                  </p>
+                )}
+
+                <div className="grid gap-4 sm:grid-cols-3">
+                  <div>
+                    <label
+                      htmlFor={confirmUsdId}
+                      className="mb-1 block font-medium"
+                    >
+                      {t.settingsConfirmThresholdLabel}
                     </label>
                     <input
-                      id={kvpkgPickerId}
-                      type="file"
-                      accept=".kvpkg"
-                      className="sr-only"
+                      id={confirmUsdId}
+                      type="number"
+                      min="0"
+                      step="0.05"
+                      value={privacyCost.confirmationThresholdUsd}
                       onChange={(event) => {
-                        const file = event.target.files?.[0];
-                        if (file !== undefined) {
-                          const nativePath = (
-                            file as File & { readonly path?: string }
-                          ).path;
-                          if (
-                            typeof nativePath === "string" &&
-                            nativePath.trim().length > 0
-                          ) {
-                            onImportKvpkg(nativePath);
-                          } else if (hasNativeDialog) {
-                            void handleNativeKvpkgBrowse();
-                          } else {
-                            onImportKvpkg(file.name);
-                          }
+                        const parsed = Number.parseFloat(event.target.value);
+                        if (Number.isFinite(parsed) && parsed >= 0) {
+                          onUpdatePrivacyCost({
+                            confirmationThresholdUsd: parsed,
+                          });
                         }
-                        event.target.value = "";
+                      }}
+                      className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
+                      style={{
+                        backgroundColor: "var(--surface-canvas)",
+                        borderColor: "var(--border-subtle)",
                       }}
                     />
-                  </span>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor={turnCapUsdId}
+                      className="mb-1 block font-medium"
+                    >
+                      {t.settingsTurnCapLabel}
+                    </label>
+                    <input
+                      id={turnCapUsdId}
+                      type="number"
+                      min="0.05"
+                      step="0.05"
+                      value={privacyCost.perTurnCapUsd}
+                      onChange={(event) => {
+                        const parsed = Number.parseFloat(event.target.value);
+                        if (Number.isFinite(parsed) && parsed > 0) {
+                          onUpdatePrivacyCost({ perTurnCapUsd: parsed });
+                        }
+                      }}
+                      className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
+                      style={{
+                        backgroundColor: "var(--surface-canvas)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor={runtimeSelectId}
+                      className="mb-1 block font-medium"
+                    >
+                      {t.settingsAgentRuntimeLabel}
+                    </label>
+                    <select
+                      id={runtimeSelectId}
+                      value={privacyCost.agentRuntime}
+                      onChange={(event) =>
+                        onUpdatePrivacyCost({
+                          agentRuntime: event.target
+                            .value as AgentRuntimePreference,
+                        })
+                      }
+                      className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
+                      style={{
+                        backgroundColor: "var(--surface-canvas)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    >
+                      <option value="built-in">
+                        {t.settingsRuntimeBuiltIn}
+                      </option>
+                      <option value="external-acp">
+                        {t.settingsRuntimeExternalAcp}
+                      </option>
+                    </select>
+                  </div>
                 </div>
-              </form>
-            </section>
-          )}
+              </section>
+            )}
 
-          {/* Section 6: Hardware & Diagnostics */}
-          {activeSection === "hardware" && (
-            <section
-              data-testid="kveria-settings-section-hardware"
-              aria-label={t.settingsHardwareSection}
-              className="kveria-card space-y-3 p-4"
-            >
-              <h2 className="text-sm font-semibold">
-                {t.settingsHardwareSection}
-              </h2>
-
-              <div
-                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3"
-                style={{
-                  backgroundColor: "var(--surface-panel)",
-                  borderColor: "var(--border-subtle)",
-                }}
+            {/* Section 5: Plugins (.kvpkg) */}
+            {activeSection === "plugins" && (
+              <section
+                data-testid="kveria-settings-section-plugins"
+                aria-label={t.settingsPluginsSection}
+                className="kveria-card space-y-3 p-4"
               >
-                <div className="space-y-0.5">
-                  <label
-                    htmlFor={hardwareSwitchId}
-                    className="block font-semibold"
+                <h2 className="text-sm font-semibold">
+                  {t.settingsPluginsSection}
+                </h2>
+
+                {pluginNotice !== null && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    data-testid="kveria-plugin-notice"
+                    className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs"
+                    style={{
+                      backgroundColor: "var(--surface-panel)",
+                      borderColor: "var(--accent-primary)",
+                    }}
                   >
-                    {t.settingsHardwareToggleLabel}
+                    <span>{pluginNotice}</span>
+                    <button
+                      type="button"
+                      onClick={onDismissPluginBanner}
+                      className="kveria-btn min-h-6 min-w-6 px-2 py-0.5 text-[11px]"
+                    >
+                      {t.recoveryDismissBanner}
+                    </button>
+                  </div>
+                )}
+
+                {pluginError !== null && (
+                  <div
+                    role="alert"
+                    data-testid="kveria-plugin-error"
+                    className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs"
+                    style={{
+                      backgroundColor: "var(--surface-panel)",
+                      borderColor: "var(--status-danger)",
+                      color: "var(--status-danger)",
+                    }}
+                  >
+                    <span>{pluginError}</span>
+                    <button
+                      type="button"
+                      onClick={onDismissPluginBanner}
+                      className="kveria-btn min-h-6 min-w-6 px-2 py-0.5 text-[11px]"
+                      style={{ borderColor: "var(--status-danger)" }}
+                    >
+                      {t.recoveryDismissBanner}
+                    </button>
+                  </div>
+                )}
+
+                <div className="space-y-2.5">
+                  {plugins.length === 0 && (
+                    <p
+                      data-testid="kveria-plugins-empty"
+                      className="rounded-lg border px-3 py-4 text-center text-xs"
+                      style={{
+                        backgroundColor: "var(--surface-panel)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--text-muted)",
+                      }}
+                    >
+                      {t.settingsPluginEmptyState}
+                    </p>
+                  )}
+                  {plugins.map((plugin) => {
+                    const status = resolvePluginActivationStatus(plugin);
+                    const badgeMeta = getActivationStatusBadgeMeta(
+                      status,
+                      locale,
+                    );
+                    const needsConsent =
+                      status === "consent_required" ||
+                      status === "escalation_paused";
+                    const newCapSet = new Set(
+                      plugin.capabilityDiff?.newCapabilities ?? [],
+                    );
+                    return (
+                      <article
+                        key={plugin.id}
+                        data-testid={`kveria-plugin-entry-${plugin.id}`}
+                        className="space-y-2 rounded-lg border p-3"
+                        style={{
+                          backgroundColor: "var(--surface-panel)",
+                          borderColor: "var(--border-subtle)",
+                        }}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold">{plugin.name}</span>
+                            <span
+                              className="rounded border px-1.5 py-0.5 text-[11px]"
+                              style={{ borderColor: "var(--border-subtle)" }}
+                            >
+                              v{plugin.version}
+                            </span>
+                            <span
+                              className="rounded border px-1.5 py-0.5 text-[11px]"
+                              style={{ borderColor: "var(--border-subtle)" }}
+                            >
+                              {t.settingsPluginRuntimeLabel}: {plugin.runtime}
+                            </span>
+                            <span
+                              className="rounded border px-1.5 py-0.5 text-[11px]"
+                              style={{ borderColor: "var(--border-subtle)" }}
+                            >
+                              {t.settingsPluginLicenseLabel}: {plugin.license}
+                            </span>
+                            <span
+                              data-testid={`kveria-plugin-status-${plugin.id}`}
+                              data-plugin-status={status}
+                              className="kveria-plugin-status-pill inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold"
+                            >
+                              <span aria-hidden="true">{badgeMeta.icon}</span>
+                              <span>{badgeMeta.label}</span>
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            {needsConsent &&
+                              onReviewPluginConsent !== undefined && (
+                                <button
+                                  type="button"
+                                  data-testid={`kveria-plugin-review-consent-${plugin.id}`}
+                                  onClick={() =>
+                                    onReviewPluginConsent(plugin.id)
+                                  }
+                                  className="kveria-btn kveria-btn-primary min-h-7 px-2.5 py-1 text-xs font-semibold"
+                                >
+                                  {t.settingsPluginReviewConsentButton}
+                                </button>
+                              )}
+                            {status === "error" &&
+                              onRetryPlugin !== undefined && (
+                                <button
+                                  type="button"
+                                  data-testid={`kveria-plugin-retry-${plugin.id}`}
+                                  onClick={() => onRetryPlugin(plugin.id)}
+                                  className="kveria-btn min-h-7 px-2.5 py-1 text-xs font-semibold"
+                                  style={{
+                                    borderColor: "var(--status-danger)",
+                                  }}
+                                >
+                                  {t.settingsPluginRetryButton}
+                                </button>
+                              )}
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={plugin.enabled}
+                              aria-label={`${t.settingsPluginTogglePrefix}: ${plugin.name}`}
+                              onClick={() => onTogglePlugin(plugin.id)}
+                              className="min-h-7 min-w-12 rounded-full border px-2.5 py-1 text-xs font-semibold"
+                              style={{
+                                backgroundColor: plugin.enabled
+                                  ? "var(--accent-primary)"
+                                  : "var(--surface-elevated)",
+                                borderColor: plugin.enabled
+                                  ? "var(--accent-primary)"
+                                  : "var(--border-subtle)",
+                                color: plugin.enabled
+                                  ? "var(--md-on-primary)"
+                                  : "var(--text-primary)",
+                              }}
+                            >
+                              {plugin.enabled
+                                ? t.settingsStateOn
+                                : t.settingsStateOff}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                          <span
+                            className="rounded border px-1.5 py-0.5 font-mono"
+                            title={plugin.sha256}
+                            style={{
+                              backgroundColor: "var(--surface-code)",
+                              borderColor: "var(--border-subtle)",
+                            }}
+                          >
+                            {t.settingsPluginDigestLabel}:{" "}
+                            {plugin.sha256.slice(0, 12)}
+                          </span>
+                          <span
+                            data-fault-status={plugin.faultStatus}
+                            className="rounded border px-1.5 py-0.5 font-medium"
+                            style={{ borderColor: "var(--border-subtle)" }}
+                          >
+                            {getFaultStatusLabel(plugin.faultStatus, locale)}
+                          </span>
+                          {activeVaultId !== null &&
+                            plugin.enabled &&
+                            onTogglePluginVault !== undefined && (
+                              <label
+                                className="inline-flex cursor-pointer items-center gap-1.5 rounded border px-2 py-0.5"
+                                style={{ borderColor: "var(--border-subtle)" }}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={plugin.vaultEnabled !== false}
+                                  onChange={(event) =>
+                                    onTogglePluginVault(
+                                      plugin.id,
+                                      event.target.checked,
+                                    )
+                                  }
+                                />
+                                <span>
+                                  {t.settingsPluginVaultOverrideLabel}
+                                </span>
+                              </label>
+                            )}
+                        </div>
+
+                        {status === "error" && plugin.error !== undefined && (
+                          <p
+                            role="alert"
+                            data-testid={`kveria-plugin-error-${plugin.id}`}
+                            className="rounded border px-2.5 py-1.5 text-[11px]"
+                            style={{
+                              backgroundColor: "var(--surface-canvas)",
+                              borderColor: "var(--status-danger)",
+                              color: "var(--status-danger)",
+                            }}
+                          >
+                            {t.settingsPluginErrorPrefix}:{" "}
+                            {plugin.error.message}
+                          </p>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span style={{ color: "var(--text-muted)" }}>
+                            {t.settingsPluginCapabilitiesLabel}:
+                          </span>
+                          {plugin.capabilities.map((cap) => {
+                            const isNew = newCapSet.has(cap);
+                            const plainDesc =
+                              describePluginCapabilityPlainLanguage(
+                                cap,
+                                locale,
+                                plugin.networkAllow,
+                              );
+                            return (
+                              <span
+                                key={cap}
+                                title={cap}
+                                className="rounded border px-1.5 py-0.5"
+                                style={{
+                                  backgroundColor: isNew
+                                    ? "var(--surface-k5-highlight)"
+                                    : "var(--surface-elevated)",
+                                  borderColor: isNew
+                                    ? "var(--border-k5-highlight)"
+                                    : "var(--border-subtle)",
+                                }}
+                              >
+                                {plainDesc}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+
+                <form
+                  onSubmit={handleKvpkgSubmit}
+                  className="space-y-2 rounded-lg border p-3"
+                  style={{
+                    backgroundColor: "var(--surface-panel)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <div className="font-semibold">
+                    {t.settingsImportKvpkgHeading}
+                  </div>
+                  <label htmlFor={kvpkgInputId} className="block text-[11px]">
+                    {t.settingsImportKvpkgPathLabel}
                   </label>
-                  <p style={{ color: "var(--text-muted)" }}>
-                    {t.settingsHardwareToggleDescription}
-                  </p>
-                </div>
-                <button
-                  id={hardwareSwitchId}
-                  type="button"
-                  role="switch"
-                  data-testid="kveria-hardware-accel-switch"
-                  aria-checked={hardwareAcceleration}
-                  aria-label={t.settingsHardwareToggleLabel}
-                  onClick={() =>
-                    onToggleHardwareAcceleration(!hardwareAcceleration)
-                  }
-                  className="min-h-7 min-w-12 rounded-full border px-3 py-1 text-xs font-semibold"
-                  style={{
-                    backgroundColor: hardwareAcceleration
-                      ? "var(--accent-primary)"
-                      : "var(--surface-elevated)",
-                    borderColor: hardwareAcceleration
-                      ? "var(--accent-primary)"
-                      : "var(--border-subtle)",
-                    color: hardwareAcceleration
-                      ? "var(--md-on-primary)"
-                      : "var(--text-primary)",
-                  }}
-                >
-                  {hardwareAcceleration
-                    ? t.settingsStateOn
-                    : t.settingsStateOff}
-                </button>
-              </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      id={kvpkgInputId}
+                      type="text"
+                      value={kvpkgPathInput}
+                      onChange={(event) =>
+                        setKvpkgPathInput(event.target.value)
+                      }
+                      placeholder={t.settingsImportKvpkgPathPlaceholder}
+                      className="min-h-8 min-w-48 flex-1 rounded-lg border px-2.5 py-1 text-xs"
+                      style={{
+                        backgroundColor: "var(--surface-canvas)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    />
+                    <button
+                      type="submit"
+                      className="kveria-btn kveria-btn-primary min-h-8 min-w-6 px-3.5 py-1 text-xs font-semibold"
+                    >
+                      {t.settingsImportKvpkgButton}
+                    </button>
+                    {hasNativeDialog && (
+                      <button
+                        type="button"
+                        data-testid="kveria-kvpkg-native-browse"
+                        onClick={() => {
+                          void handleNativeKvpkgBrowse();
+                        }}
+                        className="kveria-btn min-h-8 px-3 py-1 text-xs"
+                      >
+                        {t.settingsImportKvpkgBrowseNative}
+                      </button>
+                    )}
+                    <span className="kveria-file-picker-wrap inline-flex">
+                      <label
+                        htmlFor={kvpkgPickerId}
+                        className="kveria-btn min-h-8 min-w-6 cursor-pointer px-3 py-1.5 text-xs"
+                      >
+                        {t.settingsImportKvpkgPickerLabel}
+                      </label>
+                      <input
+                        id={kvpkgPickerId}
+                        type="file"
+                        accept=".kvpkg"
+                        className="sr-only"
+                        onChange={(event) => {
+                          const file = event.target.files?.[0];
+                          if (file !== undefined) {
+                            const nativePath = (
+                              file as File & { readonly path?: string }
+                            ).path;
+                            if (
+                              typeof nativePath === "string" &&
+                              nativePath.trim().length > 0
+                            ) {
+                              onImportKvpkg(nativePath);
+                            } else if (hasNativeDialog) {
+                              void handleNativeKvpkgBrowse();
+                            } else {
+                              onImportKvpkg(file.name);
+                            }
+                          }
+                          event.target.value = "";
+                        }}
+                      />
+                    </span>
+                  </div>
+                </form>
+              </section>
+            )}
 
-              {hardwareAccelerationRestartRequired && (
-                <p
-                  role="status"
-                  data-testid="kveria-hardware-restart-hint"
-                  className="rounded-lg border px-3 py-2 text-xs"
-                  style={{
-                    backgroundColor: "var(--surface-k5-highlight)",
-                    borderColor: "var(--border-k5-highlight)",
-                  }}
-                >
-                  {t.settingsHardwareRestartHint}
-                </p>
-              )}
-
-              <div
-                data-testid="kveria-gpu-status-summary"
-                className="grid gap-2 rounded-lg border p-3 sm:grid-cols-4"
-                style={{
-                  backgroundColor: "var(--surface-panel)",
-                  borderColor: "var(--border-subtle)",
-                }}
+            {/* Section 6: Hardware & Diagnostics */}
+            {activeSection === "hardware" && (
+              <section
+                data-testid="kveria-settings-section-hardware"
+                aria-label={t.settingsHardwareSection}
+                className="kveria-card space-y-3 p-4"
               >
-                <div>
-                  <div style={{ color: "var(--text-muted)" }}>
-                    {t.settingsGpuCompositingLabel}
-                  </div>
-                  <div className="font-mono font-semibold">
-                    {gpuStatus?.compositing ??
-                      (hardwareAcceleration
-                        ? t.settingsGpuStateEnabled
-                        : t.settingsGpuStateDisabled)}
-                  </div>
-                </div>
-                <div>
-                  <div style={{ color: "var(--text-muted)" }}>
-                    {t.settingsGpuWebglLabel}
-                  </div>
-                  <div className="font-mono font-semibold">
-                    {gpuStatus?.webgl ??
-                      (hardwareAcceleration
-                        ? t.settingsGpuStateEnabled
-                        : t.settingsGpuStateDisabled)}
-                  </div>
-                </div>
-                <div>
-                  <div style={{ color: "var(--text-muted)" }}>
-                    {t.settingsGpuVideoDecodeLabel}
-                  </div>
-                  <div className="font-mono font-semibold">
-                    {gpuStatus?.videoDecode ??
-                      (hardwareAcceleration
-                        ? t.settingsGpuStateEnabled
-                        : t.settingsGpuStateDisabled)}
-                  </div>
-                </div>
-                <div>
-                  <div style={{ color: "var(--text-muted)" }}>
-                    {t.settingsGpuVulkanLabel}
-                  </div>
-                  <div className="font-mono font-semibold">
-                    {gpuStatus?.vulkan ?? t.settingsGpuStateUnavailable}
-                  </div>
-                </div>
-              </div>
+                <h2 className="text-sm font-semibold">
+                  {t.settingsHardwareSection}
+                </h2>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <p style={{ color: "var(--text-muted)" }}>
-                  {t.settingsDoctorHint}
-                </p>
-                <button
-                  type="button"
-                  data-testid="kveria-settings-doctor-button"
-                  onClick={onRunVaultDoctor}
-                  className="kveria-btn kveria-btn-tonal px-3.5 py-1.5 text-xs font-semibold"
+                <div
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3"
+                  style={{
+                    backgroundColor: "var(--surface-panel)",
+                    borderColor: "var(--border-subtle)",
+                  }}
                 >
-                  {t.settingsDoctorButton}
-                </button>
-              </div>
-            </section>
-          )}
+                  <div className="space-y-0.5">
+                    <label
+                      htmlFor={hardwareSwitchId}
+                      className="block font-semibold"
+                    >
+                      {t.settingsHardwareToggleLabel}
+                    </label>
+                    <p style={{ color: "var(--text-muted)" }}>
+                      {t.settingsHardwareToggleDescription}
+                    </p>
+                  </div>
+                  <button
+                    id={hardwareSwitchId}
+                    type="button"
+                    role="switch"
+                    data-testid="kveria-hardware-accel-switch"
+                    aria-checked={hardwareAcceleration}
+                    aria-label={t.settingsHardwareToggleLabel}
+                    onClick={() =>
+                      onToggleHardwareAcceleration(!hardwareAcceleration)
+                    }
+                    className="min-h-7 min-w-12 rounded-full border px-3 py-1 text-xs font-semibold"
+                    style={{
+                      backgroundColor: hardwareAcceleration
+                        ? "var(--accent-primary)"
+                        : "var(--surface-elevated)",
+                      borderColor: hardwareAcceleration
+                        ? "var(--accent-primary)"
+                        : "var(--border-subtle)",
+                      color: hardwareAcceleration
+                        ? "var(--md-on-primary)"
+                        : "var(--text-primary)",
+                    }}
+                  >
+                    {hardwareAcceleration
+                      ? t.settingsStateOn
+                      : t.settingsStateOff}
+                  </button>
+                </div>
+
+                {hardwareAccelerationRestartRequired && (
+                  <p
+                    role="status"
+                    data-testid="kveria-hardware-restart-hint"
+                    className="rounded-lg border px-3 py-2 text-xs"
+                    style={{
+                      backgroundColor: "var(--surface-k5-highlight)",
+                      borderColor: "var(--border-k5-highlight)",
+                    }}
+                  >
+                    {t.settingsHardwareRestartHint}
+                  </p>
+                )}
+
+                <div
+                  data-testid="kveria-gpu-status-summary"
+                  className="grid gap-2 rounded-lg border p-3 sm:grid-cols-4"
+                  style={{
+                    backgroundColor: "var(--surface-panel)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <div>
+                    <div style={{ color: "var(--text-muted)" }}>
+                      {t.settingsGpuCompositingLabel}
+                    </div>
+                    <div className="font-mono font-semibold">
+                      {gpuStatus?.compositing ??
+                        (hardwareAcceleration
+                          ? t.settingsGpuStateEnabled
+                          : t.settingsGpuStateDisabled)}
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ color: "var(--text-muted)" }}>
+                      {t.settingsGpuWebglLabel}
+                    </div>
+                    <div className="font-mono font-semibold">
+                      {gpuStatus?.webgl ??
+                        (hardwareAcceleration
+                          ? t.settingsGpuStateEnabled
+                          : t.settingsGpuStateDisabled)}
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ color: "var(--text-muted)" }}>
+                      {t.settingsGpuVideoDecodeLabel}
+                    </div>
+                    <div className="font-mono font-semibold">
+                      {gpuStatus?.videoDecode ??
+                        (hardwareAcceleration
+                          ? t.settingsGpuStateEnabled
+                          : t.settingsGpuStateDisabled)}
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ color: "var(--text-muted)" }}>
+                      {t.settingsGpuVulkanLabel}
+                    </div>
+                    <div className="font-mono font-semibold">
+                      {gpuStatus?.vulkan ?? t.settingsGpuStateUnavailable}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <p style={{ color: "var(--text-muted)" }}>
+                    {t.settingsDoctorHint}
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="kveria-settings-doctor-button"
+                    onClick={onRunVaultDoctor}
+                    className="kveria-btn kveria-btn-tonal px-3.5 py-1.5 text-xs font-semibold"
+                  >
+                    {t.settingsDoctorButton}
+                  </button>
+                </div>
+              </section>
+            )}
+          </div>
         </div>
-      </div>
-    </dialog>
+      </dialog>
+      <PluginConsentDialog
+        plugin={pendingConsentPlugin}
+        locale={locale}
+        onApprove={(pluginId, capabilities) => {
+          onApprovePluginConsent?.(pluginId, capabilities);
+        }}
+        onCancel={(pluginId) => {
+          onCancelPluginConsent?.(pluginId);
+        }}
+      />
+    </>
   );
 }

@@ -20,6 +20,7 @@ import {
   DEFAULT_PROFILE_EDITOR_BEHAVIOR,
   normalizeProfileConfig,
   resolveVaultStoragePaths,
+  validateVaultManifest,
   type VaultManifest,
 } from "@kveria/core";
 import { openKvcsVaultLedger, openVaultDatabase } from "@kveria/storage";
@@ -283,13 +284,17 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       "createNote",
       "createQuickstartVault",
       "createVault",
+      "disablePlugin",
       "dockBackPanel",
+      "enablePlugin",
       "getAgentSessionHistory",
       "getGpuStatus",
       "getProfile",
       "getWindowState",
+      "grantPluginCapabilities",
       "installLocalPlugin",
       "listAgentSessions",
+      "listPlugins",
       "minimizeWindow",
       "onAgentEvent",
       "onPanelDockedBack",
@@ -310,6 +315,7 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       "resizePty",
       "resolveAgentApproval",
       "resolvePaths",
+      "retryPlugin",
       "runDoctor",
       "saveNote",
       "scanVaultTree",
@@ -2760,5 +2766,354 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       unregister();
       host.dispose();
     }
+  });
+
+  test("plugin lifecycle IPC: list, enable consent gate, grantCapabilities persistence, disable teardown, upgrade capability-escalation, retry fault isolation, and prototype guards", async () => {
+    const tempDir = makeTempDir();
+    const env = makeIsolatedEnv(tempDir);
+
+    const validWasmBytes = new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x60,
+      0x02, 0x7f, 0x7f, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x07, 0x07, 0x01,
+      0x03, 0x61, 0x64, 0x64, 0x00, 0x00, 0x0a, 0x09, 0x01, 0x07, 0x00, 0x20,
+      0x00, 0x20, 0x01, 0x6a, 0x0b,
+    ]);
+
+    let failFlakyHandshake = true;
+    const host = createKveriaMainHost({
+      env,
+      nowIso: () => "2026-12-14T18:00:00.000Z",
+      watcherOptions: { enabled: false },
+      pluginOptions: {
+        startupTimeoutMs: 80,
+        onHandshake: async (pluginId) => {
+          if (pluginId === "org.kveria.flaky" && failFlakyHandshake) {
+            await new Promise((resolve) => setTimeout(resolve, 140));
+          }
+        },
+      },
+    });
+    const { ipcMain, ipcRenderer } = createInMemoryIpcPair();
+    registerIpcHandlers(ipcMain, host);
+    const api = createKveriaPreloadApi(ipcRenderer);
+
+    await api.completeOnboarding({
+      locale: "en",
+      theme: "light",
+      createQuickstart: true,
+      vaultName: "Plugin Vault",
+      createdAt: "2026-12-14T18:00:00.000Z",
+    });
+
+    // Install v1.0.0 WASM plugin requesting vault:read.
+    const v1Manifest = {
+      id: "org.kveria.reader-ext",
+      name: "Reader Extension",
+      version: "1.0.0",
+      kind: "ingestor",
+      runtime: "wasm",
+      entryPoint: "dist/plugin.wasm",
+      minKveriaVersion: "0.0.1",
+      license: "Apache-2.0",
+      capabilities: ["vault:read"],
+    };
+    const v1Packed = packKvpkgFromEntries(
+      [
+        {
+          path: "manifest.json",
+          data: TEXT_ENCODER.encode(JSON.stringify(v1Manifest)),
+        },
+        { path: "dist/plugin.wasm", data: validWasmBytes },
+      ],
+      { validateManifest: validatePluginManifest },
+    );
+    const v1BundlePath = join(tempDir, "reader-ext-1.0.0.kvpkg");
+    writeFileSync(v1BundlePath, v1Packed.bundleBytes);
+    await api.installLocalPlugin({ bundlePath: v1BundlePath });
+
+    // Install flaky plugin that times out during initial handshake.
+    const flakyManifest = {
+      id: "org.kveria.flaky",
+      name: "Flaky Plugin",
+      version: "1.0.0",
+      kind: "ingestor",
+      runtime: "wasm",
+      entryPoint: "dist/plugin.wasm",
+      minKveriaVersion: "0.0.1",
+      license: "MIT",
+      capabilities: ["vault:read"],
+    };
+    const flakyPacked = packKvpkgFromEntries(
+      [
+        {
+          path: "manifest.json",
+          data: TEXT_ENCODER.encode(JSON.stringify(flakyManifest)),
+        },
+        { path: "dist/plugin.wasm", data: validWasmBytes },
+      ],
+      { validateManifest: validatePluginManifest },
+    );
+    const flakyBundlePath = join(tempDir, "flaky-1.0.0.kvpkg");
+    writeFileSync(flakyBundlePath, flakyPacked.bundleBytes);
+    await api.installLocalPlugin({ bundlePath: flakyBundlePath });
+
+    // 1. kveria:plugin:list shows both installed plugins in disabled state with plain-language summary.
+    const initialList = await api.listPlugins();
+    expect(initialList.plugins).toHaveLength(2);
+    const readerItem = initialList.plugins.find(
+      (p) => p.pluginId === "org.kveria.reader-ext",
+    );
+    expect(readerItem?.status).toBe("disabled");
+    expect(readerItem?.consentSummary[0]?.description).toContain("Vault");
+
+    // 2. kveria:plugin:enable returns consent_required without bypassing consent or starting runtime.
+    const enablePending = await api.enablePlugin({
+      pluginId: "org.kveria.reader-ext",
+    });
+    expect(enablePending.status).toBe("consent_required");
+    expect(enablePending.capabilityDiff?.reason).toBe("initial-consent");
+    expect(enablePending.capabilityDiff?.newCapabilities).toEqual([
+      "vault:read",
+    ]);
+    expect(enablePending.plugin.runtimeHealth).toBe("unregistered");
+
+    // Calling enable again must NOT bypass consent.
+    const enableAgain = await api.enablePlugin({
+      pluginId: "org.kveria.reader-ext",
+    });
+    expect(enableAgain.status).toBe("consent_required");
+
+    // 3. kveria:plugin:grantCapabilities records consent to ProfileConfig and activates plugin cleanly.
+    const granted = await api.grantPluginCapabilities({
+      pluginId: "org.kveria.reader-ext",
+      capabilities: ["vault:read"],
+    });
+    expect(granted.status).toBe("active");
+    expect(granted.plugin.enabled).toBe(true);
+    expect(granted.plugin.grantedCapabilities).toEqual(["vault:read"]);
+    expect(granted.plugin.runtimeHealth).toBe("running");
+
+    const savedProfile = host.store.readProfile("default");
+    expect(
+      savedProfile?.plugins?.["org.kveria.reader-ext"]?.consent
+        ?.approvedCapabilities,
+    ).toEqual(["vault:read"]);
+    expect(
+      savedProfile?.plugins?.["org.kveria.reader-ext"]?.grants["vault:read"],
+    ).toBe("allow");
+
+    // 4. Vault-scoped disable persists pluginOverrides to VaultManifest and tears down runtime.
+    const vaultDisabled = await api.disablePlugin({
+      pluginId: "org.kveria.reader-ext",
+      scope: "vault",
+    });
+    expect(vaultDisabled.status).toBe("disabled");
+    expect(vaultDisabled.runtimeHealth).toBe("unregistered");
+    expect(
+      host.activeVaultManifest?.pluginOverrides?.["org.kveria.reader-ext"]
+        ?.enabled,
+    ).toBe(false);
+
+    // Re-enable in vault scope -> immediately active again (already consented!).
+    const vaultReEnabled = await api.enablePlugin({
+      pluginId: "org.kveria.reader-ext",
+      scope: "vault",
+    });
+    expect(vaultReEnabled.status).toBe("active");
+
+    // 5. Upgrade to v2.0.0 requesting vault:write + network:outbound triggers capability-escalation pause!
+    const v2Manifest = {
+      id: "org.kveria.reader-ext",
+      name: "Reader Extension",
+      version: "2.0.0",
+      kind: "ingestor",
+      runtime: "wasm",
+      entryPoint: "dist/plugin.wasm",
+      minKveriaVersion: "0.0.1",
+      license: "Apache-2.0",
+      capabilities: ["vault:read", "vault:write", "network:outbound"],
+      networkAllow: ["api.example.com"],
+    };
+    const v2Packed = packKvpkgFromEntries(
+      [
+        {
+          path: "manifest.json",
+          data: TEXT_ENCODER.encode(JSON.stringify(v2Manifest)),
+        },
+        { path: "dist/plugin.wasm", data: validWasmBytes },
+      ],
+      { validateManifest: validatePluginManifest },
+    );
+    const v2BundlePath = join(tempDir, "reader-ext-2.0.0.kvpkg");
+    writeFileSync(v2BundlePath, v2Packed.bundleBytes);
+    const upgraded = await api.installLocalPlugin({ bundlePath: v2BundlePath });
+    expect(upgraded.lifecycle?.status).toBe("escalation_paused");
+    expect(upgraded.lifecycle?.runtimeHealth).toBe("unregistered");
+    expect(upgraded.lifecycle?.capabilityDiff?.reason).toBe(
+      "capability-escalation",
+    );
+    expect(upgraded.lifecycle?.capabilityDiff?.newCapabilities).toEqual([
+      "vault:write",
+      "network:outbound",
+    ]);
+    expect(
+      upgraded.lifecycle?.consentSummary.find(
+        (item) => item.capability === "network:outbound",
+      )?.description,
+    ).toContain("api.example.com");
+
+    // Enabling while escalation_paused must NOT bypass consent!
+    const enableEscalated = await api.enablePlugin({
+      pluginId: "org.kveria.reader-ext",
+    });
+    expect(enableEscalated.status).toBe("escalation_paused");
+
+    // Approve upgraded capabilities -> activates v2.0.0 cleanly.
+    const approvedUpgrade = await api.grantPluginCapabilities({
+      pluginId: "org.kveria.reader-ext",
+      capabilities: ["vault:read", "vault:write", "network:outbound"],
+    });
+    expect(approvedUpgrade.status).toBe("active");
+    expect(approvedUpgrade.plugin.version).toBe("2.0.0");
+
+    // 6. Profile-scoped disable tears down active runtime immediately.
+    const disabled = await api.disablePlugin({
+      pluginId: "org.kveria.reader-ext",
+      scope: "profile",
+    });
+    expect(disabled.status).toBe("disabled");
+    expect(disabled.runtimeHealth).toBe("unregistered");
+
+    // 7. Fault isolation & kveria:plugin:retry: flaky plugin timeout isolates into error without affecting reader-ext or host.
+    await api.enablePlugin({ pluginId: "org.kveria.flaky" });
+    const flakyGranted = await api.grantPluginCapabilities({
+      pluginId: "org.kveria.flaky",
+      capabilities: ["vault:read"],
+    });
+    expect(flakyGranted.status).toBe("error");
+    expect(flakyGranted.error?.code).toBe("RUNTIME_TIMEOUT");
+
+    // Clear fault and retry -> activates cleanly!
+    failFlakyHandshake = false;
+    const retried = await api.retryPlugin({ pluginId: "org.kveria.flaky" });
+    expect(retried.status).toBe("active");
+
+    // 8. Reject undeclared capability pre-seeding & expectedManifestSha256 mismatch.
+    await expectProtocolError(
+      api.grantPluginCapabilities({
+        pluginId: "org.kveria.flaky",
+        capabilities: ["vault:read", "vault:write"],
+      }),
+      "CAPABILITY_DENIED",
+    );
+    await expectProtocolError(
+      api.grantPluginCapabilities({
+        pluginId: "org.kveria.flaky",
+        capabilities: ["vault:read"],
+        expectedManifestSha256: "0".repeat(64),
+      }),
+      "CAPABILITY_DENIED",
+    );
+
+    // 9. kveria:profile:update persists globalPluginsEnabled: false and pauses active plugins immediately.
+    const killSwitchOff = await api.updateProfile({
+      globalPluginsEnabled: false,
+    });
+    expect(killSwitchOff.profile.globalPluginsEnabled).toBe(false);
+    expect(host.store.readProfile("default")?.globalPluginsEnabled).toBe(false);
+    const listAfterKill = await api.listPlugins();
+    expect(listAfterKill.globalPluginsEnabled).toBe(false);
+    expect(
+      listAfterKill.plugins.find((p) => p.pluginId === "org.kveria.flaky")
+        ?.status,
+    ).toBe("disabled");
+
+    const killSwitchOn = await api.updateProfile({
+      globalPluginsEnabled: true,
+    });
+    expect(killSwitchOn.profile.globalPluginsEnabled).toBe(true);
+    const listAfterRestore = await api.listPlugins();
+    expect(
+      listAfterRestore.plugins.find((p) => p.pluginId === "org.kveria.flaky")
+        ?.status,
+    ).toBe("active");
+
+    // 10. Fail closed on vaultId / scope: "vault" mismatches and absent active Vault.
+    await expectProtocolError(
+      api.listPlugins({ vaultId: "other-vault" }),
+      "VAULT_SCOPE_VIOLATION",
+    );
+    await expectProtocolError(
+      api.enablePlugin({
+        pluginId: "org.kveria.flaky",
+        scope: "vault",
+        vaultId: "other-vault",
+      }),
+      "VAULT_SCOPE_VIOLATION",
+    );
+    host.setActiveVault(null, null);
+    await expectProtocolError(
+      api.disablePlugin({
+        pluginId: "org.kveria.flaky",
+        scope: "vault",
+      }),
+      "VAULT_SCOPE_VIOLATION",
+    );
+    await expectProtocolError(
+      api.listPlugins({ vaultId: "missing-vault" }),
+      "VAULT_NOT_FOUND",
+    );
+
+    // 11. Prototype pollution and invalid identifier guards on new plugin IPC channels.
+    const pollutedEnable = JSON.parse(
+      '{"__proto__":{"polluted":true},"pluginId":"org.kveria.flaky"}',
+    ) as unknown;
+    await expectProtocolError(
+      ipcRenderer.invoke(IPC_CHANNELS.pluginEnable, pollutedEnable),
+      "PROTOTYPE_POLLUTION_REJECTED",
+    );
+    await expectProtocolError(
+      api.disablePlugin({ pluginId: "../evil" }),
+      "INVALID_IDENTIFIER",
+    );
+    await expectProtocolError(
+      api.grantPluginCapabilities({
+        pluginId: "org.kveria.unknown",
+      }),
+      "PLUGIN_NOT_FOUND",
+    );
+
+    // 12. VaultManifest & ProfileConfig normalization reject prototype pollution and unsafe allowedSourceRefIds.
+    const pollutedProfile = normalizeProfileConfig(
+      JSON.parse(
+        '{"schemaVersion":1,"id":"default","locale":"en","theme":"light","plugins":{"__proto__":{"enabled":true},"org.kveria.ok":{"enabled":true,"grants":{"vault:read":"allow"}}}}',
+      ),
+    );
+    expect(Object.hasOwn(pollutedProfile.plugins ?? {}, "__proto__")).toBe(
+      false,
+    );
+    expect(
+      pollutedProfile.plugins?.["org.kveria.ok"]?.grants["vault:read"],
+    ).toBe("allow");
+
+    const invalidManifestValidation = validateVaultManifest({
+      ...createQuickstartVaultManifest("V", "$KVERIA_VAULT_PATH/v"),
+      pluginOverrides: JSON.parse(
+        '{"__proto__":{"enabled":false}}',
+      ) as VaultManifest["pluginOverrides"],
+    });
+    expect(invalidManifestValidation.valid).toBe(false);
+
+    const traversalSourceRefValidation = validateVaultManifest({
+      ...createQuickstartVaultManifest("V", "$KVERIA_VAULT_PATH/v"),
+      pluginOverrides: {
+        "org.kveria.ok": {
+          allowedSourceRefIds: ["../escape"],
+        },
+      },
+    });
+    expect(traversalSourceRefValidation.valid).toBe(false);
+
+    host.dispose();
   });
 });

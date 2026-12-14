@@ -681,7 +681,8 @@ dialog.kveria-onboarding-dialog[open] {
 }
 
 dialog.kveria-settings-dialog,
-dialog.kveria-palette-dialog {
+dialog.kveria-palette-dialog,
+dialog.kveria-consent-dialog {
   border-radius: var(--kveria-radius-lg);
   box-shadow: var(--md-shadow-2);
   opacity: 0;
@@ -693,18 +694,21 @@ dialog.kveria-palette-dialog {
 
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-motion="reduced"]) dialog.kveria-settings-dialog,
-  :root:not([data-motion="reduced"]) dialog.kveria-palette-dialog {
+  :root:not([data-motion="reduced"]) dialog.kveria-palette-dialog,
+  :root:not([data-motion="reduced"]) dialog.kveria-consent-dialog {
     transform: translateY(6px) scale(0.985);
   }
 
   :root:not([data-motion="reduced"]) dialog.kveria-settings-dialog[open],
-  :root:not([data-motion="reduced"]) dialog.kveria-palette-dialog[open] {
+  :root:not([data-motion="reduced"]) dialog.kveria-palette-dialog[open],
+  :root:not([data-motion="reduced"]) dialog.kveria-consent-dialog[open] {
     transform: translateY(0) scale(1);
   }
 }
 
 dialog.kveria-settings-dialog[open],
-dialog.kveria-palette-dialog[open] {
+dialog.kveria-palette-dialog[open],
+dialog.kveria-consent-dialog[open] {
   display: flex;
   flex-direction: column;
   opacity: 1;
@@ -712,16 +716,39 @@ dialog.kveria-palette-dialog[open] {
 
 @starting-style {
   dialog.kveria-settings-dialog[open],
-  dialog.kveria-palette-dialog[open] {
+  dialog.kveria-palette-dialog[open],
+  dialog.kveria-consent-dialog[open] {
     opacity: 0;
   }
 
   @media (prefers-reduced-motion: no-preference) {
     :root:not([data-motion="reduced"]) dialog.kveria-settings-dialog[open],
-    :root:not([data-motion="reduced"]) dialog.kveria-palette-dialog[open] {
+    :root:not([data-motion="reduced"]) dialog.kveria-palette-dialog[open],
+    :root:not([data-motion="reduced"]) dialog.kveria-consent-dialog[open] {
       transform: translateY(6px) scale(0.985);
     }
   }
+}
+
+.kveria-plugin-status-pill[data-plugin-status="active"] {
+  border-color: var(--status-success);
+  color: var(--status-success);
+}
+
+.kveria-plugin-status-pill[data-plugin-status="disabled"] {
+  border-color: var(--border-subtle);
+  color: var(--text-muted);
+}
+
+.kveria-plugin-status-pill[data-plugin-status="consent_required"],
+.kveria-plugin-status-pill[data-plugin-status="escalation_paused"] {
+  border-color: var(--status-warning);
+  color: var(--status-warning);
+}
+
+.kveria-plugin-status-pill[data-plugin-status="error"] {
+  border-color: var(--status-danger);
+  color: var(--status-danger);
 }
 
 .kveria-status-badge[data-status="synced"],

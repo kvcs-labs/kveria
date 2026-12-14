@@ -35,7 +35,15 @@ import {
   type VaultNewFilePlacement,
   type WorkspaceWmConfig,
 } from "@kveria/core";
-import type { KvpkgLockRecord } from "@kveria/plugin-host";
+import type {
+  CapabilityConsentSummaryItem,
+  KvpkgLockRecord,
+  KvpkgTrustLevel,
+  PluginLifecycleErrorRecord,
+  PluginLifecycleState,
+  PluginRuntimeHealth,
+  PluginRuntimeKind,
+} from "@kveria/plugin-host";
 import type { KvcsQcceQueryResult } from "@kveria/retrieval";
 import type {
   CoalescedFilesystemEvent,
@@ -90,6 +98,8 @@ export type IpcErrorCode =
   | "SOURCE_READ_ONLY"
   | "PLUGIN_BUNDLE_INVALID"
   | "PLUGIN_INSTALL_FAILED"
+  | "PLUGIN_NOT_FOUND"
+  | "CAPABILITY_DENIED"
   | "PTY_CAPABILITY_DENIED"
   | "PTY_APPROVAL_REQUIRED"
   | "PTY_SESSION_NOT_FOUND"
@@ -198,6 +208,7 @@ export interface ProfileUpdateRequest {
   readonly keymapOverrides?: Readonly<Record<string, string>>;
   readonly hardwareAcceleration?: boolean;
   readonly airGapped?: boolean;
+  readonly globalPluginsEnabled?: boolean;
   readonly recentVaultIds?: readonly string[];
 }
 
@@ -509,6 +520,43 @@ export interface DoctorRunResponse {
   readonly ok: boolean;
 }
 
+/** High-level activation status returned by plugin lifecycle IPC channels. */
+export type PluginActivationStatus =
+  "active" | "disabled" | "consent_required" | "escalation_paused" | "error";
+
+/** Capability consent diff payload describing initial or upgrade permission requests. */
+export interface PluginCapabilityDiff {
+  readonly reason: "initial-consent" | "capability-escalation";
+  readonly previouslyApprovedCapabilities: readonly string[];
+  readonly newCapabilities: readonly string[];
+  readonly requestedCapabilities: readonly string[];
+}
+
+/** Rich lifecycle descriptor returned per plugin by `kveria:plugin:list` and action channels. */
+export interface PluginListItem {
+  readonly pluginId: string;
+  readonly name: string;
+  readonly version: string;
+  readonly runtime: PluginRuntimeKind;
+  readonly license: string;
+  readonly bundleSha256: string;
+  readonly manifestSha256: string;
+  readonly trustLevel: KvpkgTrustLevel;
+  readonly enabled: boolean;
+  readonly status: PluginActivationStatus;
+  readonly lifecycleState: PluginLifecycleState;
+  readonly runtimeHealth: PluginRuntimeHealth | "unregistered";
+  readonly requestedCapabilities: readonly string[];
+  readonly grantedCapabilities: readonly string[];
+  readonly networkAllow?: readonly string[];
+  readonly consentSummary: readonly CapabilityConsentSummaryItem[];
+  readonly capabilityDiff?: PluginCapabilityDiff;
+  readonly vaultEnabled?: boolean;
+  readonly activeVaultId?: string;
+  readonly error?: PluginLifecycleErrorRecord;
+  readonly updatedAt: string;
+}
+
 /** Request payload accepted by `kveria:plugin:installLocal`. */
 export interface PluginInstallLocalRequest {
   readonly bundlePath: string;
@@ -521,7 +569,86 @@ export interface PluginInstallLocalResult {
   readonly lockRecord: KvpkgLockRecord;
   readonly installDir: string;
   readonly lockFilePath: string;
+  readonly lifecycle?: PluginListItem;
 }
+
+/** Request payload accepted by `kveria:plugin:list`. */
+export interface PluginListRequest {
+  readonly profileId?: string;
+  readonly vaultId?: string;
+}
+
+/** Response returned by `kveria:plugin:list`. */
+export interface PluginListResult {
+  readonly profileId: string;
+  readonly vaultId?: string;
+  readonly globalPluginsEnabled: boolean;
+  readonly airGapped: boolean;
+  readonly plugins: readonly PluginListItem[];
+}
+
+/** Policy scope accepted by `kveria:plugin:enable` and `kveria:plugin:disable`. */
+export type PluginPolicyScope = "profile" | "vault";
+
+/** Request payload accepted by `kveria:plugin:enable`. */
+export interface PluginEnableRequest {
+  readonly pluginId: string;
+  readonly scope?: PluginPolicyScope;
+  readonly profileId?: string;
+  readonly vaultId?: string;
+}
+
+/** Shared status result returned by `enable`, `grantCapabilities`, and `retry`. */
+export interface PluginLifecycleActionResult {
+  readonly pluginId: string;
+  readonly status: PluginActivationStatus;
+  readonly consentSummary?: readonly CapabilityConsentSummaryItem[];
+  readonly capabilityDiff?: PluginCapabilityDiff;
+  readonly error?: PluginLifecycleErrorRecord;
+  readonly plugin: PluginListItem;
+}
+
+/** Response returned by `kveria:plugin:enable`. */
+export type PluginEnableResult = PluginLifecycleActionResult;
+
+/** Request payload accepted by `kveria:plugin:disable`. */
+export interface PluginDisableRequest {
+  readonly pluginId: string;
+  readonly scope?: PluginPolicyScope;
+  readonly profileId?: string;
+  readonly vaultId?: string;
+}
+
+/** Response returned by `kveria:plugin:disable`. */
+export interface PluginDisableResult {
+  readonly pluginId: string;
+  readonly status: PluginActivationStatus;
+  readonly runtimeHealth: PluginRuntimeHealth | "unregistered";
+  readonly plugin: PluginListItem;
+}
+
+/** Request payload accepted by `kveria:plugin:grantCapabilities`. */
+export interface PluginGrantCapabilitiesRequest {
+  readonly pluginId: string;
+  readonly capabilities?: readonly string[];
+  readonly expectedManifestSha256?: string;
+  readonly autoActivate?: boolean;
+  readonly allowedSourceRefIds?: readonly string[];
+  readonly allowedVaultIds?: readonly string[];
+  readonly profileId?: string;
+}
+
+/** Response returned by `kveria:plugin:grantCapabilities`. */
+export type PluginGrantCapabilitiesResult = PluginLifecycleActionResult;
+
+/** Request payload accepted by `kveria:plugin:retry`. */
+export interface PluginRetryRequest {
+  readonly pluginId: string;
+  readonly profileId?: string;
+}
+
+/** Response returned by `kveria:plugin:retry`. */
+export type PluginRetryResult = PluginLifecycleActionResult;
 
 /** Request payload accepted by `kveria:pty:open`. */
 export interface PtyOpenRequest {
@@ -594,6 +721,7 @@ export type {
 };
 
 const VAULT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const PLUGIN_ID_RE = /^[a-z0-9]+(\.[a-z0-9-]+){1,5}$/;
 const SOURCE_REF_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const PTY_SESSION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
 const SHA256_HEX_RE = /^[0-9a-fA-F]{64}$/;
@@ -1256,6 +1384,279 @@ export function validatePluginInstallLocalRequest(
     bundlePath,
     ...(expectedBundleSha256 !== undefined ? { expectedBundleSha256 } : {}),
     ...(overwrite !== undefined ? { overwrite } : {}),
+  };
+}
+
+function requirePluginId(
+  record: Record<string, unknown>,
+  channel: string,
+): string {
+  const pluginId = requireNonEmptyString(record, "pluginId", channel);
+  if (!PLUGIN_ID_RE.test(pluginId)) {
+    throw new IpcProtocolError(
+      "INVALID_IDENTIFIER",
+      `Invalid pluginId: "${pluginId}".`,
+      channel,
+    );
+  }
+  return pluginId;
+}
+
+function optionalProfileIdField(
+  record: Record<string, unknown>,
+  channel: string,
+): string | undefined {
+  const profileId = optionalNonEmptyString(record, "profileId", channel);
+  if (profileId !== undefined && !VAULT_ID_RE.test(profileId)) {
+    throw new IpcProtocolError(
+      "INVALID_IDENTIFIER",
+      `Invalid profileId: "${profileId}".`,
+      channel,
+    );
+  }
+  return profileId;
+}
+
+function optionalPluginPolicyScope(
+  record: Record<string, unknown>,
+  channel: string,
+): PluginPolicyScope | undefined {
+  const scope = optionalNonEmptyString(record, "scope", channel);
+  if (scope === undefined) {
+    return undefined;
+  }
+  if (scope !== "profile" && scope !== "vault") {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `scope must be "profile" or "vault", received "${scope}".`,
+      channel,
+    );
+  }
+  return scope;
+}
+
+function optionalSafeStringArrayField(
+  record: Record<string, unknown>,
+  field: string,
+  maxLength: number,
+  channel: string,
+): string[] | undefined {
+  const raw = record[field];
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(raw) || raw.length > maxLength) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${field} must be an array of at most ${maxLength} strings.`,
+      channel,
+    );
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item: unknown = raw[i];
+    if (typeof item !== "string") {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${field}[${i}] must be a string.`,
+        channel,
+      );
+    }
+    assertNoControlOrNul(item, `${field}[${i}]`, channel);
+    const trimmed = item.trim();
+    if (trimmed.length === 0 || FORBIDDEN_PROTO_KEYS.has(trimmed)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${field}[${i}] must be a non-empty safe identifier.`,
+        channel,
+      );
+    }
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+/**
+ * Validates payload for `kveria:plugin:list`.
+ *
+ * @param payload Optional raw IPC request payload.
+ * @returns Validated `PluginListRequest`.
+ * @throws {IpcProtocolError} If payload is non-object or identifiers are invalid.
+ */
+export function validatePluginListRequest(
+  payload: unknown = {},
+): PluginListRequest {
+  const channel = IPC_CHANNELS.pluginList;
+  const record = assertPlainObject(payload, channel);
+  const profileId = optionalProfileIdField(record, channel);
+  const vaultId = optionalNonEmptyString(record, "vaultId", channel);
+  if (vaultId !== undefined && !VAULT_ID_RE.test(vaultId)) {
+    throw new IpcProtocolError(
+      "INVALID_IDENTIFIER",
+      `Invalid vaultId: "${vaultId}".`,
+      channel,
+    );
+  }
+  return {
+    ...(profileId !== undefined ? { profileId } : {}),
+    ...(vaultId !== undefined ? { vaultId } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:plugin:enable`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `PluginEnableRequest`.
+ * @throws {IpcProtocolError} If `pluginId`, `scope`, `profileId`, or `vaultId` is invalid.
+ */
+export function validatePluginEnableRequest(
+  payload: unknown,
+): PluginEnableRequest {
+  const channel = IPC_CHANNELS.pluginEnable;
+  const record = assertPlainObject(payload, channel);
+  const pluginId = requirePluginId(record, channel);
+  const scope = optionalPluginPolicyScope(record, channel);
+  const profileId = optionalProfileIdField(record, channel);
+  const vaultId = optionalNonEmptyString(record, "vaultId", channel);
+  if (vaultId !== undefined && !VAULT_ID_RE.test(vaultId)) {
+    throw new IpcProtocolError(
+      "INVALID_IDENTIFIER",
+      `Invalid vaultId: "${vaultId}".`,
+      channel,
+    );
+  }
+  return {
+    pluginId,
+    ...(scope !== undefined ? { scope } : {}),
+    ...(profileId !== undefined ? { profileId } : {}),
+    ...(vaultId !== undefined ? { vaultId } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:plugin:disable`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `PluginDisableRequest`.
+ * @throws {IpcProtocolError} If `pluginId`, `scope`, `profileId`, or `vaultId` is invalid.
+ */
+export function validatePluginDisableRequest(
+  payload: unknown,
+): PluginDisableRequest {
+  const channel = IPC_CHANNELS.pluginDisable;
+  const record = assertPlainObject(payload, channel);
+  const pluginId = requirePluginId(record, channel);
+  const scope = optionalPluginPolicyScope(record, channel);
+  const profileId = optionalProfileIdField(record, channel);
+  const vaultId = optionalNonEmptyString(record, "vaultId", channel);
+  if (vaultId !== undefined && !VAULT_ID_RE.test(vaultId)) {
+    throw new IpcProtocolError(
+      "INVALID_IDENTIFIER",
+      `Invalid vaultId: "${vaultId}".`,
+      channel,
+    );
+  }
+  return {
+    pluginId,
+    ...(scope !== undefined ? { scope } : {}),
+    ...(profileId !== undefined ? { profileId } : {}),
+    ...(vaultId !== undefined ? { vaultId } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:plugin:grantCapabilities`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `PluginGrantCapabilitiesRequest`.
+ * @throws {IpcProtocolError} If `pluginId`, `capabilities`, or confinement IDs are invalid.
+ */
+export function validatePluginGrantCapabilitiesRequest(
+  payload: unknown,
+): PluginGrantCapabilitiesRequest {
+  const channel = IPC_CHANNELS.pluginGrantCapabilities;
+  const record = assertPlainObject(payload, channel);
+  const pluginId = requirePluginId(record, channel);
+  const capabilities = optionalSafeStringArrayField(
+    record,
+    "capabilities",
+    64,
+    channel,
+  );
+  let expectedManifestSha256: string | undefined;
+  if (record.expectedManifestSha256 !== undefined) {
+    const rawHash = requireNonEmptyString(
+      record,
+      "expectedManifestSha256",
+      channel,
+    );
+    if (!SHA256_HEX_RE.test(rawHash)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "expectedManifestSha256 must be a 64-character hexadecimal SHA-256 digest.",
+        channel,
+      );
+    }
+    expectedManifestSha256 = rawHash.toLowerCase();
+  }
+  const autoActivate = optionalBoolean(record, "autoActivate", channel);
+  const allowedSourceRefIds = optionalSafeStringArrayField(
+    record,
+    "allowedSourceRefIds",
+    128,
+    channel,
+  );
+  const allowedVaultIds = optionalSafeStringArrayField(
+    record,
+    "allowedVaultIds",
+    128,
+    channel,
+  );
+  if (allowedVaultIds !== undefined) {
+    for (const id of allowedVaultIds) {
+      if (!VAULT_ID_RE.test(id)) {
+        throw new IpcProtocolError(
+          "INVALID_IDENTIFIER",
+          `Invalid allowedVaultIds entry: "${id}".`,
+          channel,
+        );
+      }
+    }
+  }
+  const profileId = optionalProfileIdField(record, channel);
+  return {
+    pluginId,
+    ...(capabilities !== undefined ? { capabilities } : {}),
+    ...(expectedManifestSha256 !== undefined ? { expectedManifestSha256 } : {}),
+    ...(autoActivate !== undefined ? { autoActivate } : {}),
+    ...(allowedSourceRefIds !== undefined ? { allowedSourceRefIds } : {}),
+    ...(allowedVaultIds !== undefined ? { allowedVaultIds } : {}),
+    ...(profileId !== undefined ? { profileId } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:plugin:retry`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `PluginRetryRequest`.
+ * @throws {IpcProtocolError} If `pluginId` or `profileId` is invalid.
+ */
+export function validatePluginRetryRequest(
+  payload: unknown,
+): PluginRetryRequest {
+  const channel = IPC_CHANNELS.pluginRetry;
+  const record = assertPlainObject(payload, channel);
+  const pluginId = requirePluginId(record, channel);
+  const profileId = optionalProfileIdField(record, channel);
+  return {
+    pluginId,
+    ...(profileId !== undefined ? { profileId } : {}),
   };
 }
 
@@ -2153,6 +2554,11 @@ export function validateProfileUpdateRequest(
     channel,
   );
   const airGapped = optionalBoolean(record, "airGapped", channel);
+  const globalPluginsEnabled = optionalBoolean(
+    record,
+    "globalPluginsEnabled",
+    channel,
+  );
 
   const appearance =
     record.appearance !== undefined
@@ -2304,6 +2710,7 @@ export function validateProfileUpdateRequest(
     ...(keymapOverrides !== undefined ? { keymapOverrides } : {}),
     ...(hardwareAcceleration !== undefined ? { hardwareAcceleration } : {}),
     ...(airGapped !== undefined ? { airGapped } : {}),
+    ...(globalPluginsEnabled !== undefined ? { globalPluginsEnabled } : {}),
     ...(recentVaultIds !== undefined ? { recentVaultIds } : {}),
   };
 }

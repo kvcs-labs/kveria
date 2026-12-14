@@ -730,9 +730,41 @@ export class PluginLifecycleManager {
       );
     }
 
-    const approvedCaps = [
-      ...new Set(options?.capabilities ?? record.manifest.capabilities),
-    ];
+    if (options?.expectedManifestSha256 !== undefined) {
+      const expectedHash = options.expectedManifestSha256.trim().toLowerCase();
+      if (expectedHash !== record.lockRecord.manifestSha256.toLowerCase()) {
+        throw new PluginHostError(
+          "CAPABILITY_DENIED",
+          `Manifest SHA-256 mismatch for "${pluginId}" consent approval.`,
+          {
+            blockingLayer: "manifestHashVerified",
+            reasonCode: "MANIFEST_HASH_MISMATCH",
+          },
+        );
+      }
+    }
+
+    const declaredCapabilities = new Set(record.manifest.capabilities);
+    const requestedCaps = options?.capabilities ?? record.manifest.capabilities;
+    const approvedCaps: string[] = [];
+    const seenCaps = new Set<string>();
+    for (const rawCap of requestedCaps) {
+      const cap = rawCap.trim();
+      if (FORBIDDEN_KEYS.has(cap) || !declaredCapabilities.has(cap)) {
+        throw new PluginHostError(
+          "CAPABILITY_DENIED",
+          `Cannot grant undeclared capability "${rawCap}" for plugin "${pluginId}".`,
+          {
+            blockingLayer: "manifestDeclared",
+            reasonCode: "CAPABILITY_UNDECLARED",
+          },
+        );
+      }
+      if (!seenCaps.has(cap)) {
+        seenCaps.add(cap);
+        approvedCaps.push(cap);
+      }
+    }
     const existing = getSafeEntry(this.profilePolicy.plugins, pluginId);
     const nextGrants = cloneGrants(existing?.grants);
     for (const cap of approvedCaps) {
