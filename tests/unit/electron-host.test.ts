@@ -290,6 +290,7 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       "getAgentSessionHistory",
       "getGpuStatus",
       "getProfile",
+      "getVaultMountStatus",
       "getWindowState",
       "grantPluginCapabilities",
       "installLocalPlugin",
@@ -320,6 +321,7 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       "saveNote",
       "scanVaultTree",
       "setPtyApproval",
+      "setVaultMountOverride",
       "startAgentRun",
       "toggleMaximizeWindow",
       "updateProfile",
@@ -3114,6 +3116,253 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
     });
     expect(traversalSourceRefValidation.valid).toBe(false);
 
+    host.dispose();
+  });
+
+  test("enforces fail-closed guards and machine-local persistence on vault mount override IPC channels", async () => {
+    const tempDir = makeTempDir("kveria-mount-ipc-");
+    const env = makeIsolatedEnv(tempDir);
+    const host = createKveriaMainHost({
+      env,
+      nowIso: () => "2026-12-14T18:00:00.000Z",
+    });
+
+    const { ipcMain, ipcRenderer } = createInMemoryIpcPair();
+    const unregister = registerIpcHandlers(ipcMain, host);
+    const api = createKveriaPreloadApi(ipcRenderer);
+
+    const vaultBaseDir = join(env.KVERIA_VAULT_PATH, "portable-media");
+    const notesDir = join(vaultBaseDir, "notes");
+    const mappedMediaDir = join(tempDir, "local-media-drive");
+    const missingDir = join(tempDir, "does-not-exist-on-disk");
+    const outsideTargetDir = join(tempDir, "real-outside-dir");
+    const symlinkDir = join(tempDir, "symlink-media-dir");
+    mkdirSync(notesDir, { recursive: true });
+    mkdirSync(mappedMediaDir, { recursive: true });
+    mkdirSync(outsideTargetDir, { recursive: true });
+    symlinkSync(outsideTargetDir, symlinkDir, "dir");
+
+    writeFileSync(
+      join(notesDir, "synced-note.md"),
+      "# Synced Note\n\nReadable even when heavy media stays offline.\n",
+      "utf8",
+    );
+    writeFileSync(
+      join(mappedMediaDir, "chapter-01.cbz"),
+      "synthetic cbz archive payload",
+      "utf8",
+    );
+
+    const manifestPath = join(vaultBaseDir, "portable-media.vault.jsonc");
+    const originalManifest: VaultManifest = {
+      schemaVersion: 1,
+      id: "portable-media",
+      name: "Portable Media Vault",
+      createdAt: "2026-12-14T18:00:00.000Z",
+      relocationHint: "prompt",
+      defaultTargetSourceId: "notes",
+      sources: [
+        {
+          id: "notes",
+          label: "Synced Notes",
+          rootUri: "./notes",
+          includeGlobs: ["**/*.md"],
+          excludeGlobs: [],
+          access: "read-write",
+        },
+        {
+          id: "media-archive",
+          label: "Manga Archive",
+          rootUri: "D:\\NAS\\MangaArchive",
+          includeGlobs: ["**/*"],
+          excludeGlobs: [],
+          access: "read-only",
+        },
+        {
+          id: "ext-refs",
+          label: "External PDFs",
+          rootUri: "ext://nas-pdfs",
+          includeGlobs: ["**/*.pdf"],
+          excludeGlobs: [],
+          access: "read-only",
+        },
+      ],
+    };
+    writeFileSync(
+      manifestPath,
+      `${JSON.stringify(originalManifest, null, 2)}\n`,
+      "utf8",
+    );
+    const initialManifestRaw = readFileSync(manifestPath, "utf8");
+
+    // 1. vault:open returns structured unresolvedSources & offlineSources.
+    const opened = await api.openVault({ vaultIdOrPath: manifestPath });
+    expect(opened.mountReport).toBeDefined();
+    expect(opened.mountReport?.resolvedCount).toBe(1);
+    expect(opened.mountReport?.unresolvedCount).toBe(2);
+    expect(opened.mountReport?.offlineOnDeviceCount).toBe(0);
+    expect(
+      opened.mountReport?.unresolvedSources.map((s) => s.sourceRefId).sort(),
+    ).toEqual(["ext-refs", "media-archive"]);
+
+    // 2. Fail-closed guards: path traversal, missing dir, symlink dir, unknown sourceRef, scope mismatch.
+    await expectProtocolError(
+      api.setVaultMountOverride({
+        vaultId: "portable-media",
+        sourceRefId: "media-archive",
+        localRootUriOrPath: `${tempDir}/../escape`,
+      }),
+      "VAULT_SCOPE_VIOLATION",
+    );
+    await expectProtocolError(
+      api.setVaultMountOverride({
+        vaultId: "portable-media",
+        sourceRefId: "media-archive",
+        localRootUriOrPath: missingDir,
+      }),
+      "SOURCE_NOT_FOUND",
+    );
+    await expectProtocolError(
+      api.setVaultMountOverride({
+        vaultId: "portable-media",
+        sourceRefId: "media-archive",
+        localRootUriOrPath: symlinkDir,
+      }),
+      "VAULT_SCOPE_VIOLATION",
+    );
+    const danglingSymlinkDir = join(tempDir, "dangling-symlink-dir");
+    symlinkSync(join(tempDir, "never-created-target"), danglingSymlinkDir);
+    const regularFilePath = join(notesDir, "synced-note.md");
+
+    await expectProtocolError(
+      api.setVaultMountOverride({
+        vaultId: "portable-media",
+        sourceRefId: "media-archive",
+        localRootUriOrPath: `file://${tempDir}/%2e%2e/escape`,
+      }),
+      "VAULT_SCOPE_VIOLATION",
+    );
+    await expectProtocolError(
+      api.setVaultMountOverride({
+        vaultId: "portable-media",
+        sourceRefId: "media-archive",
+        localRootUriOrPath: danglingSymlinkDir,
+      }),
+      "VAULT_SCOPE_VIOLATION",
+    );
+    await expectProtocolError(
+      api.setVaultMountOverride({
+        vaultId: "portable-media",
+        sourceRefId: "media-archive",
+        localRootUriOrPath: regularFilePath,
+      }),
+      "INVALID_PAYLOAD",
+    );
+    await expectProtocolError(
+      api.setVaultMountOverride({
+        vaultId: "portable-media",
+        sourceRefId: "media-archive",
+        localRootUriOrPath: "ext://another-machine/Archive",
+      }),
+      "VAULT_SCOPE_VIOLATION",
+    );
+    await expectProtocolError(
+      api.setVaultMountOverride({
+        vaultId: "portable-media",
+        sourceRefId: "media-archive",
+        offlineOnDevice: false,
+      }),
+      "INVALID_PAYLOAD",
+    );
+    await expectProtocolError(
+      api.setVaultMountOverride({
+        vaultId: "portable-media",
+        sourceRefId: "media-archive",
+        localRootUriOrPath: mappedMediaDir,
+        offlineOnDevice: true,
+      }),
+      "INVALID_PAYLOAD",
+    );
+    await expectProtocolError(
+      api.setVaultMountOverride({
+        vaultId: "portable-media",
+        sourceRefId: "non-existent-source",
+        offlineOnDevice: true,
+      }),
+      "SOURCE_NOT_FOUND",
+    );
+    await expectProtocolError(
+      api.setVaultMountOverride({
+        vaultId: "other-vault",
+        sourceRefId: "media-archive",
+        offlineOnDevice: true,
+      }),
+      "VAULT_SCOPE_VIOLATION",
+    );
+
+    // 3. Keep one source offline on device -> writes vault-mounts.json, preserves shared *.vault.jsonc.
+    const offlineRes = await api.setVaultMountOverride({
+      vaultId: "portable-media",
+      sourceRefId: "ext-refs",
+      offlineOnDevice: true,
+    });
+    expect(offlineRes.mountReport.offlineOnDeviceCount).toBe(1);
+    expect(offlineRes.mountReport.unresolvedCount).toBe(1);
+    expect(offlineRes.override?.offlineOnDevice).toBe(true);
+    expect(readFileSync(manifestPath, "utf8")).toBe(initialManifestRaw);
+
+    // 4. Locate local folder for media-archive -> resolves immediately in scanVaultTree.
+    const mapRes = await api.setVaultMountOverride({
+      vaultId: "portable-media",
+      sourceRefId: "media-archive",
+      localRootUriOrPath: mappedMediaDir,
+    });
+    expect(mapRes.mountReport.resolvedCount).toBe(2);
+    expect(mapRes.mountReport.unresolvedCount).toBe(0);
+    expect(mapRes.mountReport.offlineOnDeviceCount).toBe(1);
+    expect(readFileSync(manifestPath, "utf8")).toBe(initialManifestRaw);
+
+    const tree = await api.scanVaultTree({ vaultId: "portable-media" });
+    const notesNode = tree.nodes.find((n) => n.sourceRefId === "notes");
+    const mediaNode = tree.nodes.find((n) => n.sourceRefId === "media-archive");
+    const extNode = tree.nodes.find((n) => n.sourceRefId === "ext-refs");
+    expect(notesNode?.status).toBe("synced");
+    expect(mediaNode?.status).toBe("synced");
+    expect(mediaNode?.children?.some((c) => c.name === "chapter-01.cbz")).toBe(
+      true,
+    );
+    expect(extNode?.status).toBe("offline");
+
+    // 5. Reopening vault skips unresolved count and retains synced notes + graph projection.
+    const reopened = await api.openVault({ vaultIdOrPath: manifestPath });
+    expect(reopened.mountReport?.unresolvedCount).toBe(0);
+    expect(reopened.mountReport?.offlineOnDeviceCount).toBe(1);
+
+    const noteContent = await api.readNote({
+      vaultId: "portable-media",
+      filePath: join(notesDir, "synced-note.md"),
+    });
+    expect(noteContent.content).toContain(
+      "Readable even when heavy media stays offline",
+    );
+
+    const graph = await api.projectGraph({ vaultId: "portable-media" });
+    expect(graph.vaultId).toBe("portable-media");
+
+    // 6. Clear override reverts source back to unmapped.
+    const cleared = await api.setVaultMountOverride({
+      vaultId: "portable-media",
+      sourceRefId: "ext-refs",
+      clearOverride: true,
+    });
+    expect(cleared.cleared).toBe(true);
+    expect(cleared.mountReport.unresolvedCount).toBe(1);
+    const statusCheck = await api.getVaultMountStatus({
+      vaultId: "portable-media",
+    });
+    expect(statusCheck.unresolvedCount).toBe(1);
+
+    unregister();
     host.dispose();
   });
 });

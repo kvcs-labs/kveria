@@ -124,8 +124,10 @@ import {
   type PrivacyCostSettings,
   type QcceQueryResultSummary,
   type RecoveryActionId,
+  type ResolvedVaultSourceMountUi,
   type SettingsSectionId,
   type VaultExplorerNode,
+  type VaultMountStatusReportUi,
   type VaultSearchTier,
 } from "./workbench/types.ts";
 import { inferExplorerKindFromName } from "./workbench/VaultExplorer.tsx";
@@ -254,6 +256,11 @@ export interface WorkbenchState {
   readonly recoveryNotice: string | null;
   readonly recoveryError: string | null;
   readonly recoveryBarOpen: boolean;
+  readonly vaultMountReport: VaultMountStatusReportUi | null;
+  readonly mapFoldersDialogOpen: boolean;
+  readonly mapFoldersAutoPrompted: boolean;
+  readonly mapFoldersBusySourceId: string | null;
+  readonly mapFoldersError: string | null;
   readonly settingsOpen: boolean;
   readonly settingsSection: SettingsSectionId;
   readonly privacyCostSettings: PrivacyCostSettings;
@@ -475,6 +482,16 @@ export interface WorkbenchState {
     },
   ) => Promise<void>;
   dismissRecoveryBanner: () => void;
+  openMapFoldersDialog: () => void;
+  closeMapFoldersDialog: () => void;
+  refreshVaultMountStatus: () => Promise<VaultMountStatusReportUi | null>;
+  locateMountSourceFolder: (
+    sourceRefId: string,
+    explicitFolderPath?: string,
+  ) => Promise<boolean>;
+  keepMountSourceOffline: (sourceRefId: string) => Promise<boolean>;
+  keepAllUnresolvedSourcesOffline: () => Promise<boolean>;
+  clearMountSourceOverride: (sourceRefId: string) => Promise<boolean>;
   setSettingsOpen: (open: boolean, section?: SettingsSectionId) => void;
   setSettingsSection: (section: SettingsSectionId) => void;
   updatePrivacyCostSettings: (patch: Partial<PrivacyCostSettings>) => void;
@@ -1318,6 +1335,64 @@ export function createWorkbenchStore(
     void cur.projectVaultGraph();
   };
 
+  const syncMountStatusAndAutoPrompt = async (
+    bridge: KveriaRendererBridge,
+    vaultId: string,
+  ): Promise<void> => {
+    if (
+      get().vaultMountReport === null &&
+      bridge.getVaultMountStatus !== undefined
+    ) {
+      try {
+        const status = await bridge.getVaultMountStatus({ vaultId });
+        set({ vaultMountReport: status });
+      } catch {
+        // Ignore mount status failure in partial bridge mocks.
+      }
+    }
+    const effectiveReport = get().vaultMountReport;
+    if (effectiveReport !== null && effectiveReport.unresolvedCount > 0) {
+      set({
+        mapFoldersDialogOpen: true,
+        mapFoldersAutoPrompted: true,
+      });
+    }
+  };
+
+  const applyLocalMountOverrideReport = (
+    prevReport: VaultMountStatusReportUi | null,
+    sourceRefId: string,
+    patchSource: (
+      src: ResolvedVaultSourceMountUi,
+    ) => ResolvedVaultSourceMountUi,
+  ): VaultMountStatusReportUi | null => {
+    if (prevReport === null) {
+      return null;
+    }
+    const sources: ResolvedVaultSourceMountUi[] = prevReport.sources.map(
+      (src) => (src.sourceRefId === sourceRefId ? patchSource(src) : src),
+    );
+    const unresolvedSources = sources.filter(
+      (s) => s.state === "unmapped" || s.state === "missing_on_disk",
+    );
+    const offlineSources = sources.filter(
+      (s) => s.state === "offline_on_device",
+    );
+    return {
+      ...prevReport,
+      sources,
+      resolvedCount: sources.filter((s) => s.state === "resolved").length,
+      unmappedCount: sources.filter((s) => s.state === "unmapped").length,
+      offlineOnDeviceCount: offlineSources.length,
+      missingOnDiskCount: sources.filter((s) => s.state === "missing_on_disk")
+        .length,
+      needsMapping: unresolvedSources.length > 0,
+      unresolvedCount: unresolvedSources.length,
+      unresolvedSources,
+      offlineSources,
+    };
+  };
+
   const syncVaultTreeFromBridge = async (
     bridge: KveriaRendererBridge,
     vaultId: string,
@@ -1358,6 +1433,9 @@ export function createWorkbenchStore(
 
     set((prev) => ({
       explorerSources: scanned.nodes,
+      ...(scanned.mountReport !== undefined
+        ? { vaultMountReport: scanned.mountReport }
+        : {}),
       ...(targetNode !== null ? { activeExplorerNodeId: targetNode.id } : {}),
       ...(nextPath !== null ? { activeNotePath: nextPath } : {}),
       ...(nextDoc !== undefined
@@ -1548,6 +1626,11 @@ export function createWorkbenchStore(
       recoveryNotice: null,
       recoveryError: null,
       recoveryBarOpen: false,
+      vaultMountReport: null,
+      mapFoldersDialogOpen: false,
+      mapFoldersAutoPrompted: false,
+      mapFoldersBusySourceId: null,
+      mapFoldersError: null,
       settingsOpen: initial.settingsOpen ?? false,
       settingsSection: initial.settingsSection ?? "appearance",
       privacyCostSettings:
@@ -1602,6 +1685,8 @@ export function createWorkbenchStore(
             ...DEFAULT_WORKSPACE_WM_CONFIG,
           };
           const activeVault = profileResult.activeVault?.manifest ?? null;
+          const initialMountReport =
+            profileResult.activeVault?.mountReport ?? null;
           set((prev) => ({
             isFirstLaunch: false,
             hydrated: true,
@@ -1625,6 +1710,10 @@ export function createWorkbenchStore(
               airGapped: normalized.airGapped ?? false,
             },
             activeVault,
+            vaultMountReport: initialMountReport,
+            mapFoldersDialogOpen: false,
+            mapFoldersAutoPrompted: false,
+            mapFoldersError: null,
           }));
 
           if (activeVault !== null) {
@@ -1648,6 +1737,7 @@ export function createWorkbenchStore(
                 groundedCardCount: seeded.groundedCardCount,
               });
             }
+            await syncMountStatusAndAutoPrompt(bridge, activeVault.id);
             if (
               preferredNotePath !== undefined &&
               get().activeNotePath !== preferredNotePath
@@ -3136,6 +3226,11 @@ export function createWorkbenchStore(
               : (initial.groundedCardCount ?? seeded.groundedCardCount),
           recoveryNotice: null,
           recoveryError: null,
+          vaultMountReport: null,
+          mapFoldersDialogOpen: false,
+          mapFoldersAutoPrompted: false,
+          mapFoldersBusySourceId: null,
+          mapFoldersError: null,
           ...clearedGraphState(),
         });
 
@@ -3193,11 +3288,17 @@ export function createWorkbenchStore(
             const res = await bridge.openVault({ vaultIdOrPath: target });
             set({
               activeVault: res.manifest,
+              vaultMountReport: res.mountReport ?? null,
+              mapFoldersDialogOpen: false,
+              mapFoldersAutoPrompted: false,
+              mapFoldersBusySourceId: null,
+              mapFoldersError: null,
               recoveryNotice: null,
               recoveryError: null,
               ...clearedGraphState(),
             });
             await syncVaultTreeFromBridge(bridge, res.manifest.id);
+            await syncMountStatusAndAutoPrompt(bridge, res.manifest.id);
             if (get().activeTabId === "graph") {
               refreshGraphIfNeeded(false);
             }
@@ -3248,6 +3349,11 @@ export function createWorkbenchStore(
             });
             set({
               activeVault: created.manifest,
+              vaultMountReport: null,
+              mapFoldersDialogOpen: false,
+              mapFoldersAutoPrompted: false,
+              mapFoldersBusySourceId: null,
+              mapFoldersError: null,
               recoveryNotice: null,
               recoveryError: null,
               ...clearedGraphState(),
@@ -3283,6 +3389,11 @@ export function createWorkbenchStore(
           groundedCardCount: seeded.groundedCardCount,
           recoveryNotice: null,
           recoveryError: null,
+          vaultMountReport: null,
+          mapFoldersDialogOpen: false,
+          mapFoldersAutoPrompted: false,
+          mapFoldersBusySourceId: null,
+          mapFoldersError: null,
           ...clearedGraphState(),
         });
         return true;
@@ -3304,6 +3415,11 @@ export function createWorkbenchStore(
             });
             set({
               activeVault: created.manifest,
+              vaultMountReport: null,
+              mapFoldersDialogOpen: false,
+              mapFoldersAutoPrompted: false,
+              mapFoldersBusySourceId: null,
+              mapFoldersError: null,
               recoveryNotice: null,
               recoveryError: null,
               ...clearedGraphState(),
@@ -3338,6 +3454,11 @@ export function createWorkbenchStore(
           activeDocumentText: initialDoc,
           lastSavedDocumentText: initialDoc,
           noteDirty: false,
+          vaultMountReport: null,
+          mapFoldersDialogOpen: false,
+          mapFoldersAutoPrompted: false,
+          mapFoldersBusySourceId: null,
+          mapFoldersError: null,
           explorerSources: seeded.explorerSources,
           evidenceCards: seeded.evidenceCards,
           groundedCardCount: seeded.groundedCardCount,
@@ -5029,6 +5150,345 @@ export function createWorkbenchStore(
 
       dismissRecoveryBanner: () => {
         set({ recoveryNotice: null, recoveryError: null });
+      },
+
+      openMapFoldersDialog: () => {
+        set({
+          mapFoldersDialogOpen: true,
+          mapFoldersAutoPrompted: false,
+          mapFoldersError: null,
+        });
+        const bridge = getKveriaBridge();
+        if (
+          bridge?.getVaultMountStatus !== undefined &&
+          get().activeVault !== null
+        ) {
+          void get().refreshVaultMountStatus();
+        }
+      },
+
+      closeMapFoldersDialog: () => {
+        set({
+          mapFoldersDialogOpen: false,
+          mapFoldersAutoPrompted: false,
+          mapFoldersBusySourceId: null,
+          mapFoldersError: null,
+        });
+      },
+
+      refreshVaultMountStatus: async () => {
+        const state = get();
+        const bridge = getKveriaBridge();
+        if (
+          state.activeVault === null ||
+          bridge?.getVaultMountStatus === undefined
+        ) {
+          return state.vaultMountReport;
+        }
+        try {
+          const report = await bridge.getVaultMountStatus({
+            vaultId: state.activeVault.id,
+          });
+          set({ vaultMountReport: report });
+          return report;
+        } catch (err: unknown) {
+          set({
+            mapFoldersError: sanitizeUserErrorMessage(err, get().locale),
+          });
+          return null;
+        }
+      },
+
+      locateMountSourceFolder: async (sourceRefId, explicitFolderPath) => {
+        const state = get();
+        if (state.activeVault === null) {
+          return false;
+        }
+        const bridge = getKveriaBridge();
+        set({
+          mapFoldersBusySourceId: sourceRefId,
+          mapFoldersError: null,
+        });
+
+        let folderPath = explicitFolderPath?.trim();
+        if (
+          (folderPath === undefined || folderPath.length === 0) &&
+          bridge?.openDialogPath !== undefined
+        ) {
+          try {
+            const picked = await bridge.openDialogPath({
+              mode: "open-folder",
+              title: getWorkbenchTranslations(state.locale)
+                .mapFoldersDialogTitle,
+            });
+            if (picked.canceled || picked.filePaths.length === 0) {
+              set({ mapFoldersBusySourceId: null });
+              return false;
+            }
+            folderPath = picked.filePaths[0];
+          } catch (err: unknown) {
+            set({
+              mapFoldersBusySourceId: null,
+              mapFoldersError: sanitizeUserErrorMessage(err, get().locale),
+            });
+            return false;
+          }
+        }
+
+        if (folderPath === undefined || folderPath.length === 0) {
+          set({ mapFoldersBusySourceId: null });
+          return false;
+        }
+
+        if (bridge?.setVaultMountOverride !== undefined) {
+          try {
+            const res = await bridge.setVaultMountOverride({
+              vaultId: state.activeVault.id,
+              sourceRefId,
+              localRootUriOrPath: folderPath,
+            });
+            set({
+              vaultMountReport: res.mountReport,
+              mapFoldersBusySourceId: null,
+              mapFoldersError: null,
+            });
+            await syncVaultTreeFromBridge(bridge, state.activeVault.id);
+            if (get().activeTabId === "graph") {
+              refreshGraphIfNeeded(false);
+            }
+            const cur = get();
+            if (
+              cur.mapFoldersAutoPrompted &&
+              res.mountReport.unresolvedCount === 0
+            ) {
+              set({
+                mapFoldersDialogOpen: false,
+                mapFoldersAutoPrompted: false,
+              });
+            }
+            return true;
+          } catch (err: unknown) {
+            set({
+              mapFoldersBusySourceId: null,
+              mapFoldersError: sanitizeUserErrorMessage(err, get().locale),
+            });
+            return false;
+          }
+        }
+
+        const nextReport = applyLocalMountOverrideReport(
+          get().vaultMountReport,
+          sourceRefId,
+          (src) => ({
+            ...src,
+            state: "resolved" as const,
+            origin: "local-override" as const,
+            resolvedPath: folderPath,
+            override: {
+              localRootUriOrPath: folderPath,
+              updatedAt: new Date().toISOString(),
+            },
+            reason: undefined,
+          }),
+        );
+        set((prev) => ({
+          vaultMountReport: nextReport,
+          explorerSources: prev.explorerSources.map((node) =>
+            node.sourceRefId === sourceRefId
+              ? { ...node, path: folderPath, status: "synced" as const }
+              : node,
+          ),
+          mapFoldersBusySourceId: null,
+          mapFoldersError: null,
+          ...(prev.mapFoldersAutoPrompted &&
+          nextReport !== null &&
+          nextReport.unresolvedCount === 0
+            ? {
+                mapFoldersDialogOpen: false,
+                mapFoldersAutoPrompted: false,
+              }
+            : {}),
+        }));
+        return true;
+      },
+
+      keepMountSourceOffline: async (sourceRefId) => {
+        const state = get();
+        if (state.activeVault === null) {
+          return false;
+        }
+        const bridge = getKveriaBridge();
+        set({
+          mapFoldersBusySourceId: sourceRefId,
+          mapFoldersError: null,
+        });
+
+        if (bridge?.setVaultMountOverride !== undefined) {
+          try {
+            const res = await bridge.setVaultMountOverride({
+              vaultId: state.activeVault.id,
+              sourceRefId,
+              offlineOnDevice: true,
+            });
+            set({
+              vaultMountReport: res.mountReport,
+              mapFoldersBusySourceId: null,
+              mapFoldersError: null,
+            });
+            await syncVaultTreeFromBridge(bridge, state.activeVault.id);
+            const cur = get();
+            if (
+              cur.mapFoldersAutoPrompted &&
+              res.mountReport.unresolvedCount === 0
+            ) {
+              set({
+                mapFoldersDialogOpen: false,
+                mapFoldersAutoPrompted: false,
+              });
+            }
+            return true;
+          } catch (err: unknown) {
+            set({
+              mapFoldersBusySourceId: null,
+              mapFoldersError: sanitizeUserErrorMessage(err, get().locale),
+            });
+            return false;
+          }
+        }
+
+        const nextReport = applyLocalMountOverrideReport(
+          get().vaultMountReport,
+          sourceRefId,
+          (src) => ({
+            ...src,
+            state: "offline_on_device" as const,
+            origin: "offline-override" as const,
+            resolvedPath: undefined,
+            override: {
+              ...src.override,
+              offlineOnDevice: true,
+              updatedAt: new Date().toISOString(),
+            },
+            reason: "Marked offline on this device in vault-mounts.json.",
+          }),
+        );
+        if (nextReport !== null) {
+          set((prev) => ({
+            vaultMountReport: nextReport,
+            explorerSources: prev.explorerSources.map((node) =>
+              node.sourceRefId === sourceRefId
+                ? { ...node, status: "offline" as const, children: [] }
+                : node,
+            ),
+            mapFoldersBusySourceId: null,
+            ...(prev.mapFoldersAutoPrompted && nextReport.unresolvedCount === 0
+              ? {
+                  mapFoldersDialogOpen: false,
+                  mapFoldersAutoPrompted: false,
+                }
+              : {}),
+          }));
+        } else {
+          set({ mapFoldersBusySourceId: null });
+        }
+        return true;
+      },
+
+      keepAllUnresolvedSourcesOffline: async () => {
+        const state = get();
+        const report = state.vaultMountReport;
+        const firstUnresolved = report?.unresolvedSources[0];
+        if (
+          state.activeVault === null ||
+          report === null ||
+          firstUnresolved === undefined
+        ) {
+          return true;
+        }
+        const bridge = getKveriaBridge();
+        if (bridge?.setVaultMountOverride !== undefined) {
+          set({
+            mapFoldersBusySourceId: firstUnresolved.sourceRefId,
+            mapFoldersError: null,
+          });
+          try {
+            let latestReport = report;
+            for (const src of report.unresolvedSources) {
+              const res = await bridge.setVaultMountOverride({
+                vaultId: state.activeVault.id,
+                sourceRefId: src.sourceRefId,
+                offlineOnDevice: true,
+              });
+              latestReport = res.mountReport;
+            }
+            set({
+              vaultMountReport: latestReport,
+              mapFoldersBusySourceId: null,
+              mapFoldersError: null,
+            });
+            await syncVaultTreeFromBridge(bridge, state.activeVault.id);
+            const cur = get();
+            if (
+              cur.mapFoldersAutoPrompted &&
+              latestReport.unresolvedCount === 0
+            ) {
+              set({
+                mapFoldersDialogOpen: false,
+                mapFoldersAutoPrompted: false,
+              });
+            }
+            return true;
+          } catch (err: unknown) {
+            set({
+              mapFoldersBusySourceId: null,
+              mapFoldersError: sanitizeUserErrorMessage(err, get().locale),
+            });
+            return false;
+          }
+        }
+
+        for (const src of report.unresolvedSources) {
+          const ok = await get().keepMountSourceOffline(src.sourceRefId);
+          if (!ok) {
+            return false;
+          }
+        }
+        return true;
+      },
+
+      clearMountSourceOverride: async (sourceRefId) => {
+        const state = get();
+        if (state.activeVault === null) {
+          return false;
+        }
+        const bridge = getKveriaBridge();
+        if (bridge?.setVaultMountOverride === undefined) {
+          return false;
+        }
+        set({
+          mapFoldersBusySourceId: sourceRefId,
+          mapFoldersError: null,
+        });
+        try {
+          const res = await bridge.setVaultMountOverride({
+            vaultId: state.activeVault.id,
+            sourceRefId,
+            clearOverride: true,
+          });
+          set({
+            vaultMountReport: res.mountReport,
+            mapFoldersBusySourceId: null,
+            mapFoldersError: null,
+          });
+          await syncVaultTreeFromBridge(bridge, state.activeVault.id);
+          return true;
+        } catch (err: unknown) {
+          set({
+            mapFoldersBusySourceId: null,
+            mapFoldersError: sanitizeUserErrorMessage(err, get().locale),
+          });
+          return false;
+        }
       },
 
       setSettingsOpen: (open, section) => {

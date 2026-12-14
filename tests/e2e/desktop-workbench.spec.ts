@@ -1480,4 +1480,326 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });
+
+  test("8. KVR-0055: Map Folders on This Device consolidated <dialog> maps local folder, keeps heavy media offline, and reopens on demand", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await page.addInitScript(() => {
+      const mountStates = new Map<
+        string,
+        {
+          readonly sourceRefId: string;
+          readonly label: string;
+          readonly manifestRootUri: string;
+          readonly state:
+            "resolved" | "unmapped" | "offline_on_device" | "missing_on_disk";
+          readonly origin:
+            | "vault-relative"
+            | "local-override"
+            | "manifest"
+            | "offline-override";
+          readonly resolvedPath?: string;
+          readonly override?: {
+            readonly localRootUriOrPath?: string;
+            readonly offlineOnDevice?: boolean;
+            readonly updatedAt: string;
+          };
+        }
+      >([
+        [
+          "notes",
+          {
+            sourceRefId: "notes",
+            label: "Synced Notes",
+            manifestRootUri: "./notes",
+            state: "resolved",
+            origin: "vault-relative",
+            resolvedPath: "/vault/portable/notes",
+          },
+        ],
+        [
+          "win-media",
+          {
+            sourceRefId: "win-media",
+            label: "Manga Archive",
+            manifestRootUri: "D:\\Library\\Manga",
+            state: "unmapped",
+            origin: "manifest",
+          },
+        ],
+        [
+          "nas-pdfs",
+          {
+            sourceRefId: "nas-pdfs",
+            label: "NAS PDFs",
+            manifestRootUri: "ext://nas/pdfs",
+            state: "missing_on_disk",
+            origin: "manifest",
+          },
+        ],
+      ]);
+
+      const buildReport = () => {
+        const sources = Array.from(mountStates.values());
+        const unresolvedSources = sources.filter(
+          (s) => s.state === "unmapped" || s.state === "missing_on_disk",
+        );
+        const offlineSources = sources.filter(
+          (s) => s.state === "offline_on_device",
+        );
+        return {
+          vaultId: "portable-vault",
+          vaultBaseDir: "/vault/portable",
+          mountsFilePath: "/state/vault-mounts.json",
+          sources,
+          resolvedCount: sources.filter((s) => s.state === "resolved").length,
+          unmappedCount: sources.filter((s) => s.state === "unmapped").length,
+          offlineOnDeviceCount: offlineSources.length,
+          missingOnDiskCount: sources.filter(
+            (s) => s.state === "missing_on_disk",
+          ).length,
+          needsMapping: unresolvedSources.length > 0,
+          unresolvedCount: unresolvedSources.length,
+          unresolvedSources,
+          offlineSources,
+        };
+      };
+
+      const manifest = {
+        schemaVersion: 1,
+        id: "portable-vault",
+        name: "Portable Vault",
+        createdAt: "2026-12-14T18:00:00.000Z",
+        relocationHint: "prompt",
+        defaultTargetSourceId: "notes",
+        sources: [
+          {
+            id: "notes",
+            label: "Synced Notes",
+            rootUri: "./notes",
+            includeGlobs: ["**/*.md"],
+            excludeGlobs: [],
+          },
+          {
+            id: "win-media",
+            label: "Manga Archive",
+            rootUri: "D:\\Library\\Manga",
+            includeGlobs: ["**/*"],
+            excludeGlobs: [],
+            access: "read-only",
+          },
+          {
+            id: "nas-pdfs",
+            label: "NAS PDFs",
+            rootUri: "ext://nas/pdfs",
+            includeGlobs: ["**/*.pdf"],
+            excludeGlobs: [],
+            access: "read-only",
+          },
+        ],
+      };
+
+      (window as unknown as { kveria?: unknown }).kveria = {
+        getProfile() {
+          return Promise.resolve({
+            profile: {
+              schemaVersion: 1,
+              id: "default",
+              locale: "en",
+              theme: "light",
+              vimPreviewEnabled: false,
+              keymapOverrides: {},
+              recentVaultIds: ["portable-vault"],
+              createdAt: "2026-12-14T18:00:00.000Z",
+            },
+            activeVault: {
+              manifest,
+              manifestPath: "/vault/portable/portable-vault.vault.jsonc",
+              mountReport: buildReport(),
+            },
+            paths: { profilesDir: "/config/profiles" },
+            isFirstLaunch: false,
+          });
+        },
+        getVaultMountStatus() {
+          return Promise.resolve(buildReport());
+        },
+        openDialogPath() {
+          return Promise.resolve({
+            canceled: false,
+            filePaths: ["/local/device/manga"],
+          });
+        },
+        setVaultMountOverride(request: {
+          readonly sourceRefId: string;
+          readonly localRootUriOrPath?: string;
+          readonly offlineOnDevice?: boolean;
+        }) {
+          const prev = mountStates.get(request.sourceRefId);
+          if (prev !== undefined) {
+            if (request.offlineOnDevice === true) {
+              mountStates.set(request.sourceRefId, {
+                ...prev,
+                state: "offline_on_device",
+                origin: "offline-override",
+                resolvedPath: undefined,
+                override: {
+                  offlineOnDevice: true,
+                  updatedAt: "2026-12-14T18:05:00.000Z",
+                },
+              });
+            } else if (request.localRootUriOrPath !== undefined) {
+              mountStates.set(request.sourceRefId, {
+                ...prev,
+                state: "resolved",
+                origin: "local-override",
+                resolvedPath: request.localRootUriOrPath,
+                override: {
+                  localRootUriOrPath: request.localRootUriOrPath,
+                  updatedAt: "2026-12-14T18:05:00.000Z",
+                },
+              });
+            }
+          }
+          const mountReport = buildReport();
+          return Promise.resolve({
+            vaultId: "portable-vault",
+            sourceRefId: request.sourceRefId,
+            mountsFilePath: "/state/vault-mounts.json",
+            cleared: false,
+            mountReport,
+          });
+        },
+        scanVaultTree() {
+          const winMedia = mountStates.get("win-media")!;
+          const nasPdfs = mountStates.get("nas-pdfs")!;
+          const nodes = [
+            {
+              id: "src-notes",
+              parentId: null,
+              name: "Synced Notes",
+              path: "/vault/portable/notes",
+              kind: "folder",
+              status: "synced",
+              sourceRefId: "notes",
+              expanded: true,
+              children: [
+                {
+                  id: "note-synced",
+                  parentId: "src-notes",
+                  name: "overview.md",
+                  path: "/vault/portable/notes/overview.md",
+                  kind: "note",
+                  status: "synced",
+                  sourceRefId: "notes",
+                },
+              ],
+            },
+            {
+              id: "src-win-media",
+              parentId: null,
+              name: "Manga Archive",
+              path: winMedia.resolvedPath ?? "D:\\Library\\Manga",
+              kind: "folder",
+              status: winMedia.state === "resolved" ? "synced" : "missing",
+              sourceRefId: "win-media",
+              expanded: winMedia.state === "resolved",
+              children:
+                winMedia.state === "resolved"
+                  ? [
+                      {
+                        id: "media-vol1",
+                        parentId: "src-win-media",
+                        name: "vol-01.cbz",
+                        path: "/local/device/manga/vol-01.cbz",
+                        kind: "media",
+                        status: "synced",
+                        sourceRefId: "win-media",
+                      },
+                    ]
+                  : [],
+            },
+            {
+              id: "src-nas-pdfs",
+              parentId: null,
+              name: "NAS PDFs",
+              path: "ext://nas/pdfs",
+              kind: "folder",
+              status:
+                nasPdfs.state === "offline_on_device" ? "offline" : "missing",
+              sourceRefId: "nas-pdfs",
+              expanded: false,
+              children: [],
+            },
+          ];
+          return Promise.resolve({
+            vaultId: "portable-vault",
+            nodes,
+            mountReport: buildReport(),
+          });
+        },
+        readNote(request: { readonly filePath: string }) {
+          return Promise.resolve({
+            vaultId: "portable-vault",
+            filePath: request.filePath,
+            content:
+              "# Synced Overview\n\nNotes stay readable while NAS PDFs stay offline.\n",
+            byteSize: 64,
+            mtimeMs: 1700000000000,
+          });
+        },
+        listPlugins() {
+          return Promise.resolve({
+            profileId: "default",
+            vaultId: "portable-vault",
+            globalPluginsEnabled: true,
+            airGapped: false,
+            plugins: [],
+          });
+        },
+      };
+    });
+
+    await page.goto("/");
+
+    // Single consolidated modal dialog opens automatically with BOTH unresolved sources.
+    const mapDialog = page.getByTestId("kveria-map-folders-dialog");
+    await expect(mapDialog).toBeVisible();
+    await expect(mapDialog).toHaveCount(1);
+    await expect(
+      mapDialog.getByTestId("kveria-map-folder-row-win-media"),
+    ).toBeVisible();
+    await expect(
+      mapDialog.getByTestId("kveria-map-folder-row-nas-pdfs"),
+    ).toBeVisible();
+
+    // Locate local folder for win-media -> updates Explorer immediately, keeps dialog open for remaining source.
+    await mapDialog.getByTestId("kveria-map-locate-win-media").click();
+    await expect(mapDialog).toBeVisible();
+    await expect(
+      mapDialog.getByTestId("kveria-map-folder-state-win-media"),
+    ).toContainText("Mapped on this device");
+
+    // Keep nas-pdfs offline on this device -> all unresolved sources handled, dialog closes calmly.
+    await mapDialog.getByTestId("kveria-map-offline-nas-pdfs").click();
+    await expect(mapDialog).not.toBeVisible();
+
+    // Explorer shows newly mounted vol-01.cbz, calm "Offline on this device" pill, and status bar shows Vault Ready.
+    const explorer = page.getByTestId("kveria-vault-explorer");
+    await expect(explorer).toContainText("vol-01.cbz");
+    await expect(explorer).toContainText("Offline on this device");
+    await expect(page.getByTestId("kveria-status-vault-health")).toContainText(
+      "Vault Ready",
+    );
+
+    // Reopen dialog on demand via Explorer's Device Folders button and close via Escape.
+    await explorer.getByTestId("kveria-explorer-map-folders").click();
+    await expect(mapDialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(mapDialog).not.toBeVisible();
+
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
 });

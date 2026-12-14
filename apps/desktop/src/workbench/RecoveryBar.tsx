@@ -8,6 +8,7 @@ export interface RecoveryBarProps {
   readonly notice: string | null;
   readonly error: string | null;
   readonly onRunAction: (action: RecoveryActionId) => void;
+  readonly onManageDeviceFolders?: () => void;
   readonly onDismissBanner: () => void;
 }
 
@@ -25,6 +26,7 @@ export function RecoveryBar({
   notice,
   error,
   onRunAction,
+  onManageDeviceFolders,
   onDismissBanner,
 }: RecoveryBarProps) {
   const t = getWorkbenchTranslations(locale);
@@ -53,6 +55,20 @@ export function RecoveryBar({
           >
             {t.recoveryLocateFolderButton}
           </button>
+          {onManageDeviceFolders !== undefined && (
+            <button
+              type="button"
+              data-testid="kveria-recovery-manage-folders"
+              onClick={() => onManageDeviceFolders()}
+              className="min-h-7 min-w-6 rounded border px-2.5 py-1 text-xs font-medium"
+              style={{
+                backgroundColor: "var(--surface-elevated)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              {t.mapFoldersManageButton}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onRunAction("rebuild-cache")}

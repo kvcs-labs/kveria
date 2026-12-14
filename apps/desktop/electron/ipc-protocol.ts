@@ -54,11 +54,16 @@ import type {
   HarnessSessionRecord,
   HarnessTurnRecord,
   ReconcileVaultResult,
+  ResolvedVaultSourceMount,
   SourceRefWatcherStatus,
   SqliteIntegrityReport,
   ToolCallRecord,
   VaultCreationViewKind,
+  VaultMountOrigin,
+  VaultMountResolutionReport,
+  VaultMountResolutionState,
   VaultSemanticProjection,
+  VaultSourceMountOverride,
 } from "@kveria/storage";
 import {
   IPC_CHANNELS,
@@ -144,10 +149,18 @@ export interface VaultOpenRequest {
   readonly vaultIdOrPath: string;
 }
 
+/** Structured mount status report returned by `kveria:vault:open`, `kveria:vault:getMountStatus`, and `kveria:vault:setMountOverride`. */
+export interface VaultMountStatusReport extends VaultMountResolutionReport {
+  readonly unresolvedCount: number;
+  readonly unresolvedSources: readonly ResolvedVaultSourceMount[];
+  readonly offlineSources: readonly ResolvedVaultSourceMount[];
+}
+
 /** Response returned by `kveria:vault:open` and `kveria:vault:createQuickstart`. */
 export interface VaultOpenResult {
   readonly manifest: VaultManifest;
   readonly manifestPath: string;
+  readonly mountReport?: VaultMountStatusReport;
 }
 
 /** Request payload accepted by `kveria:vault:createQuickstart`. */
@@ -253,7 +266,7 @@ export interface VaultScannedExplorerNode {
   readonly name: string;
   readonly path: string;
   readonly kind: "folder" | "note" | "media";
-  readonly status: "synced" | "relocated" | "missing" | "stale";
+  readonly status: "synced" | "relocated" | "missing" | "stale" | "offline";
   readonly sourceRefId: string;
   readonly access?: SourceRefAccessMode;
   readonly previousPath?: string;
@@ -268,6 +281,7 @@ export interface VaultScannedExplorerNode {
 export interface VaultScanTreeResult {
   readonly vaultId: string;
   readonly nodes: readonly VaultScannedExplorerNode[];
+  readonly mountReport?: VaultMountStatusReport;
 }
 
 /** Request payload accepted by `kveria:vault:readNote`. */
@@ -481,6 +495,33 @@ export interface VaultRelocateSourceRequest {
   readonly vaultIdOrPath: string;
   readonly sourceRefId: string;
   readonly nextRootUri: string;
+}
+
+/** Request payload accepted by `kveria:vault:getMountStatus`. */
+export interface VaultGetMountStatusRequest {
+  readonly vaultId?: string;
+}
+
+/** Response returned by `kveria:vault:getMountStatus`. */
+export type VaultGetMountStatusResult = VaultMountStatusReport;
+
+/** Request payload accepted by `kveria:vault:setMountOverride`. */
+export interface VaultSetMountOverrideRequest {
+  readonly vaultId?: string;
+  readonly sourceRefId: string;
+  readonly localRootUriOrPath?: string;
+  readonly offlineOnDevice?: boolean;
+  readonly clearOverride?: boolean;
+}
+
+/** Response returned by `kveria:vault:setMountOverride`. */
+export interface VaultSetMountOverrideResult {
+  readonly vaultId: string;
+  readonly sourceRefId: string;
+  readonly mountsFilePath: string;
+  readonly cleared: boolean;
+  readonly override?: VaultSourceMountOverride;
+  readonly mountReport: VaultMountStatusReport;
 }
 
 /** K-5 citation span descriptor serialized over `kveria:qcce:query`. */
@@ -761,7 +802,12 @@ export type {
   ProfileKeybindingsDocument,
   ReconcileVaultResult,
   RelocateVaultSourceResult,
+  ResolvedVaultSourceMount,
   SourceRefWatcherStatus,
+  VaultMountOrigin,
+  VaultMountResolutionReport,
+  VaultMountResolutionState,
+  VaultSourceMountOverride,
 };
 
 const VAULT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -4274,5 +4320,118 @@ export function validateGraphProjectRequest(
     ...(maxEdges !== undefined ? { maxEdges } : {}),
     ...(autoWarmCache !== undefined ? { autoWarmCache } : {}),
     ...(fileGroups !== undefined ? { fileGroups } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:getMountStatus`.
+ *
+ * @param payload Raw IPC request payload (`undefined` or `{ vaultId? }`).
+ * @returns Validated `VaultGetMountStatusRequest`.
+ * @throws {IpcProtocolError} If `vaultId` is invalid or payload is malformed.
+ */
+export function validateVaultGetMountStatusRequest(
+  payload: unknown,
+): VaultGetMountStatusRequest {
+  const channel = IPC_CHANNELS.vaultGetMountStatus;
+  if (payload === undefined) {
+    return {};
+  }
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:setMountOverride`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultSetMountOverrideRequest`.
+ * @throws {IpcProtocolError} If identifiers, override fields, or path safety checks fail.
+ */
+export function validateVaultSetMountOverrideRequest(
+  payload: unknown,
+): VaultSetMountOverrideRequest {
+  const channel = IPC_CHANNELS.vaultSetMountOverride;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const sourceRefId = requireSourceRefId(record, "sourceRefId", channel);
+  const clearOverride = optionalBoolean(record, "clearOverride", channel);
+  const offlineOnDevice = optionalBoolean(record, "offlineOnDevice", channel);
+  const localRootUriOrPath = optionalNonEmptyString(
+    record,
+    "localRootUriOrPath",
+    channel,
+  );
+
+  if (localRootUriOrPath !== undefined) {
+    let decodedForTraversal = localRootUriOrPath;
+    if (/^file:\/\//i.test(localRootUriOrPath)) {
+      try {
+        decodedForTraversal = decodeURIComponent(localRootUriOrPath);
+      } catch {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          `Mount override path contains malformed percent-encoding: "${localRootUriOrPath}".`,
+          channel,
+        );
+      }
+    }
+    if (
+      hasParentTraversalSegment(localRootUriOrPath) ||
+      hasParentTraversalSegment(decodedForTraversal)
+    ) {
+      throw new IpcProtocolError(
+        "VAULT_SCOPE_VIOLATION",
+        `Mount override path must not contain '..' traversal segments: "${localRootUriOrPath}".`,
+        channel,
+      );
+    }
+  }
+
+  if (clearOverride === true) {
+    if (localRootUriOrPath !== undefined || offlineOnDevice !== undefined) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "clearOverride cannot be combined with localRootUriOrPath or offlineOnDevice.",
+        channel,
+      );
+    }
+    return {
+      ...(vaultId !== undefined ? { vaultId } : {}),
+      sourceRefId,
+      clearOverride: true,
+    };
+  }
+
+  if (localRootUriOrPath !== undefined && offlineOnDevice === true) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "localRootUriOrPath cannot be combined with offlineOnDevice: true.",
+      channel,
+    );
+  }
+
+  if (localRootUriOrPath === undefined && offlineOnDevice !== true) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "Mount override requires localRootUriOrPath, offlineOnDevice: true, or clearOverride: true.",
+      channel,
+    );
+  }
+
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    sourceRefId,
+    ...(localRootUriOrPath !== undefined ? { localRootUriOrPath } : {}),
+    ...(offlineOnDevice !== undefined ? { offlineOnDevice } : {}),
   };
 }

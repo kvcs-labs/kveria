@@ -64,6 +64,7 @@ import {
   IconWindowMaximize,
   IconWindowMinimize,
   IconWindowRestore,
+  MapFoldersDialog,
   ProfileAvatarBadge,
   RecoveryBar,
   SettingsDialog,
@@ -181,7 +182,7 @@ function flattenLeafNodes(
 function countExplorerWarnings(nodes: readonly VaultExplorerNode[]): number {
   let count = 0;
   for (const node of nodes) {
-    if (node.status !== "synced") {
+    if (node.status !== "synced" && node.status !== "offline") {
       count += 1;
     }
     if (node.children !== undefined) {
@@ -378,6 +379,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         current.settingsOpen ||
         current.commandPaletteOpen ||
         current.vaultGrepOpen ||
+        current.mapFoldersDialogOpen ||
         current.isFirstLaunch
       ) {
         return;
@@ -634,6 +636,13 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         shortcut: "Mod+,",
         keywords: "settings plugins fonts hotkeys",
         onExecute: () => state.setSettingsOpen(true),
+      },
+      {
+        id: "cmd-map-folders",
+        label: uxT.commandCmdMapFolders,
+        category: "action",
+        keywords: "map folders offline device mount source",
+        onExecute: () => state.openMapFoldersDialog(),
       },
     ];
 
@@ -1245,6 +1254,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                     state.createNewFolder(folderName)
                   }
                   onOpenVault={() => state.openVaultFromDisk()}
+                  onOpenMapFolders={() => state.openMapFoldersDialog()}
                   onChangeViewMode={(mode) => state.setExplorerViewMode(mode)}
                   onUpdateItemCustomization={(itemPath, next) =>
                     state.updateItemCustomization(itemPath, next)
@@ -1417,6 +1427,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                     onRunAction={(action) => {
                       void state.runRecoveryAction(action);
                     }}
+                    onManageDeviceFolders={() => state.openMapFoldersDialog()}
                     onDismissBanner={() => state.dismissRecoveryBanner()}
                   />
                 </div>
@@ -1829,6 +1840,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                           state.createNewFolder(folderName)
                         }
                         onOpenVault={() => state.openVaultFromDisk()}
+                        onOpenMapFolders={() => state.openMapFoldersDialog()}
                         onChangeViewMode={(mode) =>
                           state.setExplorerViewMode(mode)
                         }
@@ -2356,6 +2368,28 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
           void state.importLocalKvpkgPlugin(bundlePathOrName);
         }}
         onDismissPluginBanner={() => state.dismissPluginBanner()}
+      />
+
+      <MapFoldersDialog
+        open={state.mapFoldersDialogOpen}
+        locale={state.locale}
+        vaultName={state.activeVault?.name ?? t("appTitle")}
+        mountReport={state.vaultMountReport}
+        busySourceId={state.mapFoldersBusySourceId}
+        error={state.mapFoldersError}
+        onLocateFolder={(sourceRefId) => {
+          void state.locateMountSourceFolder(sourceRefId);
+        }}
+        onKeepOffline={(sourceRefId) => {
+          void state.keepMountSourceOffline(sourceRefId);
+        }}
+        onKeepAllOffline={() => {
+          void state.keepAllUnresolvedSourcesOffline();
+        }}
+        onClearOverride={(sourceRefId) => {
+          void state.clearMountSourceOverride(sourceRefId);
+        }}
+        onClose={() => state.closeMapFoldersDialog()}
       />
     </div>
   );

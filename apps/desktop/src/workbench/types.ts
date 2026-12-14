@@ -24,7 +24,51 @@ import type { K5CitationSpan } from "@kveria/editor";
 export type ExplorerNodeKind = "folder" | "note" | "media";
 
 /** Synchronization health status of a Vault source or node. */
-export type ExplorerSourceStatus = "synced" | "relocated" | "missing" | "stale";
+export type ExplorerSourceStatus =
+  "synced" | "relocated" | "missing" | "stale" | "offline";
+
+/** Local mount resolution state for a Vault `SourceRef` on the active device. */
+export type VaultMountState =
+  "resolved" | "unmapped" | "offline_on_device" | "missing_on_disk";
+
+/** Origin of the effective location used to resolve a Vault `SourceRef`. */
+export type VaultMountOriginKind =
+  "vault-relative" | "local-override" | "manifest" | "offline-override";
+
+/** Machine-local mount override persisted in `$KVERIA_STATE_PATH/vault-mounts.json`. */
+export interface VaultSourceMountOverrideUi {
+  readonly localRootUriOrPath?: string;
+  readonly offlineOnDevice?: boolean;
+  readonly updatedAt: string;
+}
+
+/** Resolved mount descriptor for a single `SourceRef` on this device. */
+export interface ResolvedVaultSourceMountUi {
+  readonly sourceRefId: string;
+  readonly label: string;
+  readonly manifestRootUri: string;
+  readonly state: VaultMountState;
+  readonly origin: VaultMountOriginKind;
+  readonly resolvedPath?: string;
+  readonly override?: VaultSourceMountOverrideUi;
+  readonly reason?: string;
+}
+
+/** Structured mount resolution summary returned for the active Vault. */
+export interface VaultMountStatusReportUi {
+  readonly vaultId: string;
+  readonly vaultBaseDir: string;
+  readonly mountsFilePath: string;
+  readonly sources: readonly ResolvedVaultSourceMountUi[];
+  readonly resolvedCount: number;
+  readonly unmappedCount: number;
+  readonly offlineOnDeviceCount: number;
+  readonly missingOnDiskCount: number;
+  readonly needsMapping: boolean;
+  readonly unresolvedCount: number;
+  readonly unresolvedSources: readonly ResolvedVaultSourceMountUi[];
+  readonly offlineSources: readonly ResolvedVaultSourceMountUi[];
+}
 
 /** Hierarchical file or folder entry displayed in `VaultExplorer`. */
 export interface VaultExplorerNode {
@@ -458,6 +502,7 @@ export interface KveriaRendererBridge {
   }) => Promise<{
     readonly manifest: VaultManifest;
     readonly manifestPath: string;
+    readonly mountReport?: VaultMountStatusReportUi;
   }>;
   readonly createQuickstartVault?: (request?: {
     readonly name?: string;
@@ -487,6 +532,7 @@ export interface KveriaRendererBridge {
   }) => Promise<{
     readonly vaultId: string;
     readonly nodes: readonly VaultExplorerNode[];
+    readonly mountReport?: VaultMountStatusReportUi;
   }>;
   readonly readNote?: (request: {
     readonly vaultId?: string;
@@ -638,6 +684,7 @@ export interface KveriaRendererBridge {
     readonly activeVault: {
       readonly manifest: VaultManifest;
       readonly manifestPath: string;
+      readonly mountReport?: VaultMountStatusReportUi;
     } | null;
     readonly paths: { readonly profilesDir: string };
     readonly isFirstLaunch: boolean;
@@ -721,6 +768,23 @@ export interface KveriaRendererBridge {
     readonly sourceRefId: string;
     readonly nextRootUri: string;
   }) => Promise<unknown>;
+  readonly getVaultMountStatus?: (request?: {
+    readonly vaultId?: string;
+  }) => Promise<VaultMountStatusReportUi>;
+  readonly setVaultMountOverride?: (request: {
+    readonly vaultId?: string;
+    readonly sourceRefId: string;
+    readonly localRootUriOrPath?: string;
+    readonly offlineOnDevice?: boolean;
+    readonly clearOverride?: boolean;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly sourceRefId: string;
+    readonly mountsFilePath: string;
+    readonly cleared: boolean;
+    readonly override?: VaultSourceMountOverrideUi;
+    readonly mountReport: VaultMountStatusReportUi;
+  }>;
   readonly runDoctor?: (request: {
     readonly vaultId: string;
     readonly checkHorizons?: boolean;
