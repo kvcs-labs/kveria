@@ -278,7 +278,7 @@ describe("Workbench UX (VaultExplorer, EvidenceInspector, RecoveryBar, SettingsD
       perTurnCapUsd: 2.0,
       agentRuntime: "external-acp",
     });
-    store.getState().togglePluginEnabled("kveria-plugin-office-bridge");
+    await store.getState().togglePluginEnabled("kveria-plugin-office-bridge");
 
     // Invalid .kvpkg path fails calmly without stack trace.
     const invalidOk = await store
@@ -1773,6 +1773,349 @@ describe("Workbench UX (VaultExplorer, EvidenceInspector, RecoveryBar, SettingsD
         store.getState().noteBuffersByPath["/tmp/vault-sha/notes/a.md"]
           ?.lastSavedSha256,
       ).toBeUndefined();
+    } finally {
+      delete (globalThis as { window?: unknown }).window;
+    }
+  });
+
+  test("plugin consent & capability-escalation dialog renders plain-language permissions, status pills, retry button, and wires IPC store actions", async () => {
+    const grantCalls: Array<{
+      pluginId: string;
+      capabilities?: readonly string[];
+    }> = [];
+    const disableCalls: Array<{ pluginId: string; scope?: string }> = [];
+    const retryCalls: string[] = [];
+
+    (globalThis as { window?: unknown }).window = {
+      kveria: {
+        listPlugins: () =>
+          Promise.resolve({
+            profileId: "default",
+            vaultId: "quickstart-vault",
+            globalPluginsEnabled: true,
+            airGapped: false,
+            plugins: [
+              {
+                pluginId: "org.kveria.consent-test",
+                name: "Consent Test Plugin",
+                version: "1.0.0",
+                runtime: "wasm",
+                license: "MIT",
+                bundleSha256: "a".repeat(64),
+                manifestSha256: "b".repeat(64),
+                trustLevel: "local-unverified",
+                enabled: false,
+                status: "disabled",
+                lifecycleState: "disabled",
+                runtimeHealth: "unregistered",
+                requestedCapabilities: ["vault:read", "network:outbound"],
+                grantedCapabilities: [],
+                networkAllow: ["api.example.com"],
+                consentSummary: [
+                  {
+                    capability: "vault:read",
+                    description: "Can read files in your Vault",
+                    isNew: false,
+                  },
+                  {
+                    capability: "network:outbound",
+                    description: "Can connect to api.example.com",
+                    isNew: false,
+                  },
+                ],
+                updatedAt: "2026-12-14T18:00:00.000Z",
+              },
+              {
+                pluginId: "org.kveria.errored-test",
+                name: "Errored Plugin",
+                version: "0.5.0",
+                runtime: "sidecar",
+                license: "Apache-2.0",
+                bundleSha256: "c".repeat(64),
+                manifestSha256: "d".repeat(64),
+                trustLevel: "local-unverified",
+                enabled: true,
+                status: "error",
+                lifecycleState: "error",
+                runtimeHealth: "unregistered",
+                requestedCapabilities: ["process:spawn"],
+                grantedCapabilities: ["process:spawn"],
+                consentSummary: [
+                  {
+                    capability: "process:spawn",
+                    description: "Can run a helper process",
+                    isNew: false,
+                  },
+                ],
+                error: {
+                  code: "RUNTIME_TIMEOUT",
+                  message: "Plugin startup timed out after 5000ms.",
+                  retryable: true,
+                },
+                updatedAt: "2026-12-14T18:00:00.000Z",
+              },
+            ],
+          }),
+        enablePlugin: ({ pluginId }: { pluginId: string }) =>
+          Promise.resolve({
+            pluginId,
+            status: "consent_required" as const,
+            consentSummary: [
+              {
+                capability: "vault:read",
+                description: "Can read files in your Vault",
+                isNew: true,
+              },
+              {
+                capability: "network:outbound",
+                description: "Can connect to api.example.com",
+                isNew: true,
+              },
+            ],
+            capabilityDiff: {
+              reason: "initial-consent" as const,
+              previouslyApprovedCapabilities: [],
+              newCapabilities: ["vault:read", "network:outbound"],
+              requestedCapabilities: ["vault:read", "network:outbound"],
+            },
+            plugin: {
+              pluginId,
+              name: "Consent Test Plugin",
+              version: "1.0.0",
+              runtime: "wasm" as const,
+              license: "MIT",
+              bundleSha256: "a".repeat(64),
+              manifestSha256: "b".repeat(64),
+              trustLevel: "local-unverified",
+              enabled: false,
+              status: "consent_required" as const,
+              lifecycleState: "pending-consent" as const,
+              runtimeHealth: "unregistered",
+              requestedCapabilities: ["vault:read", "network:outbound"],
+              grantedCapabilities: [],
+              networkAllow: ["api.example.com"],
+              consentSummary: [
+                {
+                  capability: "vault:read",
+                  description: "Can read files in your Vault",
+                  isNew: true,
+                },
+                {
+                  capability: "network:outbound",
+                  description: "Can connect to api.example.com",
+                  isNew: true,
+                },
+              ],
+              capabilityDiff: {
+                reason: "initial-consent" as const,
+                previouslyApprovedCapabilities: [],
+                newCapabilities: ["vault:read", "network:outbound"],
+                requestedCapabilities: ["vault:read", "network:outbound"],
+              },
+              updatedAt: "2026-12-14T18:00:00.000Z",
+            },
+          }),
+        disablePlugin: (req: { pluginId: string; scope?: string }) => {
+          disableCalls.push(req);
+          return Promise.resolve({
+            pluginId: req.pluginId,
+            status: "disabled" as const,
+            runtimeHealth: "unregistered",
+            plugin: {
+              pluginId: req.pluginId,
+              name: "Consent Test Plugin",
+              version: "1.0.0",
+              runtime: "wasm" as const,
+              license: "MIT",
+              bundleSha256: "a".repeat(64),
+              manifestSha256: "b".repeat(64),
+              trustLevel: "local-unverified",
+              enabled: false,
+              status: "disabled" as const,
+              lifecycleState: "disabled" as const,
+              runtimeHealth: "unregistered",
+              requestedCapabilities: ["vault:read", "network:outbound"],
+              grantedCapabilities: [],
+              networkAllow: ["api.example.com"],
+              consentSummary: [],
+              updatedAt: "2026-12-14T18:00:00.000Z",
+            },
+          });
+        },
+        grantPluginCapabilities: (req: {
+          pluginId: string;
+          capabilities?: readonly string[];
+        }) => {
+          grantCalls.push(req);
+          return Promise.resolve({
+            pluginId: req.pluginId,
+            status: "active" as const,
+            plugin: {
+              pluginId: req.pluginId,
+              name: "Consent Test Plugin",
+              version: "1.0.0",
+              runtime: "wasm" as const,
+              license: "MIT",
+              bundleSha256: "a".repeat(64),
+              manifestSha256: "b".repeat(64),
+              trustLevel: "local-unverified",
+              enabled: true,
+              status: "active" as const,
+              lifecycleState: "active" as const,
+              runtimeHealth: "running",
+              requestedCapabilities: ["vault:read", "network:outbound"],
+              grantedCapabilities: ["vault:read", "network:outbound"],
+              networkAllow: ["api.example.com"],
+              consentSummary: [],
+              updatedAt: "2026-12-14T18:00:00.000Z",
+            },
+          });
+        },
+        retryPlugin: ({ pluginId }: { pluginId: string }) => {
+          retryCalls.push(pluginId);
+          return Promise.resolve({
+            pluginId,
+            status: "active" as const,
+            plugin: {
+              pluginId,
+              name: "Errored Plugin",
+              version: "0.5.0",
+              runtime: "sidecar" as const,
+              license: "Apache-2.0",
+              bundleSha256: "c".repeat(64),
+              manifestSha256: "d".repeat(64),
+              trustLevel: "local-unverified",
+              enabled: true,
+              status: "active" as const,
+              lifecycleState: "active" as const,
+              runtimeHealth: "running",
+              requestedCapabilities: ["process:spawn"],
+              grantedCapabilities: ["process:spawn"],
+              consentSummary: [],
+              updatedAt: "2026-12-14T18:00:00.000Z",
+            },
+          });
+        },
+      },
+    };
+
+    try {
+      const store = createWorkbenchStore({
+        isFirstLaunch: false,
+        locale: "en",
+        settingsOpen: true,
+        settingsSection: "plugins",
+      });
+      await store.getState().refreshPluginsFromBridge();
+
+      // 1. Settings Plugins pane renders status pills & Retry button for errored plugin.
+      const listHtml = renderToStaticMarkup(<KveriaApp store={store} />);
+      expect(listHtml).toContain("Consent Test Plugin");
+      expect(listHtml).toContain('data-plugin-status="disabled"');
+      expect(listHtml).toContain('data-plugin-status="error"');
+      expect(listHtml).toContain("kveria-plugin-retry-org.kveria.errored-test");
+      expect(listHtml).toContain("Can read files in your Vault");
+      expect(listHtml).toContain("Can connect to api.example.com");
+      expect(listHtml).toContain("Can run a helper process");
+
+      // 2. Enabling plugin triggers consent_required and opens native <dialog> Consent modal.
+      await store.getState().togglePluginEnabled("org.kveria.consent-test");
+      expect(store.getState().pendingConsentPluginId).toBe(
+        "org.kveria.consent-test",
+      );
+      const consentHtml = renderToStaticMarkup(<KveriaApp store={store} />);
+      expect(consentHtml).toContain(
+        'data-testid="kveria-plugin-consent-dialog"',
+      );
+      expect(consentHtml).toContain("Review Plugin Permissions");
+      expect(consentHtml).toContain("Approve &amp; Enable");
+      expect(consentHtml).not.toContain('role="dialog"');
+      expect(consentHtml).not.toContain("aria-modal");
+
+      // Cancelling initial consent disables and closes dialog cleanly.
+      await store.getState().cancelPluginConsent("org.kveria.consent-test");
+      expect(store.getState().pendingConsentPluginId).toBeNull();
+      expect(disableCalls).toHaveLength(1);
+
+      // Re-open and approve consent -> calls grantPluginCapabilities and activates.
+      await store.getState().togglePluginEnabled("org.kveria.consent-test");
+      const approvedOk = await store
+        .getState()
+        .approvePluginConsent("org.kveria.consent-test", [
+          "vault:read",
+          "network:outbound",
+        ]);
+      expect(approvedOk).toBe(true);
+      expect(grantCalls).toHaveLength(1);
+      expect(
+        store
+          .getState()
+          .installedPlugins.find((p) => p.id === "org.kveria.consent-test")
+          ?.activationStatus,
+      ).toBe("active");
+
+      // 3. Retry button recovers errored plugin cleanly.
+      const retriedOk = await store
+        .getState()
+        .retryPlugin("org.kveria.errored-test");
+      expect(retriedOk).toBe(true);
+      expect(retryCalls).toEqual(["org.kveria.errored-test"]);
+
+      // 4. Escalation paused state renders highlighted Added Permissions diff in en and zh-CN.
+      const escalatedStore = createWorkbenchStore({
+        isFirstLaunch: false,
+        locale: "en",
+        settingsOpen: true,
+        settingsSection: "plugins",
+        pendingConsentPluginId: "org.kveria.upgrader",
+        installedPlugins: [
+          {
+            id: "org.kveria.upgrader",
+            name: "Upgrader Plugin",
+            version: "2.0.0",
+            runtime: "wasm",
+            license: "MIT",
+            sha256: "e".repeat(64),
+            capabilities: ["vault:read", "network:outbound", "process:spawn"],
+            networkAllow: ["api.example.com"],
+            faultStatus: "degraded",
+            enabled: true,
+            activationStatus: "escalation_paused",
+            capabilityDiff: {
+              reason: "capability-escalation",
+              previouslyApprovedCapabilities: ["vault:read"],
+              newCapabilities: ["network:outbound", "process:spawn"],
+              requestedCapabilities: [
+                "vault:read",
+                "network:outbound",
+                "process:spawn",
+              ],
+            },
+          },
+        ],
+      });
+      const escalationEnHtml = renderToStaticMarkup(
+        <KveriaApp store={escalatedStore} />,
+      );
+      expect(escalationEnHtml).toContain("Paused — Permission Upgrade");
+      expect(escalationEnHtml).toContain("Permission Upgrade Paused");
+      expect(escalationEnHtml).toContain(
+        'data-testid="kveria-consent-added-permissions"',
+      );
+      expect(escalationEnHtml).toContain(
+        'data-testid="kveria-consent-previous-permissions"',
+      );
+      expect(escalationEnHtml).toContain("Can connect to api.example.com");
+      expect(escalationEnHtml).toContain("Can run a helper process");
+
+      escalatedStore.getState().selectLocale("zh-CN");
+      const escalationZhHtml = renderToStaticMarkup(
+        <KveriaApp store={escalatedStore} />,
+      );
+      expect(escalationZhHtml).toContain("已暂停 — 权限升级");
+      expect(escalationZhHtml).toContain("权限升级已暂停");
+      expect(escalationZhHtml).toContain("新增权限");
+      expect(escalationZhHtml).toContain("批准并启用");
     } finally {
       delete (globalThis as { window?: unknown }).window;
     }

@@ -93,14 +93,41 @@ export interface PrivacyCostSettings {
 }
 
 /** Supported sandboxed execution runtimes for Kveria plugins. */
-export type PluginRuntimeKind = "worker" | "wasm" | "mcp" | "native";
+export type PluginRuntimeKind =
+  "worker" | "js-utility" | "wasm" | "mcp" | "sidecar" | "remote" | "native";
 
 /** Supported plugin license identifiers displayed in the plugin manager. */
-export type PluginLicenseKind =
-  "MIT" | "PROPRIETARY" | "GPL-3.0-or-later" | "Apache-2.0";
+export type PluginLicenseKind = string;
 
 /** Current fault-isolation status of an installed plugin. */
 export type PluginFaultStatus = "healthy" | "degraded" | "disabled";
+
+/** Lifecycle activation status pill value for an installed plugin. */
+export type PluginActivationStatus =
+  "active" | "disabled" | "consent_required" | "escalation_paused" | "error";
+
+/** Plain-language summary item for a plugin capability in consent dialogs. */
+export interface PluginConsentSummaryItemUi {
+  readonly capability: string;
+  readonly description: string;
+  readonly isNew: boolean;
+}
+
+/** Capability diff payload rendered when initial consent or escalation triggers. */
+export interface PluginCapabilityDiffUi {
+  readonly reason: "initial-consent" | "capability-escalation";
+  readonly previouslyApprovedCapabilities: readonly string[];
+  readonly newCapabilities: readonly string[];
+  readonly requestedCapabilities: readonly string[];
+}
+
+/** Sanitized plugin failure record surfaced in the UI. */
+export interface PluginRuntimeErrorUi {
+  readonly code: string;
+  readonly message: string;
+  readonly retryable: boolean;
+  readonly timestamp?: string;
+}
 
 /** Metadata descriptor for a plugin managed inside `SettingsDialog`. */
 export interface InstalledPluginEntry {
@@ -114,6 +141,48 @@ export interface InstalledPluginEntry {
   readonly faultStatus: PluginFaultStatus;
   readonly enabled: boolean;
   readonly sourceBundleName?: string;
+  readonly activationStatus?: PluginActivationStatus;
+  readonly consentSummary?: readonly PluginConsentSummaryItemUi[];
+  readonly capabilityDiff?: PluginCapabilityDiffUi;
+  readonly grantedCapabilities?: readonly string[];
+  readonly networkAllow?: readonly string[];
+  readonly vaultEnabled?: boolean;
+  readonly error?: PluginRuntimeErrorUi;
+}
+
+/** Structured plugin item returned by `kveria:plugin:list` and lifecycle actions. */
+export interface BridgePluginListItem {
+  readonly pluginId: string;
+  readonly name: string;
+  readonly version: string;
+  readonly runtime: PluginRuntimeKind;
+  readonly license: string;
+  readonly bundleSha256: string;
+  readonly manifestSha256: string;
+  readonly trustLevel: string;
+  readonly enabled: boolean;
+  readonly status: PluginActivationStatus;
+  readonly lifecycleState: "disabled" | "pending-consent" | "active" | "error";
+  readonly runtimeHealth: string;
+  readonly requestedCapabilities: readonly string[];
+  readonly grantedCapabilities: readonly string[];
+  readonly networkAllow?: readonly string[];
+  readonly consentSummary: readonly PluginConsentSummaryItemUi[];
+  readonly capabilityDiff?: PluginCapabilityDiffUi;
+  readonly vaultEnabled?: boolean;
+  readonly activeVaultId?: string;
+  readonly error?: PluginRuntimeErrorUi;
+  readonly updatedAt: string;
+}
+
+/** Shared result shape returned by `enablePlugin`, `grantPluginCapabilities`, and `retryPlugin`. */
+export interface BridgePluginActionResult {
+  readonly pluginId: string;
+  readonly status: PluginActivationStatus;
+  readonly consentSummary?: readonly PluginConsentSummaryItemUi[];
+  readonly capabilityDiff?: PluginCapabilityDiffUi;
+  readonly error?: PluginRuntimeErrorUi;
+  readonly plugin: BridgePluginListItem;
 }
 
 /** Six navigation sections rendered inside `SettingsDialog`. */
@@ -561,6 +630,46 @@ export interface KveriaRendererBridge {
     readonly expectedBundleSha256?: string;
     readonly overwrite?: boolean;
   }) => Promise<unknown>;
+  readonly listPlugins?: (request?: {
+    readonly profileId?: string;
+    readonly vaultId?: string;
+  }) => Promise<{
+    readonly profileId: string;
+    readonly vaultId?: string;
+    readonly globalPluginsEnabled: boolean;
+    readonly airGapped: boolean;
+    readonly plugins: readonly BridgePluginListItem[];
+  }>;
+  readonly enablePlugin?: (request: {
+    readonly pluginId: string;
+    readonly scope?: "profile" | "vault";
+    readonly profileId?: string;
+    readonly vaultId?: string;
+  }) => Promise<BridgePluginActionResult>;
+  readonly disablePlugin?: (request: {
+    readonly pluginId: string;
+    readonly scope?: "profile" | "vault";
+    readonly profileId?: string;
+    readonly vaultId?: string;
+  }) => Promise<{
+    readonly pluginId: string;
+    readonly status: PluginActivationStatus;
+    readonly runtimeHealth: string;
+    readonly plugin: BridgePluginListItem;
+  }>;
+  readonly grantPluginCapabilities?: (request: {
+    readonly pluginId: string;
+    readonly capabilities?: readonly string[];
+    readonly expectedManifestSha256?: string;
+    readonly autoActivate?: boolean;
+    readonly allowedSourceRefIds?: readonly string[];
+    readonly allowedVaultIds?: readonly string[];
+    readonly profileId?: string;
+  }) => Promise<BridgePluginActionResult>;
+  readonly retryPlugin?: (request: {
+    readonly pluginId: string;
+    readonly profileId?: string;
+  }) => Promise<BridgePluginActionResult>;
   readonly openPty?: (request: {
     readonly command: string;
     readonly args?: readonly string[];

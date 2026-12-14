@@ -146,6 +146,29 @@ export interface WorkbenchTranslationCatalog {
   readonly settingsPluginFaultHealthy: string;
   readonly settingsPluginFaultDegraded: string;
   readonly settingsPluginFaultDisabled: string;
+  readonly settingsPluginStatusActive: string;
+  readonly settingsPluginStatusDisabled: string;
+  readonly settingsPluginStatusConsentRequired: string;
+  readonly settingsPluginStatusEscalationPaused: string;
+  readonly settingsPluginStatusError: string;
+  readonly settingsPluginRetryButton: string;
+  readonly settingsPluginReviewConsentButton: string;
+  readonly settingsPluginEmptyState: string;
+  readonly settingsPluginVaultOverrideLabel: string;
+  readonly settingsPluginErrorPrefix: string;
+  readonly settingsPluginActivatedNotice: string;
+  readonly settingsPluginDisabledNotice: string;
+  readonly pluginConsentDialogTitle: string;
+  readonly pluginConsentEscalationTitle: string;
+  readonly pluginConsentInitialBanner: string;
+  readonly pluginConsentEscalationBanner: string;
+  readonly pluginConsentAddedHeading: string;
+  readonly pluginConsentNewBadge: string;
+  readonly pluginConsentPreviousHeading: string;
+  readonly pluginConsentRequestedHeading: string;
+  readonly pluginConsentOfflineNote: string;
+  readonly pluginConsentApproveButton: string;
+  readonly pluginConsentCancelButton: string;
   readonly settingsImportKvpkgHeading: string;
   readonly settingsImportKvpkgPathLabel: string;
   readonly settingsImportKvpkgPathPlaceholder: string;
@@ -591,6 +614,33 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsPluginFaultHealthy: "Fault Isolation: Healthy",
     settingsPluginFaultDegraded: "Fault Isolation: Degraded",
     settingsPluginFaultDisabled: "Fault Isolation: Disabled",
+    settingsPluginStatusActive: "Active",
+    settingsPluginStatusDisabled: "Disabled",
+    settingsPluginStatusConsentRequired: "Needs Consent",
+    settingsPluginStatusEscalationPaused: "Paused — Permission Upgrade",
+    settingsPluginStatusError: "Error",
+    settingsPluginRetryButton: "Retry",
+    settingsPluginReviewConsentButton: "Review Permissions",
+    settingsPluginEmptyState:
+      "No .kvpkg plugins installed yet. Import a local .kvpkg bundle below.",
+    settingsPluginVaultOverrideLabel: "Enabled in active Vault",
+    settingsPluginErrorPrefix: "Activation error",
+    settingsPluginActivatedNotice: "Plugin activated in isolated runtime.",
+    settingsPluginDisabledNotice: "Plugin disabled and runtime torn down.",
+    pluginConsentDialogTitle: "Review Plugin Permissions",
+    pluginConsentEscalationTitle: "Permission Upgrade Paused",
+    pluginConsentInitialBanner:
+      "Review the plain-language permissions requested by this plugin before enabling it.",
+    pluginConsentEscalationBanner:
+      "This plugin update requested additional permissions and was paused automatically until you approve them.",
+    pluginConsentAddedHeading: "Added Permissions",
+    pluginConsentNewBadge: "New",
+    pluginConsentPreviousHeading: "Previously Approved Permissions",
+    pluginConsentRequestedHeading: "Requested Permissions",
+    pluginConsentOfflineNote:
+      "Offline guarantee: plugins cannot make network requests during activation.",
+    pluginConsentApproveButton: "Approve & Enable",
+    pluginConsentCancelButton: "Cancel",
     settingsImportKvpkgHeading: "Import Local .kvpkg",
     settingsImportKvpkgPathLabel: "Local .kvpkg bundle filename or path",
     settingsImportKvpkgPathPlaceholder: "my-reader-addon.kvpkg",
@@ -1049,6 +1099,31 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsPluginFaultHealthy: "故障隔离：正常",
     settingsPluginFaultDegraded: "故障隔离：降级",
     settingsPluginFaultDisabled: "故障隔离：已停用",
+    settingsPluginStatusActive: "已启用",
+    settingsPluginStatusDisabled: "已停用",
+    settingsPluginStatusConsentRequired: "待授权",
+    settingsPluginStatusEscalationPaused: "已暂停 — 权限升级",
+    settingsPluginStatusError: "错误",
+    settingsPluginRetryButton: "重试",
+    settingsPluginReviewConsentButton: "审核权限",
+    settingsPluginEmptyState:
+      "暂未安装 .kvpkg 插件，可在下方导入本地 .kvpkg 包。",
+    settingsPluginVaultOverrideLabel: "在当前 Vault 中启用",
+    settingsPluginErrorPrefix: "启用异常",
+    settingsPluginActivatedNotice: "插件已在隔离运行时中启用。",
+    settingsPluginDisabledNotice: "插件已停用，运行时已立即卸载。",
+    pluginConsentDialogTitle: "审核插件权限",
+    pluginConsentEscalationTitle: "权限升级已暂停",
+    pluginConsentInitialBanner: "启用该插件前，请先审核以下通俗权限说明。",
+    pluginConsentEscalationBanner:
+      "此插件更新申请了新的权限，已自动暂停运行，等待您审核并批准。",
+    pluginConsentAddedHeading: "新增权限",
+    pluginConsentNewBadge: "新增",
+    pluginConsentPreviousHeading: "此前已批准的权限",
+    pluginConsentRequestedHeading: "请求的权限",
+    pluginConsentOfflineNote: "离线保障：插件激活期间不会发起任何网络请求。",
+    pluginConsentApproveButton: "批准并启用",
+    pluginConsentCancelButton: "取消",
     settingsImportKvpkgHeading: "导入本地 .kvpkg",
     settingsImportKvpkgPathLabel: "本地 .kvpkg 插件文件名或路径",
     settingsImportKvpkgPathPlaceholder: "my-reader-addon.kvpkg",
@@ -1358,4 +1433,73 @@ export function getWorkbenchTranslations(
   locale: LocaleId,
 ): WorkbenchTranslationCatalog {
   return WORKBENCH_I18N_DICTIONARY[locale] ?? WORKBENCH_I18N_DICTIONARY.en;
+}
+
+const CAPABILITY_PLAIN_EN: Readonly<Record<string, string>> = {
+  "vault:read": "Can read files in your Vault",
+  "vault:write": "Can create or edit files in your Vault",
+  "llm:complete": "Can send selected context to an AI model",
+  "llm:embed": "Can generate local semantic embeddings for your Vault",
+  "network:outbound": "Can connect to manifest-approved network hosts",
+  "process:spawn": "Can run a helper process",
+  "pty:spawn": "Can run local terminal commands",
+  "ui:panel": "Can render custom panels inside Kveria",
+  "reader.archive": "Can read local CBZ/archive media files",
+  "fs.read.vault": "Can read files in your Vault",
+  "ocr.local": "Can run local OCR on document pages",
+  "kvcs.anchor.write": "Can write grounded citation anchors",
+  "mcp.stdio": "Can communicate with a local MCP helper process",
+  "ingest.office": "Can import Office documents locally",
+  "net.local": "Can connect to local intranet endpoints",
+};
+
+const CAPABILITY_PLAIN_ZH: Readonly<Record<string, string>> = {
+  "vault:read": "可以读取您 Vault 中的文件",
+  "vault:write": "可以在您的 Vault 中创建或编辑文件",
+  "llm:complete": "可以将选定上下文发送至配置的 AI 模型",
+  "llm:embed": "可以为 Vault 内容生成本地语义向量",
+  "network:outbound": "可以连接到清单允许的外部网络主机",
+  "process:spawn": "可以运行本地辅助进程",
+  "pty:spawn": "可以在终端面板中运行本地命令",
+  "ui:panel": "可以在工作台中渲染自定义视图面板",
+  "reader.archive": "可以读取本地 CBZ 压缩包与媒体文件",
+  "fs.read.vault": "可以读取您 Vault 中的文件",
+  "ocr.local": "可以在本地对文档页面执行 OCR 识别",
+  "kvcs.anchor.write": "可以写入可信引用定位锚点",
+  "mcp.stdio": "可以与本地 MCP 辅助进程通信",
+  "ingest.office": "可以在本地解析导入 Office 文档",
+  "net.local": "可以连接本地内网服务端点",
+};
+
+/**
+ * Formats a symbolic plugin capability into calm, human-readable localized copy
+ * without exposing raw bitmasks.
+ *
+ * @param capability Symbolic capability string (e.g. `"vault:read"`).
+ * @param locale Target UI locale (`"en"` or `"zh-CN"`).
+ * @param networkAllow Optional allowed hostnames/URLs for `network:outbound`.
+ * @returns Plain-language capability description.
+ */
+export function describePluginCapabilityPlainLanguage(
+  capability: string,
+  locale: LocaleId,
+  networkAllow?: readonly string[],
+): string {
+  if (capability === "network:outbound" && networkAllow !== undefined) {
+    const hosts = networkAllow
+      .map((host) => host.trim())
+      .filter((host) => host.length > 0);
+    if (hosts.length > 0) {
+      return locale === "zh-CN"
+        ? `可以连接到 ${hosts.join(", ")}`
+        : `Can connect to ${hosts.join(", ")}`;
+    }
+  }
+  const table = locale === "zh-CN" ? CAPABILITY_PLAIN_ZH : CAPABILITY_PLAIN_EN;
+  if (Object.hasOwn(table, capability)) {
+    return table[capability]!;
+  }
+  return locale === "zh-CN"
+    ? `可以使用插件声明的能力 (${capability})`
+    : `Can use declared capability (${capability})`;
 }

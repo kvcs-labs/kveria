@@ -24,20 +24,20 @@ const FORBIDDEN_KEYS: ReadonlySet<string> = new Set([
 
 const CAPABILITY_DESCRIPTIONS: Readonly<Record<string, string>> = {
   "vault:read":
-    "Read files in your selected Vault folders (never copies or modifies files).",
+    "Can read files in your Vault (never copies or modifies files).",
   "vault:write":
-    "Create, edit, or organize files inside your writable Vault folders.",
+    "Can create, edit, or organize files inside your writable Vault folders.",
   "llm:complete":
-    "Send selected text or context to a configured AI model for completion.",
+    "Can send selected text or context to a configured AI model for completion.",
   "llm:embed":
-    "Generate semantic vector embeddings for content inside your Vault.",
+    "Can generate semantic vector embeddings for content inside your Vault.",
   "network:outbound":
-    "Connect to manifest-approved external network hosts via the host broker.",
+    "Can connect to manifest-approved external network hosts via the host broker.",
   "process:spawn":
-    "Start a verified local helper sidecar executable and communicate over stdio.",
+    "Can run a verified local helper process and communicate over stdio.",
   "pty:spawn":
-    "Run local terminal commands inside an interactive developer pane.",
-  "ui:panel": "Render custom views and panels inside the Kveria workbench.",
+    "Can run local terminal commands inside an interactive developer pane.",
+  "ui:panel": "Can render custom views and panels inside the Kveria workbench.",
 };
 
 function getSafeRecordEntry<T>(
@@ -67,18 +67,28 @@ function dedupeStrings(values: readonly string[]): readonly string[] {
  * Returns a plain-language English description for a symbolic capability name,
  * suitable for rendering one-shot or escalation consent prompts.
  *
- * Time Complexity: O(1).
- * Space Complexity: O(1).
+ * Time Complexity: O(H), where H is `networkAllow?.length ?? 0`.
+ * Space Complexity: O(H).
  *
  * @param capability Symbolic capability identifier (e.g. `"vault:read"`).
+ * @param networkAllow Optional outbound host allowlist declared by the plugin manifest.
  * @returns Plain-language explanation of the permission.
  */
-export function describeCapabilityPlainLanguage(capability: string): string {
+export function describeCapabilityPlainLanguage(
+  capability: string,
+  networkAllow?: readonly string[],
+): string {
+  if (capability === "network:outbound" && networkAllow !== undefined) {
+    const cleanHosts = dedupeStrings(networkAllow);
+    if (cleanHosts.length > 0) {
+      return `Can connect to ${cleanHosts.join(", ")} via the host broker.`;
+    }
+  }
   const known = getSafeRecordEntry(CAPABILITY_DESCRIPTIONS, capability);
   if (known !== undefined) {
     return known;
   }
-  return `Use declared plugin capability "${capability}".`;
+  return `Can use declared plugin capability "${capability}".`;
 }
 
 /**
@@ -260,7 +270,7 @@ export function detectCapabilityEscalation(
   const plainLanguageSummary: CapabilityConsentSummaryItem[] =
     requestedCapabilities.map((cap) => ({
       capability: cap,
-      description: describeCapabilityPlainLanguage(cap),
+      description: describeCapabilityPlainLanguage(cap, manifest.networkAllow),
       isNew: newSet.has(cap),
     }));
 

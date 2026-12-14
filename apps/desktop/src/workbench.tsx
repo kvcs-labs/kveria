@@ -2120,6 +2120,8 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         gpuStatus={state.gpuStatus}
         privacyCost={state.privacyCostSettings}
         plugins={state.installedPlugins}
+        activeVaultId={state.activeVault?.id ?? null}
+        pendingConsentPluginId={state.pendingConsentPluginId}
         pluginNotice={state.pluginNotice}
         pluginError={state.pluginError}
         onClose={() => state.setSettingsOpen(false)}
@@ -2141,7 +2143,24 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
           void state.runRecoveryAction("verify-citations");
         }}
         onUpdatePrivacyCost={(patch) => state.updatePrivacyCostSettings(patch)}
-        onTogglePlugin={(pluginId) => state.togglePluginEnabled(pluginId)}
+        onTogglePlugin={(pluginId) => {
+          void state.togglePluginEnabled(pluginId);
+        }}
+        onTogglePluginVault={(pluginId, enabledInVault) => {
+          void state.togglePluginVaultOverride(pluginId, enabledInVault);
+        }}
+        onRetryPlugin={(pluginId) => {
+          void state.retryPlugin(pluginId);
+        }}
+        onReviewPluginConsent={(pluginId) =>
+          state.openPluginConsentDialog(pluginId)
+        }
+        onApprovePluginConsent={(pluginId, capabilities) => {
+          void state.approvePluginConsent(pluginId, capabilities);
+        }}
+        onCancelPluginConsent={(pluginId) => {
+          void state.cancelPluginConsent(pluginId);
+        }}
         onImportKvpkg={(bundlePathOrName) => {
           void state.importLocalKvpkgPlugin(bundlePathOrName);
         }}

@@ -49,6 +49,7 @@ export {
 } from "./EvidenceInspector.tsx";
 export {
   WORKBENCH_I18N_DICTIONARY,
+  describePluginCapabilityPlainLanguage,
   getWorkbenchTranslations,
   type WorkbenchTranslationCatalog,
 } from "./i18n.ts";
@@ -102,6 +103,10 @@ export {
   type IconProps,
 } from "./Icons.tsx";
 export { RecoveryBar, type RecoveryBarProps } from "./RecoveryBar.tsx";
+export {
+  PluginConsentDialog,
+  type PluginConsentDialogProps,
+} from "./PluginConsentDialog.tsx";
 export { SettingsDialog, type SettingsDialogProps } from "./SettingsDialog.tsx";
 export {
   VaultGrepDialog,
@@ -142,8 +147,12 @@ export type {
   InstalledPluginEntry,
   KveriaRendererBridge,
   NoteHeadingOutlineItem,
+  PluginActivationStatus,
+  PluginCapabilityDiffUi,
+  PluginConsentSummaryItemUi,
   PluginFaultStatus,
   PluginLicenseKind,
+  PluginRuntimeErrorUi,
   PluginRuntimeKind,
   PrivacyCostSettings,
   RecoveryActionId,
