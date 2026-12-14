@@ -25,6 +25,7 @@ import {
   type ProfileEditorBehaviorConfig,
   type ProviderFeatureFlags,
   type ProviderPricingConfig,
+  type SourceRef,
   type SourceRefAccessMode,
   type ThemeMode,
   type VaultFileGroup,
@@ -64,6 +65,7 @@ import type {
   VaultMountResolutionState,
   VaultSemanticProjection,
   VaultSourceMountOverride,
+  VaultTargetFallbackReason,
 } from "@kveria/storage";
 import {
   IPC_CHANNELS,
@@ -381,6 +383,7 @@ export interface VaultCreateNoteResult {
   readonly hiddenByGlob?: boolean;
   readonly globWarning?: string;
   readonly fellBackToDefault?: boolean;
+  readonly fallbackReason?: VaultTargetFallbackReason;
 }
 
 /** Request payload accepted by `kveria:vault:createFolder`. */
@@ -393,6 +396,7 @@ export interface VaultCreateFolderRequest {
   readonly viewKind?: VaultCreationViewKind;
   readonly placement?: VaultNewFilePlacement;
   readonly folderName: string;
+  readonly autoRenameOnCollision?: boolean;
 }
 
 /** Response returned by `kveria:vault:createFolder`. */
@@ -404,6 +408,59 @@ export interface VaultCreateFolderResult {
   readonly hiddenByGlob?: boolean;
   readonly globWarning?: string;
   readonly fellBackToDefault?: boolean;
+  readonly fallbackReason?: VaultTargetFallbackReason;
+}
+
+/** Request payload accepted by `kveria:vault:attachSource`. */
+export interface VaultAttachSourceRequest {
+  readonly vaultId?: string;
+  readonly rootUri: string;
+  readonly label?: string;
+  readonly sourceRefId?: string;
+  readonly access: SourceRefAccessMode;
+  readonly includeGlobs?: readonly string[];
+  readonly excludeGlobs?: readonly string[];
+}
+
+/** Response returned by `kveria:vault:attachSource`. */
+export interface VaultAttachSourceResult {
+  readonly manifest: VaultManifest;
+  readonly manifestPath: string;
+  readonly source: SourceRef;
+  readonly homeSourceCreated?: boolean;
+}
+
+/** Request payload accepted by `kveria:vault:updateSettings`. */
+export interface VaultUpdateSettingsRequest {
+  readonly vaultId?: string;
+  readonly newFilePlacement?: VaultNewFilePlacement;
+  readonly defaultTargetSourceId?: string;
+}
+
+/** Response returned by `kveria:vault:updateSettings`. */
+export interface VaultUpdateSettingsResult {
+  readonly manifest: VaultManifest;
+  readonly manifestPath: string;
+}
+
+/** Request payload accepted by `kveria:vault:renameItem`. */
+export interface VaultRenameItemRequest {
+  readonly vaultId?: string;
+  readonly itemPath: string;
+  readonly newName: string;
+}
+
+/** Response returned by `kveria:vault:renameItem`. */
+export interface VaultRenameItemResult {
+  readonly vaultId: string;
+  readonly oldPath: string;
+  readonly newPath: string;
+  readonly sourceRefId: string;
+  readonly relativePath: string;
+  readonly isDirectory: boolean;
+  readonly rewrittenLinksCount: number;
+  readonly hiddenByGlob?: boolean;
+  readonly globWarning?: string;
 }
 
 /** Request payload accepted by `kveria:pty:setApproval`. */
@@ -3151,6 +3208,11 @@ export function validateVaultCreateFolderRequest(
     "folderName",
     channel,
   );
+  const autoRenameOnCollision = optionalBoolean(
+    record,
+    "autoRenameOnCollision",
+    channel,
+  );
 
   return {
     ...(vaultId !== undefined ? { vaultId } : {}),
@@ -3161,6 +3223,183 @@ export function validateVaultCreateFolderRequest(
     ...(viewKind !== undefined ? { viewKind } : {}),
     ...(placement !== undefined ? { placement } : {}),
     folderName,
+    ...(autoRenameOnCollision !== undefined ? { autoRenameOnCollision } : {}),
+  };
+}
+
+function optionalGlobPatternList(
+  record: Record<string, unknown>,
+  field: "includeGlobs" | "excludeGlobs",
+  channel: string,
+): readonly string[] | undefined {
+  const raw = record[field];
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(raw) || raw.length > 64) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${field} must be an array of at most 64 glob strings.`,
+      channel,
+    );
+  }
+  const out: string[] = [];
+  const items = raw as readonly unknown[];
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    if (typeof item !== "string") {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${field}[${i}] must be a string.`,
+        channel,
+      );
+    }
+    assertNoControlOrNul(item, `${field}[${i}]`, channel);
+    const trimmed = item.trim();
+    if (trimmed.length === 0 || trimmed.length > 256) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${field}[${i}] must be 1..256 characters.`,
+        channel,
+      );
+    }
+    out.push(trimmed);
+  }
+  return out;
+}
+
+/**
+ * Validates payload for `kveria:vault:attachSource`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultAttachSourceRequest`.
+ * @throws {IpcProtocolError} If `rootUri`, `access`, or optional fields are invalid.
+ */
+export function validateVaultAttachSourceRequest(
+  payload: unknown,
+): VaultAttachSourceRequest {
+  const channel = IPC_CHANNELS.vaultAttachSource;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const rootUri = requireNonEmptyString(record, "rootUri", channel);
+  if (hasParentTraversalSegment(rootUri)) {
+    throw new IpcProtocolError(
+      "VAULT_SCOPE_VIOLATION",
+      `rootUri must not contain '..' traversal segments: "${rootUri}".`,
+      channel,
+    );
+  }
+  const label = optionalNonEmptyString(record, "label", channel);
+  if (label !== undefined && label.length > 120) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "label must not exceed 120 characters.",
+      channel,
+    );
+  }
+  const sourceRefId =
+    record.sourceRefId !== undefined
+      ? requireSourceRefId(record, "sourceRefId", channel)
+      : undefined;
+  const accessRaw = requireNonEmptyString(record, "access", channel);
+  if (accessRaw !== "read-write" && accessRaw !== "read-only") {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `access must be "read-write" or "read-only", received "${accessRaw}".`,
+      channel,
+    );
+  }
+  const includeGlobs = optionalGlobPatternList(record, "includeGlobs", channel);
+  const excludeGlobs = optionalGlobPatternList(record, "excludeGlobs", channel);
+
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    rootUri,
+    ...(label !== undefined ? { label } : {}),
+    ...(sourceRefId !== undefined ? { sourceRefId } : {}),
+    access: accessRaw,
+    ...(includeGlobs !== undefined ? { includeGlobs } : {}),
+    ...(excludeGlobs !== undefined ? { excludeGlobs } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:updateSettings`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultUpdateSettingsRequest`.
+ * @throws {IpcProtocolError} If `newFilePlacement` or `defaultTargetSourceId` is invalid.
+ */
+export function validateVaultUpdateSettingsRequest(
+  payload: unknown,
+): VaultUpdateSettingsRequest {
+  const channel = IPC_CHANNELS.vaultUpdateSettings;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const newFilePlacement = optionalVaultPlacement(
+    record,
+    "newFilePlacement",
+    channel,
+  );
+  const defaultTargetSourceId =
+    record.defaultTargetSourceId !== undefined
+      ? requireSourceRefId(record, "defaultTargetSourceId", channel)
+      : undefined;
+  if (newFilePlacement === undefined && defaultTargetSourceId === undefined) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "At least one of newFilePlacement or defaultTargetSourceId must be specified.",
+      channel,
+    );
+  }
+
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    ...(newFilePlacement !== undefined ? { newFilePlacement } : {}),
+    ...(defaultTargetSourceId !== undefined ? { defaultTargetSourceId } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:renameItem`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultRenameItemRequest`.
+ * @throws {IpcProtocolError} If `itemPath` or `newName` is invalid.
+ */
+export function validateVaultRenameItemRequest(
+  payload: unknown,
+): VaultRenameItemRequest {
+  const channel = IPC_CHANNELS.vaultRenameItem;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const itemPath = requireNonEmptyString(record, "itemPath", channel);
+  if (!isAbsolute(itemPath) || hasParentTraversalSegment(itemPath)) {
+    throw new IpcProtocolError(
+      "VAULT_SCOPE_VIOLATION",
+      `itemPath must be an absolute path without '..' traversal: "${itemPath}".`,
+      channel,
+    );
+  }
+  const newName = validateSafeSingleSegmentName(
+    requireNonEmptyString(record, "newName", channel),
+    "newName",
+    channel,
+  );
+
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    itemPath,
+    newName,
   };
 }
 

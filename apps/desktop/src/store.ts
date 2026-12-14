@@ -5,12 +5,16 @@ import {
   DEFAULT_PROFILE_AVATAR,
   DEFAULT_PROFILE_EDITOR_BEHAVIOR,
   DEFAULT_WORKSPACE_WM_CONFIG,
+  allocateNextAvailableSegmentName,
+  createDefaultManagedVaultHomeSource,
   createDefaultProfile,
   createQuickstartVaultManifest,
   detectKeybindingConflicts,
+  getSourceRefAccess,
   grepInMemoryDocuments,
   normalizeProfileConfig,
   resolveKeybindings,
+  shouldIncludeVaultPath,
   validateSafeRegexPattern,
   verifyVimActivationCommand,
   type AccentSeedId,
@@ -21,6 +25,8 @@ import {
   type ProfileAvatarConfig,
   type ProfileConfig,
   type ProfileEditorBehaviorConfig,
+  type SourceRef,
+  type SourceRefAccessMode,
   type ThemeMode,
   type VaultCoverageTier,
   type VaultFileGroup,
@@ -29,6 +35,7 @@ import {
   type VaultGrepResult,
   type VaultItemCustomization,
   type VaultManifest,
+  type VaultNewFilePlacement,
   type WorkspaceWmConfig,
 } from "@kveria/core";
 import {
@@ -109,6 +116,9 @@ import {
 import {
   getKveriaBridge,
   type BridgePluginListItem,
+  type CreateVaultFolderOptions,
+  type CreateVaultNoteOptions,
+  type CreationWarningBanner,
   type DroppedFileEntry,
   type EvidenceCard,
   type EvidenceFilter,
@@ -126,6 +136,7 @@ import {
   type RecoveryActionId,
   type ResolvedVaultSourceMountUi,
   type SettingsSectionId,
+  type VaultCreationViewKindUi,
   type VaultExplorerNode,
   type VaultMountStatusReportUi,
   type VaultSearchTier,
@@ -251,6 +262,9 @@ export interface WorkbenchState {
   readonly explorerSources: readonly VaultExplorerNode[];
   readonly explorerSearchQuery: string;
   readonly activeExplorerNodeId: string | null;
+  readonly activeFileGroupId: string | null;
+  readonly creationWarning: CreationWarningBanner | null;
+  readonly lastCreatedItemPath: string | null;
   readonly evidenceCards: readonly EvidenceCard[];
   readonly evidenceFilter: EvidenceFilter;
   readonly recoveryNotice: string | null;
@@ -374,12 +388,32 @@ export interface WorkbenchState {
     fileName: string,
     parentDir?: string,
     sourceRefId?: string,
+    options?: CreateVaultNoteOptions,
+  ) => Promise<boolean>;
+  createNewFile: (
+    fileName: string,
+    parentDir?: string,
+    sourceRefId?: string,
+    options?: CreateVaultNoteOptions,
   ) => Promise<boolean>;
   createNewFolder: (
     folderName: string,
     parentDir?: string,
     sourceRefId?: string,
+    options?: CreateVaultFolderOptions,
   ) => Promise<boolean>;
+  renameVaultItem: (oldPath: string, newName: string) => Promise<boolean>;
+  updateVaultSettings: (patch: {
+    readonly newFilePlacement?: VaultNewFilePlacement;
+    readonly defaultTargetSourceId?: string;
+  }) => Promise<boolean>;
+  attachExternalFolder: (input: {
+    readonly rootUri: string;
+    readonly access: SourceRefAccessMode;
+    readonly label?: string;
+  }) => Promise<SourceRef | null>;
+  setActiveFileGroupId: (groupId: string | null) => void;
+  dismissCreationWarning: () => void;
   enableVimPreviewWithCommand: (command: string) => boolean;
   setVimPreviewEnabled: (enabled: boolean) => void;
   toggleSidebar: () => void;
@@ -1161,15 +1195,260 @@ function buildInMemoryQcceFallbackCards(input: {
   return results;
 }
 
-function normalizeNoteNameInput(rawName: string): string {
+function normalizeNoteNameInput(rawName: string, genericFile = false): string {
   const trimmed = rawName.trim().split(/[\\/]/).pop()?.trim() ?? "";
   if (trimmed.length === 0) {
-    return "untitled.md";
+    return genericFile ? "untitled.txt" : "Untitled.md";
+  }
+  if (genericFile) {
+    return trimmed;
   }
   if (/\.(md|markdown|txt)$/i.test(trimmed)) {
     return trimmed;
   }
   return `${trimmed}.md`;
+}
+
+function isAbsoluteFilesystemPath(candidate: string): boolean {
+  const trimmed = candidate.trim();
+  return trimmed.startsWith("/") || /^[A-Za-z]:[\\/]/.test(trimmed);
+}
+
+function rewriteRenamedPathKey(
+  candidate: string,
+  oldPath: string,
+  newPath: string,
+  isDirectory: boolean,
+): string {
+  if (candidate === oldPath) {
+    return newPath;
+  }
+  if (!isDirectory) {
+    return candidate;
+  }
+  if (candidate.startsWith(`${oldPath}/`)) {
+    return `${newPath}${candidate.slice(oldPath.length)}`;
+  }
+  if (candidate.startsWith(`${oldPath}\\`)) {
+    return `${newPath}${candidate.slice(oldPath.length).replace(/\\/g, "/")}`;
+  }
+  return candidate;
+}
+
+function remapRenamedVaultState(
+  prev: WorkbenchState,
+  oldPath: string,
+  newPath: string,
+  isDirectory: boolean,
+): Pick<
+  WorkbenchState,
+  "noteBuffersByPath" | "itemCustomizations" | "fileGroups"
+> & {
+  readonly activeNotePath?: string;
+  readonly profile?: WorkbenchState["profile"];
+} {
+  const nextBuffers: Record<
+    string,
+    WorkbenchState["noteBuffersByPath"][string]
+  > = {};
+  for (const [key, buf] of Object.entries(prev.noteBuffersByPath)) {
+    const mapped = rewriteRenamedPathKey(key, oldPath, newPath, isDirectory);
+    nextBuffers[mapped] = buf;
+  }
+  const nextCustomizations: Record<string, VaultItemCustomization> = {};
+  for (const [key, custom] of Object.entries(prev.itemCustomizations)) {
+    const mapped = rewriteRenamedPathKey(key, oldPath, newPath, isDirectory);
+    nextCustomizations[mapped] = custom;
+  }
+  const nextGroups: readonly VaultFileGroup[] = prev.fileGroups.map(
+    (group: VaultFileGroup) => ({
+      ...group,
+      memberPaths: group.memberPaths.map((mp: string) =>
+        rewriteRenamedPathKey(mp, oldPath, newPath, isDirectory),
+      ),
+    }),
+  );
+  const mappedActiveNotePath =
+    prev.activeNotePath !== null
+      ? rewriteRenamedPathKey(
+          prev.activeNotePath,
+          oldPath,
+          newPath,
+          isDirectory,
+        )
+      : null;
+  return {
+    ...(mappedActiveNotePath !== null &&
+    mappedActiveNotePath !== prev.activeNotePath
+      ? { activeNotePath: mappedActiveNotePath }
+      : {}),
+    noteBuffersByPath: nextBuffers,
+    itemCustomizations: nextCustomizations,
+    fileGroups: nextGroups,
+    ...(prev.profile !== null
+      ? {
+          profile: {
+            ...prev.profile,
+            itemCustomizations: nextCustomizations,
+            fileGroups: nextGroups,
+          },
+        }
+      : {}),
+  };
+}
+
+function findParentFolderInTree(
+  nodes: readonly VaultExplorerNode[],
+  targetNodeId: string,
+): VaultExplorerNode | null {
+  for (const node of nodes) {
+    if (node.kind === "folder" && node.children !== undefined) {
+      if (node.children.some((child) => child.id === targetNodeId)) {
+        return node;
+      }
+      const nested = findParentFolderInTree(node.children, targetNodeId);
+      if (nested !== null) {
+        return nested;
+      }
+    }
+  }
+  return null;
+}
+
+function findFolderByPathInTree(
+  nodes: readonly VaultExplorerNode[],
+  dirPath: string,
+): VaultExplorerNode | null {
+  for (const node of nodes) {
+    if (node.kind === "folder" && node.path === dirPath) {
+      return node;
+    }
+    if (node.children !== undefined) {
+      const nested = findFolderByPathInTree(node.children, dirPath);
+      if (nested !== null) {
+        return nested;
+      }
+    }
+  }
+  return null;
+}
+
+function findRootFolderForSource(
+  nodes: readonly VaultExplorerNode[],
+  sourceRefId: string,
+): VaultExplorerNode | null {
+  for (const node of nodes) {
+    if (node.kind === "folder" && node.sourceRefId === sourceRefId) {
+      return node;
+    }
+  }
+  return null;
+}
+
+function insertChildNodeIntoFolder(
+  nodes: readonly VaultExplorerNode[],
+  targetFolderId: string,
+  childNode: VaultExplorerNode,
+): readonly VaultExplorerNode[] {
+  return nodes.map((node) => {
+    if (node.id === targetFolderId && node.kind === "folder") {
+      return {
+        ...node,
+        expanded: true,
+        children: [...(node.children ?? []), childNode],
+      };
+    }
+    if (node.children !== undefined) {
+      return {
+        ...node,
+        children: insertChildNodeIntoFolder(
+          node.children,
+          targetFolderId,
+          childNode,
+        ),
+      };
+    }
+    return node;
+  });
+}
+
+function computeSourceRelativePath(
+  sourceRootUri: string,
+  folderPath: string,
+  itemName: string,
+): string {
+  const cleanRoot = sourceRootUri.replace(/[\\/]+$/, "");
+  const cleanFolder = folderPath.replace(/[\\/]+$/, "");
+  if (cleanFolder === cleanRoot || cleanFolder.length === 0) {
+    return itemName;
+  }
+  if (
+    cleanFolder.startsWith(`${cleanRoot}/`) ||
+    cleanFolder.startsWith(`${cleanRoot}\\`)
+  ) {
+    const sub = cleanFolder.slice(cleanRoot.length + 1).replace(/\\/g, "/");
+    return sub.length === 0 ? itemName : `${sub}/${itemName}`;
+  }
+  return itemName;
+}
+
+function updateNodeRenameInTree(
+  nodes: readonly VaultExplorerNode[],
+  oldPath: string,
+  newPath: string,
+  newName: string,
+): readonly VaultExplorerNode[] {
+  return nodes.map((node) => {
+    if (node.path === oldPath) {
+      const updatedChildren =
+        node.kind === "folder" && node.children !== undefined
+          ? rewriteDescendantPaths(node.children, oldPath, newPath)
+          : node.children;
+      return {
+        ...node,
+        name: newName,
+        path: newPath,
+        ...(updatedChildren !== undefined ? { children: updatedChildren } : {}),
+      };
+    }
+    if (node.children !== undefined) {
+      return {
+        ...node,
+        children: updateNodeRenameInTree(
+          node.children,
+          oldPath,
+          newPath,
+          newName,
+        ),
+      };
+    }
+    return node;
+  });
+}
+
+function rewriteDescendantPaths(
+  nodes: readonly VaultExplorerNode[],
+  oldPrefix: string,
+  newPrefix: string,
+): readonly VaultExplorerNode[] {
+  return nodes.map((node) => {
+    const nextPath = node.path.startsWith(oldPrefix)
+      ? `${newPrefix}${node.path.slice(oldPrefix.length)}`
+      : node.path;
+    return {
+      ...node,
+      path: nextPath,
+      ...(node.children !== undefined
+        ? {
+            children: rewriteDescendantPaths(
+              node.children,
+              oldPrefix,
+              newPrefix,
+            ),
+          }
+        : {}),
+    };
+  });
 }
 
 function collectBlankTabTakenNames(
@@ -1621,6 +1900,9 @@ export function createWorkbenchStore(
       explorerSources: initial.explorerSources ?? [],
       explorerSearchQuery: "",
       activeExplorerNodeId: null,
+      activeFileGroupId: null,
+      creationWarning: null,
+      lastCreatedItemPath: null,
       evidenceCards: initialEvidenceCards,
       evidenceFilter: "all",
       recoveryNotice: null,
@@ -3467,16 +3749,81 @@ export function createWorkbenchStore(
         return true;
       },
 
-      createNewNote: async (fileName, parentDir, sourceRefId) => {
+      createNewNote: async (fileName, parentDir, sourceRefId, options) => {
         const state = get();
         if (state.activeVault === null) {
           return false;
         }
-        const normalizedName = normalizeNoteNameInput(fileName);
+        const genericFile = options?.genericFile === true;
+        const autoRenameOnCollision =
+          options?.autoRenameOnCollision ?? fileName.trim().length === 0;
+        const normalizedName = normalizeNoteNameInput(fileName, genericFile);
+        const isMarkdownOrText = /\.(md|markdown|txt)$/i.test(normalizedName);
         const title = normalizedName.replace(/\.(md|markdown|txt)$/i, "");
-        const initialContent = `# ${title}\n\n`;
-        const bridge = getKveriaBridge();
+        const initialContent = isMarkdownOrText ? `# ${title}\n\n` : "";
 
+        const activeNode =
+          state.activeExplorerNodeId !== null
+            ? findNodeInTree(state.explorerSources, state.activeExplorerNodeId)
+            : null;
+        const activeNoteNode =
+          state.activeNotePath !== null
+            ? findNodeByPathInTree(state.explorerSources, state.activeNotePath)
+            : null;
+        const resolvedActiveNode = activeNode ?? activeNoteNode;
+        const rawActivePath =
+          resolvedActiveNode?.path ?? state.activeNotePath ?? undefined;
+        const activePath =
+          rawActivePath !== undefined && isAbsoluteFilesystemPath(rawActivePath)
+            ? rawActivePath
+            : undefined;
+        const activeSourceRefId = resolvedActiveNode?.sourceRefId;
+        const targetGroupId =
+          options?.fileGroupId !== undefined
+            ? options.fileGroupId
+            : state.explorerViewMode === "clusters"
+              ? state.activeFileGroupId
+              : null;
+        const viewKind: VaultCreationViewKindUi =
+          targetGroupId !== null
+            ? "file-group"
+            : state.explorerViewMode === "clusters"
+              ? "clusters"
+              : "tree";
+        const placement =
+          options?.placement ??
+          state.activeVault.newFilePlacement ??
+          "active-folder";
+
+        const appendToTargetGroup = (createdFilePath: string): void => {
+          if (targetGroupId === null || targetGroupId.trim().length === 0) {
+            return;
+          }
+          const cur = get();
+          const nextGroups = cur.fileGroups.map((group) => {
+            if (group.id !== targetGroupId) {
+              return group;
+            }
+            if (group.memberPaths.includes(createdFilePath)) {
+              return group;
+            }
+            return {
+              ...group,
+              memberPaths: [...group.memberPaths, createdFilePath],
+            };
+          });
+          set({
+            fileGroups: nextGroups,
+            ...(cur.profile !== null
+              ? { profile: { ...cur.profile, fileGroups: nextGroups } }
+              : {}),
+          });
+          if (cur.profile !== null) {
+            persistProfilePatchSafely({ fileGroups: nextGroups });
+          }
+        };
+
+        const bridge = getKveriaBridge();
         if (bridge?.createNote !== undefined) {
           try {
             const res = await bridge.createNote({
@@ -3485,26 +3832,66 @@ export function createWorkbenchStore(
               content: initialContent,
               ...(parentDir !== undefined ? { parentDir } : {}),
               ...(sourceRefId !== undefined ? { sourceRefId } : {}),
+              ...(parentDir === undefined &&
+              sourceRefId === undefined &&
+              activePath !== undefined
+                ? { activePath }
+                : {}),
+              ...(parentDir === undefined &&
+              sourceRefId === undefined &&
+              activeSourceRefId !== undefined
+                ? { activeSourceRefId }
+                : {}),
+              ...(parentDir === undefined && sourceRefId === undefined
+                ? { viewKind, placement }
+                : {}),
+              ...(genericFile ? { genericFile: true } : {}),
+              ...(autoRenameOnCollision ? { autoRenameOnCollision: true } : {}),
             });
             await syncVaultTreeFromBridge(
               bridge,
               state.activeVault.id,
               res.filePath,
             );
+            const nextWarning: CreationWarningBanner | null =
+              res.hiddenByGlob === true
+                ? {
+                    reason: "glob-hidden",
+                    sourceRefId: res.sourceRefId,
+                    relativePath: res.relativePath,
+                    filePath: res.filePath,
+                    ...(res.globWarning !== undefined
+                      ? { detail: res.globWarning }
+                      : {}),
+                  }
+                : res.fallbackReason === "read-only-context" ||
+                    res.fallbackReason === "offline-context"
+                  ? {
+                      reason: "read-only-fallback",
+                      sourceRefId: res.sourceRefId,
+                      relativePath: res.relativePath,
+                      filePath: res.filePath,
+                    }
+                  : null;
             set((prev) => {
-              const existingSha256 =
-                prev.noteBuffersByPath[res.filePath]?.lastSavedSha256;
+              const existingBuf = prev.noteBuffersByPath[res.filePath];
+              const existingSha256 = existingBuf?.lastSavedSha256;
+              const resolvedText = existingBuf?.text ?? initialContent;
+              const resolvedLastSaved =
+                existingBuf?.lastSavedText ?? initialContent;
               return {
                 activeTabId: "notes",
                 activeNotePath: res.filePath,
-                activeDocumentText: initialContent,
-                lastSavedDocumentText: initialContent,
+                activeDocumentText: resolvedText,
+                lastSavedDocumentText: resolvedLastSaved,
                 noteDirty: false,
+                creationWarning: nextWarning,
+                lastCreatedItemPath: res.filePath,
                 noteBuffersByPath: {
                   ...prev.noteBuffersByPath,
                   [res.filePath]: {
-                    text: initialContent,
-                    lastSavedText: initialContent,
+                    text: resolvedText,
+                    lastSavedText: resolvedLastSaved,
                     dirty: false,
                     ...(existingSha256 !== undefined
                       ? { lastSavedSha256: existingSha256 }
@@ -3513,6 +3900,7 @@ export function createWorkbenchStore(
                 },
               };
             });
+            appendToTargetGroup(res.filePath);
             return true;
           } catch (err: unknown) {
             set({
@@ -3522,62 +3910,331 @@ export function createWorkbenchStore(
           }
         }
 
-        const rootUri =
-          state.activeVault.sources[0]?.rootUri ??
-          "$KVERIA_VAULT_PATH/quickstart";
-        const { nextNodes, lastAddedId } = appendIngestedNodesToTree(
-          state.explorerSources,
-          rootUri,
-          [
-            {
-              name: normalizedName,
-              isDirectory: false,
-              textContent: initialContent,
-            },
-          ],
-        );
-        const addedNode =
-          lastAddedId !== null ? findNodeInTree(nextNodes, lastAddedId) : null;
+        // In-memory resolution honoring SourceRef.access, placement, auto-increment, and globs.
+        const sources = state.activeVault.sources;
+        const defaultWritableSource =
+          (state.activeVault.defaultTargetSourceId !== undefined
+            ? sources.find(
+                (s) =>
+                  s.id === state.activeVault!.defaultTargetSourceId &&
+                  getSourceRefAccess(s) === "read-write",
+              )
+            : undefined) ??
+          sources.find(
+            (s) =>
+              (s.id === "notes" || s.id === "primary-notes") &&
+              getSourceRefAccess(s) === "read-write",
+          ) ??
+          sources.find((s) => getSourceRefAccess(s) === "read-write");
+
+        if (sourceRefId !== undefined) {
+          const explicitSrc = sources.find((s) => s.id === sourceRefId);
+          if (explicitSrc === undefined) {
+            set({
+              recoveryError: sanitizeUserErrorMessage(
+                { code: "SOURCE_NOT_FOUND" },
+                state.locale,
+              ),
+            });
+            return false;
+          }
+          if (getSourceRefAccess(explicitSrc) === "read-only") {
+            set({
+              recoveryError: sanitizeUserErrorMessage(
+                new Error(
+                  `SOURCE_READ_ONLY: SourceRef "${explicitSrc.id}" is read-only.`,
+                ),
+                state.locale,
+              ),
+            });
+            return false;
+          }
+        }
+
+        let targetSource: SourceRef | undefined = defaultWritableSource;
+        let targetFolder: VaultExplorerNode | null = null;
+        let fellBackFromReadOnly = false;
+
+        if (parentDir !== undefined) {
+          const explicitFolder = findFolderByPathInTree(
+            state.explorerSources,
+            parentDir,
+          );
+          if (explicitFolder !== null) {
+            const folderSource = sources.find(
+              (s) => s.id === explicitFolder.sourceRefId,
+            );
+            if (
+              folderSource !== undefined &&
+              getSourceRefAccess(folderSource) === "read-only"
+            ) {
+              set({
+                recoveryError: sanitizeUserErrorMessage(
+                  new Error(
+                    `SOURCE_READ_ONLY: SourceRef "${folderSource.id}" is read-only.`,
+                  ),
+                  state.locale,
+                ),
+              });
+              return false;
+            }
+            targetFolder = explicitFolder;
+            targetSource = folderSource ?? defaultWritableSource;
+          }
+        } else if (
+          viewKind === "tree" &&
+          placement === "active-folder" &&
+          resolvedActiveNode !== null
+        ) {
+          const activeSrc = sources.find(
+            (s) => s.id === resolvedActiveNode.sourceRefId,
+          );
+          const isReadOnlyCtx =
+            resolvedActiveNode.access === "read-only" ||
+            (activeSrc !== undefined &&
+              getSourceRefAccess(activeSrc) === "read-only");
+          if (isReadOnlyCtx) {
+            fellBackFromReadOnly = true;
+            targetSource = defaultWritableSource;
+          } else {
+            targetSource = activeSrc ?? defaultWritableSource;
+            targetFolder =
+              resolvedActiveNode.kind === "folder"
+                ? resolvedActiveNode
+                : findParentFolderInTree(
+                    state.explorerSources,
+                    resolvedActiveNode.id,
+                  );
+          }
+        }
+
+        if (targetFolder === null && targetSource !== undefined) {
+          targetFolder =
+            findRootFolderForSource(state.explorerSources, targetSource.id) ??
+            findFolderByPathInTree(
+              state.explorerSources,
+              `${targetSource.rootUri.replace(/\/+$/, "")}/notes`,
+            ) ??
+            state.explorerSources.find(
+              (n) =>
+                n.kind === "folder" &&
+                n.access !== "read-only" &&
+                n.id !== "src-folder-media",
+            ) ??
+            null;
+        }
+
+        const siblingNames =
+          targetFolder?.children?.map((child) => child.name) ?? [];
+        const finalFileName = autoRenameOnCollision
+          ? allocateNextAvailableSegmentName(normalizedName, siblingNames).name
+          : normalizedName;
+        const finalTitle = finalFileName.replace(/\.(md|markdown|txt)$/i, "");
+        const finalContent = isMarkdownOrText
+          ? `# ${finalTitle}\n\n`
+          : initialContent;
+
+        let nextNodes: readonly VaultExplorerNode[];
+        let addedNode: VaultExplorerNode | null = null;
+        if (targetFolder !== null) {
+          const cleanDir = targetFolder.path.replace(/[\\/]+$/, "");
+          const newPath = `${cleanDir}/${finalFileName}`;
+          const newNodeId = `node:${targetFolder.sourceRefId}:${finalFileName}-${Date.now().toString(36)}`;
+          const newNode: VaultExplorerNode = {
+            id: newNodeId,
+            parentId: targetFolder.id,
+            name: finalFileName,
+            path: newPath,
+            kind: inferExplorerKindFromName(finalFileName),
+            status: "synced",
+            sourceRefId: targetFolder.sourceRefId,
+            documentText: finalContent,
+          };
+          nextNodes = insertChildNodeIntoFolder(
+            state.explorerSources,
+            targetFolder.id,
+            newNode,
+          );
+          addedNode = newNode;
+        } else {
+          const rootUri =
+            targetSource?.rootUri ??
+            state.activeVault.sources[0]?.rootUri ??
+            "$KVERIA_VAULT_PATH/quickstart";
+          const ingested = appendIngestedNodesToTree(
+            state.explorerSources,
+            rootUri,
+            [
+              {
+                name: finalFileName,
+                isDirectory: false,
+                textContent: finalContent,
+              },
+            ],
+          );
+          nextNodes = ingested.nextNodes;
+          addedNode =
+            ingested.lastAddedId !== null
+              ? findNodeInTree(nextNodes, ingested.lastAddedId)
+              : null;
+        }
+
+        let inMemWarning: CreationWarningBanner | null = null;
+        if (addedNode !== null && targetSource !== undefined) {
+          const relPath = computeSourceRelativePath(
+            targetSource.rootUri,
+            targetFolder?.path ?? targetSource.rootUri,
+            finalFileName,
+          );
+          const visible = shouldIncludeVaultPath(
+            relPath,
+            targetSource.includeGlobs,
+            targetSource.excludeGlobs,
+          );
+          if (!visible) {
+            inMemWarning = {
+              reason: "glob-hidden",
+              sourceRefId: targetSource.id,
+              relativePath: relPath,
+              filePath: addedNode.path,
+            };
+          } else if (fellBackFromReadOnly) {
+            inMemWarning = {
+              reason: "read-only-fallback",
+              sourceRefId: targetSource.id,
+              relativePath: relPath,
+              filePath: addedNode.path,
+            };
+          }
+        }
+
         set((prev) => ({
           explorerSources: nextNodes,
-          activeExplorerNodeId: lastAddedId,
+          ...(addedNode !== null ? { activeExplorerNodeId: addedNode.id } : {}),
           activeNotePath: addedNode?.path ?? null,
           activeTabId: "notes",
-          activeDocumentText: initialContent,
-          lastSavedDocumentText: initialContent,
+          activeDocumentText: finalContent,
+          lastSavedDocumentText: finalContent,
           noteDirty: false,
+          creationWarning: inMemWarning,
+          lastCreatedItemPath: addedNode?.path ?? null,
           ...(addedNode?.path !== undefined
             ? {
                 noteBuffersByPath: {
                   ...prev.noteBuffersByPath,
                   [addedNode.path]: {
-                    text: initialContent,
-                    lastSavedText: initialContent,
+                    text: finalContent,
+                    lastSavedText: finalContent,
                     dirty: false,
                   },
                 },
               }
             : {}),
         }));
+        if (addedNode !== null) {
+          appendToTargetGroup(addedNode.path);
+        }
         return true;
       },
 
-      createNewFolder: async (folderName, parentDir, sourceRefId) => {
+      createNewFile: async (fileName, parentDir, sourceRefId, options) =>
+        await get().createNewNote(fileName, parentDir, sourceRefId, {
+          ...options,
+          genericFile: true,
+        }),
+
+      createNewFolder: async (folderName, parentDir, sourceRefId, options) => {
         const state = get();
-        const cleanName = folderName.trim();
-        if (state.activeVault === null || cleanName.length === 0) {
+        if (state.activeVault === null) {
           return false;
         }
+        const autoRenameOnCollision =
+          options?.autoRenameOnCollision ?? folderName.trim().length === 0;
+        const cleanName =
+          folderName.trim().length > 0 ? folderName.trim() : "Untitled";
+
+        const activeNode =
+          state.activeExplorerNodeId !== null
+            ? findNodeInTree(state.explorerSources, state.activeExplorerNodeId)
+            : null;
+        const activeNoteNode =
+          state.activeNotePath !== null
+            ? findNodeByPathInTree(state.explorerSources, state.activeNotePath)
+            : null;
+        const resolvedActiveNode = activeNode ?? activeNoteNode;
+        const rawActivePath =
+          resolvedActiveNode?.path ?? state.activeNotePath ?? undefined;
+        const activePath =
+          rawActivePath !== undefined && isAbsoluteFilesystemPath(rawActivePath)
+            ? rawActivePath
+            : undefined;
+        const activeSourceRefId = resolvedActiveNode?.sourceRefId;
+        const viewKind: VaultCreationViewKindUi =
+          state.explorerViewMode === "clusters"
+            ? state.activeFileGroupId !== null
+              ? "file-group"
+              : "clusters"
+            : "tree";
+        const placement =
+          options?.placement ??
+          state.activeVault.newFilePlacement ??
+          "active-folder";
+
         const bridge = getKveriaBridge();
         if (bridge?.createFolder !== undefined) {
           try {
-            await bridge.createFolder({
+            const res = await bridge.createFolder({
               vaultId: state.activeVault.id,
               folderName: cleanName,
               ...(parentDir !== undefined ? { parentDir } : {}),
               ...(sourceRefId !== undefined ? { sourceRefId } : {}),
+              ...(parentDir === undefined &&
+              sourceRefId === undefined &&
+              activePath !== undefined
+                ? { activePath }
+                : {}),
+              ...(parentDir === undefined &&
+              sourceRefId === undefined &&
+              activeSourceRefId !== undefined
+                ? { activeSourceRefId }
+                : {}),
+              ...(parentDir === undefined && sourceRefId === undefined
+                ? { viewKind, placement }
+                : {}),
+              ...(autoRenameOnCollision ? { autoRenameOnCollision: true } : {}),
             });
-            await syncVaultTreeFromBridge(bridge, state.activeVault.id);
+            const prevExplorerNodeId = state.activeExplorerNodeId;
+            await syncVaultTreeFromBridge(
+              bridge,
+              state.activeVault.id,
+              state.activeNotePath ?? undefined,
+            );
+            set({
+              ...(prevExplorerNodeId !== null
+                ? { activeExplorerNodeId: prevExplorerNodeId }
+                : {}),
+              lastCreatedItemPath: res.folderPath,
+              creationWarning:
+                res.hiddenByGlob === true
+                  ? {
+                      reason: "glob-hidden",
+                      sourceRefId: res.sourceRefId,
+                      relativePath: res.relativePath,
+                      filePath: res.folderPath,
+                      ...(res.globWarning !== undefined
+                        ? { detail: res.globWarning }
+                        : {}),
+                    }
+                  : res.fallbackReason === "read-only-context" ||
+                      res.fallbackReason === "offline-context"
+                    ? {
+                        reason: "read-only-fallback",
+                        sourceRefId: res.sourceRefId,
+                        relativePath: res.relativePath,
+                        filePath: res.folderPath,
+                      }
+                    : null,
+            });
             return true;
           } catch (err: unknown) {
             set({
@@ -3586,16 +4243,405 @@ export function createWorkbenchStore(
             return false;
           }
         }
-        const rootUri =
-          state.activeVault.sources[0]?.rootUri ??
-          "$KVERIA_VAULT_PATH/quickstart";
-        const { nextNodes } = appendIngestedNodesToTree(
-          state.explorerSources,
-          rootUri,
-          [{ name: cleanName, isDirectory: true }],
-        );
-        set({ explorerSources: nextNodes });
+
+        const sources = state.activeVault.sources;
+        const defaultWritableSource =
+          (state.activeVault.defaultTargetSourceId !== undefined
+            ? sources.find(
+                (s) =>
+                  s.id === state.activeVault!.defaultTargetSourceId &&
+                  getSourceRefAccess(s) === "read-write",
+              )
+            : undefined) ??
+          sources.find((s) => getSourceRefAccess(s) === "read-write");
+
+        let targetSource: SourceRef | undefined = defaultWritableSource;
+        let targetFolder: VaultExplorerNode | null = null;
+        let fellBackFromReadOnly = false;
+
+        if (
+          viewKind === "tree" &&
+          placement === "active-folder" &&
+          resolvedActiveNode !== null
+        ) {
+          const activeSrc = sources.find(
+            (s) => s.id === resolvedActiveNode.sourceRefId,
+          );
+          const isReadOnlyCtx =
+            resolvedActiveNode.access === "read-only" ||
+            (activeSrc !== undefined &&
+              getSourceRefAccess(activeSrc) === "read-only");
+          if (isReadOnlyCtx) {
+            fellBackFromReadOnly = true;
+            targetSource = defaultWritableSource;
+          } else {
+            targetSource = activeSrc ?? defaultWritableSource;
+            targetFolder =
+              resolvedActiveNode.kind === "folder"
+                ? resolvedActiveNode
+                : findParentFolderInTree(
+                    state.explorerSources,
+                    resolvedActiveNode.id,
+                  );
+          }
+        }
+
+        if (targetFolder === null && targetSource !== undefined) {
+          targetFolder =
+            findRootFolderForSource(state.explorerSources, targetSource.id) ??
+            null;
+        }
+
+        const siblingNames =
+          targetFolder?.children?.map((child) => child.name) ??
+          state.explorerSources.map((child) => child.name);
+        const finalFolderName = autoRenameOnCollision
+          ? allocateNextAvailableSegmentName(cleanName, siblingNames).name
+          : cleanName;
+
+        let nextNodes: readonly VaultExplorerNode[];
+        let newFolderNode: VaultExplorerNode;
+        if (targetFolder !== null) {
+          const cleanDir = targetFolder.path.replace(/[\\/]+$/, "");
+          const folderPath = `${cleanDir}/${finalFolderName}`;
+          newFolderNode = {
+            id: `folder:${targetFolder.sourceRefId}:${finalFolderName}-${Date.now().toString(36)}`,
+            parentId: targetFolder.id,
+            name: finalFolderName,
+            path: folderPath,
+            kind: "folder",
+            status: "synced",
+            sourceRefId: targetFolder.sourceRefId,
+            expanded: true,
+            children: [],
+          };
+          nextNodes = insertChildNodeIntoFolder(
+            state.explorerSources,
+            targetFolder.id,
+            newFolderNode,
+          );
+        } else {
+          const rootUri =
+            targetSource?.rootUri ??
+            state.activeVault.sources[0]?.rootUri ??
+            "$KVERIA_VAULT_PATH/quickstart";
+          const ingested = appendIngestedNodesToTree(
+            state.explorerSources,
+            rootUri,
+            [{ name: finalFolderName, isDirectory: true }],
+          );
+          nextNodes = ingested.nextNodes;
+          newFolderNode =
+            (ingested.lastAddedId !== null
+              ? findNodeInTree(nextNodes, ingested.lastAddedId)
+              : null) ?? nextNodes[nextNodes.length - 1]!;
+        }
+
+        let folderWarning: CreationWarningBanner | null = null;
+        if (targetSource !== undefined) {
+          const relFolderPath = computeSourceRelativePath(
+            targetSource.rootUri,
+            targetFolder?.path ?? targetSource.rootUri,
+            finalFolderName,
+          );
+          const visible = shouldIncludeVaultPath(
+            relFolderPath,
+            [],
+            targetSource.excludeGlobs,
+          );
+          if (!visible) {
+            folderWarning = {
+              reason: "glob-hidden",
+              sourceRefId: targetSource.id,
+              relativePath: relFolderPath,
+              filePath: newFolderNode.path,
+            };
+          } else if (fellBackFromReadOnly) {
+            folderWarning = {
+              reason: "read-only-fallback",
+              sourceRefId: targetSource.id,
+              relativePath: relFolderPath,
+              filePath: newFolderNode.path,
+            };
+          }
+        }
+
+        set({
+          explorerSources: nextNodes,
+          lastCreatedItemPath: newFolderNode.path,
+          creationWarning: folderWarning,
+        });
         return true;
+      },
+
+      renameVaultItem: async (oldPath, newName) => {
+        const state = get();
+        const cleanNewName = newName.trim();
+        if (state.activeVault === null || cleanNewName.length === 0) {
+          return false;
+        }
+        const existingNode = findNodeByPathInTree(
+          state.explorerSources,
+          oldPath,
+        );
+        const bridge = getKveriaBridge();
+        if (bridge?.renameVaultItem !== undefined) {
+          try {
+            const res = await bridge.renameVaultItem({
+              vaultId: state.activeVault.id,
+              itemPath: oldPath,
+              newName: cleanNewName,
+            });
+            const preferredActiveNote =
+              res.isDirectory && state.activeNotePath !== null
+                ? rewriteRenamedPathKey(
+                    state.activeNotePath,
+                    res.oldPath,
+                    res.newPath,
+                    true,
+                  )
+                : res.isDirectory
+                  ? undefined
+                  : res.newPath;
+            await syncVaultTreeFromBridge(
+              bridge,
+              state.activeVault.id,
+              preferredActiveNote,
+            );
+            set((prev) => ({
+              ...remapRenamedVaultState(
+                prev,
+                res.oldPath,
+                res.newPath,
+                res.isDirectory,
+              ),
+              creationWarning:
+                res.hiddenByGlob === true
+                  ? {
+                      reason: "glob-hidden",
+                      sourceRefId: res.sourceRefId,
+                      relativePath: res.relativePath,
+                      filePath: res.newPath,
+                      ...(res.globWarning !== undefined
+                        ? { detail: res.globWarning }
+                        : {}),
+                    }
+                  : null,
+            }));
+            if (get().profile !== null) {
+              const updatedState = get();
+              persistProfilePatchSafely({
+                itemCustomizations: updatedState.itemCustomizations,
+                fileGroups: updatedState.fileGroups,
+              });
+            }
+            return true;
+          } catch (err: unknown) {
+            set({
+              recoveryError: sanitizeUserErrorMessage(err, state.locale),
+            });
+            return false;
+          }
+        }
+
+        if (existingNode === null) {
+          return false;
+        }
+        const source = state.activeVault.sources.find(
+          (s) => s.id === existingNode.sourceRefId,
+        );
+        if (
+          existingNode.access === "read-only" ||
+          (source !== undefined && getSourceRefAccess(source) === "read-only")
+        ) {
+          set({
+            recoveryError: sanitizeUserErrorMessage(
+              new Error(
+                `SOURCE_READ_ONLY: SourceRef "${existingNode.sourceRefId}" is read-only.`,
+              ),
+              state.locale,
+            ),
+          });
+          return false;
+        }
+
+        const slashIdx = Math.max(
+          oldPath.lastIndexOf("/"),
+          oldPath.lastIndexOf("\\"),
+        );
+        const parentPrefix = slashIdx >= 0 ? oldPath.slice(0, slashIdx) : "";
+        const newPath =
+          parentPrefix.length > 0
+            ? `${parentPrefix}/${cleanNewName}`
+            : cleanNewName;
+        const parentNode = findParentFolderInTree(
+          state.explorerSources,
+          existingNode.id,
+        );
+        const siblings = (parentNode?.children ?? state.explorerSources)
+          .filter((item) => item.id !== existingNode.id)
+          .map((item) => item.name);
+        if (
+          siblings.some(
+            (sib) => sib.toLowerCase() === cleanNewName.toLowerCase(),
+          )
+        ) {
+          set({
+            recoveryError: getWorkbenchTranslations(state.locale)
+              .explorerRenameCollisionError,
+          });
+          return false;
+        }
+
+        const nextNodes = updateNodeRenameInTree(
+          state.explorerSources,
+          oldPath,
+          newPath,
+          cleanNewName,
+        );
+        set((prev) => ({
+          explorerSources: nextNodes,
+          ...remapRenamedVaultState(
+            prev,
+            oldPath,
+            newPath,
+            existingNode.kind === "folder",
+          ),
+        }));
+        return true;
+      },
+
+      updateVaultSettings: async (patch) => {
+        const state = get();
+        if (state.activeVault === null) {
+          return false;
+        }
+        const bridge = getKveriaBridge();
+        if (bridge?.updateVaultSettings !== undefined) {
+          try {
+            const res = await bridge.updateVaultSettings({
+              vaultId: state.activeVault.id,
+              ...patch,
+            });
+            set({ activeVault: res.manifest });
+            return true;
+          } catch (err: unknown) {
+            set({
+              recoveryError: sanitizeUserErrorMessage(err, state.locale),
+            });
+            return false;
+          }
+        }
+        set({
+          activeVault: {
+            ...state.activeVault,
+            ...(patch.newFilePlacement !== undefined
+              ? { newFilePlacement: patch.newFilePlacement }
+              : {}),
+            ...(patch.defaultTargetSourceId !== undefined
+              ? { defaultTargetSourceId: patch.defaultTargetSourceId }
+              : {}),
+          },
+        });
+        return true;
+      },
+
+      attachExternalFolder: async ({ rootUri, access, label }) => {
+        const state = get();
+        const cleanRoot = rootUri.trim();
+        if (state.activeVault === null || cleanRoot.length === 0) {
+          return null;
+        }
+        const bridge = getKveriaBridge();
+        if (bridge?.attachVaultSource !== undefined) {
+          try {
+            const res = await bridge.attachVaultSource({
+              vaultId: state.activeVault.id,
+              rootUri: cleanRoot,
+              access,
+              ...(label !== undefined && label.trim().length > 0
+                ? { label: label.trim() }
+                : {}),
+            });
+            set({ activeVault: res.manifest });
+            await syncVaultTreeFromBridge(bridge, res.manifest.id);
+            return res.source;
+          } catch (err: unknown) {
+            set({
+              recoveryError: sanitizeUserErrorMessage(err, state.locale),
+            });
+            return null;
+          }
+        }
+
+        const baseName =
+          label?.trim() ||
+          cleanRoot.split(/[\\/]/).filter(Boolean).pop() ||
+          "external";
+        const slug =
+          baseName
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/^-|-$/g, "") || "external";
+        const taken = new Set(state.activeVault.sources.map((s) => s.id));
+        let sourceId = slug;
+        let suffix = 2;
+        while (taken.has(sourceId)) {
+          sourceId = `${slug}-${suffix}`;
+          suffix += 1;
+        }
+        const newSource: SourceRef = {
+          id: sourceId,
+          label: baseName,
+          rootUri: cleanRoot,
+          includeGlobs: ["**/*.md", "**/*.txt"],
+          excludeGlobs: ["**/.git/**", "**/node_modules/**"],
+          access,
+          respectGitignore: true,
+        };
+        let nextSources = [...state.activeVault.sources, newSource];
+        let nextDefaultId = state.activeVault.defaultTargetSourceId;
+        if (
+          nextDefaultId === undefined &&
+          !nextSources.some((s) => getSourceRefAccess(s) === "read-write")
+        ) {
+          const home = createDefaultManagedVaultHomeSource();
+          nextSources = [...nextSources, home];
+          nextDefaultId = home.id;
+        }
+        const nextManifest: VaultManifest = {
+          ...state.activeVault,
+          ...(nextDefaultId !== undefined
+            ? { defaultTargetSourceId: nextDefaultId }
+            : {}),
+          sources: nextSources,
+        };
+        const folderNode: VaultExplorerNode = {
+          id: `src-${sourceId}`,
+          parentId: null,
+          name: baseName,
+          path: cleanRoot,
+          kind: "folder",
+          status: "synced",
+          sourceRefId: sourceId,
+          access,
+          expanded: true,
+          children: [],
+        };
+        set((prev) => ({
+          activeVault: nextManifest,
+          explorerSources: [...prev.explorerSources, folderNode],
+          activeExplorerNodeId: folderNode.id,
+        }));
+        return newSource;
+      },
+
+      setActiveFileGroupId: (groupId) => {
+        set({ activeFileGroupId: groupId });
+      },
+
+      dismissCreationWarning: () => {
+        set({ creationWarning: null });
       },
 
       enableVimPreviewWithCommand: (command) => {
@@ -4493,6 +5539,7 @@ export function createWorkbenchStore(
 
       toggleExplorerFolder: (folderId) => {
         set((prev) => ({
+          activeExplorerNodeId: folderId,
           explorerSources: toggleFolderInTree(prev.explorerSources, folderId),
         }));
       },
@@ -4729,6 +5776,7 @@ export function createWorkbenchStore(
         const nextGroups = [...state.fileGroups, created];
         set({
           fileGroups: nextGroups,
+          activeFileGroupId: created.id,
           ...(state.profile !== null
             ? { profile: { ...state.profile, fileGroups: nextGroups } }
             : {}),
@@ -4794,6 +5842,9 @@ export function createWorkbenchStore(
         );
         set({
           fileGroups: nextGroups,
+          ...(state.activeFileGroupId === groupId
+            ? { activeFileGroupId: null }
+            : {}),
           ...(state.profile !== null
             ? { profile: { ...state.profile, fileGroups: nextGroups } }
             : {}),

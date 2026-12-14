@@ -25,6 +25,7 @@ import {
   type ProfileEditorBehaviorConfig,
   type ProfileWorkspaceModKey,
   type ThemeMode,
+  type VaultNewFilePlacement,
   type WorkspaceWmConfig,
 } from "@kveria/core";
 import {
@@ -74,6 +75,8 @@ export interface SettingsDialogProps {
   readonly privacyCost: PrivacyCostSettings;
   readonly plugins: readonly InstalledPluginEntry[];
   readonly activeVaultId?: string | null;
+  readonly newFilePlacement?: VaultNewFilePlacement;
+  readonly defaultTargetSourceId?: string | null;
   readonly pendingConsentPluginId?: string | null;
   readonly pluginNotice: string | null;
   readonly pluginError: string | null;
@@ -88,6 +91,10 @@ export interface SettingsDialogProps {
   readonly onUpdateEditorBehavior: (
     patch: Partial<ProfileEditorBehaviorConfig>,
   ) => void;
+  readonly onUpdateVaultSettings?: (patch: {
+    readonly newFilePlacement?: VaultNewFilePlacement;
+    readonly defaultTargetSourceId?: string;
+  }) => Promise<boolean> | void;
   readonly onToggleVimPreview: (enabled: boolean) => void;
   readonly onUpdateKeymapOverrides: (
     overrides: Readonly<Record<string, string>>,
@@ -258,6 +265,8 @@ export function SettingsDialog({
   privacyCost,
   plugins,
   activeVaultId = null,
+  newFilePlacement = "active-folder",
+  defaultTargetSourceId = null,
   pendingConsentPluginId = null,
   pluginNotice,
   pluginError,
@@ -268,6 +277,7 @@ export function SettingsDialog({
   onUpdateAppearance,
   onUpdateAvatar,
   onUpdateEditorBehavior,
+  onUpdateVaultSettings,
   onToggleVimPreview,
   onUpdateKeymapOverrides,
   onUpdateWorkspaceWm,
@@ -1250,6 +1260,83 @@ export function SettingsDialog({
                     (next) => onToggleVimPreview(next),
                   )}
                 </div>
+
+                {activeVaultId !== null &&
+                  onUpdateVaultSettings !== undefined && (
+                    <fieldset
+                      data-testid="kveria-settings-vault-placement"
+                      className="space-y-2 rounded-lg border p-3"
+                      style={{
+                        backgroundColor: "var(--surface-panel)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    >
+                      <legend className="px-1 text-xs font-semibold">
+                        {t.settingsVaultPlacementLegend}
+                      </legend>
+                      <label className="flex cursor-pointer items-start gap-2">
+                        <input
+                          type="radio"
+                          name="kveria-settings-vault-placement"
+                          value="active-folder"
+                          data-testid="kveria-settings-placement-active-folder"
+                          checked={newFilePlacement === "active-folder"}
+                          onChange={() => {
+                            void onUpdateVaultSettings({
+                              newFilePlacement: "active-folder",
+                            });
+                          }}
+                        />
+                        <span>
+                          <span className="block font-medium">
+                            {t.settingsVaultPlacementActiveFolder}
+                          </span>
+                          <span
+                            className="block text-[11px]"
+                            style={{ color: "var(--text-muted)" }}
+                          >
+                            {t.settingsVaultPlacementActiveFolderHint}
+                          </span>
+                        </span>
+                      </label>
+                      <label className="flex cursor-pointer items-start gap-2">
+                        <input
+                          type="radio"
+                          name="kveria-settings-vault-placement"
+                          value="always-default"
+                          data-testid="kveria-settings-placement-always-default"
+                          checked={newFilePlacement === "always-default"}
+                          onChange={() => {
+                            void onUpdateVaultSettings({
+                              newFilePlacement: "always-default",
+                            });
+                          }}
+                        />
+                        <span>
+                          <span className="block font-medium">
+                            {t.settingsVaultPlacementAlwaysDefault}
+                          </span>
+                          <span
+                            className="block text-[11px]"
+                            style={{ color: "var(--text-muted)" }}
+                          >
+                            {t.settingsVaultPlacementAlwaysDefaultHint}
+                          </span>
+                        </span>
+                      </label>
+                      {defaultTargetSourceId !== null && (
+                        <p
+                          className="text-[11px]"
+                          style={{ color: "var(--text-muted)" }}
+                        >
+                          {t.settingsVaultDefaultSourceLabel}:{" "}
+                          <span className="font-mono font-semibold">
+                            {defaultTargetSourceId}
+                          </span>
+                        </p>
+                      )}
+                    </fieldset>
+                  )}
               </section>
             )}
 

@@ -7,6 +7,7 @@ import {
 } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import {
+  allocateNextAvailableSegmentName,
   checkCaseOnlyPathCollision,
   createDefaultManagedVaultHomeSource,
   type CreateManagedVaultHomeSourceOptions,
@@ -954,20 +955,6 @@ export function resolveVaultCreationTarget(
   };
 }
 
-function splitFileNameExtension(fileName: string): {
-  readonly base: string;
-  readonly ext: string;
-} {
-  const dotIdx = fileName.lastIndexOf(".");
-  if (dotIdx <= 0 || dotIdx === fileName.length - 1) {
-    return { base: fileName, ext: "" };
-  }
-  return {
-    base: fileName.slice(0, dotIdx),
-    ext: fileName.slice(dotIdx),
-  };
-}
-
 function joinRelativeDir(relativeDir: string, fileName: string): string {
   const trimmed = relativeDir.trim();
   let start = 0;
@@ -986,7 +973,7 @@ function joinRelativeDir(relativeDir: string, fileName: string): string {
  * Allocates a collision-free filename (`Untitled.md` -> `Untitled 1.md` ->
  * `Untitled 2.md`, or `<base> N.<ext>`) inside `targetDir` / `existingNames`,
  * preventing both exact overwrites and cross-OS case-only path collisions
- * via `checkCaseOnlyPathCollision`.
+ * via `allocateNextAvailableSegmentName` and `checkCaseOnlyPathCollision`.
  *
  * Complexity: Time `O(K * N)` where `K` is collision attempts and `N` is entry count.
  *
@@ -1014,60 +1001,43 @@ export function allocateNonCollidingFileName(
     existingNames = [];
   }
 
-  const exactSet = new Set(existingNames.map((n) => n.normalize("NFC")));
+  let allocated;
+  try {
+    allocated = allocateNextAvailableSegmentName(
+      desired,
+      existingNames,
+      maxAttempts,
+    );
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new VaultTargetError("FILE_EXISTS", message, sourceRefId);
+  }
+
+  const candidateRel = joinRelativeDir(relativeDir, allocated.name);
   const existingRelPaths = existingNames.map((n) =>
     joinRelativeDir(relativeDir, n.normalize("NFC")),
   );
-
-  const checkCandidate = (
-    candidateName: string,
-  ): {
-    readonly collided: boolean;
-    readonly reason?: "exact" | "case-only";
-  } => {
-    if (exactSet.has(candidateName)) {
-      return { collided: true, reason: "exact" };
-    }
-    const candidateRel = joinRelativeDir(relativeDir, candidateName);
-    const caseCollision = checkCaseOnlyPathCollision(
-      candidateRel,
-      existingRelPaths,
-      sourceRefId,
-    );
-    if (caseCollision !== undefined) {
-      return { collided: true, reason: "case-only" };
-    }
-    return { collided: false };
-  };
-
-  const initialCheck = checkCandidate(desired);
-  if (!initialCheck.collided) {
-    return {
-      fileName: desired,
-      relativePath: joinRelativeDir(relativeDir, desired),
-      collided: false,
-    };
-  }
-
-  const { base, ext } = splitFileNameExtension(desired);
-  for (let i = 1; i <= maxAttempts; i += 1) {
-    const candidate = `${base} ${i}${ext}`.normalize("NFC");
-    const check = checkCandidate(candidate);
-    if (!check.collided) {
-      return {
-        fileName: candidate,
-        relativePath: joinRelativeDir(relativeDir, candidate),
-        collided: true,
-        collisionReason: initialCheck.reason,
-      };
-    }
-  }
-
-  throw new VaultTargetError(
-    "FILE_EXISTS",
-    `Unable to allocate a non-colliding filename for "${desired}" within ${maxAttempts} attempts.`,
+  const extraCollision = checkCaseOnlyPathCollision(
+    candidateRel,
+    existingRelPaths,
     sourceRefId,
   );
+  if (extraCollision !== undefined) {
+    throw new VaultTargetError(
+      "FILE_EXISTS",
+      `Case-only path collision for "${candidateRel}".`,
+      sourceRefId,
+    );
+  }
+
+  return {
+    fileName: allocated.name,
+    relativePath: candidateRel,
+    collided: allocated.collided,
+    ...(allocated.collisionReason !== undefined
+      ? { collisionReason: allocated.collisionReason }
+      : {}),
+  };
 }
 
 /**

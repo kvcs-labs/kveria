@@ -1802,4 +1802,138 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });
+
+  test("9. KVR-0056: context-aware New Note/File/Folder, Quick Untitled + inline rename, Read-Only folder attach, placement toggle, File Group auto-membership, and glob warning", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page);
+    await completeOnboardingToQuickstart(page);
+
+    const explorer = page.getByTestId("kveria-vault-explorer");
+
+    // 1) Quick Untitled auto-increments (Untitled.md) and opens inline tree rename.
+    await explorer.getByTestId("kveria-explorer-new-note").click();
+    await explorer.getByTestId("kveria-explorer-quick-untitled").click();
+    const renameInput = explorer.getByTestId(
+      "kveria-explorer-inline-rename-input",
+    );
+    await expect(renameInput).toBeVisible();
+    await expect(renameInput).toHaveValue("Untitled.md");
+
+    // Empty rename shows validation alert without committing; Escape cancels back to Untitled.md.
+    await renameInput.fill("");
+    await renameInput.press("Enter");
+    await expect(
+      explorer.getByTestId("kveria-explorer-inline-rename-error"),
+    ).toBeVisible();
+    await renameInput.press("Escape");
+    await expect(renameInput).toHaveCount(0);
+    await expect(
+      explorer.getByRole("button", { name: "Untitled.md" }),
+    ).toBeVisible();
+
+    // Create a second Quick Untitled -> Untitled 1.md, then rename inline via Enter.
+    await explorer.getByTestId("kveria-explorer-new-note").click();
+    await explorer.getByTestId("kveria-explorer-quick-untitled").click();
+    const renameInput2 = explorer.getByTestId(
+      "kveria-explorer-inline-rename-input",
+    );
+    await expect(renameInput2).toHaveValue("Untitled 1.md");
+    await renameInput2.fill("design-decisions.md");
+    await renameInput2.press("Enter");
+    await expect(
+      explorer.getByRole("button", { name: "design-decisions.md" }),
+    ).toBeVisible();
+
+    // 2) Generic New File... (.json) preserves extension and surfaces glob visibility warning banner.
+    await explorer.getByTestId("kveria-explorer-new-file").click();
+    const createForm = explorer.getByTestId("kveria-explorer-create-form");
+    await createForm
+      .getByLabel("New file name (any extension)")
+      .fill("schema.json");
+    await createForm.getByRole("button", { name: "Create" }).click();
+    await expect(
+      explorer.getByRole("button", { name: "schema.json" }),
+    ).toBeVisible();
+    const warningBanner = explorer.getByTestId(
+      "kveria-creation-warning-banner",
+    );
+    await expect(warningBanner).toBeVisible();
+    await expect(warningBanner).toContainText("schema.json");
+    await explorer.getByTestId("kveria-creation-warning-dismiss").click();
+    await expect(warningBanner).toHaveCount(0);
+
+    // 3) Attach external folder with Read-Only access policy -> shows Read-Only badge and falls back on create.
+    await explorer.getByTestId("kveria-explorer-add-source").click();
+    const attachForm = explorer.getByTestId("kveria-explorer-manual-form");
+    await expect(
+      attachForm.getByTestId("kveria-attach-access-read-write"),
+    ).toBeChecked();
+    await attachForm.getByTestId("kveria-attach-access-read-only").check();
+    await attachForm
+      .getByLabel("Folder or file path to link")
+      .fill("$KVERIA_VAULT_PATH/external-specs/");
+    await attachForm.getByRole("button", { name: "Link to Vault" }).click();
+    await expect(
+      explorer.getByTestId("kveria-explorer-readonly-badge-src-external-specs"),
+    ).toBeVisible();
+
+    // Creating a note while Read-Only source is active falls back to Vault Home and surfaces notice.
+    await explorer.getByTestId("kveria-explorer-new-note").click();
+    await explorer
+      .getByTestId("kveria-explorer-create-form")
+      .getByLabel("New note file name")
+      .fill("ro-fallback-note.md");
+    await explorer
+      .getByTestId("kveria-explorer-create-form")
+      .getByRole("button", { name: "Create" })
+      .click();
+    await expect(
+      explorer.getByTestId("kveria-creation-warning-banner"),
+    ).toContainText("ro-fallback-note.md");
+
+    // 4) Placement toggle syncs between Explorer and SettingsDialog -> Editor & Files.
+    const placementSelect = explorer.getByTestId(
+      "kveria-explorer-placement-select",
+    );
+    await expect(placementSelect).toHaveValue("active-folder");
+    await placementSelect.selectOption("always-default");
+    await expect(placementSelect).toHaveValue("always-default");
+
+    await page.getByTestId("kveria-ribbon-settings").click();
+    const settingsDialog = page.getByTestId("kveria-settings-dialog");
+    await settingsDialog.getByTestId("kveria-settings-nav-editor").click();
+    await expect(
+      settingsDialog.getByTestId("kveria-settings-placement-always-default"),
+    ).toBeChecked();
+    await settingsDialog
+      .getByTestId("kveria-settings-placement-active-folder")
+      .check();
+    await page.keyboard.press("Escape");
+    await expect(placementSelect).toHaveValue("active-folder");
+
+    // 5) Virtual File Group auto-membership in Groups view.
+    await explorer.getByTestId("kveria-explorer-mode-clusters").click();
+    await explorer.getByTestId("kveria-clusters-new-group").click();
+    await explorer
+      .getByTestId("kveria-clusters-name-input")
+      .fill("Architecture");
+    await explorer.getByTestId("kveria-clusters-create-submit").click();
+    const groupCard = explorer.getByTestId("kveria-cluster-group-architecture");
+    await expect(groupCard).toBeVisible();
+    await explorer.getByTestId("kveria-cluster-new-note-architecture").click();
+    await explorer
+      .getByTestId("kveria-explorer-create-form")
+      .getByLabel("New note file name")
+      .fill("adr-001.md");
+    await explorer
+      .getByTestId("kveria-explorer-create-form")
+      .getByRole("button", { name: "Create" })
+      .click();
+    await expect(groupCard).toContainText("adr-001.md");
+
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
 });
