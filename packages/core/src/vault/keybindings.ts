@@ -39,6 +39,12 @@ export const DEFAULT_KEYBINDINGS: readonly KeybindingEntry[] = [
     description: "Quick-open note or source reference",
   },
   {
+    commandId: "workbench.vaultSearch",
+    chord: "Mod+Shift+F",
+    when: "global",
+    description: "Global Vault Grep Search",
+  },
+  {
     commandId: "workbench.toggleSidebar",
     chord: "Mod+B",
     when: "global",

@@ -11,8 +11,13 @@ import {
 } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { type EnvMap, resolveKveriaPaths } from "../paths.ts";
+import { validateSafeRegexPattern } from "../retrieval/fuzzy-and-grep-browser.ts";
 import { computeQuoteHash } from "../retrieval/qcce-pipeline.ts";
 import { runKvcsQcceQuery } from "../retrieval/qcce-wasm.ts";
+import {
+  fuzzyFindVaultFiles,
+  grepVaultSources,
+} from "../retrieval/vault-grep.ts";
 import { evaluateCapabilityAccess } from "../security/lattice.ts";
 import {
   KveriaMcpError,
@@ -28,6 +33,10 @@ import {
   type McpQueryClosureResult,
   type McpReadSpanInput,
   type McpReadSpanResult,
+  type McpVaultFuzzyFindInput,
+  type McpVaultFuzzyFindResult,
+  type McpVaultGrepInput,
+  type McpVaultGrepResult,
 } from "./types.ts";
 
 /** Hard ceiling for `vault_read_span` reads in bytes (64 KiB). */
@@ -1309,4 +1318,202 @@ export function executeVaultReadSpan(
   } finally {
     closeSync(fd);
   }
+}
+
+const DEFAULT_MCP_GREP_MATCHES = 100;
+const MAX_MCP_GREP_MATCHES = 500;
+const DEFAULT_MCP_FUZZY_RESULTS = 50;
+const MAX_MCP_FUZZY_RESULTS = 200;
+
+function validateOptionalScopedSourceId(
+  options: KveriaMcpServerOptions,
+  rawSourceId: string | undefined,
+): string | undefined {
+  if (rawSourceId === undefined) {
+    assertMcpCapability(
+      options.acl,
+      "vault:read",
+      undefined,
+      options.manifest.id,
+    );
+    return undefined;
+  }
+
+  const trimmed = rawSourceId.trim();
+  if (trimmed.length === 0) {
+    throw new KveriaMcpError(
+      "INVALID_ARGUMENT",
+      "sourceId must be a non-empty string when provided.",
+    );
+  }
+
+  assertMcpCapability(options.acl, "vault:read", trimmed, options.manifest.id);
+
+  const sourceExists = options.manifest.sources.some(
+    (src) => src.id === trimmed,
+  );
+  if (!sourceExists) {
+    throw new KveriaMcpError(
+      "NOT_FOUND",
+      `SourceRef "${trimmed}" is not declared in Vault "${options.manifest.id}".`,
+    );
+  }
+  return trimmed;
+}
+
+function assertVaultPathMatchesBoundVault(
+  options: KveriaMcpServerOptions,
+  rawVaultPath: string | undefined,
+): void {
+  if (rawVaultPath === undefined) {
+    return;
+  }
+  const trimmed = rawVaultPath.trim();
+  if (trimmed.length === 0) {
+    throw new KveriaMcpError(
+      "INVALID_ARGUMENT",
+      "vaultPath must be a non-empty string when provided.",
+    );
+  }
+  if (trimmed === options.manifest.id) {
+    return;
+  }
+  const resolvedVaultDir = resolve(options.vaultDir);
+  const resolvedCandidate = resolve(trimmed);
+  const expectedManifest = resolve(
+    resolvedVaultDir,
+    `${options.manifest.id}.vault.jsonc`,
+  );
+  if (
+    resolvedCandidate !== resolvedVaultDir &&
+    resolvedCandidate !== expectedManifest
+  ) {
+    throw new KveriaMcpError(
+      "SCOPE_FORBIDDEN",
+      `Requested vaultPath "${trimmed}" is outside the bound Vault "${options.manifest.id}" scope.`,
+    );
+  }
+}
+
+/**
+ * Executes `vault_grep`: enforces `vault:read` capability and
+ * `allowedSourceRefIds` ACL confinement, validates literal/regex patterns
+ * against ReDoS limits, and searches confined non-binary text files on disk.
+ *
+ * @param options Active MCP server Vault, database, ledger, and ACL options.
+ * @param input Search pattern, optional `vaultPath`, `mode`, `caseSensitive`, `sourceId`, and `maxMatches`.
+ * @returns Deterministically sorted lexical/regex matches and scan counters.
+ * @throws {KveriaMcpError} On capability denial, scope violation, or invalid/unsafe patterns.
+ */
+export function executeVaultGrep(
+  options: KveriaMcpServerOptions,
+  input: McpVaultGrepInput,
+): McpVaultGrepResult {
+  const sourceId = validateOptionalScopedSourceId(options, input.sourceId);
+  assertVaultPathMatchesBoundVault(options, input.vaultPath);
+
+  if (typeof input.pattern !== "string" || input.pattern.length === 0) {
+    throw new KveriaMcpError(
+      "INVALID_ARGUMENT",
+      "pattern must be a non-empty string.",
+    );
+  }
+
+  const mode = input.mode ?? "literal";
+  if (mode !== "literal" && mode !== "regex") {
+    throw new KveriaMcpError(
+      "INVALID_ARGUMENT",
+      `Unsupported grep mode "${String(mode)}". Expected "literal" or "regex".`,
+    );
+  }
+
+  if (mode === "regex") {
+    try {
+      validateSafeRegexPattern(input.pattern);
+      new RegExp(input.pattern, input.caseSensitive ? "g" : "gi");
+    } catch (error: unknown) {
+      throw new KveriaMcpError(
+        "INVALID_ARGUMENT",
+        error instanceof Error ? error.message : String(error),
+        undefined,
+        { cause: error },
+      );
+    }
+  }
+
+  const rawMax = input.maxMatches ?? DEFAULT_MCP_GREP_MATCHES;
+  if (!Number.isInteger(rawMax) || rawMax <= 0) {
+    throw new KveriaMcpError(
+      "INVALID_ARGUMENT",
+      `maxMatches must be a positive integer; received ${String(rawMax)}.`,
+    );
+  }
+  const effectiveMax = Math.min(rawMax, MAX_MCP_GREP_MATCHES);
+  const caseSensitive = input.caseSensitive ?? false;
+
+  const result = grepVaultSources({
+    manifest: options.manifest,
+    pattern: input.pattern,
+    mode,
+    caseSensitive,
+    sourceId,
+    allowedSourceRefIds: options.acl.allowedSourceRefIds,
+    maxMatches: effectiveMax,
+    env: options.env,
+    rootResolver: options.rootResolver,
+  });
+
+  return {
+    vaultId: options.manifest.id,
+    pattern: input.pattern,
+    mode,
+    caseSensitive,
+    ...result,
+  };
+}
+
+/**
+ * Executes `vault_fuzzy_find`: enforces `vault:read` capability and
+ * `allowedSourceRefIds` ACL confinement, then ranks confined Vault file paths
+ * using `fzf` extended matching.
+ *
+ * @param options Active MCP server Vault, database, ledger, and ACL options.
+ * @param input Fuzzy query, optional `sourceId` filter, and `maxResults`.
+ * @returns Ranked fuzzy file matches with codepoint highlight indices.
+ * @throws {KveriaMcpError} On capability denial, scope violation, or invalid bounds.
+ */
+export function executeVaultFuzzyFind(
+  options: KveriaMcpServerOptions,
+  input: McpVaultFuzzyFindInput,
+): McpVaultFuzzyFindResult {
+  const sourceId = validateOptionalScopedSourceId(options, input.sourceId);
+
+  if (typeof input.query !== "string") {
+    throw new KveriaMcpError("INVALID_ARGUMENT", "query must be a string.");
+  }
+
+  const rawMax = input.maxResults ?? DEFAULT_MCP_FUZZY_RESULTS;
+  if (!Number.isInteger(rawMax) || rawMax <= 0) {
+    throw new KveriaMcpError(
+      "INVALID_ARGUMENT",
+      `maxResults must be a positive integer; received ${String(rawMax)}.`,
+    );
+  }
+  const effectiveMax = Math.min(rawMax, MAX_MCP_FUZZY_RESULTS);
+
+  const result = fuzzyFindVaultFiles({
+    manifest: options.manifest,
+    query: input.query,
+    sourceId,
+    allowedSourceRefIds: options.acl.allowedSourceRefIds,
+    maxResults: effectiveMax,
+    env: options.env,
+    rootResolver: options.rootResolver,
+  });
+
+  return {
+    vaultId: options.manifest.id,
+    query: input.query,
+    ...result,
+  };
 }

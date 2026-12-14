@@ -27,6 +27,8 @@ import {
   type McpProposalDecision,
   type McpQueryClosureResult,
   type McpReadSpanResult,
+  type McpVaultFuzzyFindResult,
+  type McpVaultGrepResult,
   type VaultDatabase,
   type VaultManifest,
 } from "@kveria/core";
@@ -432,6 +434,8 @@ describe("Kveria Local MCP Server & kveria mcp serve CLI", () => {
         "kvcs_get_evidence",
         "kvcs_propose_assertion",
         "kvcs_query_closure",
+        "vault_fuzzy_find",
+        "vault_grep",
         "vault_read_span",
       ]);
 
@@ -1072,6 +1076,8 @@ describe("Kveria Local MCP Server & kveria mcp serve CLI", () => {
         "kvcs_get_evidence",
         "kvcs_propose_assertion",
         "kvcs_query_closure",
+        "vault_fuzzy_find",
+        "vault_grep",
         "vault_read_span",
       ]);
 
@@ -1360,6 +1366,145 @@ describe("Kveria Local MCP Server & kveria mcp serve CLI", () => {
       expect(
         parseToolJson<{ error: { code: string } }>(fifoRes).error.code,
       ).toBe("INVALID_ARGUMENT");
+    } finally {
+      await client.close();
+      await mcp.close();
+      fixture.ledger.close();
+      fixture.database.close();
+    }
+  });
+
+  test("vault_grep and vault_fuzzy_find enforce capability lattice, ACL SourceRef scope, and ReDoS bounds", async () => {
+    const fixture = await createTestVaultFixture();
+    // Write a sensitive .env inside src-main to verify exclusion
+    writeFileSync(
+      join(fixture.mainSourceDir, ".env"),
+      "SECRET_HELIOS_KEY=do_not_expose\n",
+      "utf8",
+    );
+
+    const mcp = createKveriaMcpServer({
+      manifest: fixture.manifest,
+      vaultDir: fixture.rootDir,
+      database: fixture.database,
+      ledger: fixture.ledger,
+      acl: makeAcl(fixture, {
+        allowedSourceRefIds: ["src-main"],
+      }),
+      env: fixture.env,
+    });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "grep-fuzzy-client", version: "0.0.1" });
+
+    try {
+      await Promise.all([mcp.server.connect(st), client.connect(ct)]);
+
+      const toolsList = await client.listTools();
+      const toolNames = toolsList.tools.map((t) => t.name).sort();
+      expect(toolNames).toEqual([
+        "kvcs_get_evidence",
+        "kvcs_propose_assertion",
+        "kvcs_query_closure",
+        "vault_fuzzy_find",
+        "vault_grep",
+        "vault_read_span",
+      ]);
+
+      // 1. vault_grep only searches ACL-allowed src-main (never src-private or .env)
+      const grepRes = await client.callTool({
+        name: "vault_grep",
+        arguments: {
+          pattern: "Nebula",
+          mode: "literal",
+        },
+      });
+      expect(grepRes.isError).toBeUndefined();
+      const grepPayload = parseToolJson<McpVaultGrepResult>(grepRes);
+      expect(grepPayload.matches).toEqual([]);
+      expect(grepPayload.searchedFiles).toBe(1);
+
+      const mainRes = await client.callTool({
+        name: "vault_grep",
+        arguments: {
+          vaultPath: fixture.manifest.id,
+          pattern: "Helios",
+          mode: "regex",
+          caseSensitive: true,
+        },
+      });
+      expect(mainRes.isError).toBeUndefined();
+      const mainPayload = parseToolJson<McpVaultGrepResult>(mainRes);
+      expect(mainPayload.matches.length).toBe(1);
+      expect(
+        mainPayload.matches.every((m) => m.sourceRefId === "src-main"),
+      ).toBe(true);
+      expect(
+        mainPayload.matches.some((m) => m.relativePath.includes(".env")),
+      ).toBe(false);
+
+      // 2. ReDoS pattern rejected with INVALID_ARGUMENT
+      const redosRes = await client.callTool({
+        name: "vault_grep",
+        arguments: {
+          pattern: "(a+)+",
+          mode: "regex",
+        },
+      });
+      expect(redosRes.isError).toBe(true);
+      expect(
+        parseToolJson<{ error: { code: string } }>(redosRes).error.code,
+      ).toBe("INVALID_ARGUMENT");
+
+      // 3. Out-of-ACL sourceId rejected with SCOPE_FORBIDDEN
+      const forbiddenGrep = await client.callTool({
+        name: "vault_grep",
+        arguments: {
+          pattern: "Nebula",
+          sourceId: "src-private",
+        },
+      });
+      expect(forbiddenGrep.isError).toBe(true);
+      expect(
+        parseToolJson<{ error: { code: string } }>(forbiddenGrep).error.code,
+      ).toBe("SCOPE_FORBIDDEN");
+
+      // 4. Out-of-bound vaultPath rejected with SCOPE_FORBIDDEN
+      const badVaultPath = await client.callTool({
+        name: "vault_grep",
+        arguments: {
+          vaultPath: "/tmp/unrelated-vault",
+          pattern: "Helios",
+        },
+      });
+      expect(badVaultPath.isError).toBe(true);
+      expect(
+        parseToolJson<{ error: { code: string } }>(badVaultPath).error.code,
+      ).toBe("SCOPE_FORBIDDEN");
+
+      // 5. vault_fuzzy_find ranks allowed files and enforces ACL
+      const fuzzyRes = await client.callTool({
+        name: "vault_fuzzy_find",
+        arguments: {
+          query: "hlmd",
+        },
+      });
+      expect(fuzzyRes.isError).toBeUndefined();
+      const fuzzyPayload = parseToolJson<McpVaultFuzzyFindResult>(fuzzyRes);
+      expect(fuzzyPayload.totalCandidates).toBe(1);
+      expect(fuzzyPayload.matches[0]?.relativePath).toBe("helios.md");
+      expect(fuzzyPayload.matches[0]?.positions.length).toBeGreaterThan(0);
+
+      const forbiddenFuzzy = await client.callTool({
+        name: "vault_fuzzy_find",
+        arguments: {
+          query: "sec",
+          sourceId: "src-private",
+        },
+      });
+      expect(forbiddenFuzzy.isError).toBe(true);
+      expect(
+        parseToolJson<{ error: { code: string } }>(forbiddenFuzzy).error.code,
+      ).toBe("SCOPE_FORBIDDEN");
     } finally {
       await client.close();
       await mcp.close();

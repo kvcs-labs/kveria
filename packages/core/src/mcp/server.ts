@@ -11,13 +11,15 @@ import {
   executeKvcsGetEvidence,
   executeKvcsProposeAssertion,
   executeKvcsQueryClosure,
+  executeVaultFuzzyFind,
+  executeVaultGrep,
   executeVaultReadSpan,
 } from "./tools.ts";
 import { KveriaMcpError, type KveriaMcpServerOptions } from "./types.ts";
 
 /** Handle returned by `createKveriaMcpServer`. */
 export interface KveriaMcpServerHandle {
-  /** Configured `McpServer` instance with all 4 Kveria Vault tools registered. */
+  /** Configured `McpServer` instance with all 6 Kveria Vault tools registered. */
   readonly server: McpServer;
   /** Closes the underlying `McpServer` and attached transport cleanly. */
   close(): Promise<void>;
@@ -181,9 +183,10 @@ async function runMcpTool<T extends object>(
 
 /**
  * Instantiates a Kveria Local `McpServer` bound to an open Vault database,
- * KVCS WASM ledger, and 6-layer capability/horizon ACL, registering all four
+ * KVCS WASM ledger, and 6-layer capability/horizon ACL, registering all six
  * core tools (`kvcs_query_closure`, `kvcs_get_evidence`,
- * `kvcs_propose_assertion`, `vault_read_span`).
+ * `kvcs_propose_assertion`, `vault_read_span`, `vault_grep`,
+ * `vault_fuzzy_find`).
  *
  * @param options Vault manifest, database, ledger, ACL, and optional proposal hook.
  * @returns Configured `McpServer` and async `close()` handle.
@@ -294,6 +297,49 @@ export function createKveriaMcpServer(
       },
     },
     (args) => runMcpTool(() => executeVaultReadSpan(options, args)),
+  );
+
+  server.registerTool(
+    "vault_grep",
+    {
+      description:
+        "Search confined SourceRef files on disk by literal substring or bounded ReDoS-safe regular expression, returning exact line, column, and UTF-8 byte offsets while skipping binaries and files > 4 MiB.",
+      inputSchema: {
+        vaultPath: z.string().min(1).optional(),
+        pattern: z.string().min(1),
+        mode: z.enum(["literal", "regex"]).optional(),
+        caseSensitive: z.boolean().optional(),
+        sourceId: z.string().min(1).optional(),
+        maxMatches: z.number().int().positive().max(500).optional(),
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    (args) => runMcpTool(() => executeVaultGrep(options, args)),
+  );
+
+  server.registerTool(
+    "vault_fuzzy_find",
+    {
+      description:
+        "Fuzzy-find confined SourceRef file paths inside the active Vault using fzf extended matching while enforcing SourceRef ACL scope.",
+      inputSchema: {
+        query: z.string(),
+        sourceId: z.string().min(1).optional(),
+        maxResults: z.number().int().positive().max(200).optional(),
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    (args) => runMcpTool(() => executeVaultFuzzyFind(options, args)),
   );
 
   return {

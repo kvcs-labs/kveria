@@ -1,6 +1,11 @@
 import type { EnvMap } from "../paths.ts";
 import type { KvcsVaultLedger } from "../kvcs/ledger.ts";
+import type {
+  VaultGrepMatch,
+  VaultGrepMode,
+} from "../retrieval/fuzzy-and-grep-browser.ts";
 import type { GroundedEvidenceCard } from "../retrieval/qcce-wasm.ts";
+import type { FuzzyVaultFileMatch } from "../retrieval/vault-grep.ts";
 import type { CapabilityGrantMode } from "../security/lattice.ts";
 import type { VaultDatabase } from "../storage/vault-database.ts";
 import type { VaultManifest } from "../vault/manifest.ts";
@@ -342,6 +347,70 @@ export interface McpReadSpanResult {
   readonly totalBytes: number;
   /** Lowercase SHA-256 hex digest of `text`. */
   readonly quoteSha256: string;
+}
+
+/** Input payload accepted by `vault_grep`. */
+export interface McpVaultGrepInput {
+  /** Optional Vault ID, directory, or manifest path verified against the bound Vault. */
+  readonly vaultPath?: string;
+  /** Literal substring or ReDoS-safe regex pattern to search for. */
+  readonly pattern: string;
+  /** Matching mode (`"literal"` by default, or `"regex"`). */
+  readonly mode?: VaultGrepMode;
+  /** Whether matching is case-sensitive (default `false`). */
+  readonly caseSensitive?: boolean;
+  /** Optional `SourceRef.id` filter within ACL scope. */
+  readonly sourceId?: string;
+  /** Maximum matches returned (default `100`, capped at `500`). */
+  readonly maxMatches?: number;
+}
+
+/** Lexical/regex grep result returned by `vault_grep`. */
+export interface McpVaultGrepResult {
+  /** Active Vault identifier. */
+  readonly vaultId: string;
+  /** Search pattern executed. */
+  readonly pattern: string;
+  /** Matching mode applied. */
+  readonly mode: VaultGrepMode;
+  /** Whether case-sensitive matching was enforced. */
+  readonly caseSensitive: boolean;
+  /** Deterministically sorted matches within allowed `SourceRef` roots. */
+  readonly matches: readonly VaultGrepMatch[];
+  /** Total matches found before capping. */
+  readonly totalMatches: number;
+  /** Whether results were truncated by `maxMatches`. */
+  readonly truncated: boolean;
+  /** Number of confined non-binary text files searched. */
+  readonly searchedFiles: number;
+  /** Number of binary files skipped. */
+  readonly skippedBinaryFiles: number;
+  /** Number of files exceeding 4 MiB skipped. */
+  readonly skippedOversizeFiles: number;
+}
+
+/** Input payload accepted by `vault_fuzzy_find`. */
+export interface McpVaultFuzzyFindInput {
+  /** Fuzzy or `fzf` extended-syntax query string. */
+  readonly query: string;
+  /** Optional `SourceRef.id` filter within ACL scope. */
+  readonly sourceId?: string;
+  /** Maximum ranked file entries returned (default `50`, capped at `200`). */
+  readonly maxResults?: number;
+}
+
+/** Fuzzy file discovery result returned by `vault_fuzzy_find`. */
+export interface McpVaultFuzzyFindResult {
+  /** Active Vault identifier. */
+  readonly vaultId: string;
+  /** Query string executed. */
+  readonly query: string;
+  /** Ranked file matches within allowed `SourceRef` roots. */
+  readonly matches: readonly FuzzyVaultFileMatch[];
+  /** Total confined files evaluated. */
+  readonly totalCandidates: number;
+  /** Whether results were truncated by `maxResults`. */
+  readonly truncated: boolean;
 }
 
 /** Callback invoked when `kvcs_propose_assertion` verifies a valid grounded proposal. */

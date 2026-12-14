@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  grepVaultSources,
   openKvcsVaultLedger,
   openVaultDatabase,
   reconcileVault,
@@ -18,6 +19,8 @@ import {
   type SourceRef,
   type SqliteIntegrityReport,
   type VaultDatabase,
+  type VaultGrepMatch,
+  type VaultGrepMode,
   type VaultManifest,
 } from "@kveria/core";
 import { readFlagValue } from "./flag-utils.ts";
@@ -30,6 +33,8 @@ const POSITIVE_INT_PATTERN = /^[1-9]\d*$/;
 
 const RECONCILE_USAGE =
   "Usage: kveria vault reconcile <vault> [--dry-run] [--confirm-missing] [--json]";
+const VAULT_GREP_USAGE =
+  'Usage: kveria vault grep <vault> "<pattern>" [--regex] [--case-sensitive] [--source-id <id>] [--max <n>] [--json]';
 const QUERY_USAGE =
   'Usage: kveria query <vault> "<question>" [--as-of <YYYY-MM-DD>] [--horizon <int>] [--max-cards <int>] [--json]';
 const DOCTOR_VAULT_USAGE =
@@ -949,4 +954,173 @@ export async function runVaultDoctorCommand(
   } finally {
     closeVaultHandles(ledger, database);
   }
+}
+
+interface VaultGrepJsonReport {
+  readonly vaultId: string;
+  readonly pattern: string;
+  readonly mode: VaultGrepMode;
+  readonly caseSensitive: boolean;
+  readonly matches: readonly VaultGrepMatch[];
+  readonly totalMatches: number;
+  readonly truncated: boolean;
+  readonly searchedFiles: number;
+  readonly skippedBinaryFiles: number;
+  readonly skippedOversizeFiles: number;
+}
+
+function formatVaultGrepHumanReport(report: VaultGrepJsonReport): string {
+  const lines: string[] = [
+    `Vault Grep: ${report.vaultId} (${report.mode}${report.caseSensitive ? ", case-sensitive" : ""})`,
+    `  Pattern: ${report.pattern}`,
+    `  Matches: ${report.matches.length}${report.truncated ? ` (truncated from ${report.totalMatches})` : ""} | Files Searched: ${report.searchedFiles} | Skipped Binary: ${report.skippedBinaryFiles} | Skipped >4MiB: ${report.skippedOversizeFiles}`,
+  ];
+  for (const hit of report.matches) {
+    lines.push(
+      `  ${hit.sourceRefId}:${hit.relativePath}:${hit.line}:${hit.column} [byte=${hit.utf8ByteOffset}]: ${hit.lineText}`,
+    );
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+/**
+ * Executes `kveria vault grep <vault> "<pattern>" [--regex] [--case-sensitive] [--source-id <id>] [--max <n>] [--json]`.
+ *
+ * @param args CLI arguments following `vault grep`.
+ * @param env Environment variable overrides (defaults to `process.env`).
+ * @returns Exit code `0` on valid search (even when 0 matches), or `1` on invalid arguments/manifest/regex.
+ */
+function executeVaultGrepCommand(
+  args: readonly string[],
+  env: EnvMap = process.env,
+): CliExecutionResult {
+  const positionals: string[] = [];
+  let mode: VaultGrepMode = "literal";
+  let caseSensitive = false;
+  let sourceId: string | undefined;
+  let maxMatches: number | undefined;
+  let asJson = false;
+
+  try {
+    for (let i = 0; i < args.length; i += 1) {
+      const arg = args[i]!;
+      if (arg === "--regex") {
+        mode = "regex";
+      } else if (arg === "--case-sensitive") {
+        caseSensitive = true;
+      } else if (arg === "--json") {
+        asJson = true;
+      } else if (arg === "--source-id" || arg.startsWith("--source-id=")) {
+        const parsed = readFlagValue(args, i, "--source-id");
+        i = parsed.nextIndex;
+        const trimmed = parsed.value.trim();
+        if (trimmed.length === 0) {
+          return formatErrorResult(
+            "Flag --source-id requires a non-empty SourceRef ID.",
+            VAULT_GREP_USAGE,
+          );
+        }
+        sourceId = trimmed;
+      } else if (arg === "--max" || arg.startsWith("--max=")) {
+        const parsed = readFlagValue(args, i, "--max");
+        i = parsed.nextIndex;
+        if (!POSITIVE_INT_PATTERN.test(parsed.value)) {
+          return formatErrorResult(
+            `Flag --max must be a positive integer; received "${parsed.value}".`,
+            VAULT_GREP_USAGE,
+          );
+        }
+        maxMatches = Number(parsed.value);
+      } else if (arg.startsWith("-")) {
+        return formatErrorResult(`Unknown option: ${arg}`, VAULT_GREP_USAGE);
+      } else {
+        positionals.push(arg);
+      }
+    }
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    return formatErrorResult(message, VAULT_GREP_USAGE);
+  }
+
+  if (positionals.length < 2) {
+    return formatErrorResult(
+      "Missing required <vault> and <pattern> arguments.",
+      VAULT_GREP_USAGE,
+    );
+  }
+  if (positionals.length > 2) {
+    return formatErrorResult(
+      `Unexpected extra argument: ${positionals[2]}`,
+      VAULT_GREP_USAGE,
+    );
+  }
+
+  const vaultArg = positionals[0]!;
+  const pattern = positionals[1]!;
+  if (pattern.length === 0) {
+    return formatErrorResult(
+      "Search pattern must be non-empty.",
+      VAULT_GREP_USAGE,
+    );
+  }
+
+  let manifest: VaultManifest;
+  try {
+    manifest = loadValidatedVaultManifest(vaultArg, env);
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    return formatErrorResult(message);
+  }
+
+  if (
+    sourceId !== undefined &&
+    !manifest.sources.some((src) => src.id === sourceId)
+  ) {
+    return formatErrorResult(
+      `SourceRef "${sourceId}" is not declared in Vault "${manifest.id}".`,
+    );
+  }
+
+  try {
+    const grepResult = grepVaultSources({
+      manifest,
+      pattern,
+      mode,
+      caseSensitive,
+      sourceId,
+      maxMatches,
+      env,
+      rootResolver: (rootUri) => resolveSourceRootUri(rootUri, env),
+    });
+
+    const report: VaultGrepJsonReport = {
+      vaultId: manifest.id,
+      pattern,
+      mode,
+      caseSensitive,
+      ...grepResult,
+    };
+
+    const stdout = asJson
+      ? `${JSON.stringify(report, null, 2)}\n`
+      : formatVaultGrepHumanReport(report);
+    return { exitCode: 0, stdout, stderr: "" };
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    return formatErrorResult(`Vault grep failed: ${message}`);
+  }
+}
+
+/**
+ * Executes `kveria vault grep <vault> "<pattern>" [--regex] [--case-sensitive] [--source-id <id>] [--max <n>] [--json]`.
+ *
+ * @param args CLI arguments following `vault grep`.
+ * @param env Environment variable overrides (defaults to `process.env`).
+ * @returns Exit code `0` on valid search (even when 0 matches), or `1` on invalid arguments/manifest/regex.
+ */
+export function runVaultGrepCommand(
+  args: readonly string[],
+  env: EnvMap = process.env,
+): Promise<CliExecutionResult> {
+  return Promise.resolve(executeVaultGrepCommand(args, env));
 }

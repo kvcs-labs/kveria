@@ -8,11 +8,14 @@ import {
   createDefaultProfile,
   createQuickstartVaultManifest,
   detectKeybindingConflicts,
+  grepInMemoryDocuments,
   normalizeProfileConfig,
   resolveKeybindings,
+  validateSafeRegexPattern,
   verifyVimActivationCommand,
   type AccentSeedId,
   type ExplorerViewMode,
+  type InMemoryGrepDocument,
   type LocaleId,
   type ProfileAppearanceConfig,
   type ProfileAvatarConfig,
@@ -20,6 +23,9 @@ import {
   type ProfileEditorBehaviorConfig,
   type ThemeMode,
   type VaultFileGroup,
+  type VaultGrepMatch,
+  type VaultGrepMode,
+  type VaultGrepResult,
   type VaultItemCustomization,
   type VaultManifest,
   type WorkspaceWmConfig,
@@ -115,6 +121,15 @@ export type WorkbenchTabId = "notes" | "reader" | "evidence" | "agents";
 /** Mode for Command Palette `<dialog>` (`"commands"` vs `"quick-open"`). */
 export type CommandPaletteMode = "commands" | "quick-open";
 
+/** Pending editor cursor/scroll target triggered by Vault Grep or navigation. */
+export interface PendingJumpLocation {
+  readonly notePath: string;
+  readonly line: number;
+  readonly utf8ByteOffset: number;
+  readonly matchLength: number;
+  readonly seq: number;
+}
+
 /** Per-note-path editor buffer keeping split/multi-tab notes isolated. */
 export interface NoteBufferEntry {
   readonly text: string;
@@ -163,6 +178,14 @@ export interface WorkbenchState {
   readonly inspectorOpen: boolean;
   readonly commandPaletteOpen: boolean;
   readonly commandPaletteMode: CommandPaletteMode;
+  readonly vaultGrepOpen: boolean;
+  readonly vaultGrepQuery: string;
+  readonly vaultGrepMode: VaultGrepMode;
+  readonly vaultGrepCaseSensitive: boolean;
+  readonly vaultGrepLoading: boolean;
+  readonly vaultGrepError: string | null;
+  readonly vaultGrepResult: VaultGrepResult | null;
+  readonly pendingJumpLocation: PendingJumpLocation | null;
   readonly agentTerminalOpen: boolean;
   readonly ptyCapabilityApproved: boolean;
   readonly ptySessions: readonly PtySessionRecord[];
@@ -299,6 +322,18 @@ export interface WorkbenchState {
   toggleInspector: () => void;
   setInspectorOpen: (open: boolean) => void;
   setCommandPaletteOpen: (open: boolean, mode?: CommandPaletteMode) => void;
+  setVaultGrepOpen: (open: boolean) => void;
+  setVaultGrepQuery: (query: string) => void;
+  setVaultGrepMode: (mode: VaultGrepMode) => void;
+  setVaultGrepCaseSensitive: (caseSensitive: boolean) => void;
+  runVaultGrep: (overrides?: {
+    readonly pattern?: string;
+    readonly mode?: VaultGrepMode;
+    readonly caseSensitive?: boolean;
+    readonly sourceId?: string;
+    readonly maxMatches?: number;
+  }) => Promise<VaultGrepResult | null>;
+  jumpToVaultGrepMatch: (match: VaultGrepMatch, openInNewTab?: boolean) => void;
   toggleAgentTerminal: () => void;
   setPtyCapabilityApproved: (approved: boolean) => void;
   openPtySession: (
@@ -338,7 +373,10 @@ export interface WorkbenchState {
   ) => void;
   toggleExplorerFolder: (folderId: string) => void;
   setExplorerSearchQuery: (query: string) => void;
-  selectExplorerNode: (nodeId: string) => void;
+  selectExplorerNode: (
+    nodeId: string,
+    options?: { readonly openInNewTab?: boolean },
+  ) => void;
   ingestDroppedFiles: (files: readonly DroppedFileEntry[]) => void;
   updateAvatar: (avatar: ProfileAvatarConfig) => void;
   setExplorerViewMode: (mode: ExplorerViewMode) => void;
@@ -726,6 +764,114 @@ function mapPtyErrorMessage(rawError: unknown, locale: LocaleId): string {
   return sanitizeUserErrorMessage(rawError, locale);
 }
 
+function collectInMemoryGrepDocs(
+  nodes: readonly VaultExplorerNode[],
+  noteBuffersByPath: Readonly<Record<string, NoteBufferEntry>>,
+  activeNotePath: string | null,
+  activeDocumentText: string,
+): InMemoryGrepDocument[] {
+  const docs: InMemoryGrepDocument[] = [];
+  const seenPaths = new Set<string>();
+
+  const computeRelativePath = (node: VaultExplorerNode): string => {
+    const clean = node.path.replace(/\\/g, "/");
+    const marker = `/${node.sourceRefId}/`;
+    const markerIdx = clean.indexOf(marker);
+    if (markerIdx !== -1) {
+      return clean.slice(markerIdx + marker.length);
+    }
+    const parts = clean.split("/").filter((seg) => seg.length > 0);
+    if (parts.length >= 2) {
+      return parts.slice(-2).join("/");
+    }
+    return node.name;
+  };
+
+  const visit = (list: readonly VaultExplorerNode[]): void => {
+    for (const node of list) {
+      if (node.kind === "note") {
+        const bufferText = noteBuffersByPath[node.path]?.text;
+        const text =
+          bufferText ??
+          (node.path === activeNotePath
+            ? activeDocumentText
+            : node.documentText);
+        if (text !== undefined && !seenPaths.has(node.path)) {
+          seenPaths.add(node.path);
+          docs.push({
+            sourceRefId: node.sourceRefId,
+            docPath: node.path,
+            relativePath: computeRelativePath(node),
+            text,
+          });
+        }
+      }
+      if (node.children !== undefined) {
+        visit(node.children);
+      }
+    }
+  };
+
+  visit(nodes);
+
+  if (
+    activeNotePath !== null &&
+    !seenPaths.has(activeNotePath) &&
+    activeDocumentText.length > 0
+  ) {
+    const clean = activeNotePath.replace(/\\/g, "/");
+    const name = clean.split("/").pop() ?? clean;
+    docs.push({
+      sourceRefId: "active-buffer",
+      docPath: activeNotePath,
+      relativePath: name,
+      text: activeDocumentText,
+    });
+  }
+
+  return docs;
+}
+
+function findExplorerNodeForGrepMatch(
+  nodes: readonly VaultExplorerNode[],
+  match: VaultGrepMatch,
+): VaultExplorerNode | null {
+  const targetNormalized = match.docPath.replace(/\\/g, "/");
+  const relSuffix = `/${match.relativePath.replace(/\\/g, "/")}`;
+
+  const search = (
+    list: readonly VaultExplorerNode[],
+    predicate: (node: VaultExplorerNode) => boolean,
+  ): VaultExplorerNode | null => {
+    for (const node of list) {
+      if (node.kind !== "folder" && predicate(node)) {
+        return node;
+      }
+      if (node.children !== undefined) {
+        const child = search(node.children, predicate);
+        if (child !== null) {
+          return child;
+        }
+      }
+    }
+    return null;
+  };
+
+  return (
+    search(
+      nodes,
+      (node) => node.path.replace(/\\/g, "/") === targetNormalized,
+    ) ??
+    search(
+      nodes,
+      (node) =>
+        node.sourceRefId === match.sourceRefId &&
+        node.path.replace(/\\/g, "/").endsWith(relSuffix),
+    ) ??
+    search(nodes, (node) => node.path.replace(/\\/g, "/").endsWith(relSuffix))
+  );
+}
+
 function normalizeNoteNameInput(rawName: string): string {
   const trimmed = rawName.trim().split(/[\\/]/).pop()?.trim() ?? "";
   if (trimmed.length === 0) {
@@ -944,6 +1090,14 @@ export function createWorkbenchStore(
       inspectorOpen: initial.inspectorOpen ?? true,
       commandPaletteOpen: false,
       commandPaletteMode: "commands",
+      vaultGrepOpen: false,
+      vaultGrepQuery: "",
+      vaultGrepMode: "literal",
+      vaultGrepCaseSensitive: false,
+      vaultGrepLoading: false,
+      vaultGrepError: null,
+      vaultGrepResult: null,
+      pendingJumpLocation: null,
       agentTerminalOpen: initial.agentTerminalOpen ?? false,
       ptyCapabilityApproved: initial.ptyCapabilityApproved ?? false,
       ptySessions: initial.ptySessions ?? [],
@@ -1911,6 +2065,7 @@ export function createWorkbenchStore(
                     lastSavedDocumentText: lastSaved,
                     noteDirty: dirty,
                     noteSaveNotice: null,
+                    pendingJumpLocation: null,
                   }
                 : {}),
               ...(targetNodeId !== null
@@ -1929,6 +2084,7 @@ export function createWorkbenchStore(
             activeDocumentText: text,
             noteDirty: text !== prev.lastSavedDocumentText,
             noteSaveNotice: null,
+            pendingJumpLocation: null,
             ...(prev.activeExplorerNodeId !== null
               ? {
                   explorerSources: updateNodeTextInTree(
@@ -1972,6 +2128,10 @@ export function createWorkbenchStore(
               const isCurrent =
                 prev.activeNotePath === res.filePath ||
                 prev.activeNotePath === notePath;
+              const matchesPendingJump =
+                prev.pendingJumpLocation !== null &&
+                (prev.pendingJumpLocation.notePath === res.filePath ||
+                  prev.pendingJumpLocation.notePath === notePath);
               return {
                 noteBuffersByPath: {
                   ...prev.noteBuffersByPath,
@@ -1992,6 +2152,15 @@ export function createWorkbenchStore(
                       activeDocumentText: res.content,
                       lastSavedDocumentText: res.content,
                       noteDirty: false,
+                    }
+                  : {}),
+                ...(matchesPendingJump && prev.pendingJumpLocation !== null
+                  ? {
+                      pendingJumpLocation: {
+                        ...prev.pendingJumpLocation,
+                        notePath: res.filePath,
+                        seq: prev.pendingJumpLocation.seq + 1,
+                      },
                     }
                   : {}),
               };
@@ -2539,6 +2708,212 @@ export function createWorkbenchStore(
         }));
       },
 
+      setVaultGrepOpen: (open) => {
+        set((prev) => ({
+          vaultGrepOpen: open,
+          ...(open ? {} : { vaultGrepLoading: false }),
+          ...(open && prev.vaultGrepError !== null
+            ? { vaultGrepError: null }
+            : {}),
+        }));
+      },
+
+      setVaultGrepQuery: (query) => {
+        set({ vaultGrepQuery: query });
+      },
+
+      setVaultGrepMode: (mode) => {
+        set({ vaultGrepMode: mode, vaultGrepError: null });
+      },
+
+      setVaultGrepCaseSensitive: (caseSensitive) => {
+        set({ vaultGrepCaseSensitive: caseSensitive });
+      },
+
+      runVaultGrep: async (overrides) => {
+        const state = get();
+        const pattern = overrides?.pattern ?? state.vaultGrepQuery;
+        const mode = overrides?.mode ?? state.vaultGrepMode;
+        const caseSensitive =
+          overrides?.caseSensitive ?? state.vaultGrepCaseSensitive;
+
+        if (pattern.length === 0) {
+          set({
+            vaultGrepQuery: pattern,
+            vaultGrepMode: mode,
+            vaultGrepCaseSensitive: caseSensitive,
+            vaultGrepLoading: false,
+            vaultGrepError: null,
+            vaultGrepResult: null,
+          });
+          return null;
+        }
+
+        if (mode === "regex") {
+          try {
+            validateSafeRegexPattern(pattern);
+            new RegExp(pattern, caseSensitive ? "g" : "gi");
+          } catch (error: unknown) {
+            const detail =
+              error instanceof Error ? error.message : String(error);
+            set({
+              vaultGrepQuery: pattern,
+              vaultGrepMode: mode,
+              vaultGrepCaseSensitive: caseSensitive,
+              vaultGrepLoading: false,
+              vaultGrepError: detail,
+              vaultGrepResult: null,
+            });
+            return null;
+          }
+        }
+
+        set({
+          vaultGrepQuery: pattern,
+          vaultGrepMode: mode,
+          vaultGrepCaseSensitive: caseSensitive,
+          vaultGrepLoading: true,
+          vaultGrepError: null,
+        });
+
+        try {
+          const bridge = getKveriaBridge();
+          if (bridge?.vaultGrep !== undefined && state.activeVault !== null) {
+            const response = await bridge.vaultGrep({
+              vaultId: state.activeVault.id,
+              pattern,
+              mode,
+              caseSensitive,
+              ...(overrides?.sourceId !== undefined
+                ? { sourceId: overrides.sourceId }
+                : {}),
+              maxMatches: overrides?.maxMatches ?? 200,
+            });
+            const result: VaultGrepResult = {
+              matches: response.matches,
+              totalMatches: response.totalMatches,
+              truncated: response.truncated,
+              searchedFiles: response.searchedFiles,
+              skippedBinaryFiles: response.skippedBinaryFiles,
+              skippedOversizeFiles: response.skippedOversizeFiles,
+            };
+            set({
+              vaultGrepLoading: false,
+              vaultGrepError: null,
+              vaultGrepResult: result,
+            });
+            return result;
+          }
+
+          const docs = collectInMemoryGrepDocs(
+            state.explorerSources,
+            state.noteBuffersByPath,
+            state.activeNotePath,
+            state.activeDocumentText,
+          );
+          const result = grepInMemoryDocuments(docs, {
+            pattern,
+            mode,
+            caseSensitive,
+            ...(overrides?.sourceId !== undefined
+              ? { sourceId: overrides.sourceId }
+              : {}),
+            maxMatches: overrides?.maxMatches ?? 200,
+          });
+          set({
+            vaultGrepLoading: false,
+            vaultGrepError: null,
+            vaultGrepResult: result,
+          });
+          return result;
+        } catch (error: unknown) {
+          set({
+            vaultGrepLoading: false,
+            vaultGrepError: sanitizeUserErrorMessage(error, get().locale),
+            vaultGrepResult: null,
+          });
+          return null;
+        }
+      },
+
+      jumpToVaultGrepMatch: (match, openInNewTab = false) => {
+        const state = get();
+        const matchingNode = findExplorerNodeForGrepMatch(
+          state.explorerSources,
+          match,
+        );
+
+        if (matchingNode !== null && matchingNode.kind === "media") {
+          set({ vaultGrepOpen: false });
+          get().selectExplorerNode(matchingNode.id, { openInNewTab });
+          return;
+        }
+
+        const targetPath = matchingNode?.path ?? match.docPath;
+        const fileName =
+          matchingNode?.name ??
+          targetPath.split(/[\\/]/).pop() ??
+          match.relativePath;
+
+        set((prev) => {
+          const existingBuffer = prev.noteBuffersByPath[targetPath];
+          const nextLayout = ensurePanelVisible(
+            prev.workspaceLayout,
+            "notes",
+            openInNewTab
+              ? {
+                  key: `note:${targetPath}`,
+                  title: fileName,
+                  notePath: targetPath,
+                }
+              : {
+                  title: fileName,
+                  notePath: targetPath,
+                },
+          );
+          const nextText = existingBuffer?.text ?? matchingNode?.documentText;
+          const nextLastSaved =
+            existingBuffer?.lastSavedText ?? matchingNode?.documentText;
+          const nextDirty = existingBuffer?.dirty ?? false;
+          const nextSeq = (prev.pendingJumpLocation?.seq ?? 0) + 1;
+
+          return {
+            vaultGrepOpen: false,
+            activeExplorerNodeId: matchingNode?.id ?? prev.activeExplorerNodeId,
+            activeTabId: "notes",
+            activeNotePath: targetPath,
+            noteSaveNotice: null,
+            cursorUtf8Offset: match.utf8ByteOffset,
+            pendingJumpLocation: {
+              notePath: targetPath,
+              line: match.line,
+              utf8ByteOffset: match.utf8ByteOffset,
+              matchLength: match.matchLength,
+              seq: nextSeq,
+            },
+            workspaceLayout: nextLayout,
+            layoutHistory: { ...prev.layoutHistory, present: nextLayout },
+            ...(nextText !== undefined && nextLastSaved !== undefined
+              ? {
+                  activeDocumentText: nextText,
+                  lastSavedDocumentText: nextLastSaved,
+                  noteDirty: nextDirty,
+                  noteBuffersByPath: {
+                    ...prev.noteBuffersByPath,
+                    [targetPath]: {
+                      text: nextText,
+                      lastSavedText: nextLastSaved,
+                      dirty: nextDirty,
+                    },
+                  },
+                }
+              : {}),
+          };
+        });
+
+        void get().loadNotePathIntoBuffer(targetPath);
+      },
+
       toggleAgentTerminal: () => {
         set((prev) => ({ agentTerminalOpen: !prev.agentTerminalOpen }));
       },
@@ -2854,12 +3229,13 @@ export function createWorkbenchStore(
         set({ explorerSearchQuery: query });
       },
 
-      selectExplorerNode: (nodeId) => {
+      selectExplorerNode: (nodeId, options) => {
         const state = get();
         const target = findNodeInTree(state.explorerSources, nodeId);
         if (target === null) {
           return;
         }
+        const openInNewTab = options?.openInNewTab === true;
         if (target.kind === "folder") {
           set({
             activeExplorerNodeId: nodeId,
@@ -2884,6 +3260,13 @@ export function createWorkbenchStore(
             const nextLayout = ensurePanelVisible(
               prev.workspaceLayout,
               "reader",
+              openInNewTab
+                ? {
+                    key: `explorer:${target.path}`,
+                    title: target.name,
+                    notePath: target.path,
+                  }
+                : undefined,
             );
             return {
               activeExplorerNodeId: nodeId,
@@ -2898,10 +3281,20 @@ export function createWorkbenchStore(
         }
         set((prev) => {
           const existingBuffer = prev.noteBuffersByPath[target.path];
-          const nextLayout = ensurePanelVisible(prev.workspaceLayout, "notes", {
-            title: target.name,
-            notePath: target.path,
-          });
+          const nextLayout = ensurePanelVisible(
+            prev.workspaceLayout,
+            "notes",
+            openInNewTab
+              ? {
+                  key: `note:${target.path}`,
+                  title: target.name,
+                  notePath: target.path,
+                }
+              : {
+                  title: target.name,
+                  notePath: target.path,
+                },
+          );
           const nextText = existingBuffer?.text ?? target.documentText;
           const nextLastSaved =
             existingBuffer?.lastSavedText ?? target.documentText;

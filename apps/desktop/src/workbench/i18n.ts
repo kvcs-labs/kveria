@@ -202,6 +202,25 @@ export interface WorkbenchTranslationCatalog {
   readonly commandPaletteCategoryAction: string;
   readonly commandPaletteCategoryNote: string;
   readonly commandPaletteCategoryTab: string;
+  readonly commandPaletteNewTabButton: string;
+  readonly commandPaletteQuickOpenHint: string;
+  readonly commandCmdVaultGrep: string;
+  readonly headerVaultGrepHint: string;
+  readonly vaultGrepTitle: string;
+  readonly vaultGrepSearchLabel: string;
+  readonly vaultGrepSearchPlaceholder: string;
+  readonly vaultGrepSearchButton: string;
+  readonly vaultGrepSearching: string;
+  readonly vaultGrepModeLiteral: string;
+  readonly vaultGrepModeRegex: string;
+  readonly vaultGrepCaseSensitive: string;
+  readonly vaultGrepEmptyPrompt: string;
+  readonly vaultGrepNoMatches: string;
+  readonly vaultGrepSummaryFormat: string;
+  readonly vaultGrepTruncatedNote: string;
+  readonly vaultGrepSkippedFormat: string;
+  readonly vaultGrepOpenNewTab: string;
+  readonly vaultGrepLocationLabel: string;
   readonly emptyOpenFolderPlaceholder: string;
   readonly emptyOpenFolderSubmit: string;
   readonly emptyOpenManifestPlaceholder: string;
@@ -539,6 +558,27 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     commandPaletteCategoryAction: "Action",
     commandPaletteCategoryNote: "Note",
     commandPaletteCategoryTab: "View",
+    commandPaletteNewTabButton: "New Tab",
+    commandPaletteQuickOpenHint: "Enter: active tab · Shift+Enter: new tab",
+    commandCmdVaultGrep: "Search Across Vault (Grep)",
+    headerVaultGrepHint: "Vault Grep ({shortcut})",
+    vaultGrepTitle: "Vault Grep Search",
+    vaultGrepSearchLabel: "Search Vault files",
+    vaultGrepSearchPlaceholder:
+      "Search text or bounded regex across Vault files...",
+    vaultGrepSearchButton: "Search",
+    vaultGrepSearching: "Searching...",
+    vaultGrepModeLiteral: "Literal",
+    vaultGrepModeRegex: "Regex .*",
+    vaultGrepCaseSensitive: "Case Aa",
+    vaultGrepEmptyPrompt:
+      "Enter a literal phrase or bounded regex to search across Vault files.",
+    vaultGrepNoMatches: "No matches found.",
+    vaultGrepSummaryFormat: "{shown} matches ({files} files searched)",
+    vaultGrepTruncatedNote: "Showing first {shown} of {total} matches",
+    vaultGrepSkippedFormat: "Skipped {binary} binary · {oversize} >4 MiB",
+    vaultGrepOpenNewTab: "New Tab",
+    vaultGrepLocationLabel: "Line {line}, Col {col} · UTF-8 byte {byte}",
     emptyOpenFolderPlaceholder: "/path/to/local/notes-folder",
     emptyOpenFolderSubmit: "Open Folder",
     emptyOpenManifestPlaceholder: "/path/to/my-vault.vault.jsonc",
@@ -881,6 +921,27 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     commandPaletteCategoryAction: "操作",
     commandPaletteCategoryNote: "笔记",
     commandPaletteCategoryTab: "视图",
+    commandPaletteNewTabButton: "新标签页",
+    commandPaletteQuickOpenHint:
+      "Enter：当前标签页打开 · Shift+Enter：新建标签页",
+    commandCmdVaultGrep: "全局检索 Vault 内容 (Grep)",
+    headerVaultGrepHint: "全局检索 ({shortcut})",
+    vaultGrepTitle: "Vault 全局内容检索",
+    vaultGrepSearchLabel: "检索 Vault 文件内容",
+    vaultGrepSearchPlaceholder: "输入关键字或安全正则表达式检索 Vault 文件...",
+    vaultGrepSearchButton: "检索",
+    vaultGrepSearching: "检索中...",
+    vaultGrepModeLiteral: "字面匹配",
+    vaultGrepModeRegex: "正则 .*",
+    vaultGrepCaseSensitive: "区分大小写 Aa",
+    vaultGrepEmptyPrompt: "输入字面文本或安全正则表达式以检索当前 Vault 文件。",
+    vaultGrepNoMatches: "未找到匹配项。",
+    vaultGrepSummaryFormat: "共 {shown} 处匹配（已检索 {files} 个文件）",
+    vaultGrepTruncatedNote: "仅显示前 {shown} / {total} 处匹配",
+    vaultGrepSkippedFormat:
+      "已跳过 {binary} 个二进制 · {oversize} 个超过 4 MiB 文件",
+    vaultGrepOpenNewTab: "新标签页",
+    vaultGrepLocationLabel: "第 {line} 行，第 {col} 列 · UTF-8 字节 {byte}",
     emptyOpenFolderPlaceholder: "/path/to/local/notes-folder",
     emptyOpenFolderSubmit: "打开文件夹",
     emptyOpenManifestPlaceholder: "/path/to/my-vault.vault.jsonc",

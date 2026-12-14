@@ -83,6 +83,14 @@ export {
 } from "./Icons.tsx";
 export { RecoveryBar, type RecoveryBarProps } from "./RecoveryBar.tsx";
 export { SettingsDialog, type SettingsDialogProps } from "./SettingsDialog.tsx";
+export {
+  VaultGrepDialog,
+  type VaultGrepDialogProps,
+} from "./VaultGrepDialog.tsx";
+export {
+  renderGrepLineHighlight,
+  renderHighlightedPositions,
+} from "./fuzzy-highlight.tsx";
 export { getKveriaBridge } from "./types.ts";
 export type {
   AgentRuntimePreference,

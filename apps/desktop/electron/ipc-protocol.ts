@@ -3,6 +3,7 @@ import {
   isSafeRasterImageDataUrl,
   normalizeChord,
   SUPPORTED_LOCALES,
+  validateSafeRegexPattern,
   type AccentSeedId,
   type CornerStyle,
   type DoctorReport,
@@ -24,6 +25,8 @@ import {
   type SqliteIntegrityReport,
   type ThemeMode,
   type VaultFileGroup,
+  type VaultGrepMatch,
+  type VaultGrepMode,
   type VaultItemCustomization,
   type VaultManifest,
   type WorkspaceWmConfig,
@@ -2580,5 +2583,109 @@ export function validateWindowDockBackPanelRequest(
     title,
     ...(notePath !== undefined ? { notePath } : {}),
     ...(restoreToLayout !== undefined ? { restoreToLayout } : {}),
+  };
+}
+
+/** IPC request payload for `kveria:vault:grep`. */
+export interface VaultGrepRequest {
+  readonly vaultId?: string;
+  readonly pattern: string;
+  readonly mode?: VaultGrepMode;
+  readonly caseSensitive?: boolean;
+  readonly sourceId?: string;
+  readonly maxMatches?: number;
+}
+
+/** IPC response payload for `kveria:vault:grep`. */
+export interface VaultGrepResponse {
+  readonly vaultId: string;
+  readonly pattern: string;
+  readonly mode: VaultGrepMode;
+  readonly caseSensitive: boolean;
+  readonly matches: readonly VaultGrepMatch[];
+  readonly totalMatches: number;
+  readonly truncated: boolean;
+  readonly searchedFiles: number;
+  readonly skippedBinaryFiles: number;
+  readonly skippedOversizeFiles: number;
+}
+
+const MAX_IPC_GREP_PATTERN_LENGTH = 512;
+
+/**
+ * Validates payload for `kveria:vault:grep`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultGrepRequest`.
+ * @throws {IpcProtocolError} If `pattern`, `mode`, `sourceId`, `vaultId`, or `maxMatches` is invalid or unsafe.
+ */
+export function validateVaultGrepRequest(payload: unknown): VaultGrepRequest {
+  const channel = IPC_CHANNELS.vaultGrep;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+
+  const rawPattern = record.pattern;
+  if (typeof rawPattern !== "string" || rawPattern.length === 0) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "pattern must be a non-empty string.",
+      channel,
+    );
+  }
+  assertNoControlOrNul(rawPattern, "pattern", channel);
+  if (rawPattern.length > MAX_IPC_GREP_PATTERN_LENGTH) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `pattern must not exceed ${MAX_IPC_GREP_PATTERN_LENGTH} characters.`,
+      channel,
+    );
+  }
+
+  let mode: VaultGrepMode | undefined;
+  if (record.mode !== undefined) {
+    if (record.mode !== "literal" && record.mode !== "regex") {
+      const modeDesc =
+        typeof record.mode === "string"
+          ? record.mode
+          : JSON.stringify(record.mode);
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Unsupported grep mode: "${modeDesc}".`,
+        channel,
+      );
+    }
+    mode = record.mode;
+  }
+
+  const caseSensitive = optionalBoolean(record, "caseSensitive", channel);
+  const sourceId =
+    record.sourceId !== undefined
+      ? requireSourceRefId(record, "sourceId", channel)
+      : undefined;
+  const maxMatches = optionalBoundedInt(record, "maxMatches", 1, 500, channel);
+
+  if (mode === "regex") {
+    try {
+      validateSafeRegexPattern(rawPattern);
+      new RegExp(rawPattern, caseSensitive ? "g" : "gi");
+    } catch (error: unknown) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        error instanceof Error ? error.message : String(error),
+        channel,
+      );
+    }
+  }
+
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    pattern: rawPattern,
+    ...(mode !== undefined ? { mode } : {}),
+    ...(caseSensitive !== undefined ? { caseSensitive } : {}),
+    ...(sourceId !== undefined ? { sourceId } : {}),
+    ...(maxMatches !== undefined ? { maxMatches } : {}),
   };
 }

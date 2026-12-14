@@ -35,6 +35,8 @@ import type {
   VaultCreateNoteResult,
   VaultCreateRequest,
   VaultCreateResult,
+  VaultGrepRequest,
+  VaultGrepResponse,
   VaultOpenRequest,
   VaultOpenResult,
   VaultReadNoteRequest,
@@ -92,6 +94,7 @@ export interface KveriaPreloadApi {
   createFolder(
     request: VaultCreateFolderRequest,
   ): Promise<VaultCreateFolderResult>;
+  vaultGrep(request: VaultGrepRequest): Promise<VaultGrepResponse>;
   queryQcce(request: QcceQueryRequest): Promise<QcceQueryResponse>;
   runDoctor(request: DoctorRunRequest): Promise<DoctorRunResponse>;
   installLocalPlugin(
@@ -208,6 +211,8 @@ export function createKveriaPreloadApi(
         IPC_CHANNELS.vaultCreateFolder,
         request,
       ),
+    vaultGrep: (request) =>
+      invokeChannel<VaultGrepResponse>(IPC_CHANNELS.vaultGrep, request),
     queryQcce: (request) =>
       invokeChannel<QcceQueryResponse>(IPC_CHANNELS.qcceQuery, request),
     runDoctor: (request) =>

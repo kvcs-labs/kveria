@@ -1,12 +1,17 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { KveriaApp } from "../../apps/desktop/src/app.tsx";
-import { verifyK5CitationSpan } from "../../apps/desktop/src/editor/index.ts";
+import {
+  verifyK5CitationSpan,
+  utf8OffsetToUtf16,
+} from "../../apps/desktop/src/editor/index.ts";
 import { DEMO_READER_ANCHORS } from "../../apps/desktop/src/reader/index.ts";
 import { createWorkbenchStore } from "../../apps/desktop/src/store.ts";
 import { applyProfileAppearanceToDocument } from "../../apps/desktop/src/theme-applier.ts";
 import {
+  CommandPaletteDialog,
   DEFAULT_WORKBENCH_DOCUMENT,
+  VaultGrepDialog,
   WORKBENCH_I18N_DICTIONARY,
   computeNoteStatistics,
   extractMarkdownHeadingOutline,
@@ -785,5 +790,189 @@ describe("Workbench UX (VaultExplorer, EvidenceInspector, RecoveryBar, SettingsD
       'data-testid="kveria-tex-inline-img"',
     );
     expect(readingAndSettingsHtml).not.toContain("<style");
+  });
+
+  test("12. Quick Open renders fzf-ranked highlights and opens active/new tabs; Vault Grep runs IPC & browser fallback and jumps to UTF-8 offset", async () => {
+    // 1. Quick Open (Mod+P) uses fuzzyMatchItems with <mark> highlights and New Tab action
+    const quickOpenHtml = renderToStaticMarkup(
+      <CommandPaletteDialog
+        open
+        locale="en"
+        mode="quick-open"
+        initialQuery="k5 spec"
+        items={[
+          {
+            id: "note-other",
+            label: "daily-journal.md",
+            path: "notes/daily-journal.md",
+            category: "note",
+            onExecute: () => undefined,
+          },
+          {
+            id: "note-k5",
+            label: "k5-offsets-spec.md",
+            path: "notes/k5-offsets-spec.md",
+            category: "note",
+            onExecute: () => undefined,
+          },
+        ]}
+        onClose={() => undefined}
+      />,
+    );
+    expect(quickOpenHtml).toContain("k5-offsets-spec.md");
+    expect(quickOpenHtml).not.toContain("daily-journal.md");
+    expect(quickOpenHtml).toContain('data-testid="kveria-fuzzy-highlight"');
+    expect(quickOpenHtml).toContain(
+      'data-testid="kveria-quick-open-new-tab-note-k5"',
+    );
+
+    // 2. Store Quick Open selection in active tab vs new tab
+    const store = createWorkbenchStore({ isFirstLaunch: false, locale: "en" });
+    store.getState().openQuickstartVault("$KVERIA_VAULT_PATH/quickstart");
+    store.getState().ingestDroppedFiles([
+      {
+        name: "k5-grep-target.md",
+        textContent:
+          "# K-5 Spec\n中文前缀 TARGET_OFFSET_MARKER verified here.\n",
+      },
+    ]);
+    const ingestedNode = store
+      .getState()
+      .explorerSources.flatMap((n) => n.children ?? [])
+      .find((c) => c.name === "k5-grep-target.md");
+    expect(ingestedNode).toBeDefined();
+
+    store
+      .getState()
+      .selectExplorerNode(ingestedNode!.id, { openInNewTab: true });
+    expect(store.getState().activeTabId).toBe("notes");
+    expect(store.getState().activeNotePath).toBe(ingestedNode!.path);
+    const hasDedicatedTab = JSON.stringify(
+      store.getState().workspaceLayout.root,
+    ).includes(`"note:${ingestedNode!.path}"`);
+    expect(hasDedicatedTab).toBe(true);
+
+    // 3. Vault Grep in-memory fallback (without Electron preload) + ReDoS guard + jump-to-location
+    const grepRes = await store.getState().runVaultGrep({
+      pattern: "TARGET_OFFSET_MARKER",
+      mode: "literal",
+      caseSensitive: true,
+    });
+    expect(grepRes).not.toBeNull();
+    expect(grepRes!.matches).toHaveLength(1);
+    const hit = grepRes!.matches[0]!;
+    expect(hit.line).toBe(2);
+    const expectedUtf8Offset = Buffer.byteLength(
+      "# K-5 Spec\n中文前缀 ",
+      "utf8",
+    );
+    expect(hit.utf8ByteOffset).toBe(expectedUtf8Offset);
+
+    // ReDoS regex error is surfaced cleanly without crashing
+    const badRegex = await store.getState().runVaultGrep({
+      pattern: "(a+)+",
+      mode: "regex",
+    });
+    expect(badRegex).toBeNull();
+    expect(store.getState().vaultGrepError).toContain("Nested quantifiers");
+
+    // Re-run valid regex search and render VaultGrepDialog in en & zh-CN
+    await store.getState().runVaultGrep({
+      pattern: "TARGET_OFFSET_\\w+",
+      mode: "regex",
+      caseSensitive: true,
+    });
+    store.getState().setVaultGrepOpen(true);
+    const grepDialogHtmlEn = renderToStaticMarkup(<KveriaApp store={store} />);
+    expect(grepDialogHtmlEn).toContain(
+      'data-testid="kveria-vault-grep-dialog"',
+    );
+    expect(grepDialogHtmlEn).toContain('data-testid="kveria-grep-highlight"');
+    expect(grepDialogHtmlEn).toContain("Line 2, Col");
+
+    store.getState().selectLocale("zh-CN");
+    const grepDialogHtmlZh = renderToStaticMarkup(
+      <VaultGrepDialog
+        open
+        locale="zh-CN"
+        query="TARGET_OFFSET_\\w+"
+        mode="regex"
+        caseSensitive
+        loading={false}
+        error={null}
+        result={store.getState().vaultGrepResult}
+        onClose={() => undefined}
+        onQueryChange={() => undefined}
+        onModeChange={() => undefined}
+        onCaseSensitiveChange={() => undefined}
+        onSearch={() => undefined}
+        onSelectMatch={() => undefined}
+      />,
+    );
+    expect(grepDialogHtmlZh).toContain("Vault 全局内容检索");
+    expect(grepDialogHtmlZh).toContain("区分大小写 Aa");
+
+    // Jump to match updates activeNotePath, cursorUtf8Offset, pendingJumpLocation, and closes dialog
+    store.getState().jumpToVaultGrepMatch(hit);
+    expect(store.getState().vaultGrepOpen).toBe(false);
+    expect(store.getState().activeTabId).toBe("notes");
+    expect(store.getState().activeNotePath).toBe(ingestedNode!.path);
+    expect(store.getState().cursorUtf8Offset).toBe(expectedUtf8Offset);
+    expect(store.getState().pendingJumpLocation?.line).toBe(2);
+    expect(store.getState().pendingJumpLocation?.utf8ByteOffset).toBe(
+      expectedUtf8Offset,
+    );
+    expect(
+      utf8OffsetToUtf16(
+        store.getState().activeDocumentText,
+        store.getState().pendingJumpLocation!.utf8ByteOffset,
+      ),
+    ).toBe(store.getState().activeDocumentText.indexOf("TARGET_OFFSET_MARKER"));
+
+    // 4. Electron preload bridge vaultGrep IPC path takes precedence when window.kveria is present
+    let ipcCalledWith: unknown = null;
+    (globalThis as { window?: unknown }).window = {
+      kveria: {
+        vaultGrep: (req: unknown) => {
+          ipcCalledWith = req;
+          return Promise.resolve({
+            vaultId: store.getState().activeVault!.id,
+            pattern: "bridge-needle",
+            mode: "literal",
+            caseSensitive: false,
+            matches: [
+              {
+                sourceRefId: "primary",
+                docPath: "/vault/notes/bridge.md",
+                relativePath: "bridge.md",
+                line: 4,
+                column: 3,
+                utf8ByteOffset: 42,
+                matchLength: 13,
+                lineText: "  bridge-needle",
+              },
+            ],
+            totalMatches: 1,
+            truncated: false,
+            searchedFiles: 1,
+            skippedBinaryFiles: 0,
+            skippedOversizeFiles: 0,
+          });
+        },
+      },
+    };
+    const ipcGrep = await store.getState().runVaultGrep({
+      pattern: "bridge-needle",
+      mode: "literal",
+      caseSensitive: false,
+    });
+    expect(ipcCalledWith).toEqual({
+      vaultId: store.getState().activeVault!.id,
+      pattern: "bridge-needle",
+      mode: "literal",
+      caseSensitive: false,
+      maxMatches: 200,
+    });
+    expect(ipcGrep?.matches[0]?.relativePath).toBe("bridge.md");
   });
 });

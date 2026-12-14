@@ -40,6 +40,7 @@ import {
   parseJsoncContent,
   registerIpcHandlers,
   resolveGpuAccelerationConfig,
+  validateVaultGrepRequest,
   writeFileAtomicallyWithBackup,
   type ContextBridgeLike,
   type ElectronModuleLike,
@@ -299,6 +300,7 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       "scanVaultTree",
       "setPtyApproval",
       "updateProfile",
+      "vaultGrep",
       "writePty",
     ]);
     const rawApiRecord = api as unknown as Record<string, unknown>;
@@ -1545,5 +1547,116 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
 
     launched.unregister();
     headlessHost.dispose();
+  });
+
+  test("kveria:vault:grep validates protocol payloads, blocks ReDoS/traversal, and returns confined matches", async () => {
+    const tempDir = makeTempDir();
+    const env = makeIsolatedEnv(tempDir);
+    const host = createKveriaMainHost({
+      env,
+      nowIso: () => "2026-12-14T10:00:00.000Z",
+    });
+    const { ipcMain, ipcRenderer } = createInMemoryIpcPair();
+    registerIpcHandlers(ipcMain, host);
+    const api = createKveriaPreloadApi(ipcRenderer);
+
+    // 1. Direct protocol validation guards
+    expect(() => validateVaultGrepRequest({})).toThrow(IpcProtocolError);
+    expect(() => validateVaultGrepRequest({ pattern: "" })).toThrow(
+      IpcProtocolError,
+    );
+    expect(() =>
+      validateVaultGrepRequest({ pattern: "a".repeat(513) }),
+    ).toThrow(IpcProtocolError);
+    expect(() => validateVaultGrepRequest({ pattern: "bad\u0000pat" })).toThrow(
+      IpcProtocolError,
+    );
+    expect(() =>
+      validateVaultGrepRequest({ pattern: "abc", mode: { bad: 1 } }),
+    ).toThrow(IpcProtocolError);
+    expect(() =>
+      validateVaultGrepRequest({ pattern: "(a+)+", mode: "regex" }),
+    ).toThrow(IpcProtocolError);
+    expect(() =>
+      validateVaultGrepRequest({ pattern: "abc", maxMatches: 501 }),
+    ).toThrow(IpcProtocolError);
+
+    const validated = validateVaultGrepRequest({
+      vaultId: "alpha-vault",
+      pattern: "KVCS\\s+K-5",
+      mode: "regex",
+      caseSensitive: true,
+      sourceId: "primary",
+      maxMatches: 25,
+    });
+    expect(validated).toEqual({
+      vaultId: "alpha-vault",
+      pattern: "KVCS\\s+K-5",
+      mode: "regex",
+      caseSensitive: true,
+      sourceId: "primary",
+      maxMatches: 25,
+    });
+
+    // 2. Fails closed when no active vault is open
+    await expectProtocolError(
+      api.vaultGrep({ pattern: "Kveria" }),
+      "VAULT_SCOPE_VIOLATION",
+    );
+
+    // 3. Create vault + note + symlink escape + sensitive .env
+    const vaultRoot = join(tempDir, "grep-vault-dir");
+    const created = await api.createVault({
+      name: "Grep IPC Vault",
+      rootPath: vaultRoot,
+      initialNoteName: "welcome",
+      initialNoteContent:
+        "# Welcome\n中文前缀 K-5 UTF-8 grounding check.\nSecond LINE.\n",
+      createdAt: "2026-12-14T10:00:00.000Z",
+    });
+
+    const outsideFile = join(tempDir, "outside-secret.md");
+    writeFileSync(outsideFile, "K-5 secret outside vault\n", "utf8");
+    symlinkSync(outsideFile, join(vaultRoot, "escape-link.md"));
+    writeFileSync(join(vaultRoot, ".env"), "K-5_TOKEN=hidden\n", "utf8");
+
+    // Literal case-insensitive grep
+    const literalRes = await api.vaultGrep({
+      vaultId: created.manifest.id,
+      pattern: "k-5",
+      mode: "literal",
+      caseSensitive: false,
+    });
+    expect(literalRes.vaultId).toBe(created.manifest.id);
+    expect(literalRes.searchedFiles).toBe(1);
+    expect(literalRes.matches).toHaveLength(1);
+    expect(literalRes.matches[0]?.relativePath).toBe("welcome.md");
+    expect(literalRes.matches[0]?.line).toBe(2);
+    expect(literalRes.matches[0]?.utf8ByteOffset).toBe(
+      Buffer.byteLength("# Welcome\n中文前缀 ", "utf8"),
+    );
+
+    // Case-sensitive regex grep
+    const regexRes = await api.vaultGrep({
+      pattern: "\\bLINE\\.",
+      mode: "regex",
+      caseSensitive: true,
+    });
+    expect(regexRes.matches).toHaveLength(1);
+    expect(regexRes.matches[0]?.line).toBe(3);
+
+    // Unknown sourceId fails with SOURCE_NOT_FOUND
+    await expectProtocolError(
+      api.vaultGrep({ pattern: "K-5", sourceId: "nonexistent-src" }),
+      "SOURCE_NOT_FOUND",
+    );
+
+    // Cross-vault scope violation fails closed
+    await expectProtocolError(
+      api.vaultGrep({ vaultId: "other-vault", pattern: "K-5" }),
+      "VAULT_SCOPE_VIOLATION",
+    );
+
+    host.dispose();
   });
 });
