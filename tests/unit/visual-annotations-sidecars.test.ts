@@ -172,6 +172,21 @@ describe("Portable Visual Annotations & OCR Sidecars (Option 1A)", () => {
         "kveria://anchor/doc-1?page=1&bbox=0.1,0.1,0.2,0.2#frag",
       ),
     ).toThrow();
+    expect(() =>
+      parseKveriaAnchorUri(
+        "kveria://anchor/doc-1?page=1&page=2&bbox=0.1,0.1,0.2,0.2",
+      ),
+    ).toThrow(/duplicate "page"/);
+    expect(() =>
+      parseKveriaAnchorUri(
+        "kveria://anchor/doc-1?page=1&bbox=0.1,0.1,0.2,0.2&bbox=0.2,0.2,0.2,0.2",
+      ),
+    ).toThrow(/duplicate "bbox"/);
+    expect(() =>
+      parseKveriaAnchorUri(
+        "kveria://anchor/doc-1?page=1&bbox=0.1,0.1,0.2,0.2&anchor=a1&anchor=a2",
+      ),
+    ).toThrow(/duplicate "anchor"/);
   });
 
   test("serializes deterministic line-diffable JSONC, enforces honest provenance, and exports Companion Markdown", () => {
@@ -632,6 +647,106 @@ describe("Portable Visual Annotations & OCR Sidecars (Option 1A)", () => {
       expect(db2.searchVisualAnchorsFts("Harbor")).toHaveLength(0);
     } finally {
       db2.close();
+    }
+  });
+
+  test("replaceDocVisualAnchors enforces unified core validation, dangling symlinks fail closed, and explicit vaultBaseDir tolerates empty env", async () => {
+    const dir = makeTempDir();
+    const vaultBaseDir = join(dir, "explicit-vault");
+    mkdirSync(vaultBaseDir, { recursive: true });
+
+    // Minimal env lacking HOME works cleanly when vaultBaseDir is supplied.
+    const resolvedDir = resolveVaultAnnotationsDir({
+      vaultId: "explicit-vault",
+      vaultBaseDir,
+      env: {},
+    });
+    expect(resolvedDir).toBe(join(vaultBaseDir, "annotations"));
+
+    // Dangling symlinks are caught for both annotationsDir and sidecar files.
+    mkdirSync(resolvedDir, { recursive: true });
+    symlinkSync(
+      join(dir, "nonexistent-target.jsonc"),
+      join(resolvedDir, "doc-dangling.annotations.jsonc"),
+    );
+    expect(() =>
+      resolveAnnotationSidecarPath(resolvedDir, "doc-dangling"),
+    ).toThrow(/Symbolic link/);
+    expect(() => readAnnotationSidecar(resolvedDir, "doc-dangling")).toThrow(
+      /Symbolic link/,
+    );
+
+    const danglingDir = join(dir, "dangling-dir");
+    symlinkSync(join(dir, "nonexistent-dir"), danglingDir);
+    expect(() =>
+      resolveVaultAnnotationsDir({
+        vaultId: "explicit-vault",
+        annotationsDir: danglingDir,
+      }),
+    ).toThrow(/non-symlink directory/);
+
+    // VaultDatabase.replaceDocVisualAnchors enforces core validation (SHA-256, anchorId, color, NUL).
+    const db = await openVaultDatabase({ filename: ":memory:" });
+    try {
+      db.upsertLocator({
+        docId: "doc-validate",
+        sourceRefId: "src-1",
+        relativePath: "scan.png",
+        canonicalPath: "scan.png",
+        contentSha256: "a".repeat(64),
+        byteSize: 128,
+        mtimeMs: 1_700_000_000_000,
+        osFileId: null,
+        chunkHashes: [],
+        status: "active",
+        mediaKind: "image",
+        updatedAt: "2026-12-14T00:00:00.000Z",
+      });
+
+      expect(() =>
+        db.replaceDocVisualAnchors("doc-validate", [
+          {
+            anchorId: "anc-bad-sha",
+            pageOrEntry: "0",
+            normalizedBbox: { x: 0.1, y: 0.1, width: 0.2, height: 0.2 },
+            pageSha256: "not-a-valid-sha256",
+          },
+        ]),
+      ).toThrow(/SHA-256/);
+
+      expect(() =>
+        db.replaceDocVisualAnchors("doc-validate", [
+          {
+            anchorId: "__proto__",
+            pageOrEntry: "0",
+            normalizedBbox: { x: 0.1, y: 0.1, width: 0.2, height: 0.2 },
+          },
+        ]),
+      ).toThrow(/Invalid visual anchorId/);
+
+      expect(() =>
+        db.replaceDocVisualAnchors("doc-validate", [
+          {
+            anchorId: "anc-bad-color",
+            pageOrEntry: "0",
+            normalizedBbox: { x: 0.1, y: 0.1, width: 0.2, height: 0.2 },
+            color: "<svg>",
+          },
+        ]),
+      ).toThrow(/Invalid annotation color/);
+
+      expect(() =>
+        db.replaceDocVisualAnchors("doc-validate", [
+          {
+            anchorId: "anc-nul",
+            pageOrEntry: "0",
+            normalizedBbox: { x: 0.1, y: 0.1, width: 0.2, height: 0.2 },
+            marginNote: "bad\0note",
+          },
+        ]),
+      ).toThrow(/NUL/);
+    } finally {
+      db.close();
     }
   });
 });

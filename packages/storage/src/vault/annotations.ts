@@ -7,6 +7,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  type Stats,
   writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -148,6 +149,22 @@ function hasParentTraversalSegment(rawPath: string): boolean {
   return rawPath.split(/[\\/]+/).includes("..");
 }
 
+function lstatIfPresent(targetPath: string): Stats | undefined {
+  try {
+    return lstatSync(targetPath);
+  } catch (error: unknown) {
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      (error as { readonly code?: unknown }).code === "ENOENT"
+    ) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
 function assertSafeDirPath(dirPath: string, label: string): string {
   if (
     typeof dirPath !== "string" ||
@@ -158,13 +175,9 @@ function assertSafeDirPath(dirPath: string, label: string): string {
     throw new Error(`${label} must be a valid path without '..' traversal.`);
   }
   const resolved = resolve(dirPath.trim());
-  if (existsSync(resolved)) {
-    const stat = lstatSync(resolved);
-    if (stat.isSymbolicLink() || !stat.isDirectory()) {
-      throw new Error(
-        `${label} must be a non-symlink directory: "${resolved}".`,
-      );
-    }
+  const stat = lstatIfPresent(resolved);
+  if (stat !== undefined && (stat.isSymbolicLink() || !stat.isDirectory())) {
+    throw new Error(`${label} must be a non-symlink directory: "${resolved}".`);
   }
   return resolved;
 }
@@ -230,17 +243,22 @@ export function resolveVaultAnnotationsDir(
     throw new Error(`Invalid Vault identifier: "${options.vaultId}".`);
   }
 
-  const paths = resolveKveriaPaths(options.env);
   if (options.vaultBaseDir !== undefined) {
     const baseDir = assertSafeDirPath(options.vaultBaseDir, "vaultBaseDir");
-    const isFlatVaultsRoot =
-      resolve(baseDir) === resolve(paths.defaultVaultsDir);
+    let isFlatVaultsRoot: boolean;
+    try {
+      const paths = resolveKveriaPaths(options.env);
+      isFlatVaultsRoot = resolve(baseDir) === resolve(paths.defaultVaultsDir);
+    } catch {
+      isFlatVaultsRoot = false;
+    }
     const targetDir = isFlatVaultsRoot
       ? join(baseDir, trimmedVaultId, "annotations")
       : join(baseDir, "annotations");
     return assertSafeDirPath(targetDir, "annotationsDir");
   }
 
+  const paths = resolveKveriaPaths(options.env);
   return assertSafeDirPath(
     join(paths.defaultVaultsDir, trimmedVaultId, "annotations"),
     "annotationsDir",
@@ -270,7 +288,8 @@ export function resolveAnnotationSidecarPath(
       `Resolved sidecar path escaped annotationsDir for docId "${docId}".`,
     );
   }
-  if (existsSync(candidate) && lstatSync(candidate).isSymbolicLink()) {
+  const stat = lstatIfPresent(candidate);
+  if (stat !== undefined && stat.isSymbolicLink()) {
     throw new Error(
       `Symbolic link annotation sidecar is forbidden: "${candidate}".`,
     );
@@ -293,10 +312,10 @@ export function readAnnotationSidecar(
 ): VisualAnnotationSidecar | undefined {
   const safeDocId = validateSafeAnnotationDocId(docId);
   const filePath = resolveAnnotationSidecarPath(annotationsDir, safeDocId);
-  if (!existsSync(filePath)) {
+  const stat = lstatIfPresent(filePath);
+  if (stat === undefined) {
     return undefined;
   }
-  const stat = lstatSync(filePath);
   if (stat.isSymbolicLink() || !stat.isFile()) {
     throw new Error(
       `Annotation sidecar must be a regular non-symlink file: "${filePath}".`,
@@ -342,6 +361,7 @@ export function writeAnnotationSidecar(
  *
  * @param options Target directory, `docId`, annotation input, clock, and optional database.
  * @returns Updated canonical `VisualAnnotationSidecar`.
+ * @throws {Error} If `annotationsDir`, `docId`, `annotation`, or existing sidecar fails validation.
  */
 export function upsertVisualAnnotation(
   options: UpsertVisualAnnotationOptions,
@@ -515,6 +535,7 @@ export function applyUserOcrCorrectionToAnnotation(
  *
  * @param options Sidecar directory, `docId`, `anchorId`, and optional database.
  * @returns Updated `VisualAnnotationSidecar`, or `undefined` if no sidecar existed.
+ * @throws {Error} If `annotationsDir`, `docId`, `anchorId`, or sidecar parsing fails validation.
  */
 export function deleteVisualAnnotation(
   options: DeleteVisualAnnotationOptions,

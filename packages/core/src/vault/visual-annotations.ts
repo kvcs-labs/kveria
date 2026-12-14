@@ -620,6 +620,7 @@ export function parseVisualAnnotationSidecarJsonc(
  * @param sidecar Sidecar payload to serialize.
  * @param headerComment Optional single-line `//` header comment.
  * @returns Deterministic formatted JSONC text ending with `\n`.
+ * @throws {Error} If `sidecar` fails schema or entry validation.
  */
 export function formatVisualAnnotationSidecarJsonc(
   sidecar: VisualAnnotationSidecar,
@@ -650,6 +651,7 @@ export function formatVisualAnnotationSidecarJsonc(
  * @param existing Existing canonical annotation entry.
  * @param update Machine OCR text and optional crop SHA-256 / timestamp.
  * @returns Updated `VisualAnnotationEntry` preserving `userCorrectedText`.
+ * @throws {Error} If `machineOcrText`, `cropSha256`, or `updatedAt` fails validation.
  */
 export function applyMachineOcrResult(
   existing: VisualAnnotationEntry,
@@ -694,6 +696,7 @@ export function applyMachineOcrResult(
  * @param existing Existing canonical annotation entry.
  * @param update Corrected OCR text and optional timestamp.
  * @returns Updated `VisualAnnotationEntry` with honest `ocrProvenance`.
+ * @throws {Error} If `userCorrectedText` or `updatedAt` fails validation.
  */
 export function applyUserOcrCorrection(
   existing: VisualAnnotationEntry,
@@ -820,10 +823,25 @@ export function parseKveriaAnchorUri(rawUri: string): KveriaAnchorUri {
     const key = decodeUriPartSafe(pair.slice(0, eqIndex), "query key");
     const value = decodeUriPartSafe(pair.slice(eqIndex + 1), `query "${key}"`);
     if (key === "page") {
+      if (rawPage !== undefined) {
+        throw new Error(
+          'kveria://anchor URI contains duplicate "page" parameter.',
+        );
+      }
       rawPage = value;
     } else if (key === "bbox") {
+      if (rawBbox !== undefined) {
+        throw new Error(
+          'kveria://anchor URI contains duplicate "bbox" parameter.',
+        );
+      }
       rawBbox = value;
     } else if (key === "anchor") {
+      if (rawAnchor !== undefined) {
+        throw new Error(
+          'kveria://anchor URI contains duplicate "anchor" parameter.',
+        );
+      }
       rawAnchor = value;
     }
   }

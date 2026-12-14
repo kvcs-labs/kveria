@@ -1,12 +1,12 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import type {
-  DocLocatorStatus,
-  DocMediaKind,
-  VisualAnnotationBbox,
-  VisualAnnotationEntry,
-  VisualAnnotationInput,
-  VisualAnnotationOcrProvenance,
+import {
+  type DocLocatorStatus,
+  type DocMediaKind,
+  normalizeVisualAnnotationEntry,
+  type VisualAnnotationBbox,
+  type VisualAnnotationInput,
+  type VisualAnnotationOcrProvenance,
 } from "@kveria/core";
 import {
   createGuardedSqliteAdapter,
@@ -609,105 +609,6 @@ function parseNonNegativePageIndex(pageOrEntry: string): number {
   return /^(?:0|[1-9]\d*)$/.test(pageOrEntry) ? Number(pageOrEntry) : 0;
 }
 
-function clampUnitInterval(value: number): number {
-  if (value <= 0) {
-    return 0;
-  }
-  if (value >= 1) {
-    return 1;
-  }
-  return value;
-}
-
-function roundBboxUnit(value: number): number {
-  return Math.round(value * 1_000_000) / 1_000_000;
-}
-
-function normalizeAnchorRowInput(
-  input: VisualAnnotationInput,
-  fallbackIso: string,
-): VisualAnnotationEntry {
-  const anchorId = input.anchorId.trim();
-  if (anchorId.length === 0 || anchorId !== input.anchorId) {
-    throw new Error(`Invalid visual anchorId: "${input.anchorId}".`);
-  }
-  const pageOrEntry =
-    typeof input.pageOrEntry === "number"
-      ? String(input.pageOrEntry)
-      : input.pageOrEntry.trim().normalize("NFC");
-  if (
-    pageOrEntry.length === 0 ||
-    (typeof input.pageOrEntry === "number" &&
-      (!Number.isInteger(input.pageOrEntry) || input.pageOrEntry < 0))
-  ) {
-    throw new Error(`Invalid visual anchor pageOrEntry: "${pageOrEntry}".`);
-  }
-
-  const { x: rawX, y: rawY, width: rawW, height: rawH } = input.normalizedBbox;
-  if (
-    !Number.isFinite(rawX) ||
-    !Number.isFinite(rawY) ||
-    !Number.isFinite(rawW) ||
-    !Number.isFinite(rawH) ||
-    rawW <= 0 ||
-    rawH <= 0
-  ) {
-    throw new RangeError(
-      "Visual anchor normalizedBbox requires finite coordinates with positive width and height.",
-    );
-  }
-  const x = roundBboxUnit(clampUnitInterval(rawX));
-  const y = roundBboxUnit(clampUnitInterval(rawY));
-  const x2 = roundBboxUnit(clampUnitInterval(rawX + rawW));
-  const y2 = roundBboxUnit(clampUnitInterval(rawY + rawH));
-  let width = roundBboxUnit(x2 - x);
-  let height = roundBboxUnit(y2 - y);
-  if (x + width > 1) {
-    width = roundBboxUnit(1 - x);
-  }
-  if (y + height > 1) {
-    height = roundBboxUnit(1 - y);
-  }
-  if (width <= 0 || height <= 0) {
-    throw new RangeError(
-      "Clamped visual anchor normalizedBbox must have positive dimensions within [0..1].",
-    );
-  }
-
-  const marginNote = (input.marginNote ?? "").normalize("NFC");
-  const machineOcrText = (input.machineOcrText ?? "").normalize("NFC");
-  const userCorrectedText = (input.userCorrectedText ?? "").normalize("NFC");
-  const ocrProvenance: VisualAnnotationOcrProvenance =
-    userCorrectedText.trim().length > 0
-      ? "user-verified-ocr"
-      : machineOcrText.trim().length > 0
-        ? "machine-ocr"
-        : "none";
-  const createdAt = input.createdAt?.trim() || fallbackIso;
-  const updatedAt = input.updatedAt?.trim() || createdAt;
-
-  return {
-    anchorId,
-    pageOrEntry,
-    normalizedBbox: { x, y, width, height },
-    ...(input.pageSha256 !== undefined && input.pageSha256.trim().length > 0
-      ? { pageSha256: input.pageSha256.trim().toLowerCase() }
-      : {}),
-    ...(input.cropSha256 !== undefined && input.cropSha256.trim().length > 0
-      ? { cropSha256: input.cropSha256.trim().toLowerCase() }
-      : {}),
-    ...(input.color !== undefined && input.color.trim().length > 0
-      ? { color: input.color.trim() }
-      : {}),
-    marginNote,
-    machineOcrText,
-    userCorrectedText,
-    ocrProvenance,
-    createdAt,
-    updatedAt,
-  };
-}
-
 function validateMigrations(migrations: readonly VaultMigration[]): void {
   let previousVersion = 0;
   for (const migration of migrations) {
@@ -1264,7 +1165,7 @@ export async function openVaultDatabase(
         }
         const fallbackIso = nowIso();
         const normalized = anchors.map((anchor) =>
-          normalizeAnchorRowInput(anchor, fallbackIso),
+          normalizeVisualAnnotationEntry(anchor, fallbackIso),
         );
         const seenAnchorIds = new Set<string>();
         for (const item of normalized) {
