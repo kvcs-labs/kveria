@@ -1,7 +1,12 @@
 import {
+  attachThreeZoneCacheTelemetry,
+  buildOpenAiMessagesFromThreeZone,
   compileThreeZoneContext,
+  ThreeZoneInvariantError,
+  validateZone1PeerInvariance,
   type CompiledThreeZoneContext,
   type DialogueEntry,
+  type PeerAgentContext,
   type SnapshotFact,
 } from "../context/three-zone.ts";
 import {
@@ -11,6 +16,7 @@ import {
 } from "../retrieval/qcce-pipeline.ts";
 import {
   assertWithinBudgetCaps,
+  calculateMeasuredTurnCost,
   estimateAgentTurnCost,
 } from "./cost-estimator.ts";
 import {
@@ -42,6 +48,10 @@ export interface AgentSessionStats {
   readonly previousZone1Sha256?: string;
   /** Number of Zone 3 dialogue entries currently buffered in session history. */
   readonly dialogueLength: number;
+  /** Measured cached prompt tokens from the most recent completed turn, if reported. */
+  readonly lastCachedTokens?: number;
+  /** Measured cache read ratio (`[0, 1]`) from the most recent completed turn, if reported. */
+  readonly lastCacheReadRatio?: number;
 }
 
 /** Built-in OpenAI-compatible / intranet agent runtime with stratified cost governance. */
@@ -229,31 +239,6 @@ async function retrieveLocalEvidence(
   return [];
 }
 
-function buildOpenAiMessagesFromThreeZone(
-  compiled: CompiledThreeZoneContext,
-): OpenAiChatMessage[] {
-  const messages: OpenAiChatMessage[] = [];
-  if (compiled.zone1FrozenSystemPrefix.length > 0) {
-    messages.push({
-      role: "system",
-      content: compiled.zone1FrozenSystemPrefix,
-    });
-  }
-  if (compiled.zone2SemiStaticSnapshot.length > 0) {
-    messages.push({
-      role: "system",
-      content: compiled.zone2SemiStaticSnapshot,
-    });
-  }
-  for (const entry of compiled.zone3AppendOnlyDialogue) {
-    messages.push({
-      role: entry.role,
-      content: entry.content,
-    });
-  }
-  return messages;
-}
-
 function mergeUsage(
   accumulated: AgentTurnUsage | undefined,
   stepUsage: AgentTurnUsage | undefined,
@@ -270,12 +255,34 @@ function mergeUsage(
     }
     return (a ?? 0) + (b ?? 0);
   };
+  const promptTokens = sumOptional(
+    accumulated.promptTokens,
+    stepUsage.promptTokens,
+  );
+  const cachedPromptTokens = sumOptional(
+    accumulated.cachedPromptTokens,
+    stepUsage.cachedPromptTokens,
+  );
+  const cacheCreationPromptTokens = sumOptional(
+    accumulated.cacheCreationPromptTokens,
+    stepUsage.cacheCreationPromptTokens,
+  );
+  const uncachedPromptTokens = sumOptional(
+    accumulated.uncachedPromptTokens,
+    stepUsage.uncachedPromptTokens,
+  );
+  const cacheReadRatio =
+    promptTokens !== undefined && cachedPromptTokens !== undefined
+      ? promptTokens > 0
+        ? Math.min(1, Math.max(0, cachedPromptTokens / promptTokens))
+        : 0
+      : undefined;
   return {
-    promptTokens: sumOptional(accumulated.promptTokens, stepUsage.promptTokens),
-    cachedPromptTokens: sumOptional(
-      accumulated.cachedPromptTokens,
-      stepUsage.cachedPromptTokens,
-    ),
+    promptTokens,
+    cachedPromptTokens,
+    cacheCreationPromptTokens,
+    uncachedPromptTokens,
+    cacheReadRatio,
     completionTokens: sumOptional(
       accumulated.completionTokens,
       stepUsage.completionTokens,
@@ -289,56 +296,6 @@ function roundMicroUsd(value: number): number {
     return 0;
   }
   return Math.round(value * 1_000_000) / 1_000_000;
-}
-
-function toValidNonNegativeCount(value: number | undefined): number {
-  if (value !== undefined && Number.isFinite(value) && value >= 0) {
-    return value;
-  }
-  return 0;
-}
-
-function computeStepSpendUsd(
-  provider: AgentProviderConfig,
-  usage: AgentTurnUsage | undefined,
-  stepEstimate: StratifiedCostEstimate,
-): number {
-  if (
-    provider.pricing === undefined &&
-    (provider.kind === "local" || provider.kind === "intranet")
-  ) {
-    return 0;
-  }
-  if (provider.pricing === undefined) {
-    return 0;
-  }
-  const hasPrompt =
-    usage?.promptTokens !== undefined &&
-    Number.isFinite(usage.promptTokens) &&
-    usage.promptTokens >= 0;
-  const hasCompletion =
-    usage?.completionTokens !== undefined &&
-    Number.isFinite(usage.completionTokens) &&
-    usage.completionTokens >= 0;
-  if (hasPrompt || hasCompletion) {
-    const promptTokens = toValidNonNegativeCount(usage?.promptTokens);
-    const cachedTokens = Math.min(
-      promptTokens,
-      toValidNonNegativeCount(usage?.cachedPromptTokens),
-    );
-    const uncachedTokens = Math.max(0, promptTokens - cachedTokens);
-    const completionTokens = toValidNonNegativeCount(usage?.completionTokens);
-    const cachedRate =
-      provider.pricing.cachedInputUsdPerMillion ??
-      provider.pricing.inputUsdPerMillion;
-    const usd =
-      (uncachedTokens * provider.pricing.inputUsdPerMillion +
-        cachedTokens * cachedRate +
-        completionTokens * provider.pricing.outputUsdPerMillion) /
-      1_000_000;
-    return roundMicroUsd(usd);
-  }
-  return stepEstimate.estimatedMinUsd;
 }
 
 function resolveEffectiveMaxOutputTokens(
@@ -366,6 +323,7 @@ function buildExpandedWireEstimate(
   maxOutputTokens: number,
   confirmationThresholdUsd: number,
   isBatchBuild: boolean | undefined,
+  previousUsage?: AgentTurnUsage,
 ): StratifiedCostEstimate {
   const expandedDialogue: DialogueEntry[] = [];
   const toolCallPayloads: string[] = [];
@@ -387,8 +345,11 @@ function buildExpandedWireEstimate(
       toolCallPayloads.push(JSON.stringify(msg.tool_calls));
     }
   }
+  // Trailing Zone 2 + agent context are already serialized inside `wireMessages`.
   const expandedContext: CompiledThreeZoneContext = {
     ...baseCompiled,
+    zone2SemiStaticSnapshot: "",
+    trailingAgentContext: undefined,
     zone3AppendOnlyDialogue: expandedDialogue,
   };
   return estimateAgentTurnCost({
@@ -400,6 +361,7 @@ function buildExpandedWireEstimate(
     isBatchBuild,
     extraInputText:
       toolCallPayloads.length > 0 ? toolCallPayloads.join("\n") : undefined,
+    previousUsage,
   });
 }
 
@@ -439,6 +401,19 @@ function validateRuntimeOptions(options: BuiltInAgentRuntimeOptions): void {
       "budgetPolicy.dialogueBudgetBytes must be a positive finite number.",
     );
   }
+  try {
+    validateZone1PeerInvariance(
+      options.frozenSystemRules,
+      options.agentContext,
+    );
+  } catch (error) {
+    if (error instanceof ThreeZoneInvariantError) {
+      throw new AgentRuntimeError("INVALID_CONFIG", error.message, {
+        cause: error,
+      });
+    }
+    throw error;
+  }
 }
 
 /**
@@ -462,6 +437,7 @@ export function createBuiltInAgentRuntime(
   const frozenSystemRules = [...options.frozenSystemRules];
   const dialogueHistory: DialogueEntry[] = [];
   let previousZone1Sha256: string | undefined;
+  let previousUsage: AgentTurnUsage | undefined;
   let cumulativeSessionUsd = 0;
   let turnCounter = 0;
 
@@ -469,6 +445,7 @@ export function createBuiltInAgentRuntime(
     question: string,
     turnId: number,
     semiStaticFacts: readonly SnapshotFact[] = [],
+    agentContext: PeerAgentContext | undefined = options.agentContext,
   ): {
     readonly compiled: CompiledThreeZoneContext;
     readonly userEntry: DialogueEntry;
@@ -478,13 +455,38 @@ export function createBuiltInAgentRuntime(
       role: "user",
       content: question,
     };
-    const compiled = compileThreeZoneContext({
-      frozenSystemRules,
-      semiStaticFacts,
-      dialogue: [...dialogueHistory, userEntry],
-      dialogueBudgetBytes: options.budgetPolicy.dialogueBudgetBytes,
+    try {
+      const compiled = compileThreeZoneContext({
+        frozenSystemRules,
+        semiStaticFacts,
+        dialogue: [...dialogueHistory, userEntry],
+        dialogueBudgetBytes: options.budgetPolicy.dialogueBudgetBytes,
+        agentContext,
+      });
+      return { compiled, userEntry };
+    } catch (error) {
+      if (error instanceof ThreeZoneInvariantError) {
+        throw new AgentRuntimeError("INVALID_CONFIG", error.message, {
+          cause: error,
+        });
+      }
+      throw error;
+    }
+  }
+
+  function finalizeCompiledTelemetry(
+    compiled: CompiledThreeZoneContext,
+    usage: AgentTurnUsage | undefined,
+  ): CompiledThreeZoneContext {
+    if (usage?.cachedPromptTokens === undefined) {
+      return compiled;
+    }
+    return attachThreeZoneCacheTelemetry(compiled, {
+      promptTokens: usage.promptTokens,
+      cachedTokens: usage.cachedPromptTokens,
+      cacheWriteTokens: usage.cacheCreationPromptTokens,
+      cacheReadRatio: usage.cacheReadRatio,
     });
-    return { compiled, userEntry };
   }
 
   return {
@@ -495,6 +497,7 @@ export function createBuiltInAgentRuntime(
         request.question,
         turnCounter + 1,
         request.semiStaticFacts ?? [],
+        request.agentContext ?? options.agentContext,
       );
       const effectiveMaxOutputTokens = resolveEffectiveMaxOutputTokens(
         request.maxOutputTokens,
@@ -507,6 +510,7 @@ export function createBuiltInAgentRuntime(
         maxOutputTokens: effectiveMaxOutputTokens,
         confirmationThresholdUsd: options.budgetPolicy.confirmationThresholdUsd,
         isBatchBuild: request.isBatchBuild,
+        previousUsage,
       });
     },
 
@@ -552,6 +556,7 @@ export function createBuiltInAgentRuntime(
         request.question,
         nextTurnId,
         semiStaticFacts,
+        request.agentContext ?? options.agentContext,
       );
       const costEstimate = estimateAgentTurnCost({
         compiledContext: compiled,
@@ -560,6 +565,7 @@ export function createBuiltInAgentRuntime(
         maxOutputTokens: effectiveMaxOutputTokens,
         confirmationThresholdUsd: options.budgetPolicy.confirmationThresholdUsd,
         isBatchBuild: request.isBatchBuild,
+        previousUsage,
       });
 
       // Enforce hard budget caps BEFORE any outbound network call.
@@ -585,10 +591,15 @@ export function createBuiltInAgentRuntime(
         }
       }
 
-      const wireMessages = buildOpenAiMessagesFromThreeZone(compiled);
+      const wireMessages: OpenAiChatMessage[] =
+        buildOpenAiMessagesFromThreeZone(
+          compiled,
+          compiled.zone3AppendOnlyDialogue.at(-1)?.id === userEntry.id
+            ? undefined
+            : userEntry.content,
+        );
       const systemMessageCount =
-        (compiled.zone1FrozenSystemPrefix.length > 0 ? 1 : 0) +
-        (compiled.zone2SemiStaticSnapshot.length > 0 ? 1 : 0);
+        compiled.zone1FrozenSystemPrefix.length > 0 ? 1 : 0;
       const toolMap = new Map(
         (request.tools ?? []).map((tool) => [tool.name, tool]),
       );
@@ -598,6 +609,7 @@ export function createBuiltInAgentRuntime(
       let completedRemoteCalls = 0;
       let turnAccruedUsd = 0;
       let accumulatedUsage: AgentTurnUsage | undefined;
+      let lastStepUsage: AgentTurnUsage | undefined;
       let finalAnswer: string;
       let spendCommitted = false;
 
@@ -613,6 +625,9 @@ export function createBuiltInAgentRuntime(
         }
         if (completedRemoteCalls > 0) {
           previousZone1Sha256 = compiled.zone1Sha256;
+          if (accumulatedUsage !== undefined) {
+            previousUsage = accumulatedUsage;
+          }
         }
       };
 
@@ -642,6 +657,7 @@ export function createBuiltInAgentRuntime(
               effectiveMaxOutputTokens,
               options.budgetPolicy.confirmationThresholdUsd,
               request.isBatchBuild,
+              lastStepUsage ?? previousUsage,
             );
             const combinedTurnEstimate: StratifiedCostEstimate = {
               ...stepEstimate,
@@ -671,15 +687,14 @@ export function createBuiltInAgentRuntime(
             hostScopedFetch: options.hostScopedFetch,
           });
           completedRemoteCalls += 1;
+          lastStepUsage = completion.usage;
           accumulatedUsage = mergeUsage(accumulatedUsage, completion.usage);
-          turnAccruedUsd = roundMicroUsd(
-            turnAccruedUsd +
-              computeStepSpendUsd(
-                options.provider,
-                completion.usage,
-                stepEstimate,
-              ),
-          );
+          const stepCost = calculateMeasuredTurnCost({
+            provider: options.provider,
+            usage: completion.usage,
+            fallbackEstimate: stepEstimate,
+          });
+          turnAccruedUsd = roundMicroUsd(turnAccruedUsd + stepCost.totalUsd);
 
           if (!canUseTools || completion.toolCalls.length === 0) {
             finalAnswer = completion.content;
@@ -788,6 +803,11 @@ export function createBuiltInAgentRuntime(
           fallbackCards,
         );
 
+        const compiledWithTelemetry = finalizeCompiledTelemetry(
+          compiled,
+          accumulatedUsage,
+        );
+
         return {
           answer: fallbackAnswer,
           degradedToL0Fts5: true,
@@ -803,6 +823,11 @@ export function createBuiltInAgentRuntime(
           zone1Sha256: compiled.zone1Sha256,
           zone1CacheHit: costEstimate.zone1CacheHit,
           usage: accumulatedUsage,
+          cachedTokens: compiledWithTelemetry.cachedTokens,
+          cacheReadRatio:
+            compiledWithTelemetry.cacheReadRatio ??
+            accumulatedUsage?.cacheReadRatio,
+          compiledContext: compiledWithTelemetry,
         };
       }
 
@@ -815,6 +840,11 @@ export function createBuiltInAgentRuntime(
         content: finalAnswer,
       });
       dialogueHistory.push(...newDialogueEntries);
+
+      const compiledWithTelemetry = finalizeCompiledTelemetry(
+        compiled,
+        accumulatedUsage,
+      );
 
       return {
         answer: finalAnswer,
@@ -829,6 +859,11 @@ export function createBuiltInAgentRuntime(
         zone1Sha256: compiled.zone1Sha256,
         zone1CacheHit: costEstimate.zone1CacheHit,
         usage: accumulatedUsage,
+        cachedTokens: compiledWithTelemetry.cachedTokens,
+        cacheReadRatio:
+          compiledWithTelemetry.cacheReadRatio ??
+          accumulatedUsage?.cacheReadRatio,
+        compiledContext: compiledWithTelemetry,
       };
     },
 
@@ -838,12 +873,15 @@ export function createBuiltInAgentRuntime(
         cumulativeSessionUsd,
         previousZone1Sha256,
         dialogueLength: dialogueHistory.length,
+        lastCachedTokens: previousUsage?.cachedPromptTokens,
+        lastCacheReadRatio: previousUsage?.cacheReadRatio,
       };
     },
 
     resetSession(): void {
       dialogueHistory.length = 0;
       previousZone1Sha256 = undefined;
+      previousUsage = undefined;
       cumulativeSessionUsd = 0;
       turnCounter = 0;
     },

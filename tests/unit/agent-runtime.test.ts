@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import {
   AgentRuntimeError,
   assertWithinBudgetCaps,
+  calculateMeasuredTurnCost,
   compileThreeZoneContext,
   computeQuoteHash,
   createBuiltInAgentRuntime,
@@ -402,11 +403,13 @@ describe("Built-in Agent Runtime & Cost Governance", () => {
       role: string;
       content: string;
     }>;
-    expect(
-      messages.some(
-        (m) => m.role === "system" && m.content.includes("src-kvcs"),
-      ),
-    ).toBe(true);
+    const systemMessages = messages.filter((m) => m.role === "system");
+    expect(systemMessages).toHaveLength(1);
+    expect(systemMessages[0]!.content).not.toContain("src-kvcs");
+    const trailingUser = messages.at(-1);
+    expect(trailingUser?.role).toBe("user");
+    expect(trailingUser?.content).toContain("src-kvcs");
+    expect(trailingUser?.content).toContain("What does KVCS K-5 require?");
   });
 
   test("degrades gracefully on HTTP 429, network-offline, and timeout to local L0 + FTS5 EvidenceCards", async () => {
@@ -966,5 +969,232 @@ describe("Built-in Agent Runtime & Cost Governance", () => {
     expect(
       Buffer.byteLength(result.evidenceCards[0]!.excerpt, "utf8"),
     ).toBeLessThanOrEqual(4096);
+  });
+
+  test("serializes trailing Zone 2 across multi-turn runtime calls without mutating historical prefix or leaking peer identity into Zone 1", async () => {
+    const capturedRequests: Array<
+      Array<{ readonly role: string; readonly content: string | null }>
+    > = [];
+    let turnIdx = 0;
+
+    const baseUrl = startMockOpenAiServer((_req, bodyText) => {
+      turnIdx += 1;
+      const body = JSON.parse(bodyText) as {
+        readonly messages: Array<{
+          readonly role: string;
+          readonly content: string | null;
+        }>;
+      };
+      capturedRequests.push(body.messages);
+      const cached = turnIdx === 1 ? 0 : turnIdx === 2 ? 180 : 320;
+      return Response.json({
+        choices: [
+          {
+            finish_reason: "stop",
+            message: { content: `Reply ${turnIdx}` },
+          },
+        ],
+        usage: {
+          prompt_tokens: 200 + turnIdx * 100,
+          prompt_tokens_details: { cached_tokens: cached },
+          completion_tokens: 20,
+          total_tokens: 220 + turnIdx * 100,
+        },
+      });
+    });
+
+    const sharedRules = [
+      "You are Kveria, a deterministic research runtime.",
+      "Cite verified vault spans only.",
+    ];
+
+    expect(() =>
+      createBuiltInAgentRuntime({
+        provider: makeCloudProvider(baseUrl),
+        budgetPolicy: makeBudgetPolicy(),
+        frozenSystemRules: ["agent_id: bad-leak", ...sharedRules],
+      }),
+    ).toThrow(AgentRuntimeError);
+
+    const runtime = createBuiltInAgentRuntime({
+      provider: makeCloudProvider(baseUrl),
+      budgetPolicy: makeBudgetPolicy(),
+      frozenSystemRules: sharedRules,
+      agentContext: {
+        agentId: "worker-core-1",
+        role: "worker-core",
+        sessionId: "sess-abc",
+      },
+    });
+
+    const r1 = await runtime.runTurn({
+      question: "Turn 1 question",
+      semiStaticFacts: [{ key: "snapshot_rev", value: "r1-ephemeral" }],
+    });
+    const r2 = await runtime.runTurn({
+      question: "Turn 2 question",
+      semiStaticFacts: [{ key: "snapshot_rev", value: "r2-ephemeral" }],
+    });
+    const r3 = await runtime.runTurn({
+      question: "Turn 3 question",
+      semiStaticFacts: [{ key: "snapshot_rev", value: "r3-ephemeral" }],
+    });
+
+    expect(capturedRequests).toHaveLength(3);
+    const [req1, req2, req3] = capturedRequests;
+    expect(req1!.filter((m) => m.role === "system")).toHaveLength(1);
+    expect(req2!.filter((m) => m.role === "system")).toHaveLength(1);
+    expect(req3!.filter((m) => m.role === "system")).toHaveLength(1);
+
+    // Prefix up to end of turn 1 ([system, user_1, assistant_1]) is 100% byte-identical between turn 2 and turn 3.
+    expect(JSON.stringify(req2!.slice(0, 3))).toBe(
+      JSON.stringify(req3!.slice(0, 3)),
+    );
+    // Stale Zone 2 snapshots and per-agent context must never persist in historical messages.
+    expect(
+      req3!
+        .slice(0, -1)
+        .some(
+          (m) =>
+            (m.content ?? "").includes("r1-ephemeral") ||
+            (m.content ?? "").includes("r2-ephemeral") ||
+            (m.content ?? "").includes("worker-core-1"),
+        ),
+    ).toBe(false);
+    // Current trailing user message carries current input, agent context, and current Zone 2.
+    expect(req3!.at(-1)?.role).toBe("user");
+    expect(req3!.at(-1)?.content).toContain("Turn 3 question");
+    expect(req3!.at(-1)?.content).toContain("agent_id: worker-core-1");
+    expect(req3!.at(-1)?.content).toContain("snapshot_rev: r3-ephemeral");
+
+    // Peer agent with different role & agentId produces identical Zone 1 system message.
+    const peerRuntime = createBuiltInAgentRuntime({
+      provider: makeCloudProvider(baseUrl),
+      budgetPolicy: makeBudgetPolicy(),
+      frozenSystemRules: sharedRules,
+      agentContext: {
+        agentId: "reviewer-2",
+        role: "reviewer",
+        sessionId: "sess-xyz",
+      },
+    });
+    const peerRes = await peerRuntime.runTurn({ question: "Review check" });
+    expect(peerRes.zone1Sha256).toBe(r1.zone1Sha256);
+    expect(capturedRequests[3]![0]).toEqual(req1![0]);
+    expect(capturedRequests[3]!.at(-1)?.content).toContain("role: reviewer");
+
+    // Measured cached_tokens and cacheReadRatio propagate to AgentTurnResult, compiledContext, and next-turn estimate.
+    expect(r2.cachedTokens).toBe(180);
+    expect(r2.cacheReadRatio).toBe(180 / 400);
+    expect(r2.compiledContext?.cachedTokens).toBe(180);
+    expect(r3.cachedTokens).toBe(320);
+    expect(r3.cacheReadRatio).toBe(320 / 500);
+    expect(runtime.getSessionStats().lastCachedTokens).toBe(320);
+    expect(runtime.getSessionStats().lastCacheReadRatio).toBe(320 / 500);
+
+    const turn4Estimate = runtime.estimateTurnCost({
+      question: "Turn 4 follow-up",
+    });
+    expect(turn4Estimate.cacheEstimateSource).toBe("measured");
+    expect(turn4Estimate.estimatedCachedTokens).toBeGreaterThanOrEqual(
+      turn4Estimate.estimatedCachedZone1Tokens,
+    );
+  });
+
+  test("parses OpenAI, DeepSeek, and Anthropic cached token usage and feeds measured counts into cost-estimator", async () => {
+    const provider = makeCloudProvider("https://api.example.test/v1", {
+      pricing: {
+        inputUsdPerMillion: 3.0,
+        cachedInputUsdPerMillion: 0.3,
+        cacheWriteInputUsdPerMillion: 3.75,
+        outputUsdPerMillion: 15.0,
+      },
+    });
+
+    // 1. Anthropic-style cache_read_input_tokens & cache_creation_input_tokens
+    const anthropicRes = await invokeOpenAiCompatibleChat({
+      provider,
+      messages: [{ role: "user", content: "Hello" }],
+      fetchFn: () =>
+        Promise.resolve(
+          Response.json({
+            choices: [{ finish_reason: "stop", message: { content: "Hi" } }],
+            usage: {
+              input_tokens: 100,
+              cache_read_input_tokens: 600,
+              cache_creation_input_tokens: 300,
+              output_tokens: 40,
+            },
+          }),
+        ),
+    });
+    expect(anthropicRes.usage?.promptTokens).toBe(1000);
+    expect(anthropicRes.usage?.cachedPromptTokens).toBe(600);
+    expect(anthropicRes.usage?.cacheCreationPromptTokens).toBe(300);
+    expect(anthropicRes.usage?.uncachedPromptTokens).toBe(100);
+    expect(anthropicRes.usage?.cacheReadRatio).toBe(0.6);
+    expect(anthropicRes.usage?.completionTokens).toBe(40);
+
+    // 2. DeepSeek-style prompt_cache_hit_tokens & prompt_cache_miss_tokens
+    const deepseekRes = await invokeOpenAiCompatibleChat({
+      provider,
+      messages: [{ role: "user", content: "Hello" }],
+      fetchFn: () =>
+        Promise.resolve(
+          Response.json({
+            choices: [{ finish_reason: "stop", message: { content: "Hi" } }],
+            usage: {
+              prompt_tokens: 500,
+              prompt_cache_hit_tokens: 400,
+              prompt_cache_miss_tokens: 100,
+              completion_tokens: 20,
+              total_tokens: 520,
+            },
+          }),
+        ),
+    });
+    expect(deepseekRes.usage?.cachedPromptTokens).toBe(400);
+    expect(deepseekRes.usage?.uncachedPromptTokens).toBe(100);
+    expect(deepseekRes.usage?.cacheReadRatio).toBe(0.8);
+
+    // 3. Direct cost-estimator computation from measured cache read/write counts
+    const compiled = compileThreeZoneContext({
+      frozenSystemRules: ["Rule"],
+      semiStaticFacts: [{ key: "k", value: "v" }],
+      dialogue: [{ id: "u1", role: "user", content: "Hello" }],
+      dialogueBudgetBytes: 1024,
+      observedCacheTelemetry: {
+        promptTokens: 1000,
+        cachedTokens: 600,
+        cacheWriteTokens: 300,
+      },
+    });
+    const estFromTelemetry = estimateAgentTurnCost({
+      compiledContext: compiled,
+      provider,
+      maxOutputTokens: 40,
+      confirmationThresholdUsd: 1,
+      measuredUsage: anthropicRes.usage,
+    });
+    expect(estFromTelemetry.cacheEstimateSource).toBe("measured");
+    expect(estFromTelemetry.estimatedCachedTokens).toBe(600);
+    expect(estFromTelemetry.estimatedCacheWriteTokens).toBe(300);
+    expect(estFromTelemetry.measuredCacheReadRatio).toBe(0.6);
+    // Input USD = (100 * 3.0 + 600 * 0.3 + 300 * 3.75) / 1e6 = 0.001605
+    expect(estFromTelemetry.estimatedMinUsd).toBe(0.001605);
+    // Output USD = (40 * 15.0) / 1e6 = 0.0006 -> Total = 0.002205
+    expect(estFromTelemetry.estimatedWorstCaseUsd).toBe(0.002205);
+
+    const measuredCost = calculateMeasuredTurnCost({
+      provider,
+      usage: anthropicRes.usage,
+      fallbackEstimate: estFromTelemetry,
+    });
+    expect(measuredCost.usedMeasuredUsage).toBe(true);
+    expect(measuredCost.cachedTokens).toBe(600);
+    expect(measuredCost.cacheWriteTokens).toBe(300);
+    expect(measuredCost.uncachedTokens).toBe(100);
+    expect(measuredCost.cacheReadRatio).toBe(0.6);
+    expect(measuredCost.totalUsd).toBe(0.002205);
   });
 });
