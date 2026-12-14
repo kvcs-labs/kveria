@@ -120,6 +120,11 @@ export {
   IconZoomOut,
   type IconProps,
 } from "./Icons.tsx";
+export {
+  MapFoldersDialog,
+  formatManifestRootHint,
+  type MapFoldersDialogProps,
+} from "./MapFoldersDialog.tsx";
 export { RecoveryBar, type RecoveryBarProps } from "./RecoveryBar.tsx";
 export {
   PluginConsentDialog,
@@ -177,9 +182,14 @@ export type {
   PrivacyCostSettings,
   QcceQueryResultSummary,
   RecoveryActionId,
+  ResolvedVaultSourceMountUi,
   SettingsSectionId,
   VaultExplorerNode,
+  VaultMountOriginKind,
+  VaultMountState,
+  VaultMountStatusReportUi,
   VaultSearchTier,
+  VaultSourceMountOverrideUi,
 } from "./types.ts";
 export {
   KVERIA_PANEL_DRAG_MIME,

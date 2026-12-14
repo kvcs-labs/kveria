@@ -59,6 +59,8 @@ import type {
   VaultCreateRequest,
   VaultCreateResult,
   VaultExternalChangeEvent,
+  VaultGetMountStatusRequest,
+  VaultGetMountStatusResult,
   VaultGrepRequest,
   VaultGrepResponse,
   VaultOpenRequest,
@@ -71,6 +73,8 @@ import type {
   VaultSaveNoteResult,
   VaultScanTreeRequest,
   VaultScanTreeResult,
+  VaultSetMountOverrideRequest,
+  VaultSetMountOverrideResult,
   VaultWatcherStatusEvent,
   WindowControlActionResult,
   WindowDockBackPanelRequest,
@@ -115,6 +119,12 @@ export interface KveriaPreloadApi {
   relocateVaultSource(
     request: VaultRelocateSourceRequest,
   ): Promise<RelocateVaultSourceResult>;
+  getVaultMountStatus(
+    request?: VaultGetMountStatusRequest,
+  ): Promise<VaultGetMountStatusResult>;
+  setVaultMountOverride(
+    request: VaultSetMountOverrideRequest,
+  ): Promise<VaultSetMountOverrideResult>;
   scanVaultTree(request?: VaultScanTreeRequest): Promise<VaultScanTreeResult>;
   readNote(request: VaultReadNoteRequest): Promise<VaultReadNoteResult>;
   saveNote(request: VaultSaveNoteRequest): Promise<VaultSaveNoteResult>;
@@ -254,6 +264,16 @@ export function createKveriaPreloadApi(
     relocateVaultSource: (request) =>
       invokeChannel<RelocateVaultSourceResult>(
         IPC_CHANNELS.vaultRelocateSource,
+        request,
+      ),
+    getVaultMountStatus: (request) =>
+      invokeChannel<VaultGetMountStatusResult>(
+        IPC_CHANNELS.vaultGetMountStatus,
+        request,
+      ),
+    setVaultMountOverride: (request) =>
+      invokeChannel<VaultSetMountOverrideResult>(
+        IPC_CHANNELS.vaultSetMountOverride,
         request,
       ),
     scanVaultTree: (request) =>

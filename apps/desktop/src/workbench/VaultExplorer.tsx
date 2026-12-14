@@ -198,6 +198,7 @@ export interface VaultExplorerProps {
   readonly onCreateNote?: (fileName: string) => Promise<boolean> | void;
   readonly onCreateFolder?: (folderName: string) => Promise<boolean> | void;
   readonly onOpenVault?: () => Promise<boolean> | void;
+  readonly onOpenMapFolders?: () => void;
   readonly onChangeViewMode?: (mode: ExplorerViewMode) => void;
   readonly onUpdateItemCustomization?: (
     itemPath: string,
@@ -231,6 +232,8 @@ function getStatusBadgeLabel(
       return t.statusMissing;
     case "stale":
       return t.statusStale;
+    case "offline":
+      return t.statusOffline;
   }
 }
 
@@ -261,6 +264,7 @@ export function VaultExplorer({
   onCreateNote,
   onCreateFolder,
   onOpenVault,
+  onOpenMapFolders,
   onChangeViewMode,
   onUpdateItemCustomization,
   onCreateFileGroup,
@@ -860,6 +864,24 @@ export function VaultExplorer({
               }}
             >
               {t.locateMovedFolder}
+            </button>
+          </div>
+        )}
+
+        {node.status === "offline" && onOpenMapFolders !== undefined && (
+          <div style={{ paddingLeft: `${indentPx + 12}px` }}>
+            <button
+              type="button"
+              data-testid={`kveria-explorer-map-source-${node.id}`}
+              aria-label={`${t.mapFoldersOpenButton}: ${node.name}`}
+              onClick={() => onOpenMapFolders()}
+              className="kveria-btn min-h-6 min-w-6 px-2 py-0.5 text-[11px] font-medium"
+              style={{
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-muted)",
+              }}
+            >
+              {t.mapFoldersLocateButton}
             </button>
           </div>
         )}
@@ -1491,7 +1513,7 @@ export function VaultExplorer({
 
       <div
         data-testid="kveria-explorer-vault-switcher"
-        className="mt-auto flex items-center justify-between gap-2 border-t pt-2"
+        className="mt-auto flex flex-wrap items-center justify-between gap-1.5 border-t pt-2"
         style={{ borderColor: "var(--border-subtle)" }}
       >
         <div className="flex min-w-0 items-center gap-2">
@@ -1507,17 +1529,31 @@ export function VaultExplorer({
           </span>
           <span className="truncate font-semibold">{vaultName}</span>
         </div>
-        {onOpenVault !== undefined && (
-          <button
-            type="button"
-            data-testid="kveria-explorer-open-vault"
-            aria-label={`${t.explorerVaultSwitcherLabel}: ${t.explorerOpenVaultButton}`}
-            onClick={() => void onOpenVault()}
-            className="kveria-btn shrink-0 px-2 py-0.5 text-[11px] font-medium"
-          >
-            {t.explorerOpenVaultButton}
-          </button>
-        )}
+        <div className="flex shrink-0 items-center gap-1">
+          {onOpenMapFolders !== undefined && (
+            <button
+              type="button"
+              data-testid="kveria-explorer-map-folders"
+              aria-label={t.mapFoldersOpenButton}
+              title={t.mapFoldersOpenButton}
+              onClick={() => onOpenMapFolders()}
+              className="kveria-btn shrink-0 px-2 py-0.5 text-[11px] font-medium"
+            >
+              {t.mapFoldersManageButton}
+            </button>
+          )}
+          {onOpenVault !== undefined && (
+            <button
+              type="button"
+              data-testid="kveria-explorer-open-vault"
+              aria-label={`${t.explorerVaultSwitcherLabel}: ${t.explorerOpenVaultButton}`}
+              onClick={() => void onOpenVault()}
+              className="kveria-btn shrink-0 px-2 py-0.5 text-[11px] font-medium"
+            >
+              {t.explorerOpenVaultButton}
+            </button>
+          )}
+        </div>
       </div>
     </section>
   );

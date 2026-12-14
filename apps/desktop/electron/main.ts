@@ -67,14 +67,17 @@ import {
   assertSourceRefWritable,
   checkCaseOnlyPathCollision,
   checkCreatedPathGlobVisibility,
+  clearVaultSourceMountOverride,
   ensureManagedVaultHome,
   openKvcsVaultLedger,
   openVaultDatabase,
   projectGlobalGraph,
   projectLocalSubgraph,
   reconcileVault,
+  resolveSourceRootUri,
   resolveVaultCreationTarget,
   resolveVaultMounts,
+  setVaultSourceMountOverride,
   SourceRefWatcherManager,
   validateSafeVaultSegmentName,
   VaultTargetError,
@@ -134,6 +137,7 @@ import {
   validateVaultCreateFolderRequest,
   validateVaultCreateNoteRequest,
   validateVaultCreateRequest,
+  validateVaultGetMountStatusRequest,
   validateVaultGrepRequest,
   validateVaultOpenRequest,
   validateVaultReadNoteRequest,
@@ -141,6 +145,7 @@ import {
   validateVaultRelocateSourceRequest,
   validateVaultSaveNoteRequest,
   validateVaultScanTreeRequest,
+  validateVaultSetMountOverrideRequest,
   validateWindowDockBackPanelRequest,
   validateWindowPopoutPanelRequest,
   validateEmptyWindowControlPayload,
@@ -180,12 +185,15 @@ import {
   type VaultCreateNoteResult,
   type VaultCreateResult,
   type VaultExternalChangeEvent,
+  type VaultGetMountStatusResult,
   type VaultGrepResponse,
+  type VaultMountStatusReport,
   type VaultOpenResult,
   type VaultReadNoteResult,
   type VaultSaveNoteResult,
   type VaultScannedExplorerNode,
   type VaultScanTreeResult,
+  type VaultSetMountOverrideResult,
   type VaultWatcherStatusEvent,
   type WindowControlActionResult,
   type WindowDockBackPanelResult,
@@ -1322,6 +1330,29 @@ export function createKveriaMainHost(
       ? dirname(activeVaultPath)
       : dirname(store.resolveVaultManifestPath(manifest.id));
 
+  const buildVaultMountStatusReport = (
+    manifest: VaultManifest,
+    vaultBaseDir: string = resolveManifestBaseDirForVault(manifest),
+  ): VaultMountStatusReport => {
+    const report = resolveVaultMounts({
+      manifest,
+      vaultBaseDir,
+      env,
+    });
+    const unresolvedSources = report.sources.filter(
+      (item) => item.state === "unmapped" || item.state === "missing_on_disk",
+    );
+    const offlineSources = report.sources.filter(
+      (item) => item.state === "offline_on_device",
+    );
+    return {
+      ...report,
+      unresolvedCount: unresolvedSources.length,
+      unresolvedSources,
+      offlineSources,
+    };
+  };
+
   const watcherManager = new SourceRefWatcherManager({
     debounceMs: options.watcherOptions?.debounceMs,
     maxBatchMs: options.watcherOptions?.maxBatchMs,
@@ -1780,7 +1811,14 @@ export function createKveriaMainHost(
     }
     setActiveVault(opened.manifest, opened.manifestPath);
     await ensurePluginsReconciled("default");
-    return opened;
+    const mountReport = buildVaultMountStatusReport(
+      opened.manifest,
+      dirname(opened.manifestPath),
+    );
+    return {
+      ...opened,
+      mountReport,
+    };
   };
 
   const handleVaultCreateQuickstart = async (
@@ -2068,6 +2106,125 @@ export function createKveriaMainHost(
     return result;
   };
 
+  const handleVaultGetMountStatus = (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): VaultGetMountStatusResult => {
+    const channel = IPC_CHANNELS.vaultGetMountStatus;
+    const req = validateVaultGetMountStatusRequest(payload);
+    const { manifest } = resolveActiveVaultAndRoots(req.vaultId, channel);
+    return buildVaultMountStatusReport(manifest);
+  };
+
+  const handleVaultSetMountOverride = (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): VaultSetMountOverrideResult => {
+    const channel = IPC_CHANNELS.vaultSetMountOverride;
+    const req = validateVaultSetMountOverrideRequest(payload);
+    const { manifest } = resolveActiveVaultAndRoots(req.vaultId, channel);
+    const vaultBaseDir = resolveManifestBaseDirForVault(manifest);
+
+    if (!manifest.sources.some((src) => src.id === req.sourceRefId)) {
+      throw new IpcProtocolError(
+        "SOURCE_NOT_FOUND",
+        `SourceRef "${req.sourceRefId}" not found in Vault "${manifest.id}".`,
+        channel,
+      );
+    }
+
+    if (req.clearOverride === true) {
+      const cleared = clearVaultSourceMountOverride({
+        vaultId: manifest.id,
+        sourceRefId: req.sourceRefId,
+        env,
+      });
+      if (
+        activeVaultManifest !== null &&
+        activeVaultManifest.id === manifest.id
+      ) {
+        syncActiveVaultWatchers();
+      }
+      const mountReport = buildVaultMountStatusReport(manifest, vaultBaseDir);
+      return {
+        vaultId: manifest.id,
+        sourceRefId: req.sourceRefId,
+        mountsFilePath: mountReport.mountsFilePath,
+        cleared,
+        mountReport,
+      };
+    }
+
+    if (req.localRootUriOrPath !== undefined) {
+      let resolvedDir: string;
+      try {
+        resolvedDir = resolveSourceRootUri(
+          req.localRootUriOrPath,
+          env,
+          vaultBaseDir,
+        );
+      } catch (error: unknown) {
+        const msg = error instanceof Error ? error.message : String(error);
+        throw new IpcProtocolError("VAULT_SCOPE_VIOLATION", msg, channel);
+      }
+
+      let dirStat: ReturnType<typeof lstatSync>;
+      try {
+        dirStat = lstatSync(resolvedDir);
+      } catch {
+        throw new IpcProtocolError(
+          "SOURCE_NOT_FOUND",
+          `Local mount directory does not exist: ${resolvedDir}`,
+          channel,
+        );
+      }
+      if (dirStat.isSymbolicLink()) {
+        throw new IpcProtocolError(
+          "VAULT_SCOPE_VIOLATION",
+          `Symbolic link directories are rejected for Vault mount confinement: ${resolvedDir}`,
+          channel,
+        );
+      }
+      if (!dirStat.isDirectory()) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          `Local mount target must be a directory: ${resolvedDir}`,
+          channel,
+        );
+      }
+    }
+
+    const persisted = setVaultSourceMountOverride({
+      vaultId: manifest.id,
+      sourceRefId: req.sourceRefId,
+      ...(req.localRootUriOrPath !== undefined
+        ? { localRootUriOrPath: req.localRootUriOrPath }
+        : {}),
+      ...(req.offlineOnDevice !== undefined
+        ? { offlineOnDevice: req.offlineOnDevice }
+        : {}),
+      env,
+      nowIso,
+    });
+
+    if (
+      activeVaultManifest !== null &&
+      activeVaultManifest.id === manifest.id
+    ) {
+      syncActiveVaultWatchers();
+    }
+
+    const mountReport = buildVaultMountStatusReport(manifest, vaultBaseDir);
+    return {
+      vaultId: manifest.id,
+      sourceRefId: req.sourceRefId,
+      mountsFilePath: persisted.mountsFilePath,
+      cleared: false,
+      override: persisted.override,
+      mountReport,
+    };
+  };
+
   const handleVaultScanTree = (
     _event: IpcMainInvokeEventLike,
     payload?: unknown,
@@ -2083,11 +2240,7 @@ export function createKveriaMainHost(
       activeVaultPath !== null
         ? dirname(activeVaultPath)
         : dirname(store.resolveVaultManifestPath(manifest.id));
-    const mountReport = resolveVaultMounts({
-      manifest,
-      vaultBaseDir,
-      env,
-    });
+    const mountReport = buildVaultMountStatusReport(manifest, vaultBaseDir);
     const mountById = new Map(
       mountReport.sources.map((item) => [item.sourceRefId, item] as const),
     );
@@ -2097,6 +2250,21 @@ export function createKveriaMainHost(
       const mount = mountById.get(src.id);
       const rawDir = mount?.resolvedPath ?? src.rootUri;
       const rootNodeId = `src-${src.id}`;
+      if (mount?.state === "offline_on_device") {
+        nodes.push({
+          id: rootNodeId,
+          parentId: null,
+          name: src.label,
+          path: rawDir,
+          kind: "folder",
+          status: "offline",
+          sourceRefId: src.id,
+          access: getSourceRefAccess(src),
+          expanded: false,
+          children: [],
+        });
+        continue;
+      }
       if (
         mount?.state !== "resolved" ||
         mount.resolvedPath === undefined ||
@@ -2160,6 +2328,7 @@ export function createKveriaMainHost(
     return {
       vaultId: manifest.id,
       nodes,
+      mountReport,
     };
   };
 
@@ -3135,12 +3304,19 @@ export function createKveriaMainHost(
     const keybindings = store.readKeybindings(profileId);
     const activeVault: VaultOpenResult | null =
       activeVaultManifest !== null
-        ? {
-            manifest: activeVaultManifest,
-            manifestPath:
+        ? (() => {
+            const manifestPath =
               activeVaultPath ??
-              store.resolveVaultManifestPath(activeVaultManifest.id),
-          }
+              store.resolveVaultManifestPath(activeVaultManifest.id);
+            return {
+              manifest: activeVaultManifest,
+              manifestPath,
+              mountReport: buildVaultMountStatusReport(
+                activeVaultManifest,
+                dirname(manifestPath),
+              ),
+            };
+          })()
         : null;
 
     return {
@@ -3488,6 +3664,8 @@ export function createKveriaMainHost(
     [IPC_CHANNELS.vaultCreateVault]: handleVaultCreateVault,
     [IPC_CHANNELS.vaultReconcile]: handleVaultReconcile,
     [IPC_CHANNELS.vaultRelocateSource]: handleVaultRelocateSource,
+    [IPC_CHANNELS.vaultGetMountStatus]: handleVaultGetMountStatus,
+    [IPC_CHANNELS.vaultSetMountOverride]: handleVaultSetMountOverride,
     [IPC_CHANNELS.vaultScanTree]: handleVaultScanTree,
     [IPC_CHANNELS.vaultReadNote]: handleVaultReadNote,
     [IPC_CHANNELS.vaultSaveNote]: handleVaultSaveNote,

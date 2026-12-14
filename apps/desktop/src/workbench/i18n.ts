@@ -28,7 +28,30 @@ export interface WorkbenchTranslationCatalog {
   readonly statusRelocated: string;
   readonly statusMissing: string;
   readonly statusStale: string;
+  readonly statusOffline: string;
   readonly locateMovedFolder: string;
+  readonly mapFoldersDialogTitle: string;
+  readonly mapFoldersDialogSubtitle: string;
+  readonly mapFoldersUnresolvedSection: string;
+  readonly mapFoldersManagedSection: string;
+  readonly mapFoldersEmptyReady: string;
+  readonly mapFoldersStateUnmapped: string;
+  readonly mapFoldersStateMissing: string;
+  readonly mapFoldersStateOffline: string;
+  readonly mapFoldersStateMapped: string;
+  readonly mapFoldersStateResolved: string;
+  readonly mapFoldersManifestHintLabel: string;
+  readonly mapFoldersLocalOverrideLabel: string;
+  readonly mapFoldersLocateButton: string;
+  readonly mapFoldersChangeButton: string;
+  readonly mapFoldersKeepOfflineButton: string;
+  readonly mapFoldersKeepAllOfflineButton: string;
+  readonly mapFoldersClearOverrideButton: string;
+  readonly mapFoldersDoneButton: string;
+  readonly mapFoldersOpenButton: string;
+  readonly mapFoldersManageButton: string;
+  readonly mapFoldersDeviceNote: string;
+  readonly commandCmdMapFolders: string;
   readonly evidenceSectionTitle: string;
   readonly evidenceSectionSubtitle: string;
   readonly evidenceFilterAriaLabel: string;
@@ -522,7 +545,33 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     statusRelocated: "Relocated",
     statusMissing: "Missing",
     statusStale: "Stale",
+    statusOffline: "Offline on this device",
     locateMovedFolder: "Locate Moved Folder",
+    mapFoldersDialogTitle: "Map Folders on This Device",
+    mapFoldersDialogSubtitle:
+      "Some external folders in this Vault are stored elsewhere on another device or drive. Map them to a folder on this device, or keep them offline—your shared Vault file stays untouched while notes, annotations, and graph assertions keep working.",
+    mapFoldersUnresolvedSection: "Folders needing attention",
+    mapFoldersManagedSection: "Device folder settings",
+    mapFoldersEmptyReady:
+      "All folders in this Vault are resolved or intentionally kept offline on this device.",
+    mapFoldersStateUnmapped: "Needs folder mapping",
+    mapFoldersStateMissing: "Folder missing on disk",
+    mapFoldersStateOffline: "Offline on this device",
+    mapFoldersStateMapped: "Mapped on this device",
+    mapFoldersStateResolved: "Available",
+    mapFoldersManifestHintLabel: "Expected location",
+    mapFoldersLocalOverrideLabel: "Mapped on this device",
+    mapFoldersLocateButton: "Locate local folder...",
+    mapFoldersChangeButton: "Change folder...",
+    mapFoldersKeepOfflineButton: "Keep offline on this device",
+    mapFoldersKeepAllOfflineButton: "Keep all offline",
+    mapFoldersClearOverrideButton: "Reset",
+    mapFoldersDoneButton: "Done",
+    mapFoldersOpenButton: "Map Folders on This Device",
+    mapFoldersManageButton: "Manage Device Folders",
+    mapFoldersDeviceNote:
+      "Choices here apply only to this device and are saved locally without editing your shared Vault manifest.",
+    commandCmdMapFolders: "Vault: Map Folders on This Device",
     evidenceSectionTitle: "QCCE Grounded Evidence Inspector",
     evidenceSectionSubtitle:
       "Verify K-5 UTF-8 byte spans, SHA-256 digests, and spatial visual anchors before jumping to source.",
@@ -1054,7 +1103,33 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     statusRelocated: "已重定位",
     statusMissing: "缺失",
     statusStale: "已过期",
+    statusOffline: "本机离线",
     locateMovedFolder: "定位已移动文件夹",
+    mapFoldersDialogTitle: "在此设备上映射文件夹",
+    mapFoldersDialogSubtitle:
+      "此 Vault 中的部分外部文件夹来自其他设备或外接驱动器。您可以为其指定本机文件夹，或在当前设备上保持离线——共享 Vault 清单不会被修改，您的笔记、批注和知识图谱仍可顺畅浏览。",
+    mapFoldersUnresolvedSection: "需要处理的文件夹",
+    mapFoldersManagedSection: "本机文件夹状态",
+    mapFoldersEmptyReady:
+      "此 Vault 中的所有文件夹均已在本机就绪，或已设为在本设备上保持离线。",
+    mapFoldersStateUnmapped: "需要映射",
+    mapFoldersStateMissing: "磁盘上未找到",
+    mapFoldersStateOffline: "本机离线",
+    mapFoldersStateMapped: "已在本机映射",
+    mapFoldersStateResolved: "可用",
+    mapFoldersManifestHintLabel: "清单预期位置",
+    mapFoldersLocalOverrideLabel: "本机映射路径",
+    mapFoldersLocateButton: "定位本地文件夹...",
+    mapFoldersChangeButton: "更改文件夹...",
+    mapFoldersKeepOfflineButton: "在此设备上保持离线",
+    mapFoldersKeepAllOfflineButton: "全部保持离线",
+    mapFoldersClearOverrideButton: "重置",
+    mapFoldersDoneButton: "完成",
+    mapFoldersOpenButton: "在此设备上映射文件夹",
+    mapFoldersManageButton: "管理本机文件夹",
+    mapFoldersDeviceNote:
+      "此处的设置仅保存在当前设备本地，不会更改同步共享的 Vault 清单文件。",
+    commandCmdMapFolders: "Vault：在此设备上映射文件夹",
     evidenceSectionTitle: "QCCE 可信证据检查器",
     evidenceSectionSubtitle:
       "在跳转至源文件前核验 K-5 UTF-8 字节偏移、SHA-256 摘要及视觉空间锚点。",

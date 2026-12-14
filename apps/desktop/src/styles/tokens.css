@@ -682,7 +682,8 @@ dialog.kveria-onboarding-dialog[open] {
 
 dialog.kveria-settings-dialog,
 dialog.kveria-palette-dialog,
-dialog.kveria-consent-dialog {
+dialog.kveria-consent-dialog,
+dialog.kveria-map-folders-dialog {
   border-radius: var(--kveria-radius-lg);
   box-shadow: var(--md-shadow-2);
   opacity: 0;
@@ -695,20 +696,23 @@ dialog.kveria-consent-dialog {
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-motion="reduced"]) dialog.kveria-settings-dialog,
   :root:not([data-motion="reduced"]) dialog.kveria-palette-dialog,
-  :root:not([data-motion="reduced"]) dialog.kveria-consent-dialog {
+  :root:not([data-motion="reduced"]) dialog.kveria-consent-dialog,
+  :root:not([data-motion="reduced"]) dialog.kveria-map-folders-dialog {
     transform: translateY(6px) scale(0.985);
   }
 
   :root:not([data-motion="reduced"]) dialog.kveria-settings-dialog[open],
   :root:not([data-motion="reduced"]) dialog.kveria-palette-dialog[open],
-  :root:not([data-motion="reduced"]) dialog.kveria-consent-dialog[open] {
+  :root:not([data-motion="reduced"]) dialog.kveria-consent-dialog[open],
+  :root:not([data-motion="reduced"]) dialog.kveria-map-folders-dialog[open] {
     transform: translateY(0) scale(1);
   }
 }
 
 dialog.kveria-settings-dialog[open],
 dialog.kveria-palette-dialog[open],
-dialog.kveria-consent-dialog[open] {
+dialog.kveria-consent-dialog[open],
+dialog.kveria-map-folders-dialog[open] {
   display: flex;
   flex-direction: column;
   opacity: 1;
@@ -717,14 +721,16 @@ dialog.kveria-consent-dialog[open] {
 @starting-style {
   dialog.kveria-settings-dialog[open],
   dialog.kveria-palette-dialog[open],
-  dialog.kveria-consent-dialog[open] {
+  dialog.kveria-consent-dialog[open],
+  dialog.kveria-map-folders-dialog[open] {
     opacity: 0;
   }
 
   @media (prefers-reduced-motion: no-preference) {
     :root:not([data-motion="reduced"]) dialog.kveria-settings-dialog[open],
     :root:not([data-motion="reduced"]) dialog.kveria-palette-dialog[open],
-    :root:not([data-motion="reduced"]) dialog.kveria-consent-dialog[open] {
+    :root:not([data-motion="reduced"]) dialog.kveria-consent-dialog[open],
+    :root:not([data-motion="reduced"]) dialog.kveria-map-folders-dialog[open] {
       transform: translateY(6px) scale(0.985);
     }
   }
@@ -766,6 +772,12 @@ dialog.kveria-consent-dialog[open] {
 .kveria-status-badge[data-status="stale"] {
   border-color: var(--status-danger);
   color: var(--status-danger);
+}
+
+.kveria-status-badge[data-status="offline"] {
+  border-color: var(--md-outline);
+  color: var(--text-muted);
+  background-color: var(--md-surface-container);
 }
 
 .kveria-terminal-status-badge[data-approved="true"] {

@@ -7,6 +7,8 @@ export const IPC_CHANNELS = {
   vaultCreateVault: "kveria:vault:createVault",
   vaultReconcile: "kveria:vault:reconcile",
   vaultRelocateSource: "kveria:vault:relocateSource",
+  vaultGetMountStatus: "kveria:vault:getMountStatus",
+  vaultSetMountOverride: "kveria:vault:setMountOverride",
   vaultScanTree: "kveria:vault:scanTree",
   vaultReadNote: "kveria:vault:readNote",
   vaultSaveNote: "kveria:vault:saveNote",
