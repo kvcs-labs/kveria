@@ -94,6 +94,7 @@ import {
   validateVaultScanTreeRequest,
   validateWindowDockBackPanelRequest,
   validateWindowPopoutPanelRequest,
+  validateEmptyWindowControlPayload,
   type CompleteOnboardingDiskResult,
   type DialogOpenPathResult,
   type DoctorRunResponse,
@@ -119,9 +120,11 @@ import {
   type VaultSaveNoteResult,
   type VaultScannedExplorerNode,
   type VaultScanTreeResult,
+  type WindowControlActionResult,
   type WindowDockBackPanelResult,
   type WindowPanelDockedBackEvent,
   type WindowPopoutPanelResult,
+  type WindowStateResult,
 } from "./ipc-protocol.ts";
 import {
   createPtySessionManager,
@@ -164,6 +167,7 @@ const MEDIA_EXTENSIONS: ReadonlySet<string> = new Set([
 
 /** Minimal Electron IPC invoke event shape decoupled from Electron types. */
 export interface IpcMainInvokeEventLike {
+  readonly sender?: ElectronWebContentsLike;
   readonly senderFrame?: { readonly url?: string };
 }
 
@@ -191,15 +195,36 @@ export interface ElectronBrowserWindowLike {
   loadFile(filePath: string): Promise<void>;
   loadURL(url: string): Promise<void>;
   on?(event: string, listener: () => void): void;
+  minimize?(): void;
+  maximize?(): void;
+  unmaximize?(): void;
+  isMaximized?(): boolean;
+  close?(): void;
+  setMenuBarVisibility?(visible: boolean): void;
+  removeMenu?(): void;
 }
 
 /** Minimal Electron `BrowserWindow` constructor surface. */
-export type ElectronBrowserWindowConstructor = new (options: {
-  readonly width?: number;
-  readonly height?: number;
-  readonly show?: boolean;
-  readonly webPreferences: Record<string, unknown>;
-}) => ElectronBrowserWindowLike;
+export interface ElectronBrowserWindowConstructor {
+  new (options: {
+    readonly width?: number;
+    readonly height?: number;
+    readonly show?: boolean;
+    readonly frame?: boolean;
+    readonly autoHideMenuBar?: boolean;
+    readonly titleBarStyle?:
+      "default" | "hidden" | "hiddenInset" | "customButtonsOnHover";
+    readonly webPreferences: Record<string, unknown>;
+  }): ElectronBrowserWindowLike;
+  fromWebContents?(
+    webContents: ElectronWebContentsLike,
+  ): ElectronBrowserWindowLike | null;
+}
+
+/** Minimal Electron `Menu` surface used to suppress the default Chromium menu bar. */
+export interface ElectronMenuLike {
+  setApplicationMenu(menu: null): void;
+}
 
 /** Options passed to Electron's `dialog.showOpenDialog`. */
 export interface ElectronOpenDialogOptions {
@@ -238,6 +263,7 @@ export interface ElectronModuleLike {
   readonly app: ElectronAppLike;
   readonly BrowserWindow: ElectronBrowserWindowConstructor;
   readonly ipcMain: IpcMainLike;
+  readonly Menu?: ElectronMenuLike;
   readonly dialog?: ElectronDialogLike;
   readonly session?: {
     readonly defaultSession?: {
@@ -282,6 +308,11 @@ export interface KveriaMainHostOptions {
   readonly floatingWindowFactory?: FloatingWindowFactory;
 }
 
+/** Resolver returning the sender `BrowserWindow` for window control IPC handlers. */
+export type WindowControlResolver = (
+  sender?: ElectronWebContentsLike,
+) => ElectronBrowserWindowLike | null;
+
 /** Stateful Electron main-process host orchestrating IPC, Vault scope, and XDG persistence. */
 export interface KveriaMainHost {
   readonly activeVaultManifest: VaultManifest | null;
@@ -298,6 +329,7 @@ export interface KveriaMainHost {
   setDialog(dialog: ElectronDialogLike | null): void;
   setGpuStatusProvider(provider: (() => GpuStatusSummary) | null): void;
   setFloatingWindowFactory(factory: FloatingWindowFactory | null): void;
+  setWindowControlResolver(resolver: WindowControlResolver | null): void;
   attachWebContents(webContents: ElectronWebContentsLike | null): void;
   dispose(): void;
 }
@@ -629,6 +661,7 @@ export function createKveriaMainHost(
     options.gpuStatusProvider ?? null;
   let floatingWindowFactory: FloatingWindowFactory | null =
     options.floatingWindowFactory ?? null;
+  let windowControlResolver: WindowControlResolver | null = null;
   let nextFloatingWindowSeq = 1;
 
   const ptyManager =
@@ -685,6 +718,12 @@ export function createKveriaMainHost(
     factory: FloatingWindowFactory | null,
   ): void => {
     floatingWindowFactory = factory;
+  };
+
+  const setWindowControlResolver = (
+    resolver: WindowControlResolver | null,
+  ): void => {
+    windowControlResolver = resolver;
   };
 
   const dispose = (): void => {
@@ -2134,6 +2173,69 @@ export function createKveriaMainHost(
     };
   };
 
+  const handleWindowMinimize = (
+    event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): WindowControlActionResult => {
+    validateEmptyWindowControlPayload(payload, IPC_CHANNELS.windowMinimize);
+    const target = windowControlResolver?.(event.sender) ?? null;
+    if (target === null || typeof target.minimize !== "function") {
+      return { ok: false };
+    }
+    target.minimize();
+    return { ok: true };
+  };
+
+  const handleWindowToggleMaximize = (
+    event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): WindowControlActionResult => {
+    validateEmptyWindowControlPayload(
+      payload,
+      IPC_CHANNELS.windowToggleMaximize,
+    );
+    const target = windowControlResolver?.(event.sender) ?? null;
+    if (target === null) {
+      return { ok: false, maximized: false };
+    }
+    const currentlyMaximized = target.isMaximized?.() === true;
+    if (currentlyMaximized) {
+      target.unmaximize?.();
+    } else {
+      target.maximize?.();
+    }
+    const nextMaximized =
+      typeof target.isMaximized === "function"
+        ? target.isMaximized()
+        : !currentlyMaximized;
+    return { ok: true, maximized: nextMaximized };
+  };
+
+  const handleWindowClose = (
+    event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): WindowControlActionResult => {
+    validateEmptyWindowControlPayload(payload, IPC_CHANNELS.windowClose);
+    const target = windowControlResolver?.(event.sender) ?? null;
+    if (target === null || typeof target.close !== "function") {
+      return { ok: false };
+    }
+    target.close();
+    return { ok: true };
+  };
+
+  const handleWindowGetState = (
+    event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): WindowStateResult => {
+    validateEmptyWindowControlPayload(payload, IPC_CHANNELS.windowGetState);
+    const target = windowControlResolver?.(event.sender) ?? null;
+    return {
+      maximized: target?.isMaximized?.() === true,
+      frameless: true,
+    };
+  };
+
   const handlers: Readonly<Record<IpcChannelName, IpcMainInvokeHandler>> = {
     [IPC_CHANNELS.pathsResolve]: handlePathsResolve,
     [IPC_CHANNELS.onboardingComplete]: handleOnboardingComplete,
@@ -2162,6 +2264,10 @@ export function createKveriaMainHost(
     [IPC_CHANNELS.appGetGpuStatus]: handleAppGetGpuStatus,
     [IPC_CHANNELS.windowPopoutPanel]: handleWindowPopoutPanel,
     [IPC_CHANNELS.windowDockBackPanel]: handleWindowDockBackPanel,
+    [IPC_CHANNELS.windowMinimize]: handleWindowMinimize,
+    [IPC_CHANNELS.windowToggleMaximize]: handleWindowToggleMaximize,
+    [IPC_CHANNELS.windowClose]: handleWindowClose,
+    [IPC_CHANNELS.windowGetState]: handleWindowGetState,
   };
 
   return {
@@ -2185,6 +2291,7 @@ export function createKveriaMainHost(
     setDialog,
     setGpuStatusProvider,
     setFloatingWindowFactory,
+    setWindowControlResolver,
     attachWebContents,
     dispose,
   };
@@ -2267,12 +2374,17 @@ export async function launchElectronApp(
 
   await electron.app.whenReady();
 
+  // Remove default Chromium application menu bar (File / Edit / View / Window).
+  electron.Menu?.setApplicationMenu(null);
+
   if (electron.dialog !== undefined) {
     host.setDialog(electron.dialog);
   }
   host.setGpuStatusProvider(() =>
     collectGpuStatusSummary(electron.app, gpuConfig, switchesApplied),
   );
+  const titleBarStyle =
+    process.platform === "darwin" ? "hiddenInset" : "hidden";
   host.setFloatingWindowFactory(async (input) => {
     const floatingWebPreferences: Record<string, unknown> = {
       ...ELECTRON_SANDBOX_WEB_PREFERENCES,
@@ -2286,8 +2398,13 @@ export async function launchElectronApp(
       width: input.width,
       height: input.height,
       show: true,
+      frame: false,
+      autoHideMenuBar: true,
+      titleBarStyle,
       webPreferences: floatingWebPreferences,
     });
+    popup.setMenuBarVisibility?.(false);
+    popup.removeMenu?.();
 
     const query = new URLSearchParams({
       floating: "1",
@@ -2341,11 +2458,35 @@ export async function launchElectronApp(
     width: options.width ?? 1280,
     height: options.height ?? 840,
     show: true,
+    frame: false,
+    autoHideMenuBar: true,
+    titleBarStyle,
     webPreferences,
+  });
+  window.setMenuBarVisibility?.(false);
+  window.removeMenu?.();
+
+  host.setWindowControlResolver((sender) => {
+    if (
+      sender !== undefined &&
+      typeof electron.BrowserWindow.fromWebContents === "function"
+    ) {
+      return electron.BrowserWindow.fromWebContents(sender);
+    }
+    return window;
   });
 
   if (window.webContents !== undefined) {
     host.attachWebContents(window.webContents);
+    const sendMaximizeState = (maximized: boolean): void => {
+      if (window.webContents?.isDestroyed?.() !== true) {
+        window.webContents?.send(IPC_EVENT_CHANNELS.windowMaximizeChanged, {
+          maximized,
+        });
+      }
+    };
+    window.on?.("maximize", () => sendMaximizeState(true));
+    window.on?.("unmaximize", () => sendMaximizeState(false));
   }
 
   if (options.rendererUrl !== undefined) {

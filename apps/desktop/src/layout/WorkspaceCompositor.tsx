@@ -51,6 +51,7 @@ export interface FloatingWindowParams {
 const VALID_PANEL_KINDS: ReadonlySet<string> = new Set([
   "explorer",
   "notes",
+  "graph",
   "reader",
   "evidence",
   "agents",
@@ -90,7 +91,14 @@ export function parseFloatingWindowQuery(
   };
 }
 
-function formatLeafTabDisplayTitle(
+/**
+ * Formats a `PanelTabItem` title for localized workbench tab strips.
+ *
+ * @param tab Panel tab descriptor.
+ * @param locale Active UI locale (`"en"` or `"zh-CN"`).
+ * @returns Human-readable localized tab title.
+ */
+export function formatLeafTabDisplayTitle(
   tab: PanelTabItem,
   locale: LocaleId,
 ): string {
@@ -100,6 +108,14 @@ function formatLeafTabDisplayTitle(
   const normalized = tab.title.trim();
   if (normalized === "Knowledge View" || normalized === "知识视图") {
     return locale === "zh-CN" ? "笔记缓冲区" : "Note Buffer";
+  }
+  if (
+    normalized === "2D Knowledge Graph" ||
+    normalized === "Knowledge Graph" ||
+    normalized === "知识图谱" ||
+    normalized === "2D 知识图谱"
+  ) {
+    return locale === "zh-CN" ? "2D 知识图谱" : "2D Knowledge Graph";
   }
   if (
     normalized === "Reader" ||
@@ -322,6 +338,7 @@ export interface WorkspaceCompositorProps {
   readonly canUndo: boolean;
   readonly modKey: WorkspaceModKey;
   readonly enableDragToDock: boolean;
+  readonly hideSingleLeafHeader?: boolean;
   readonly renderPanel: (tab: PanelTabItem, hostId: string) => ReactNode;
   readonly onResizeSplit: (
     splitId: string,
@@ -464,6 +481,7 @@ export function WorkspaceCompositor({
   canUndo,
   modKey,
   enableDragToDock,
+  hideSingleLeafHeader = false,
   renderPanel,
   onResizeSplit,
   onSplitLeaf,
@@ -830,6 +848,8 @@ export function WorkspaceCompositor({
       leafTabRefs.current.get(`${leaf.id}:${nextTab.key}`)?.focus();
     };
 
+    const showLeafHeader = !(hideSingleLeafHeader && totalLeaves === 1);
+
     return (
       <div
         key={leaf.id}
@@ -843,7 +863,12 @@ export function WorkspaceCompositor({
         data-testid={`kveria-wm-leaf-${leaf.id}`}
         data-focused={isFocused ? "true" : "false"}
         data-zoomed={isZoomed ? "true" : "false"}
-        className="kveria-wm-leaf flex-1"
+        data-single-leaf={totalLeaves === 1 ? "true" : "false"}
+        className={
+          showLeafHeader
+            ? "kveria-wm-leaf flex-1"
+            : "relative flex min-h-0 min-w-0 flex-1 flex-col"
+        }
         onPointerDown={(event) => handleLeafPointerDown(event, leaf)}
         onPointerMove={handleLeafPointerMove}
         onPointerUp={handleLeafPointerUp}
@@ -853,163 +878,171 @@ export function WorkspaceCompositor({
         onDragLeave={(event) => handleLeafDragLeave(event, leaf.id)}
         onDrop={(event) => handleLeafDrop(event, leaf.id)}
       >
-        <div className="kveria-wm-leaf-header">
-          <div
-            role="tablist"
-            aria-orientation="horizontal"
-            aria-label={t.wmPaneTabsLabel}
-            className="flex min-w-0 flex-1 flex-wrap items-center gap-1"
-          >
-            {leaf.tabs.map((tab, tabIndex) => {
-              const selected = activeTab?.key === tab.key;
-              const displayTitle = formatLeafTabDisplayTitle(tab, locale);
-              return (
+        {showLeafHeader && (
+          <div className="kveria-wm-leaf-header">
+            <div
+              role="tablist"
+              aria-orientation="horizontal"
+              aria-label={t.wmPaneTabsLabel}
+              className="flex min-w-0 flex-1 flex-wrap items-center gap-1"
+            >
+              {leaf.tabs.map((tab, tabIndex) => {
+                const selected = activeTab?.key === tab.key;
+                const displayTitle = formatLeafTabDisplayTitle(tab, locale);
+                return (
+                  <button
+                    key={tab.key}
+                    ref={(el) => {
+                      const mapKey = `${leaf.id}:${tab.key}`;
+                      if (el === null) {
+                        leafTabRefs.current.delete(mapKey);
+                      } else {
+                        leafTabRefs.current.set(mapKey, el);
+                      }
+                    }}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    tabIndex={selected ? 0 : -1}
+                    draggable={enableDragToDock}
+                    data-testid={`kveria-wm-leaf-tab-${leaf.id}-${tab.key}`}
+                    onClick={() => onFocusTab(leaf.id, tab.key)}
+                    onKeyDown={(event) => handleLeafTabKeyDown(event, tabIndex)}
+                    onDragStart={(event) => {
+                      if (!enableDragToDock) {
+                        return;
+                      }
+                      const data = JSON.stringify({
+                        source: "tab",
+                        sourceLeafId: leaf.id,
+                        tabKey: tab.key,
+                        kind: tab.kind,
+                        title: tab.title,
+                        ...(tab.notePath !== undefined
+                          ? { notePath: tab.notePath }
+                          : {}),
+                      });
+                      event.dataTransfer.effectAllowed = "move";
+                      event.dataTransfer.setData(KVERIA_PANEL_DRAG_MIME, data);
+                      event.dataTransfer.setData("text/plain", data);
+                    }}
+                    className="kveria-wm-leaf-tab"
+                  >
+                    <span className="max-w-44 truncate">{displayTitle}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div
+              role="toolbar"
+              aria-label={t.wmPaneActionsLabel}
+              className="flex flex-wrap items-center gap-1"
+            >
+              {canCloseActiveTab && activeTab !== undefined && (
                 <button
-                  key={tab.key}
-                  ref={(el) => {
-                    const mapKey = `${leaf.id}:${tab.key}`;
-                    if (el === null) {
-                      leafTabRefs.current.delete(mapKey);
-                    } else {
-                      leafTabRefs.current.set(mapKey, el);
-                    }
-                  }}
                   type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  tabIndex={selected ? 0 : -1}
-                  draggable={enableDragToDock}
-                  data-testid={`kveria-wm-leaf-tab-${leaf.id}-${tab.key}`}
-                  onClick={() => onFocusTab(leaf.id, tab.key)}
-                  onKeyDown={(event) => handleLeafTabKeyDown(event, tabIndex)}
-                  onDragStart={(event) => {
-                    if (!enableDragToDock) {
-                      return;
-                    }
-                    const data = JSON.stringify({
-                      source: "tab",
-                      sourceLeafId: leaf.id,
-                      tabKey: tab.key,
-                      kind: tab.kind,
-                      title: tab.title,
-                      ...(tab.notePath !== undefined
-                        ? { notePath: tab.notePath }
-                        : {}),
-                    });
-                    event.dataTransfer.effectAllowed = "move";
-                    event.dataTransfer.setData(KVERIA_PANEL_DRAG_MIME, data);
-                    event.dataTransfer.setData("text/plain", data);
-                  }}
-                  className="kveria-wm-leaf-tab"
+                  data-testid={`kveria-wm-close-tab-${leaf.id}-${activeTab.key}`}
+                  aria-label={`${t.wmCloseTab}: ${formatLeafTabDisplayTitle(activeTab, locale)}`}
+                  title={`${t.wmCloseTab}: ${formatLeafTabDisplayTitle(activeTab, locale)}`}
+                  onClick={() => onCloseTabOrLeaf(leaf.id, activeTab.key)}
+                  className="kveria-btn min-h-6 min-w-6 px-1.5 py-0.5 text-[11px]"
                 >
-                  <span className="max-w-44 truncate">{displayTitle}</span>
+                  <IconClose size={11} />
                 </button>
-              );
-            })}
-          </div>
-
-          <div
-            role="toolbar"
-            aria-label={t.wmPaneActionsLabel}
-            className="flex flex-wrap items-center gap-1"
-          >
-            {canCloseActiveTab && activeTab !== undefined && (
-              <button
-                type="button"
-                data-testid={`kveria-wm-close-tab-${leaf.id}-${activeTab.key}`}
-                aria-label={`${t.wmCloseTab}: ${formatLeafTabDisplayTitle(activeTab, locale)}`}
-                title={`${t.wmCloseTab}: ${formatLeafTabDisplayTitle(activeTab, locale)}`}
-                onClick={() => onCloseTabOrLeaf(leaf.id, activeTab.key)}
-                className="kveria-btn min-h-6 min-w-6 px-1.5 py-0.5 text-[11px]"
-              >
-                <IconClose size={11} />
-              </button>
-            )}
-            <button
-              type="button"
-              data-testid={`kveria-wm-split-right-${leaf.id}`}
-              aria-label={t.wmSplitRight}
-              title={t.wmSplitRight}
-              onClick={() => onSplitLeaf(leaf.id, "horizontal")}
-              className="kveria-btn min-h-6 min-w-6 px-1.5 py-0.5 text-[11px]"
-            >
-              <IconSplitHorizontal size={13} />
-            </button>
-            <button
-              type="button"
-              data-testid={`kveria-wm-split-down-${leaf.id}`}
-              aria-label={t.wmSplitDown}
-              title={t.wmSplitDown}
-              onClick={() => onSplitLeaf(leaf.id, "vertical")}
-              className="kveria-btn min-h-6 min-w-6 px-1.5 py-0.5 text-[11px]"
-            >
-              <IconSplitVertical size={13} />
-            </button>
-            <button
-              type="button"
-              data-testid={`kveria-wm-popout-${leaf.id}`}
-              aria-label={t.wmPopOutFloating}
-              title={t.wmPopOutFloating}
-              onClick={() => {
-                void onPopOutTab(leaf.id, activeTab?.key);
-              }}
-              className="kveria-btn min-h-6 min-w-6 px-1.5 py-0.5 text-[11px]"
-            >
-              <IconExternalWindow size={13} />
-            </button>
-            <button
-              type="button"
-              data-testid={`kveria-wm-scratchpad-send-${leaf.id}`}
-              aria-label={t.wmSendToScratchpad}
-              title={t.wmSendToScratchpad}
-              onClick={() => onSendToScratchpad(leaf.id, activeTab?.key)}
-              className="kveria-btn min-h-6 min-w-6 px-1.5 py-0.5 text-[11px]"
-            >
-              <IconLayers size={13} />
-            </button>
-            <button
-              type="button"
-              data-testid={`kveria-wm-zoom-${leaf.id}`}
-              aria-label={isZoomed ? t.wmRestorePane : t.wmZoomPane}
-              aria-pressed={isZoomed}
-              title={isZoomed ? t.wmRestorePane : t.wmZoomPane}
-              onClick={() => onToggleZoom(leaf.id)}
-              className="kveria-btn min-h-6 min-w-6 px-1.5 py-0.5 text-[11px]"
-            >
-              {isZoomed ? (
-                <IconMinimize size={13} />
-              ) : (
-                <IconMaximize size={13} />
               )}
-            </button>
-            {canUndo && (
               <button
                 type="button"
-                data-testid={`kveria-wm-undo-${leaf.id}`}
-                aria-label={t.wmUndoLayout}
-                title={t.wmUndoLayout}
-                onClick={() => onUndoLayout()}
+                data-testid={`kveria-wm-split-right-${leaf.id}`}
+                aria-label={t.wmSplitRight}
+                title={t.wmSplitRight}
+                onClick={() => onSplitLeaf(leaf.id, "horizontal")}
                 className="kveria-btn min-h-6 min-w-6 px-1.5 py-0.5 text-[11px]"
               >
-                <IconUndo size={13} />
+                <IconSplitHorizontal size={13} />
               </button>
-            )}
-            {totalLeaves > 1 && (
               <button
                 type="button"
-                data-testid={`kveria-wm-close-leaf-${leaf.id}`}
-                aria-label={t.wmCloseSplit}
-                title={t.wmCloseSplit}
-                onClick={() => onCloseTabOrLeaf(leaf.id)}
+                data-testid={`kveria-wm-split-down-${leaf.id}`}
+                aria-label={t.wmSplitDown}
+                title={t.wmSplitDown}
+                onClick={() => onSplitLeaf(leaf.id, "vertical")}
                 className="kveria-btn min-h-6 min-w-6 px-1.5 py-0.5 text-[11px]"
               >
-                <IconClose size={13} />
+                <IconSplitVertical size={13} />
               </button>
-            )}
+              <button
+                type="button"
+                data-testid={`kveria-wm-popout-${leaf.id}`}
+                aria-label={t.wmPopOutFloating}
+                title={t.wmPopOutFloating}
+                onClick={() => {
+                  void onPopOutTab(leaf.id, activeTab?.key);
+                }}
+                className="kveria-btn min-h-6 min-w-6 px-1.5 py-0.5 text-[11px]"
+              >
+                <IconExternalWindow size={13} />
+              </button>
+              <button
+                type="button"
+                data-testid={`kveria-wm-scratchpad-send-${leaf.id}`}
+                aria-label={t.wmSendToScratchpad}
+                title={t.wmSendToScratchpad}
+                onClick={() => onSendToScratchpad(leaf.id, activeTab?.key)}
+                className="kveria-btn min-h-6 min-w-6 px-1.5 py-0.5 text-[11px]"
+              >
+                <IconLayers size={13} />
+              </button>
+              <button
+                type="button"
+                data-testid={`kveria-wm-zoom-${leaf.id}`}
+                aria-label={isZoomed ? t.wmRestorePane : t.wmZoomPane}
+                aria-pressed={isZoomed}
+                title={isZoomed ? t.wmRestorePane : t.wmZoomPane}
+                onClick={() => onToggleZoom(leaf.id)}
+                className="kveria-btn min-h-6 min-w-6 px-1.5 py-0.5 text-[11px]"
+              >
+                {isZoomed ? (
+                  <IconMinimize size={13} />
+                ) : (
+                  <IconMaximize size={13} />
+                )}
+              </button>
+              {canUndo && (
+                <button
+                  type="button"
+                  data-testid={`kveria-wm-undo-${leaf.id}`}
+                  aria-label={t.wmUndoLayout}
+                  title={t.wmUndoLayout}
+                  onClick={() => onUndoLayout()}
+                  className="kveria-btn min-h-6 min-w-6 px-1.5 py-0.5 text-[11px]"
+                >
+                  <IconUndo size={13} />
+                </button>
+              )}
+              {totalLeaves > 1 && (
+                <button
+                  type="button"
+                  data-testid={`kveria-wm-close-leaf-${leaf.id}`}
+                  aria-label={t.wmCloseSplit}
+                  title={t.wmCloseSplit}
+                  onClick={() => onCloseTabOrLeaf(leaf.id)}
+                  className="kveria-btn min-h-6 min-w-6 px-1.5 py-0.5 text-[11px]"
+                >
+                  <IconClose size={13} />
+                </button>
+              )}
+            </div>
           </div>
-        </div>
+        )}
 
-        <div className="min-h-0 flex-1 overflow-auto p-3">
+        <div
+          className={
+            activeTab?.kind === "graph"
+              ? "flex min-h-0 flex-1 flex-col overflow-hidden"
+              : "min-h-0 flex-1 overflow-auto p-3"
+          }
+        >
           {activeTab !== undefined ? renderPanel(activeTab, leaf.id) : null}
         </div>
 

@@ -26,9 +26,12 @@ describe("Desktop React 19 UI Surface", () => {
 
     const activeHtml = renderToStaticMarkup(<KveriaApp store={store} />);
     expect(activeHtml).toContain("Quickstart Vault");
-    expect(activeHtml).toContain("Vim Preview: Modal Active");
+    expect(activeHtml).toContain("VIM NORMAL");
     expect(activeHtml).toContain("Agent Terminal Multiplexer");
-    expect(activeHtml).toContain('data-testid="kveria-open-command-palette"');
+    expect(activeHtml).toContain('data-testid="kveria-frameless-titlebar"');
+    expect(activeHtml).toContain('data-testid="kveria-left-ribbon"');
+    expect(activeHtml).toContain('data-testid="kveria-ribbon-palette"');
+    expect(activeHtml).toContain('data-testid="kveria-status-bar"');
     expect(activeHtml).toContain('data-testid="kveria-header-gpu-badge"');
     expect(activeHtml).toContain('data-testid="kveria-header-save-note"');
     expect(activeHtml).toContain('data-testid="kveria-context-inspector"');

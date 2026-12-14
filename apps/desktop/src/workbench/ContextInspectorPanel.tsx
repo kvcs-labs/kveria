@@ -9,7 +9,7 @@ import type { EvidenceCard, NoteHeadingOutlineItem } from "./types.ts";
 export interface ContextInspectorPanelProps {
   readonly locale: LocaleId;
   readonly activeVault: VaultManifest | null;
-  readonly activeTabId?: "notes" | "reader" | "evidence" | "agents";
+  readonly activeTabId?: "notes" | "graph" | "reader" | "evidence" | "agents";
   readonly documentText: string;
   readonly activeNotePath: string | null;
   readonly evidenceCards: readonly EvidenceCard[];

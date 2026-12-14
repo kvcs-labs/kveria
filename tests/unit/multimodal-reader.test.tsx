@@ -551,7 +551,7 @@ describe("L0 Multimodal Visual Reader", () => {
 
     const html = renderToStaticMarkup(<KveriaApp store={store} />);
     expect(html).toContain("Quickstart Vault");
-    expect(html).toContain('id="kveria-tab-reader"');
+    expect(html).toContain('data-testid="kveria-topbar-tab-tab-reader"');
     expect(html).toContain('data-testid="kveria-multimodal-reader"');
     expect(html).toContain("OCR Verbatim");
   });

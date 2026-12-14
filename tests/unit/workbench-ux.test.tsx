@@ -7,6 +7,7 @@ import {
 } from "../../apps/desktop/src/editor/index.ts";
 import { DEMO_READER_ANCHORS } from "../../apps/desktop/src/reader/index.ts";
 import { createWorkbenchStore } from "../../apps/desktop/src/store.ts";
+import { collectLeaves } from "../../packages/panel-wm/src/layout-tree.ts";
 import { applyProfileAppearanceToDocument } from "../../apps/desktop/src/theme-applier.ts";
 import {
   CommandPaletteDialog,
@@ -148,12 +149,13 @@ describe("Workbench UX (VaultExplorer, EvidenceInspector, RecoveryBar, SettingsD
       DEFAULT_WORKBENCH_DOCUMENT,
     );
 
-    // SSR renders status badges (Synced, Relocated, Missing, Stale), dropzone, and Locate Moved Folder button.
+    // SSR renders decluttered explorer: no permanent dropzone box, no green Synced badges,
+    // bottom-left Vault Switcher, and only real Relocated/Missing/Stale warnings.
     const html = renderToStaticMarkup(<KveriaApp store={store} />);
     expect(html).toContain('data-testid="kveria-vault-explorer"');
-    expect(html).toContain('data-testid="kveria-explorer-dropzone"');
-    expect(html).toContain("Add Folder / File");
-    expect(html).toContain("Synced");
+    expect(html).not.toContain('data-testid="kveria-explorer-dropzone"');
+    expect(html).toContain('data-testid="kveria-explorer-vault-switcher"');
+    expect(html).not.toContain(">Synced<");
     expect(html).toContain("Relocated");
     expect(html).toContain("Missing");
     expect(html).toContain("Stale");
@@ -354,7 +356,9 @@ describe("Workbench UX (VaultExplorer, EvidenceInspector, RecoveryBar, SettingsD
     // Active vault uses semantic <h1> and disambiguated inline recovery aria-labels.
     store.getState().setActiveTab("evidence");
     const activeHtml = renderToStaticMarkup(<KveriaApp store={store} />);
-    expect(activeHtml).toMatch(/<h1[^>]*>Quickstart Vault<\/h1>/);
+    expect(activeHtml).toMatch(
+      /<h1[^>]*>QCCE Grounded Evidence Inspector<\/h1>/,
+    );
     expect(activeHtml).toContain(
       'aria-label="Locate Moved Folder: Relocated Citation Checklist"',
     );
@@ -1376,5 +1380,97 @@ describe("Workbench UX (VaultExplorer, EvidenceInspector, RecoveryBar, SettingsD
         }
       }
     }
+  });
+
+  test("14. KVR-0030: Obsidian 4-zone frameless shell, unified tab strip, 44px ribbon, full-page 2D Graph, and 24px status bar", () => {
+    const store = createWorkbenchStore({ isFirstLaunch: false, locale: "en" });
+    store.getState().openQuickstartVault("$KVERIA_VAULT_PATH/quickstart");
+
+    // Initial single-pane view has unified top tab strip without duplicate stacked tab rows.
+    const notesHtml = renderToStaticMarkup(<KveriaApp store={store} />);
+    expect(notesHtml).toContain('data-testid="kveria-frameless-titlebar"');
+    expect(notesHtml).toContain('data-testid="kveria-unified-tablist"');
+    expect(notesHtml).toContain('data-testid="kveria-topbar-new-tab"');
+    expect(notesHtml).toContain('data-testid="kveria-window-minimize"');
+    expect(notesHtml).toContain('data-testid="kveria-window-maximize"');
+    expect(notesHtml).toContain('data-testid="kveria-window-close"');
+    expect(notesHtml).toContain('data-testid="kveria-left-ribbon"');
+    expect(notesHtml).toContain('data-testid="kveria-ribbon-files"');
+    expect(notesHtml).toContain('data-testid="kveria-ribbon-search"');
+    expect(notesHtml).toContain('data-testid="kveria-ribbon-graph"');
+    expect(notesHtml).toContain('data-testid="kveria-ribbon-palette"');
+    expect(notesHtml).toContain('data-testid="kveria-ribbon-terminal"');
+    expect(notesHtml).toContain('data-testid="kveria-ribbon-settings"');
+    expect(notesHtml).toContain('data-testid="kveria-status-bar"');
+    expect(notesHtml).toContain('data-testid="kveria-status-word-count"');
+    expect(notesHtml).not.toContain(
+      'data-testid="kveria-open-command-palette"',
+    );
+    // Single-pane layout renders unified topbar tablist without a duplicate leaf tab row.
+    expect(notesHtml).not.toContain("kveria-wm-leaf-header");
+    expect(notesHtml).not.toContain('data-testid="kveria-explorer-mode-graph"');
+    expect(notesHtml.match(/aria-label="Pane tabs"/g)?.length ?? 0).toBe(1);
+
+    // Opening full-page 2D Graph panel renders VaultGraphView inside WorkspaceCompositor.
+    store.getState().openGraphPanel();
+    const graphHtml = renderToStaticMarkup(<KveriaApp store={store} />);
+    expect(graphHtml).toContain('data-testid="kveria-vault-graph-view"');
+    expect(graphHtml).toContain('data-testid="kveria-vault-graph-svg"');
+    expect(graphHtml).not.toContain('data-testid="kveria-graph-mode-3d"');
+  });
+
+  test("15. openNewBlankTab increments monotonically, skips collisions, and preserves per-tab edits", async () => {
+    const emptyStore = createWorkbenchStore({ isFirstLaunch: false });
+    emptyStore.getState().openNewBlankTab();
+    emptyStore.getState().setActiveDocumentText("First empty note edit");
+    emptyStore.getState().openNewBlankTab();
+    emptyStore.getState().setActiveDocumentText("Second empty note edit");
+
+    const emptyLeaves = collectLeaves(
+      emptyStore.getState().workspaceLayout.root,
+    );
+    expect(emptyLeaves[0]?.tabs.map((tab) => tab.title)).toEqual([
+      "Knowledge View",
+      "Note 2",
+      "Note 3",
+    ]);
+    expect(
+      emptyStore.getState().noteBuffersByPath["memory://Untitled-2.md"]?.text,
+    ).toBe("First empty note edit");
+    expect(
+      emptyStore.getState().noteBuffersByPath["memory://Untitled-3.md"]?.text,
+    ).toBe("Second empty note edit");
+
+    const vaultStore = createWorkbenchStore({ isFirstLaunch: false });
+    vaultStore.getState().openQuickstartVault();
+    await vaultStore.getState().createNewNote("Untitled-4.md");
+
+    vaultStore.getState().openNewBlankTab();
+    await Promise.resolve();
+    await Promise.resolve();
+    const pathTwo = vaultStore.getState().activeNotePath!;
+    expect(pathTwo).toMatch(/Untitled-2\.md$/);
+    vaultStore.getState().setActiveDocumentText("Edited buffer 2");
+
+    vaultStore.getState().openNewBlankTab();
+    await Promise.resolve();
+    await Promise.resolve();
+    const pathThree = vaultStore.getState().activeNotePath!;
+    expect(pathThree).toMatch(/Untitled-3\.md$/);
+    vaultStore.getState().setActiveDocumentText("Edited buffer 3");
+
+    // Next call must skip pre-existing Untitled-4.md and advance to Untitled-5.md.
+    vaultStore.getState().openNewBlankTab();
+    await Promise.resolve();
+    await Promise.resolve();
+    const pathFive = vaultStore.getState().activeNotePath!;
+    expect(pathFive).toMatch(/Untitled-5\.md$/);
+
+    expect(vaultStore.getState().noteBuffersByPath[pathTwo]?.text).toBe(
+      "Edited buffer 2",
+    );
+    expect(vaultStore.getState().noteBuffersByPath[pathThree]?.text).toBe(
+      "Edited buffer 3",
+    );
   });
 });

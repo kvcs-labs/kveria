@@ -492,6 +492,22 @@ describe("@kveria/panel-wm pure layout algebra & WM actions", () => {
         store.getState().workspaceLayout.floatingPanels[0]!.id;
       store.getState().dismissFloatingWorkspacePanel(nextFloatId);
       expect(store.getState().workspaceLayout.floatingPanels).toHaveLength(0);
+
+      // Full-page "graph" PanelKind opens, splits, and parses in floating query cleanly.
+      store.getState().openGraphPanel();
+      expect(store.getState().activeTabId).toBe("graph");
+      expect(
+        findLeafByPanelKind(store.getState().workspaceLayout.root, "graph"),
+      ).not.toBeNull();
+      expect(
+        parseFloatingWindowQuery(
+          "?floating=1&windowId=kveria-float-graph&panel=graph&title=2D+Knowledge+Graph",
+        ),
+      ).toEqual({
+        windowId: "kveria-float-graph",
+        panel: "graph",
+        title: "2D Knowledge Graph",
+      });
     } finally {
       if (originalWindow === undefined) {
         delete (globalThis as { window?: unknown }).window;

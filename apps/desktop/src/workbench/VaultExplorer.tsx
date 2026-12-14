@@ -30,11 +30,11 @@ import {
   IconFolderOpen,
   IconImage,
   IconListTree,
-  IconNetwork,
   IconPlus,
   IconSparkles,
   IconTag,
   IconTrash,
+  IconUpload,
 } from "./Icons.tsx";
 import {
   getKveriaBridge,
@@ -44,7 +44,6 @@ import {
   type ExplorerSourceStatus,
   type VaultExplorerNode,
 } from "./types.ts";
-import { VaultGraphView } from "./VaultGraphView.tsx";
 
 const MEDIA_EXTENSIONS: ReadonlySet<string> = new Set([
   "cbz",
@@ -63,7 +62,6 @@ const MAX_BROWSER_READ_BYTES = 2 * 1024 * 1024;
 const EXPLORER_VIEW_MODES: readonly ExplorerViewMode[] = [
   "tree",
   "clusters",
-  "graph",
 ] as const;
 
 /** MIME type carrying internal Kveria panel/explorer drag-to-dock descriptors. */
@@ -237,12 +235,11 @@ function getStatusBadgeLabel(
 }
 
 /**
- * Accessible multi-mode Vault Explorer supporting:
+ * Accessible decluttered Vault Explorer supporting:
  * - **Tree** mode with Notion-style emoji/image icons, accent tags, group assignment,
- *   `+ New Note`, `+ New Folder`, `Open Vault`, search filtering, and drag-and-drop.
+ *   `+ New Note`, `+ New Folder`, search filtering, and drag-active-only dropzone overlay.
  * - **Clusters** mode aggregating files from separate `SourceRef` directories into
  *   user-defined virtual groups.
- * - **Knowledge Graph** mode powered by `@vectojs/knowledge-graph/model` (`2D`/`3D`).
  *
  * @param props Explorer state, customization maps, groups, and callbacks.
  * @returns Accessible sidebar explorer panel.
@@ -256,9 +253,6 @@ export function VaultExplorer({
   viewMode,
   itemCustomizations = {},
   fileGroups = [],
-  evidenceCards = [],
-  activeNotePath = null,
-  activeDocumentText = "",
   onSearchChange,
   onToggleFolder,
   onSelectNode,
@@ -273,7 +267,6 @@ export function VaultExplorer({
   onToggleFileGroupCollapsed,
   onToggleGroupMembership,
   onDeleteFileGroup,
-  onSelectEvidenceCard,
 }: VaultExplorerProps) {
   const t = getWorkbenchTranslations(locale);
   const searchInputId = useId();
@@ -291,8 +284,10 @@ export function VaultExplorer({
   >({});
 
   const [uncontrolledViewMode, setUncontrolledViewMode] =
-    useState<ExplorerViewMode>(viewMode ?? "tree");
-  const activeViewMode = viewMode ?? uncontrolledViewMode;
+    useState<ExplorerViewMode>(viewMode === "clusters" ? "clusters" : "tree");
+  const resolvedMode = viewMode ?? uncontrolledViewMode;
+  const activeViewMode: "tree" | "clusters" =
+    resolvedMode === "clusters" ? "clusters" : "tree";
 
   const [dragActive, setDragActive] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
@@ -695,48 +690,55 @@ export function VaultExplorer({
                 aria-hidden="true"
               />
             )}
-            {onUpdateItemCustomization !== undefined && (
-              <button
-                type="button"
-                data-testid={`kveria-explorer-customize-${node.id}`}
-                aria-label={t.explorerCustomizeTitle}
-                aria-expanded={isCustomizing}
-                title={`${t.explorerCustomizeTitle}: ${node.name}`}
-                onClick={() => {
-                  setGroupsPopoverNodeId(null);
-                  setCustomizeNodeId((prev) =>
-                    prev === node.id ? null : node.id,
-                  );
-                }}
-                className="kveria-btn min-h-6 min-w-6 px-1 py-0.5 text-[10px]"
-              >
-                <IconSparkles size={11} />
-              </button>
-            )}
-            {!isFolder && onToggleGroupMembership !== undefined && (
-              <button
-                type="button"
-                data-testid={`kveria-explorer-groups-${node.id}`}
-                aria-label={t.explorerAssignGroupsTitle}
-                aria-expanded={isGrouping}
-                title={`${t.explorerAssignGroupsTitle}: ${node.name}`}
-                onClick={() => {
-                  setCustomizeNodeId(null);
-                  setGroupsPopoverNodeId((prev) =>
-                    prev === node.id ? null : node.id,
-                  );
-                }}
-                className="kveria-btn min-h-6 min-w-6 px-1 py-0.5 text-[10px]"
-              >
-                <IconTag size={11} />
-              </button>
-            )}
-            <span
-              data-status={node.status}
-              className="kveria-status-badge rounded border px-1.5 py-0.5 text-[10px] font-semibold"
+            <div
+              className="kveria-explorer-row-actions flex items-center gap-0.5"
+              data-open={isCustomizing || isGrouping ? "true" : "false"}
             >
-              {statusLabel}
-            </span>
+              {onUpdateItemCustomization !== undefined && (
+                <button
+                  type="button"
+                  data-testid={`kveria-explorer-customize-${node.id}`}
+                  aria-label={t.explorerCustomizeTitle}
+                  aria-expanded={isCustomizing}
+                  title={`${t.explorerCustomizeTitle}: ${node.name}`}
+                  onClick={() => {
+                    setGroupsPopoverNodeId(null);
+                    setCustomizeNodeId((prev) =>
+                      prev === node.id ? null : node.id,
+                    );
+                  }}
+                  className="kveria-btn min-h-6 min-w-6 px-1 py-0.5 text-[10px]"
+                >
+                  <IconSparkles size={11} />
+                </button>
+              )}
+              {!isFolder && onToggleGroupMembership !== undefined && (
+                <button
+                  type="button"
+                  data-testid={`kveria-explorer-groups-${node.id}`}
+                  aria-label={t.explorerAssignGroupsTitle}
+                  aria-expanded={isGrouping}
+                  title={`${t.explorerAssignGroupsTitle}: ${node.name}`}
+                  onClick={() => {
+                    setCustomizeNodeId(null);
+                    setGroupsPopoverNodeId((prev) =>
+                      prev === node.id ? null : node.id,
+                    );
+                  }}
+                  className="kveria-btn min-h-6 min-w-6 px-1 py-0.5 text-[10px]"
+                >
+                  <IconTag size={11} />
+                </button>
+              )}
+            </div>
+            {node.status !== "synced" && (
+              <span
+                data-status={node.status}
+                className="kveria-status-badge rounded border px-1.5 py-0.5 text-[10px] font-semibold"
+              >
+                {statusLabel}
+              </span>
+            )}
           </div>
         </div>
 
@@ -1179,35 +1181,24 @@ export function VaultExplorer({
   };
 
   const modeTabs: readonly {
-    readonly id: ExplorerViewMode;
+    readonly id: "tree" | "clusters";
     readonly label: string;
     readonly icon: typeof IconListTree;
   }[] = [
     { id: "tree", label: t.explorerModeTree, icon: IconListTree },
     { id: "clusters", label: t.explorerModeClusters, icon: IconBoxes },
-    { id: "graph", label: t.explorerModeGraph, icon: IconNetwork },
   ];
 
   return (
     <section
       aria-label={t.explorerSectionLabel}
       data-testid="kveria-vault-explorer"
-      className="space-y-3 text-xs"
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      className="relative flex h-full min-h-0 flex-col gap-2.5 text-xs"
     >
-      <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <div className="truncate font-semibold">{vaultName}</div>
-        {onOpenVault !== undefined && (
-          <button
-            type="button"
-            data-testid="kveria-explorer-open-vault"
-            onClick={() => void onOpenVault()}
-            className="kveria-btn px-2 py-0.5 text-[11px] font-medium"
-          >
-            {t.explorerOpenVaultButton}
-          </button>
-        )}
-      </div>
-
       <div
         role="tablist"
         aria-label={t.explorerModeTabsLabel}
@@ -1245,41 +1236,50 @@ export function VaultExplorer({
         })}
       </div>
 
-      {(onCreateNote !== undefined || onCreateFolder !== undefined) && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          {onCreateNote !== undefined && (
-            <button
-              type="button"
-              data-testid="kveria-explorer-new-note"
-              aria-expanded={createMode === "note"}
-              onClick={() => {
-                setCreateMode((prev) => (prev === "note" ? "none" : "note"));
-                setCreateName("");
-              }}
-              className="kveria-btn kveria-btn-tonal px-2.5 py-1 text-[11px] font-semibold"
-            >
-              <IconPlus size={12} />
-              <span>{t.explorerNewNoteButton}</span>
-            </button>
-          )}
-          {onCreateFolder !== undefined && (
-            <button
-              type="button"
-              data-testid="kveria-explorer-new-folder"
-              aria-expanded={createMode === "folder"}
-              onClick={() => {
-                setCreateMode((prev) =>
-                  prev === "folder" ? "none" : "folder",
-                );
-                setCreateName("");
-              }}
-              className="kveria-btn px-2.5 py-1 text-[11px] font-medium"
-            >
-              {t.explorerNewFolderButton}
-            </button>
-          )}
-        </div>
-      )}
+      <div className="flex flex-wrap items-center gap-1">
+        {onCreateNote !== undefined && (
+          <button
+            type="button"
+            data-testid="kveria-explorer-new-note"
+            aria-expanded={createMode === "note"}
+            onClick={() => {
+              setCreateMode((prev) => (prev === "note" ? "none" : "note"));
+              setCreateName("");
+            }}
+            className="kveria-btn kveria-btn-tonal px-2 py-1 text-[11px] font-semibold"
+          >
+            <IconPlus size={12} />
+            <span>{t.explorerNewNoteButton}</span>
+          </button>
+        )}
+        {onCreateFolder !== undefined && (
+          <button
+            type="button"
+            data-testid="kveria-explorer-new-folder"
+            aria-expanded={createMode === "folder"}
+            onClick={() => {
+              setCreateMode((prev) => (prev === "folder" ? "none" : "folder"));
+              setCreateName("");
+            }}
+            className="kveria-btn px-2 py-1 text-[11px] font-medium"
+          >
+            {t.explorerNewFolderButton}
+          </button>
+        )}
+        <button
+          type="button"
+          data-testid="kveria-explorer-add-source"
+          aria-expanded={manualOpen}
+          title={t.explorerAddButton}
+          onClick={() => {
+            void handleAddFolderOrFileClick();
+          }}
+          className="kveria-btn ml-auto px-2 py-1 text-[11px] font-medium"
+        >
+          <IconUpload size={11} />
+          <span>{t.explorerLinkPathButton}</span>
+        </button>
+      </div>
 
       {createMode !== "none" && (
         <form
@@ -1333,17 +1333,108 @@ export function VaultExplorer({
         </form>
       )}
 
-      <div>
-        <label
-          htmlFor={searchInputId}
-          className="mb-1 block text-[11px] font-medium"
-          style={{ color: "var(--text-muted)" }}
+      {manualOpen && (
+        <form
+          onSubmit={handleManualSubmit}
+          data-testid="kveria-explorer-manual-form"
+          className="space-y-1.5 rounded-lg border p-2"
+          style={{
+            backgroundColor: "var(--surface-elevated)",
+            borderColor: "var(--border-subtle)",
+          }}
         >
+          <label
+            htmlFor={manualPathInputId}
+            className="block text-[11px] font-medium"
+          >
+            {t.explorerManualPathLabel}
+          </label>
+          <input
+            id={manualPathInputId}
+            type="text"
+            value={manualPath}
+            onChange={(event) => setManualPath(event.target.value)}
+            placeholder={t.explorerManualPathPlaceholder}
+            className="min-h-7 w-full rounded border px-2 py-1 text-xs"
+            style={{
+              backgroundColor: "var(--surface-canvas)",
+              borderColor: "var(--border-subtle)",
+            }}
+          />
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="submit"
+              className="kveria-btn kveria-btn-primary min-h-6 min-w-6 px-2.5 py-1 text-[11px] font-semibold"
+            >
+              {t.explorerManualSubmit}
+            </button>
+            <span className="kveria-file-picker-wrap inline-flex">
+              <label
+                htmlFor={filePickerInputId}
+                onClick={handlePickerLabelClick}
+                className="kveria-btn min-h-6 min-w-6 cursor-pointer px-2 py-1 text-[11px]"
+              >
+                {t.explorerFilePickerLabel}
+              </label>
+              <input
+                id={filePickerInputId}
+                type="file"
+                multiple
+                className="sr-only"
+                onChange={(event) => {
+                  const fileList = event.target.files;
+                  if (fileList === null || fileList.length === 0) {
+                    return;
+                  }
+                  const pickedFiles = Array.from(fileList);
+                  event.target.value = "";
+                  void (async () => {
+                    const entries: DroppedFileEntry[] = [];
+                    for (const file of pickedFiles) {
+                      let textContent: string | undefined;
+                      if (
+                        inferExplorerKindFromName(file.name) === "note" &&
+                        file.size <= MAX_BROWSER_READ_BYTES &&
+                        typeof file.text === "function"
+                      ) {
+                        try {
+                          textContent = await file.text();
+                        } catch {
+                          textContent = undefined;
+                        }
+                      }
+                      entries.push({
+                        name: file.name,
+                        isDirectory: false,
+                        ...(textContent !== undefined ? { textContent } : {}),
+                      });
+                    }
+                    if (entries.length > 0) {
+                      onIngestFiles(entries);
+                    }
+                  })();
+                }}
+              />
+            </span>
+            <button
+              type="button"
+              onClick={() => setManualOpen(false)}
+              className="kveria-btn min-h-6 min-w-6 px-2 py-1 text-[11px]"
+            >
+              {t.explorerManualCancel}
+            </button>
+          </div>
+        </form>
+      )}
+
+      <div>
+        <label htmlFor={searchInputId} className="sr-only">
           {t.explorerSearchLabel}
         </label>
         <input
           id={searchInputId}
           type="search"
+          aria-label={t.explorerSearchLabel}
           value={searchQuery}
           onChange={(event) => onSearchChange(event.target.value)}
           placeholder={t.explorerSearchPlaceholder}
@@ -1356,128 +1447,31 @@ export function VaultExplorer({
         />
       </div>
 
-      <div
-        data-testid="kveria-explorer-dropzone"
-        data-drag-active={dragActive ? "true" : "false"}
-        aria-label={t.explorerDropzoneLabel}
-        onDragEnter={handleDragEnter}
-        onDragOver={handleDragOver}
-        onDragLeave={handleDragLeave}
-        onDrop={handleDrop}
-        className="space-y-2 rounded-xl border border-dashed p-2.5"
-        style={{
-          borderColor: dragActive
-            ? "var(--accent-primary)"
-            : "var(--border-subtle)",
-          backgroundColor: dragActive
-            ? "var(--surface-k5-highlight)"
-            : "var(--surface-elevated)",
-        }}
-      >
-        <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-          {t.explorerDropzoneHint}
-        </p>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            aria-expanded={manualOpen}
-            onClick={() => {
-              void handleAddFolderOrFileClick();
-            }}
-            className="kveria-btn min-h-6 min-w-6 px-2.5 py-1 text-[11px] font-semibold"
-          >
-            {t.explorerAddButton}
-          </button>
-          <span className="kveria-file-picker-wrap inline-flex">
-            <label
-              htmlFor={filePickerInputId}
-              onClick={handlePickerLabelClick}
-              className="kveria-btn min-h-6 min-w-6 cursor-pointer px-2.5 py-1 text-[11px]"
-            >
-              {t.explorerFilePickerLabel}
-            </label>
-            <input
-              id={filePickerInputId}
-              type="file"
-              multiple
-              className="sr-only"
-              onChange={(event) => {
-                const fileList = event.target.files;
-                if (fileList === null || fileList.length === 0) {
-                  return;
-                }
-                const pickedFiles = Array.from(fileList);
-                event.target.value = "";
-                void (async () => {
-                  const entries: DroppedFileEntry[] = [];
-                  for (const file of pickedFiles) {
-                    let textContent: string | undefined;
-                    if (
-                      inferExplorerKindFromName(file.name) === "note" &&
-                      file.size <= MAX_BROWSER_READ_BYTES &&
-                      typeof file.text === "function"
-                    ) {
-                      try {
-                        textContent = await file.text();
-                      } catch {
-                        textContent = undefined;
-                      }
-                    }
-                    entries.push({
-                      name: file.name,
-                      isDirectory: false,
-                      ...(textContent !== undefined ? { textContent } : {}),
-                    });
-                  }
-                  if (entries.length > 0) {
-                    onIngestFiles(entries);
-                  }
-                })();
-              }}
-            />
-          </span>
+      {dragActive && (
+        <div
+          data-testid="kveria-explorer-dropzone"
+          data-drag-active="true"
+          aria-label={t.explorerDropzoneLabel}
+          className="space-y-1.5 rounded-xl border-2 border-dashed p-3 text-center"
+          style={{
+            borderColor: "var(--accent-primary)",
+            backgroundColor: "var(--surface-k5-highlight)",
+          }}
+        >
+          <div className="flex justify-center">
+            <IconUpload size={18} />
+          </div>
+          <p className="text-xs font-semibold">{t.explorerDropOverlayTitle}</p>
+          <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+            {t.explorerDropzoneHint}
+          </p>
         </div>
+      )}
 
-        {manualOpen && (
-          <form onSubmit={handleManualSubmit} className="space-y-1.5 pt-1">
-            <label
-              htmlFor={manualPathInputId}
-              className="block text-[11px] font-medium"
-            >
-              {t.explorerManualPathLabel}
-            </label>
-            <input
-              id={manualPathInputId}
-              type="text"
-              value={manualPath}
-              onChange={(event) => setManualPath(event.target.value)}
-              placeholder={t.explorerManualPathPlaceholder}
-              className="min-h-7 w-full rounded border px-2 py-1 text-xs"
-              style={{
-                backgroundColor: "var(--surface-canvas)",
-                borderColor: "var(--border-subtle)",
-              }}
-            />
-            <div className="flex gap-1.5">
-              <button
-                type="submit"
-                className="kveria-btn kveria-btn-primary min-h-6 min-w-6 px-2.5 py-1 text-[11px] font-semibold"
-              >
-                {t.explorerManualSubmit}
-              </button>
-              <button
-                type="button"
-                onClick={() => setManualOpen(false)}
-                className="kveria-btn min-h-6 min-w-6 px-2 py-1 text-[11px]"
-              >
-                {t.explorerManualCancel}
-              </button>
-            </div>
-          </form>
-        )}
-      </div>
-
-      <div ref={explorerBodyRef} className="kveria-explorer-view-body">
+      <div
+        ref={explorerBodyRef}
+        className="kveria-explorer-view-body min-h-0 flex-1 overflow-y-auto"
+      >
         {activeViewMode === "tree" && (
           <>
             {visibleNodes.length === 0 ? (
@@ -1485,7 +1479,7 @@ export function VaultExplorer({
                 {t.explorerNoMatches}
               </p>
             ) : (
-              <ul className="space-y-1">
+              <ul className="space-y-0.5">
                 {visibleNodes.map((node) => renderNode(node, 0))}
               </ul>
             )}
@@ -1493,20 +1487,36 @@ export function VaultExplorer({
         )}
 
         {activeViewMode === "clusters" && renderClustersMode()}
+      </div>
 
-        {activeViewMode === "graph" && (
-          <VaultGraphView
-            locale={locale}
-            nodes={visibleNodes}
-            fileGroups={fileGroups}
-            itemCustomizations={itemCustomizations}
-            evidenceCards={evidenceCards}
-            activeNotePath={activeNotePath}
-            activeDocumentText={activeDocumentText}
-            activeNodeId={activeNodeId}
-            onSelectNode={onSelectNode}
-            onSelectEvidenceCard={onSelectEvidenceCard}
-          />
+      <div
+        data-testid="kveria-explorer-vault-switcher"
+        className="mt-auto flex items-center justify-between gap-2 border-t pt-2"
+        style={{ borderColor: "var(--border-subtle)" }}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            aria-hidden="true"
+            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold"
+            style={{
+              backgroundColor: "var(--md-primary-container)",
+              color: "var(--md-on-primary-container)",
+            }}
+          >
+            {vaultName.slice(0, 2).toUpperCase()}
+          </span>
+          <span className="truncate font-semibold">{vaultName}</span>
+        </div>
+        {onOpenVault !== undefined && (
+          <button
+            type="button"
+            data-testid="kveria-explorer-open-vault"
+            aria-label={`${t.explorerVaultSwitcherLabel}: ${t.explorerOpenVaultButton}`}
+            onClick={() => void onOpenVault()}
+            className="kveria-btn shrink-0 px-2 py-0.5 text-[11px] font-medium"
+          >
+            {t.explorerOpenVaultButton}
+          </button>
         )}
       </div>
     </section>

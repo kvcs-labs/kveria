@@ -27,6 +27,10 @@ export const IPC_CHANNELS = {
   appGetGpuStatus: "kveria:app:getGpuStatus",
   windowPopoutPanel: "kveria:window:popoutPanel",
   windowDockBackPanel: "kveria:window:dockBackPanel",
+  windowMinimize: "kveria:window:minimize",
+  windowToggleMaximize: "kveria:window:toggleMaximize",
+  windowClose: "kveria:window:close",
+  windowGetState: "kveria:window:getState",
 } as const;
 
 /** Union of all valid Kveria IPC channel strings. */
@@ -37,6 +41,7 @@ export const IPC_EVENT_CHANNELS = {
   ptyData: "kveria:pty:data",
   ptyExit: "kveria:pty:exit",
   windowPanelDockedBack: "kveria:window:panelDockedBack",
+  windowMaximizeChanged: "kveria:window:maximizeChanged",
 } as const;
 
 /** Union of all valid Kveria IPC push event channel strings. */

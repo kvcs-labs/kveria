@@ -33,6 +33,7 @@ import {
 import {
   clampSplitRatio,
   closeTabOrLeaf,
+  collectLeaves,
   createDefaultWorkspaceLayout,
   createDragHistory,
   dockFloatingPanelBack,
@@ -116,7 +117,8 @@ export { DEFAULT_WORKBENCH_DOCUMENT } from "./workbench/demo-data.ts";
 export type OnboardingStep = "locale" | "theme" | "vault-tour" | "finish";
 
 /** Top-level workspace tabs rendered inside the Kveria workbench shell. */
-export type WorkbenchTabId = "notes" | "reader" | "evidence" | "agents";
+export type WorkbenchTabId =
+  "notes" | "graph" | "reader" | "evidence" | "agents";
 
 /** Mode for Command Palette `<dialog>` (`"commands"` vs `"quick-open"`). */
 export type CommandPaletteMode = "commands" | "quick-open";
@@ -155,6 +157,7 @@ export interface WorkbenchState {
   readonly keymapOverrides: Readonly<Record<string, string>>;
   readonly workspaceLayout: WorkspaceLayoutState;
   readonly layoutHistory: DragHistoryState;
+  readonly nextBlankTabSeq: number;
   readonly hardwareAcceleration: boolean;
   readonly hardwareAccelerationRestartRequired: boolean;
   readonly gpuStatus: GpuStatusSummary | null;
@@ -209,6 +212,7 @@ export interface WorkbenchState {
   readonly evidenceFilter: EvidenceFilter;
   readonly recoveryNotice: string | null;
   readonly recoveryError: string | null;
+  readonly recoveryBarOpen: boolean;
   readonly settingsOpen: boolean;
   readonly settingsSection: SettingsSectionId;
   readonly privacyCostSettings: PrivacyCostSettings;
@@ -245,6 +249,11 @@ export interface WorkbenchState {
     targetLeafId: string,
     zone: DockZone,
   ) => void;
+  openExplorerNodeInSplit: (nodeId: string, axis: SplitAxis) => void;
+  popOutExplorerNode: (nodeId: string) => Promise<void>;
+  openGraphPanel: (targetLeafId?: string, axis?: SplitAxis) => void;
+  openNewBlankTab: () => void;
+  toggleRecoveryBar: (open?: boolean) => void;
   focusWorkspaceLeafTab: (leafId: string, tabKey: string) => void;
   closeWorkspaceTabOrLeaf: (leafId: string, tabKey?: string) => void;
   moveOrSwapWorkspaceLeafTab: (
@@ -883,6 +892,98 @@ function normalizeNoteNameInput(rawName: string): string {
   return `${trimmed}.md`;
 }
 
+function collectBlankTabTakenNames(
+  explorerSources: readonly VaultExplorerNode[],
+  noteBuffersByPath: Readonly<Record<string, NoteBufferEntry>>,
+  workspaceLayout: WorkspaceLayoutState,
+): Set<string> {
+  const taken = new Set<string>();
+  const addBasename = (rawPath: string | undefined): void => {
+    if (rawPath === undefined) {
+      return;
+    }
+    const base = rawPath.split(/[\\/]/).pop()?.trim();
+    if (base !== undefined && base.length > 0) {
+      taken.add(base.toLowerCase());
+    }
+  };
+  const visitExplorer = (nodes: readonly VaultExplorerNode[]): void => {
+    for (const node of nodes) {
+      taken.add(node.name.toLowerCase());
+      addBasename(node.path);
+      if (node.children !== undefined && node.children.length > 0) {
+        visitExplorer(node.children);
+      }
+    }
+  };
+  visitExplorer(explorerSources);
+
+  for (const pathKey of Object.keys(noteBuffersByPath)) {
+    addBasename(pathKey);
+  }
+
+  for (const leaf of collectLeaves(workspaceLayout.root)) {
+    for (const tab of leaf.tabs) {
+      taken.add(tab.key.toLowerCase());
+      taken.add(tab.title.toLowerCase());
+      addBasename(tab.notePath);
+    }
+  }
+  for (const tab of workspaceLayout.scratchpadTabs) {
+    taken.add(tab.key.toLowerCase());
+    taken.add(tab.title.toLowerCase());
+    addBasename(tab.notePath);
+  }
+  for (const panel of workspaceLayout.floatingPanels) {
+    taken.add(panel.tab.key.toLowerCase());
+    taken.add(panel.tab.title.toLowerCase());
+    addBasename(panel.tab.notePath);
+  }
+  return taken;
+}
+
+function resolveCreatedBlankNotePath(
+  noteName: string,
+  state: WorkbenchState,
+): string | null {
+  const suffixForward = `/${noteName}`.toLowerCase();
+  const suffixBackward = `\\${noteName}`.toLowerCase();
+  const matchesName = (candidate: string): boolean => {
+    const lower = candidate.toLowerCase();
+    return (
+      lower === noteName.toLowerCase() ||
+      lower.endsWith(suffixForward) ||
+      lower.endsWith(suffixBackward)
+    );
+  };
+  for (const pathKey of Object.keys(state.noteBuffersByPath)) {
+    if (matchesName(pathKey)) {
+      return pathKey;
+    }
+  }
+  const visitExplorer = (
+    nodes: readonly VaultExplorerNode[],
+  ): string | null => {
+    for (const node of nodes) {
+      if (node.kind === "note" && matchesName(node.path)) {
+        return node.path;
+      }
+      if (node.children !== undefined) {
+        const nested = visitExplorer(node.children);
+        if (nested !== null) {
+          return nested;
+        }
+      }
+    }
+    return null;
+  };
+  const fromExplorer = visitExplorer(state.explorerSources);
+  if (fromExplorer !== null) {
+    return fromExplorer;
+  }
+  return state.activeNotePath;
+}
+
 function persistProfilePatchSafely(
   patch: Parameters<NonNullable<KveriaRendererBridge["updateProfile"]>>[0],
 ): void {
@@ -1069,6 +1170,7 @@ export function createWorkbenchStore(
       keymapOverrides,
       workspaceLayout: initialLayout,
       layoutHistory: initialLayoutHistory,
+      nextBlankTabSeq: 2,
       hardwareAcceleration,
       hardwareAccelerationRestartRequired: false,
       gpuStatus: initial.gpuStatus ?? null,
@@ -1126,6 +1228,7 @@ export function createWorkbenchStore(
       evidenceFilter: "all",
       recoveryNotice: null,
       recoveryError: null,
+      recoveryBarOpen: false,
       settingsOpen: initial.settingsOpen ?? false,
       settingsSection: initial.settingsSection ?? "appearance",
       privacyCostSettings:
@@ -1464,6 +1567,7 @@ export function createWorkbenchStore(
           }
           const nextTabId: WorkbenchTabId =
             tab.kind === "notes" ||
+            tab.kind === "graph" ||
             tab.kind === "reader" ||
             tab.kind === "evidence" ||
             tab.kind === "agents"
@@ -1548,6 +1652,175 @@ export function createWorkbenchStore(
         void get().loadNotePathIntoBuffer(node.path);
       },
 
+      openExplorerNodeInSplit: (nodeId, axis) => {
+        const focusedLeafId = get().workspaceLayout.focusedLeafId;
+        const zone: DockZone = axis === "horizontal" ? "right" : "bottom";
+        get().openExplorerNodeInLeaf(nodeId, focusedLeafId, zone);
+      },
+
+      popOutExplorerNode: async (nodeId) => {
+        const state = get();
+        const node = findNodeInTree(state.explorerSources, nodeId);
+        if (node === null || node.kind === "folder") {
+          return;
+        }
+        const kind: PanelKind = node.kind === "media" ? "reader" : "notes";
+        const bridge = getKveriaBridge();
+        let windowId: string | undefined;
+        let nativeWindowed = false;
+        if (bridge?.popoutPanel !== undefined) {
+          try {
+            const res = await bridge.popoutPanel({
+              panel: kind,
+              title: node.name,
+              notePath: node.path,
+              width: 760,
+              height: 560,
+            });
+            windowId = res.windowId;
+            nativeWindowed = res.nativeWindowed;
+          } catch {
+            nativeWindowed = false;
+          }
+        }
+        const floatId =
+          windowId ?? `float-${state.workspaceLayout.nextNodeSeq}`;
+        const tab: PanelTabItem = {
+          key:
+            kind === "reader" ? `explorer:${node.path}` : `note:${node.path}`,
+          kind,
+          title: node.name,
+          notePath: node.path,
+          closable: true,
+        };
+        set((prev) => {
+          const nextLayout: WorkspaceLayoutState = {
+            ...prev.workspaceLayout,
+            floatingPanels: [
+              ...prev.workspaceLayout.floatingPanels,
+              {
+                id: floatId,
+                tab,
+                x: 80 + (prev.workspaceLayout.floatingPanels.length % 5) * 28,
+                y: 80 + (prev.workspaceLayout.floatingPanels.length % 5) * 24,
+                width: 640,
+                height: 460,
+                nativeWindowed,
+              },
+            ],
+            nextNodeSeq: prev.workspaceLayout.nextNodeSeq + 1,
+          };
+          return {
+            workspaceLayout: nextLayout,
+            layoutHistory: pushLayoutSnapshot(prev.layoutHistory, nextLayout),
+          };
+        });
+      },
+
+      openGraphPanel: (targetLeafId, axis) => {
+        if (axis !== undefined) {
+          const leafId = targetLeafId ?? get().workspaceLayout.focusedLeafId;
+          const seq = get().workspaceLayout.nextNodeSeq;
+          const graphTab: PanelTabItem = {
+            key: `tab-graph-${seq}`,
+            kind: "graph",
+            title: getWorkbenchTranslations(get().locale).explorerModeGraph,
+            closable: true,
+          };
+          get().splitWorkspaceLeaf(leafId, axis, graphTab, "after");
+          set({ activeTabId: "graph" });
+          return;
+        }
+        set((prev) => {
+          const nextLayout = ensurePanelVisible(prev.workspaceLayout, "graph", {
+            title: getWorkbenchTranslations(prev.locale).explorerModeGraph,
+            closable: true,
+          });
+          return {
+            activeTabId: "graph",
+            workspaceLayout: nextLayout,
+            layoutHistory: { ...prev.layoutHistory, present: nextLayout },
+          };
+        });
+      },
+
+      openNewBlankTab: () => {
+        const state = get();
+        const takenNames = collectBlankTabTakenNames(
+          state.explorerSources,
+          state.noteBuffersByPath,
+          state.workspaceLayout,
+        );
+        let seq = Math.max(2, state.nextBlankTabSeq);
+        while (
+          takenNames.has(`untitled-${seq}.md`) ||
+          takenNames.has(`tab-notes-${seq}`) ||
+          takenNames.has(`note ${seq}`)
+        ) {
+          seq += 1;
+        }
+        set({ nextBlankTabSeq: seq + 1 });
+
+        if (state.activeVault !== null) {
+          const noteName = `Untitled-${seq}.md`;
+          void (async () => {
+            const created = await get().createNewNote(noteName);
+            const after = get();
+            const targetPath = resolveCreatedBlankNotePath(noteName, after);
+            if (created && targetPath !== null) {
+              const title = targetPath.split(/[\\/]/).pop() ?? noteName;
+              after.dockTabIntoWorkspaceLeaf(
+                after.workspaceLayout.focusedLeafId,
+                {
+                  key: `note:${targetPath}`,
+                  kind: "notes",
+                  title,
+                  notePath: targetPath,
+                  closable: true,
+                },
+                "center",
+              );
+            }
+          })();
+          return;
+        }
+        const memoryPath = `memory://Untitled-${seq}.md`;
+        const memoryDoc = `# Note ${seq}\n\n`;
+        set((prev) => ({
+          activeTabId: "notes",
+          activeNotePath: memoryPath,
+          activeDocumentText: memoryDoc,
+          lastSavedDocumentText: memoryDoc,
+          noteDirty: false,
+          noteBuffersByPath: {
+            ...prev.noteBuffersByPath,
+            [memoryPath]: {
+              text: memoryDoc,
+              lastSavedText: memoryDoc,
+              dirty: false,
+            },
+          },
+        }));
+        const tab: PanelTabItem = {
+          key: `tab-notes-${seq}`,
+          kind: "notes",
+          title: `Note ${seq}`,
+          notePath: memoryPath,
+          closable: true,
+        };
+        get().dockTabIntoWorkspaceLeaf(
+          get().workspaceLayout.focusedLeafId,
+          tab,
+          "center",
+        );
+      },
+
+      toggleRecoveryBar: (open) => {
+        set((prev) => ({
+          recoveryBarOpen: open ?? !prev.recoveryBarOpen,
+        }));
+      },
+
       focusWorkspaceLeafTab: (leafId, tabKey) => {
         let focusedTab: PanelTabItem | undefined;
         set((prev) => {
@@ -1562,6 +1835,7 @@ export function createWorkbenchStore(
           const nextTabId: WorkbenchTabId =
             active !== undefined &&
             (active.kind === "notes" ||
+              active.kind === "graph" ||
               active.kind === "reader" ||
               active.kind === "evidence" ||
               active.kind === "agents")

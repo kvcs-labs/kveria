@@ -2,6 +2,7 @@
 export type PanelKind =
   | "explorer"
   | "notes"
+  | "graph"
   | "reader"
   | "evidence"
   | "agents"
