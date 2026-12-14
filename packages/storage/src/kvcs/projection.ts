@@ -177,6 +177,7 @@ export interface RebuildHeadProjectionCacheOptions {
 export interface ProjectSemanticGraphOptions {
   readonly ledger?: KvcsVaultLedger;
   readonly vaultDb?: VaultDatabase;
+  readonly includeL0?: boolean;
   readonly includeL1?: boolean;
   readonly includeInvalidated?: boolean;
   readonly includeNeedsReview?: boolean;
@@ -893,6 +894,7 @@ function buildFullGraphFromSources(
     }
   >;
 } {
+  const includeL0 = forceIncludeAllL1ForCache || options.includeL0 !== false;
   const includeL1 = forceIncludeAllL1ForCache || options.includeL1 !== false;
   const includeInvalidated =
     forceIncludeAllL1ForCache || options.includeInvalidated === true;
@@ -1060,6 +1062,9 @@ function buildFullGraphFromSources(
   );
 
   for (const seed of sortedDocSeeds) {
+    if (!includeL0) {
+      continue;
+    }
     const { clusterId, clusterIds } = buildClusterMetadataForDoc(
       seed.canonicalPath,
       seed.relativePath,
@@ -1110,53 +1115,55 @@ function buildFullGraphFromSources(
 
   // L0 deterministic doc_link edges from docTexts or source_chunks.
   const edgesById = new Map<string, VaultProjectionEdge>();
-  for (const seed of sortedDocSeeds) {
-    const overrideText = options.docTexts?.[seed.docId];
-    const docChunks = chunksByDocId.get(seed.docId);
-    const text =
-      overrideText ??
-      (docChunks !== undefined && docChunks.length > 0
-        ? docChunks.map((c) => c.content).join("\n")
-        : "");
-    if (text.length === 0) {
-      continue;
-    }
-    const extracted = extractMarkdownAndWikiLinks(text);
-    for (const link of extracted) {
-      const target = resolveDocLinkTarget(
-        link.rawTarget,
-        seed.canonicalPath,
-        docsByPath,
-        docsByPathNoExt,
-        docsByBasename,
-        docsByBasenameNoExt,
-        docSeeds,
-      );
-      if (target === undefined || target.docId === seed.docId) {
+  if (includeL0) {
+    for (const seed of sortedDocSeeds) {
+      const overrideText = options.docTexts?.[seed.docId];
+      const docChunks = chunksByDocId.get(seed.docId);
+      const text =
+        overrideText ??
+        (docChunks !== undefined && docChunks.length > 0
+          ? docChunks.map((c) => c.content).join("\n")
+          : "");
+      if (text.length === 0) {
         continue;
       }
-      const edgeId = `l0:doc_link:${seed.docId}->${target.docId}`;
-      if (!edgesById.has(edgeId)) {
-        edgesById.set(edgeId, {
-          id: edgeId,
-          layer: "L0",
-          kind: "doc_link",
-          sourceId: seed.nodeId,
-          targetId: target.nodeId,
-          predicate: "links_to",
-          tmsStatus: "VALID",
-          epistemicStatus: null,
-          scopeId: seed.scopeId,
-          commitId: null,
-          revealOrdinal: null,
-          docId: seed.docId,
-          evidence: null,
-          metadata: {
-            syntax: link.syntax,
-            rawTarget: link.rawTarget,
-            label: link.label,
-          },
-        });
+      const extracted = extractMarkdownAndWikiLinks(text);
+      for (const link of extracted) {
+        const target = resolveDocLinkTarget(
+          link.rawTarget,
+          seed.canonicalPath,
+          docsByPath,
+          docsByPathNoExt,
+          docsByBasename,
+          docsByBasenameNoExt,
+          docSeeds,
+        );
+        if (target === undefined || target.docId === seed.docId) {
+          continue;
+        }
+        const edgeId = `l0:doc_link:${seed.docId}->${target.docId}`;
+        if (!edgesById.has(edgeId)) {
+          edgesById.set(edgeId, {
+            id: edgeId,
+            layer: "L0",
+            kind: "doc_link",
+            sourceId: seed.nodeId,
+            targetId: target.nodeId,
+            predicate: "links_to",
+            tmsStatus: "VALID",
+            epistemicStatus: null,
+            scopeId: seed.scopeId,
+            commitId: null,
+            revealOrdinal: null,
+            docId: seed.docId,
+            evidence: null,
+            metadata: {
+              syntax: link.syntax,
+              rawTarget: link.rawTarget,
+              label: link.label,
+            },
+          });
+        }
       }
     }
   }
@@ -1254,7 +1261,7 @@ function buildFullGraphFromSources(
         if (nodesById.has(rawId)) {
           return rawId;
         }
-        if (!declaredEntityIds.has(rawId) && docSeeds.has(rawId)) {
+        if (includeL0 && !declaredEntityIds.has(rawId) && docSeeds.has(rawId)) {
           return toDocNodeId(rawId);
         }
         const docIds = [...(docIdsByEntityId.get(rawId) ?? [])].sort(
@@ -2045,48 +2052,61 @@ function loadPayloadFromHeadCache(
   meta: HeadProjectionCacheMeta,
   options: ProjectSemanticGraphOptions,
 ): InternalGraphPayload {
+  const includeL0 = options.includeL0 !== false;
   const includeL1 = options.includeL1 !== false;
   const includeInvalidated = options.includeInvalidated === true;
   const includeNeedsReview = options.includeNeedsReview !== false;
   const includeIdentityLinks = options.includeIdentityLinks !== false;
 
-  const nodeRows = includeL1
-    ? vaultDb.adapter
-        .prepare<SqliteRow>(
-          `SELECT * FROM kvcs_head_nodes
-           ORDER BY degree DESC, node_id ASC`,
-        )
-        .all()
-    : vaultDb.adapter
-        .prepare<SqliteRow>(
-          `SELECT * FROM kvcs_head_nodes
-           WHERE layer = 'L0'
-           ORDER BY degree DESC, node_id ASC`,
-        )
-        .all();
+  if (!includeL0 && !includeL1) {
+    return {
+      nodes: [],
+      edges: [],
+      hiddenInvalidatedCount: 0,
+      l0Only: meta.coverage === "L0_ONLY",
+      coverage: meta.coverage,
+      stateHash: meta.stateHash,
+    };
+  }
 
-  const edgeRows = includeL1
-    ? vaultDb.adapter
-        .prepare<SqliteRow>(
-          `SELECT * FROM kvcs_head_edges
-           ORDER BY edge_id ASC`,
-        )
-        .all()
-    : vaultDb.adapter
-        .prepare<SqliteRow>(
-          `SELECT * FROM kvcs_head_edges
+  const nodeSql =
+    includeL0 && includeL1
+      ? `SELECT * FROM kvcs_head_nodes
+         ORDER BY degree DESC, node_id ASC`
+      : includeL0
+        ? `SELECT * FROM kvcs_head_nodes
            WHERE layer = 'L0'
-           ORDER BY edge_id ASC`,
-        )
-        .all();
+           ORDER BY degree DESC, node_id ASC`
+        : `SELECT * FROM kvcs_head_nodes
+           WHERE layer = 'L1'
+           ORDER BY degree DESC, node_id ASC`;
+
+  const edgeSql =
+    includeL0 && includeL1
+      ? `SELECT * FROM kvcs_head_edges
+         ORDER BY edge_id ASC`
+      : includeL0
+        ? `SELECT * FROM kvcs_head_edges
+           WHERE layer = 'L0'
+           ORDER BY edge_id ASC`
+        : `SELECT * FROM kvcs_head_edges
+           WHERE layer = 'L1'
+           ORDER BY edge_id ASC`;
+
+  const nodeRows = vaultDb.adapter.prepare<SqliteRow>(nodeSql).all();
+  const edgeRows = vaultDb.adapter.prepare<SqliteRow>(edgeSql).all();
 
   const allNodes = nodeRows.map(mapCachedNodeRow);
+  const allNodeIds = new Set(allNodes.map((node) => node.id));
   const edges: VaultProjectionEdge[] = [];
   const edgeEndpointIds = new Set<string>();
   let hiddenInvalidatedCount = 0;
 
   for (const row of edgeRows) {
     const edge = mapCachedEdgeRow(row);
+    if (!allNodeIds.has(edge.sourceId) || !allNodeIds.has(edge.targetId)) {
+      continue;
+    }
     if (edge.layer === "L1") {
       if (!includeIdentityLinks && edge.kind === "identity_link") {
         continue;
@@ -2163,6 +2183,73 @@ function buildClusterMetaFromCachedNodes(
     }
   }
   return map;
+}
+
+function applyFileGroupOverlayToCachedPayload(
+  payload: InternalGraphPayload,
+  vaultDb: VaultDatabase,
+  fileGroups: readonly VaultFileGroup[] | undefined,
+): {
+  readonly payload: InternalGraphPayload;
+  readonly clusterMetaById: ReadonlyMap<
+    string,
+    {
+      readonly label: string;
+      readonly colorToken: AccentSeedId | null;
+      readonly kind: "folder" | "file_group";
+    }
+  >;
+} {
+  if (fileGroups === undefined || fileGroups.length === 0) {
+    return {
+      payload,
+      clusterMetaById: buildClusterMetaFromCachedNodes(payload.nodes),
+    };
+  }
+
+  const locatorByDocId = new Map<string, DocLocatorRecord>();
+  for (const loc of vaultDb.listAllLocators()) {
+    locatorByDocId.set(loc.docId, loc);
+  }
+
+  const groupMetaMap = new Map<
+    string,
+    {
+      readonly label: string;
+      readonly colorToken: AccentSeedId | null;
+      readonly kind: "folder" | "file_group";
+    }
+  >();
+
+  const nodes = payload.nodes.map((node) => {
+    if (node.kind !== "document") {
+      return node;
+    }
+    const canonicalPath = node.canonicalPath ?? "";
+    const relativePath =
+      node.docId !== null
+        ? (locatorByDocId.get(node.docId)?.relativePath ?? "")
+        : "";
+    const { clusterId, clusterIds } = buildClusterMetadataForDoc(
+      canonicalPath,
+      relativePath,
+      fileGroups,
+      groupMetaMap,
+    );
+    return {
+      ...node,
+      clusterId,
+      clusterIds,
+    };
+  });
+
+  return {
+    payload: {
+      ...payload,
+      nodes,
+    },
+    clusterMetaById: groupMetaMap,
+  };
 }
 
 /**
@@ -2461,9 +2548,7 @@ function resolveGraphPayloadWithCache(
   >;
 } {
   const hasOverlay =
-    options.docTexts !== undefined ||
-    (options.fileGroups !== undefined && options.fileGroups.length > 0) ||
-    options.includeGroundingEdges === true;
+    options.docTexts !== undefined || options.includeGroundingEdges === true;
 
   if (
     horizon.isHeadQuery &&
@@ -2477,24 +2562,42 @@ function resolveGraphPayloadWithCache(
     );
     if (validation.valid) {
       const meta = readHeadCacheMetaRow(options.vaultDb)!;
-      const payload = loadPayloadFromHeadCache(options.vaultDb, meta, options);
+      const rawPayload = loadPayloadFromHeadCache(
+        options.vaultDb,
+        meta,
+        options,
+      );
+      const overlaid = applyFileGroupOverlayToCachedPayload(
+        rawPayload,
+        options.vaultDb,
+        options.fileGroups,
+      );
       return {
-        payload,
+        payload: overlaid.payload,
         fromCache: true,
         cacheStatus: "hit",
-        clusterMetaById: buildClusterMetaFromCachedNodes(payload.nodes),
+        clusterMetaById: overlaid.clusterMetaById,
       };
     }
 
     if (options.autoWarmCache === true && !options.vaultDb.isReadonly) {
       rebuildHeadProjectionCache(options.vaultDb, options.ledger);
       const meta = readHeadCacheMetaRow(options.vaultDb)!;
-      const payload = loadPayloadFromHeadCache(options.vaultDb, meta, options);
+      const rawPayload = loadPayloadFromHeadCache(
+        options.vaultDb,
+        meta,
+        options,
+      );
+      const overlaid = applyFileGroupOverlayToCachedPayload(
+        rawPayload,
+        options.vaultDb,
+        options.fileGroups,
+      );
       return {
-        payload,
+        payload: overlaid.payload,
         fromCache: false,
         cacheStatus: validation.reason === "cold" ? "miss" : "stale",
-        clusterMetaById: buildClusterMetaFromCachedNodes(payload.nodes),
+        clusterMetaById: overlaid.clusterMetaById,
       };
     }
 

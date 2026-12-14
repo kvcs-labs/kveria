@@ -302,6 +302,7 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       "openPty",
       "openVault",
       "popoutPanel",
+      "projectGraph",
       "queryQcce",
       "readNote",
       "reconcileVault",
@@ -2098,6 +2099,286 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
     expect(readFileSync(notePath, "utf8")).toBe(
       "# Shared\nRecreate unconditionally.\n",
     );
+
+    host.dispose();
+  });
+
+  test("kveria:graph:project projects L0+L1 layers, honest TMS statuses, SQLite HEAD cache hits, as-of WASM fallback, and local BFS without folder nodes", async () => {
+    const tempDir = makeTempDir();
+    const env = makeIsolatedEnv(tempDir);
+    const host = createKveriaMainHost({
+      env,
+      nowIso: () => "2026-12-14T18:00:00.000Z",
+    });
+    const { ipcMain, ipcRenderer } = createInMemoryIpcPair();
+    registerIpcHandlers(ipcMain, host);
+    const api = createKveriaPreloadApi(ipcRenderer);
+
+    const vaultRoot = join(tempDir, "graph-ipc-vault");
+    const created = await api.createVault({
+      name: "Graph IPC Vault",
+      rootPath: vaultRoot,
+      initialNoteName: "alpha",
+      initialNoteContent:
+        "# Alpha\n\nPrimary claim holds true. Soft claim references primary. See [[beta]].\n",
+      createdAt: "2026-12-14T18:00:00.000Z",
+    });
+
+    const betaRes = await api.createNote({
+      fileName: "beta.md",
+      content: "# Beta\n\nIndependent claim stands alone.\n",
+    });
+
+    const reconcileRes = await api.reconcileVault({
+      vaultId: created.manifest.id,
+    });
+    expect(reconcileRes.vaultId).toBe(created.manifest.id);
+
+    const storagePaths = resolveVaultStoragePaths(created.manifest.id, env);
+    const db = await openVaultDatabase({ filename: storagePaths.databaseFile });
+    const ledger = await openKvcsVaultLedger({
+      repoId: created.manifest.id,
+      database: db,
+      nowIso: () => "2026-12-14T18:00:00.000Z",
+    });
+
+    try {
+      const locators = db.listAllLocators();
+      const alphaLoc = locators.find((l) =>
+        l.canonicalPath.endsWith("alpha.md"),
+      );
+      const betaLoc = locators.find((l) => l.canonicalPath.endsWith("beta.md"));
+      expect(alphaLoc).toBeDefined();
+      expect(betaLoc).toBeDefined();
+      expect(betaRes.relativePath).toBe("beta.md");
+
+      const alphaText =
+        "# Alpha\n\nPrimary claim holds true. Soft claim references primary. See [[beta]].\n";
+      const betaText = "# Beta\n\nIndependent claim stands alone.\n";
+      const spanPrimary = ledger.core.spanForSubstring({
+        docId: alphaLoc!.docId,
+        blockId: "b1",
+        text: alphaText,
+        needle: "Primary claim holds true.",
+      });
+      const spanSoft = ledger.core.spanForSubstring({
+        docId: alphaLoc!.docId,
+        blockId: "b1",
+        text: alphaText,
+        needle: "Soft claim references primary.",
+      });
+      const spanIndep = ledger.core.spanForSubstring({
+        docId: betaLoc!.docId,
+        blockId: "b2",
+        text: betaText,
+        needle: "Independent claim stands alone.",
+      });
+
+      ledger.appendCommit({
+        commitId: "c:graph-1",
+        createdAt: "2026-12-10T10:00:00.000Z",
+        ops: [
+          {
+            op_id: "op-g-e1",
+            op_kind: "ADD_ENTITY",
+            scope_id: "scope:main",
+            target_id: "ent:primary",
+            payload: { entity_type: "claim" },
+            evidence: { ...spanPrimary },
+          },
+          {
+            op_id: "op-g-n1",
+            op_kind: "ADD_NAME",
+            scope_id: "scope:main",
+            target_id: "name:primary",
+            payload: { entity_id: "ent:primary", display_text: "Primary" },
+            evidence: { ...spanPrimary },
+          },
+          {
+            op_id: "op-g-e2",
+            op_kind: "ADD_ENTITY",
+            scope_id: "scope:main",
+            target_id: "ent:target",
+            payload: { entity_type: "concept" },
+            evidence: { ...spanPrimary },
+          },
+          {
+            op_id: "op-g-a-root",
+            op_kind: "ADD_ASSERTION",
+            scope_id: "scope:main",
+            target_id: "asrt:root",
+            payload: {
+              subject_id: "ent:primary",
+              predicate: "asserts",
+              object_ref: "ent:target",
+              epistemic_status: "OBSERVED",
+            },
+            evidence: { ...spanPrimary },
+          },
+          {
+            op_id: "op-g-a-soft",
+            op_kind: "ADD_ASSERTION",
+            scope_id: "scope:main",
+            target_id: "asrt:soft",
+            payload: {
+              subject_id: "ent:primary",
+              predicate: "relates_to",
+              object_ref: "ent:soft",
+              epistemic_status: "INFERRED",
+            },
+            evidence: { ...spanSoft },
+            premise_refs: [
+              {
+                premise_kind: "assertion",
+                premise_id: "asrt:root",
+                relation: "supports",
+              },
+            ],
+          },
+          {
+            op_id: "op-g-a-valid",
+            op_kind: "ADD_ASSERTION",
+            scope_id: "scope:main",
+            target_id: "asrt:valid",
+            payload: {
+              subject_id: "ent:indep",
+              predicate: "verified_by",
+              object_ref: "ent:evidence",
+              epistemic_status: "OBSERVED",
+            },
+            evidence: { ...spanIndep },
+          },
+        ],
+      });
+
+      ledger.appendCommit({
+        commitId: "c:graph-2",
+        createdAt: "2026-12-12T10:00:00.000Z",
+        ops: [
+          {
+            op_id: "op-g-retract",
+            op_kind: "TRANSITION_ASSERTION",
+            scope_id: "scope:main",
+            target_id: "asrt:root",
+            payload: {
+              assertion_id: "asrt:root",
+              to_status: "RETRACTED",
+              reason: "retracted in audit",
+            },
+            evidence: { ...spanPrimary },
+          },
+        ],
+      });
+    } finally {
+      ledger.close();
+      db.close();
+    }
+
+    // Rejects invalid payloads, prototype pollution, invalid timestamps, and cross-vault scope violations.
+    await expectProtocolError(
+      ipcRenderer.invoke(
+        IPC_CHANNELS.graphProject,
+        JSON.parse('{"__proto__":{"polluted":true}}'),
+      ),
+      "PROTOTYPE_POLLUTION_REJECTED",
+    );
+    await expectProtocolError(
+      api.projectGraph({ layerMode: "l2_invalid" as unknown as "l0_only" }),
+      "INVALID_PAYLOAD",
+    );
+    await expectProtocolError(
+      api.projectGraph({ asOfTimestamp: "not-a-date" }),
+      "INVALID_PAYLOAD",
+    );
+    await expectProtocolError(
+      api.projectGraph({ depth: -1 }),
+      "INVALID_PAYLOAD",
+    );
+    await expectProtocolError(
+      api.projectGraph({ vaultId: "other-vault" }),
+      "VAULT_SCOPE_VIOLATION",
+    );
+
+    // 1. First HEAD query warms kvcs_head_projection_* SQLite cache ("miss"), second hits cache ("hit").
+    const first = await api.projectGraph({ layerMode: "l0_l1" });
+    expect(first.vaultId).toBe(created.manifest.id);
+    expect(first.layerMode).toBe("l0_l1");
+    expect(first.projection.fromCache).toBe(false);
+    expect(first.projection.cacheStatus).toBe("miss");
+    expect(first.commits.length).toBeGreaterThanOrEqual(2);
+    expect(
+      first.projection.nodes.every(
+        (n) => n.kind === "document" || n.kind === "entity",
+      ),
+    ).toBe(true);
+    expect(first.projection.counts.hiddenInvalidatedCount).toBe(1);
+    expect(
+      first.projection.edges.some(
+        (e) => e.layer === "L0" && e.kind === "doc_link",
+      ),
+    ).toBe(true);
+    expect(
+      first.projection.edges.some(
+        (e) => e.id === "l1:assertion:asrt:valid" && e.tmsStatus === "VALID",
+      ),
+    ).toBe(true);
+    expect(
+      first.projection.edges.some(
+        (e) =>
+          e.id === "l1:assertion:asrt:soft" && e.tmsStatus === "NEEDS_REVIEW",
+      ),
+    ).toBe(true);
+    expect(
+      first.projection.edges.some((e) => e.tmsStatus === "INVALIDATED"),
+    ).toBe(false);
+
+    const second = await api.projectGraph({ layerMode: "l0_l1" });
+    expect(second.projection.fromCache).toBe(true);
+    expect(second.projection.cacheStatus).toBe("hit");
+
+    // 2. Audit toggle exposes INVALIDATED assertions with K-5 evidence provenance.
+    const audit = await api.projectGraph({
+      layerMode: "l0_l1",
+      includeInvalidated: true,
+    });
+    expect(audit.projection.counts.hiddenInvalidatedCount).toBe(0);
+    const retractedEdge = audit.projection.edges.find(
+      (e) => e.id === "l1:assertion:asrt:root",
+    );
+    expect(retractedEdge?.tmsStatus).toBe("INVALIDATED");
+    expect(retractedEdge?.evidence?.quote).toBe("Primary claim holds true.");
+
+    // 3. Layer modes: l0_only and l1_only.
+    const l0Only = await api.projectGraph({ layerMode: "l0_only" });
+    expect(l0Only.projection.nodes.every((n) => n.layer === "L0")).toBe(true);
+    expect(l0Only.projection.edges.every((e) => e.layer === "L0")).toBe(true);
+
+    const l1Only = await api.projectGraph({ layerMode: "l1_only" });
+    expect(l1Only.projection.fromCache).toBe(true);
+    expect(l1Only.projection.nodes.every((n) => n.layer === "L1")).toBe(true);
+    expect(l1Only.projection.edges.every((e) => e.layer === "L1")).toBe(true);
+
+    // 4. Local N-hop BFS subgraph around ent:primary.
+    const local = await api.projectGraph({
+      focusNodeId: "ent:primary",
+      depth: 1,
+    });
+    expect(local.projection.centerNodeId).toBe("ent:primary");
+    expect(local.projection.hops).toBe(1);
+    expect(local.projection.nodes.map((n) => n.id)).toContain("ent:soft");
+    expect(local.projection.nodes.map((n) => n.id)).not.toContain("ent:indep");
+
+    // 5. Historical as-of commit sequence bypasses SQLite cache via WASM project() before retraction.
+    const headSeq = first.projection.headCommitSeq;
+    const preRetract = await api.projectGraph({
+      asOfCommitSeq: headSeq - 1,
+    });
+    expect(preRetract.projection.fromCache).toBe(false);
+    expect(preRetract.projection.cacheStatus).toBe("bypassed");
+    const preRetractRoot = preRetract.projection.edges.find(
+      (e) => e.id === "l1:assertion:asrt:root",
+    );
+    expect(preRetractRoot?.tmsStatus).toBe("VALID");
 
     host.dispose();
   });

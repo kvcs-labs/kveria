@@ -1597,6 +1597,17 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                           onToggleGroupMembership={(groupId, itemPath) =>
                             state.toggleFileGroupMembership(groupId, itemPath)
                           }
+                          projection={state.graphProjection}
+                          commits={state.graphCommits}
+                          projectionLoading={state.graphLoading}
+                          projectionError={state.graphError}
+                          graphQuery={state.graphQuery}
+                          onProjectionQueryChange={(patch) => {
+                            void state.projectVaultGraph(patch);
+                          }}
+                          onJumpToProvenance={(target, opts) =>
+                            state.jumpToGraphProvenance(target, opts)
+                          }
                         />
                       </>
                     );
@@ -2309,6 +2320,17 @@ export function FloatingWindowShell({
             }
             onToggleGroupMembership={(groupId, itemPath) =>
               state.toggleFileGroupMembership(groupId, itemPath)
+            }
+            projection={state.graphProjection}
+            commits={state.graphCommits}
+            projectionLoading={state.graphLoading}
+            projectionError={state.graphError}
+            graphQuery={state.graphQuery}
+            onProjectionQueryChange={(patch) => {
+              void state.projectVaultGraph(patch);
+            }}
+            onJumpToProvenance={(target, opts) =>
+              state.jumpToGraphProvenance(target, opts)
             }
           />
         )}

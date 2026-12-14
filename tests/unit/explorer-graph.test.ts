@@ -28,7 +28,10 @@ import {
   VaultGraphView,
   buildVaultKnowledgeGraphData,
   computeDeterministic2dGraphLayout,
+  computeLabelLodTier,
+  isValidCompleteAsOfTimestamp,
   searchOfflineEmojis,
+  type GraphProjectionSnapshot,
 } from "../../apps/desktop/src/workbench/index.ts";
 
 const createdTempDirs: string[] = [];
@@ -371,7 +374,15 @@ describe("Explorer Modes, Profile Avatar, Knowledge Graph, and Streamdown TeX", 
     );
     expect(model.entityCount).toBeGreaterThanOrEqual(5);
     expect(model.factCount).toBeGreaterThanOrEqual(4);
-    expect(model.listEntities().some((e) => e.type === "Cluster")).toBe(true);
+    // Zero fake OS folder or cluster nodes in the graph; folders & FileGroups live solely in clusters.
+    expect(model.listEntities().some((e) => e.type === "Folder")).toBe(false);
+    expect(model.listEntities().some((e) => e.type === "Cluster")).toBe(false);
+    expect(
+      built.clusters.some(
+        (c) =>
+          c.kind === "file_group" && c.label.includes("Cross-Source Study"),
+      ),
+    ).toBe(true);
     expect(model.listEntities().some((e) => e.type === "Tag")).toBe(true);
     expect(model.listEntities().some((e) => e.type === "Evidence")).toBe(true);
     model.dispose();
@@ -387,11 +398,15 @@ describe("Explorer Modes, Profile Avatar, Knowledge Graph, and Streamdown TeX", 
       pathByEntityId: built.pathByEntityId,
       itemCustomizations: store.getState().itemCustomizations,
       fileGroups: store.getState().fileGroups,
+      clusters: built.clusters,
+      nodeMetaByEntityId: built.nodeMetaByEntityId,
+      edgeMetaByFactIndex: built.edgeMetaByFactIndex,
     });
     expect(layout.positionedNodes.length).toBe(built.graphData.entities.length);
     expect(layout.positionedEdges.length).toBeGreaterThan(0);
+    expect(layout.positionedClusters.length).toBeGreaterThan(0);
 
-    // 2D-only full-panel VaultGraphView renders interactive SVG nodes without 3D toggle or cramped pills.
+    // 2D-only full-panel VaultGraphView renders interactive SVG nodes + cluster hulls without folder nodes or 3D toggle.
     const graphHtml = renderToStaticMarkup(
       createElement(VaultGraphView, {
         locale: "en",
@@ -411,8 +426,317 @@ describe("Explorer Modes, Profile Avatar, Knowledge Graph, and Streamdown TeX", 
     expect(graphHtml).toContain("Cross-Source Study");
     expect(graphHtml).not.toContain('data-testid="kveria-graph-mode-3d"');
     expect(graphHtml).not.toContain(
+      'data-testid="kveria-graph-node-item:src-folder-notes"',
+    );
+    expect(graphHtml).not.toContain(
       'data-testid="kveria-vault-graph-node-list"',
     );
+  });
+
+  test("4b. VaultGraphView renders L0+L1 projection, honest TMS edges (VALID solid, NEEDS_REVIEW dashed, INVALIDATED hidden), LOD tiers, and store bridge", async () => {
+    expect(computeLabelLodTier(0.45)).toBe("low");
+    expect(computeLabelLodTier(0.85)).toBe("medium");
+    expect(computeLabelLodTier(1.4)).toBe("high");
+
+    const sampleProjection: GraphProjectionSnapshot = {
+      nodes: [
+        {
+          id: "doc:d1",
+          layer: "L0",
+          kind: "document",
+          label: "alpha.md",
+          entityType: null,
+          docId: "d1",
+          canonicalPath: "notes/alpha.md",
+          mediaKind: "text",
+          docStatus: "active",
+          scopeId: "scope:main",
+          clusterId: "folder:notes",
+          clusterIds: ["folder:notes"],
+          commitId: null,
+          revealOrdinal: null,
+          degree: 1,
+          hopDistance: null,
+          metadata: { sourceRefId: "primary-notes" },
+        },
+        {
+          id: "doc:d2",
+          layer: "L0",
+          kind: "document",
+          label: "beta.md",
+          entityType: null,
+          docId: "d2",
+          canonicalPath: "notes/beta.md",
+          mediaKind: "text",
+          docStatus: "active",
+          scopeId: "scope:main",
+          clusterId: "folder:notes",
+          clusterIds: ["folder:notes"],
+          commitId: null,
+          revealOrdinal: null,
+          degree: 1,
+          hopDistance: null,
+          metadata: { sourceRefId: "primary-notes" },
+        },
+        {
+          id: "ent:a",
+          layer: "L1",
+          kind: "entity",
+          label: "Apollo",
+          entityType: "system",
+          docId: "d1",
+          canonicalPath: "notes/alpha.md",
+          mediaKind: null,
+          docStatus: null,
+          scopeId: "scope:main",
+          clusterId: null,
+          clusterIds: [],
+          commitId: "c:1",
+          revealOrdinal: 1,
+          degree: 2,
+          hopDistance: null,
+          metadata: {},
+        },
+        {
+          id: "ent:b",
+          layer: "L1",
+          kind: "entity",
+          label: "KVCS",
+          entityType: "ledger",
+          docId: "d2",
+          canonicalPath: "notes/beta.md",
+          mediaKind: null,
+          docStatus: null,
+          scopeId: "scope:main",
+          clusterId: null,
+          clusterIds: [],
+          commitId: "c:1",
+          revealOrdinal: 1,
+          degree: 2,
+          hopDistance: null,
+          metadata: {},
+        },
+      ],
+      edges: [
+        {
+          id: "l0:doc_link:d1->d2",
+          layer: "L0",
+          kind: "doc_link",
+          sourceId: "doc:d1",
+          targetId: "doc:d2",
+          predicate: "links_to",
+          tmsStatus: "VALID",
+          epistemicStatus: null,
+          scopeId: "scope:main",
+          commitId: null,
+          revealOrdinal: null,
+          docId: "d1",
+          evidence: null,
+          metadata: {},
+        },
+        {
+          id: "l1:assertion:a1",
+          layer: "L1",
+          kind: "assertion",
+          sourceId: "ent:a",
+          targetId: "ent:b",
+          predicate: "uses",
+          tmsStatus: "VALID",
+          epistemicStatus: "OBSERVED",
+          scopeId: "scope:main",
+          commitId: "c:1",
+          revealOrdinal: 1,
+          docId: "d1",
+          evidence: {
+            docId: "d1",
+            blockId: "b1",
+            charStart: 0,
+            charEnd: 12,
+            quote: "Apollo uses",
+            quoteSha256: "a".repeat(64),
+          },
+          metadata: {},
+        },
+        {
+          id: "l1:assertion:a2",
+          layer: "L1",
+          kind: "assertion",
+          sourceId: "ent:b",
+          targetId: "ent:a",
+          predicate: "soft_ref",
+          tmsStatus: "NEEDS_REVIEW",
+          epistemicStatus: "NEEDS_REVIEW",
+          scopeId: "scope:main",
+          commitId: "c:1",
+          revealOrdinal: 1,
+          docId: "d1",
+          evidence: null,
+          metadata: {},
+        },
+        {
+          id: "l1:assertion:a3",
+          layer: "L1",
+          kind: "assertion",
+          sourceId: "ent:a",
+          targetId: "ent:b",
+          predicate: "retracted_claim",
+          tmsStatus: "INVALIDATED",
+          epistemicStatus: "RETRACTED",
+          scopeId: "scope:main",
+          commitId: "c:2",
+          revealOrdinal: 2,
+          docId: "d1",
+          evidence: null,
+          metadata: {},
+        },
+      ],
+      clusters: [
+        {
+          clusterId: "folder:notes",
+          kind: "folder",
+          label: "notes",
+          colorToken: null,
+          memberNodeIds: ["doc:d1", "doc:d2"],
+        },
+      ],
+      counts: {
+        totalNodes: 4,
+        totalEdges: 4,
+        returnedNodes: 4,
+        returnedEdges: 3,
+        l0DocumentNodes: 2,
+        l0LinkEdges: 1,
+        l1EntityNodes: 2,
+        l1AssertionEdges: 2,
+        validAssertions: 1,
+        needsReviewAssertions: 1,
+        invalidatedAssertions: 0,
+        hiddenInvalidatedCount: 1,
+      },
+      headCommitSeq: 2,
+      headCommitId: "c:2",
+      asOfCommitSeq: 2,
+      asOfCommitId: "c:2",
+      asOfTimestamp: null,
+      stateHash: "hash-1",
+      truncated: false,
+      degraded: false,
+      l0Only: false,
+      coverage: "L1_COMPLETE",
+      fromCache: true,
+      cacheStatus: "hit",
+      centerNodeId: null,
+      hops: null,
+    };
+
+    const defaultHtml = renderToStaticMarkup(
+      createElement(VaultGraphView, {
+        locale: "en",
+        nodes: [],
+        fileGroups: [],
+        itemCustomizations: {},
+        evidenceCards: [],
+        activeNotePath: null,
+        activeDocumentText: "",
+        activeNodeId: null,
+        projection: sampleProjection,
+        onSelectNode: () => undefined,
+      }),
+    );
+    expect(defaultHtml).toContain('data-tms-status="VALID"');
+    expect(defaultHtml).toContain('data-tms-status="NEEDS_REVIEW"');
+    expect(defaultHtml).not.toContain('data-tms-status="INVALIDATED"');
+    expect(defaultHtml).toContain(
+      'data-testid="kveria-graph-cluster-folder:notes"',
+    );
+    expect(defaultHtml).toContain('data-testid="kveria-graph-layer-l0"');
+    expect(defaultHtml).toContain('data-testid="kveria-graph-layer-l1"');
+    expect(defaultHtml).toContain('data-testid="kveria-graph-scope-global"');
+    expect(defaultHtml).toContain('data-testid="kveria-graph-scope-local"');
+    expect(defaultHtml).toContain('data-testid="kveria-graph-asof-toggle"');
+    expect(defaultHtml).toContain("L1 Complete");
+
+    const auditHtml = renderToStaticMarkup(
+      createElement(VaultGraphView, {
+        locale: "en",
+        nodes: [],
+        fileGroups: [],
+        itemCustomizations: {},
+        evidenceCards: [],
+        activeNotePath: null,
+        activeDocumentText: "",
+        activeNodeId: null,
+        projection: sampleProjection,
+        graphQuery: { includeInvalidated: true },
+        onSelectNode: () => undefined,
+      }),
+    );
+    expect(auditHtml).toContain('data-tms-status="INVALIDATED"');
+    expect(auditHtml).toContain('data-invalidated-strikethrough="true"');
+
+    // Store projectVaultGraph + jumpToGraphProvenance bridge integration.
+    const recordedRequests: unknown[] = [];
+    (globalThis as { window?: unknown }).window = {
+      kveria: {
+        projectGraph: (req: unknown) => {
+          recordedRequests.push(req);
+          return Promise.resolve({
+            vaultId: "quickstart-vault",
+            layerMode: "l0_l1",
+            projection: sampleProjection,
+            commits: [
+              {
+                commitSeq: 1,
+                commitId: "c:1",
+                revealOrdinal: 1,
+                stage: "ingest",
+                createdAt: "2026-12-10T00:00:00.000Z",
+              },
+            ],
+          });
+        },
+      },
+    };
+    try {
+      const store = createWorkbenchStore({
+        isFirstLaunch: false,
+        locale: "en",
+      });
+      store.getState().openQuickstartVault("$KVERIA_VAULT_PATH/quickstart");
+      const projected = await store.getState().projectVaultGraph({
+        layerMode: "l0_only",
+        includeInvalidated: true,
+        asOfCommitSeq: 1,
+      });
+      expect(projected?.stateHash).toBe("hash-1");
+      expect(store.getState().graphCommits).toHaveLength(1);
+      expect(recordedRequests[0]).toMatchObject({
+        vaultId: "quickstart-vault",
+        layerMode: "l0_only",
+        includeInvalidated: true,
+        asOfCommitSeq: 1,
+      });
+
+      store.getState().jumpToGraphProvenance({
+        label: "Apollo uses",
+        docId: "d1",
+        canonicalPath: "notes/quickstart-note.md",
+        commitId: "c:1",
+        evidence: {
+          docId: "d1",
+          blockId: "b1",
+          charStart: 2,
+          charEnd: 12,
+          quote: "Quickstart",
+          quoteSha256: "b".repeat(64),
+        },
+      });
+      expect(store.getState().activeTabId).toBe("notes");
+      expect(store.getState().activeCitationSpan?.charStart).toBe(2);
+      expect(store.getState().pendingJumpLocation?.utf8ByteOffset).toBe(2);
+    } finally {
+      delete (globalThis as { window?: unknown }).window;
+    }
   });
 
   test("5. StreamdownMathView renders @vectojs/tex formulas as CSP-safe data:image/svg+xml <img> and strips scripts", () => {
@@ -518,5 +842,181 @@ describe("Explorer Modes, Profile Avatar, Knowledge Graph, and Streamdown TeX", 
     expect(first.id.length).toBeLessThanOrEqual(64);
     expect(dup.id.length).toBeLessThanOrEqual(64);
     expect(dup.id).not.toBe(first.id);
+  });
+
+  test("7. validates partial asOfTimestamp strings and refreshes graph projection on vault switch & graph tab focus", async () => {
+    expect(isValidCompleteAsOfTimestamp("")).toBe(true);
+    expect(isValidCompleteAsOfTimestamp("2026-12-10")).toBe(true);
+    expect(isValidCompleteAsOfTimestamp("2026-12-10T12:00")).toBe(true);
+    expect(isValidCompleteAsOfTimestamp("2026-12-10T12:00:00Z")).toBe(true);
+    expect(isValidCompleteAsOfTimestamp("2026-12-10T12:00:00+08:00")).toBe(
+      true,
+    );
+
+    expect(isValidCompleteAsOfTimestamp("2026-12-1")).toBe(false);
+    expect(isValidCompleteAsOfTimestamp("2026-12-10T")).toBe(false);
+    expect(isValidCompleteAsOfTimestamp("2026-12-10T12")).toBe(false);
+    expect(isValidCompleteAsOfTimestamp("2026-12-10T12:")).toBe(false);
+    expect(isValidCompleteAsOfTimestamp("2026-02-30")).toBe(false);
+
+    const projectCalls: string[] = [];
+    const makeProjection = (vaultId: string): GraphProjectionSnapshot => ({
+      nodes: [
+        {
+          id: `doc:${vaultId}-1`,
+          layer: "L0",
+          kind: "document",
+          label: `${vaultId}.md`,
+          entityType: null,
+          docId: `${vaultId}-1`,
+          canonicalPath: `notes/${vaultId}.md`,
+          mediaKind: "text",
+          docStatus: "active",
+          scopeId: "scope:main",
+          clusterId: "folder:notes",
+          clusterIds: ["folder:notes"],
+          commitId: null,
+          revealOrdinal: null,
+          degree: 0,
+          hopDistance: null,
+          metadata: {},
+        },
+      ],
+      edges: [],
+      clusters: [],
+      counts: {
+        totalNodes: 1,
+        totalEdges: 0,
+        returnedNodes: 1,
+        returnedEdges: 0,
+        l0DocumentNodes: 1,
+        l0LinkEdges: 0,
+        l1EntityNodes: 0,
+        l1AssertionEdges: 0,
+        validAssertions: 0,
+        needsReviewAssertions: 0,
+        invalidatedAssertions: 0,
+        hiddenInvalidatedCount: 0,
+      },
+      headCommitSeq: 1,
+      headCommitId: "c:1",
+      asOfCommitSeq: 1,
+      asOfCommitId: "c:1",
+      asOfTimestamp: null,
+      stateHash: `hash-${vaultId}`,
+      truncated: false,
+      degraded: false,
+      l0Only: true,
+      coverage: "L0_ONLY",
+      fromCache: true,
+      cacheStatus: "hit",
+      centerNodeId: null,
+      hops: null,
+    });
+
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    try {
+      (globalThis as { window: unknown }).window = {
+        kveria: {
+          openVault: ({ vaultIdOrPath }: { vaultIdOrPath: string }) =>
+            Promise.resolve({
+              manifest: {
+                schemaVersion: 1,
+                id: vaultIdOrPath,
+                name: vaultIdOrPath,
+                rootUri: `$KVERIA_VAULT_PATH/${vaultIdOrPath}`,
+                sources: [],
+                createdAt: "2026-12-10T00:00:00.000Z",
+                updatedAt: "2026-12-10T00:00:00.000Z",
+              },
+              manifestPath: `$KVERIA_CONFIG_PATH/vaults/${vaultIdOrPath}.vault.jsonc`,
+            }),
+          scanVaultTree: () =>
+            Promise.resolve({
+              nodes: [],
+              conflicts: [],
+            }),
+          projectGraph: (req?: { vaultId?: string }) => {
+            const vid = req?.vaultId ?? "unknown";
+            projectCalls.push(vid);
+            return Promise.resolve({
+              vaultId: vid,
+              layerMode: "l0_l1",
+              projection: makeProjection(vid),
+              commits: [
+                {
+                  commitSeq: 1,
+                  commitId: "c:1",
+                  revealOrdinal: 1,
+                  stage: "L1",
+                  createdAt: "2026-12-10T00:00:00.000Z",
+                },
+              ],
+            });
+          },
+        },
+      };
+
+      const store = createWorkbenchStore({
+        isFirstLaunch: false,
+        locale: "en",
+        activeTabId: "notes",
+      });
+
+      const opened = await store.getState().openVaultFromDisk("vault-1");
+      expect(opened).toBe(true);
+      store.getState().setActiveTab("graph");
+      await new Promise((r) => setTimeout(r, 10));
+      expect(projectCalls).toEqual(["vault-1"]);
+      expect(store.getState().graphProjection?.stateHash).toBe("hash-vault-1");
+      expect(store.getState().graphCommits.length).toBe(1);
+
+      store.getState().setActiveTab("notes");
+      const switched = await store.getState().openVaultFromDisk("vault-2");
+      expect(switched).toBe(true);
+      expect(store.getState().graphProjection).toBeNull();
+      expect(store.getState().graphCommits).toEqual([]);
+
+      // Switching back to the "graph" tab via focusWorkspaceLeafTab triggers projection for vault-2.
+      interface LayoutNodeLike {
+        readonly type: string;
+        readonly id: string;
+        readonly tabs?: readonly {
+          readonly kind: string;
+          readonly key: string;
+        }[];
+        readonly children?: readonly LayoutNodeLike[];
+      }
+      const layout = store.getState().workspaceLayout;
+      const findGraphLeafAndTab = (
+        node: LayoutNodeLike,
+      ): { leafId: string; tabKey: string } | null => {
+        if (node.type === "leaf" && node.tabs !== undefined) {
+          const tab = node.tabs.find((t) => t.kind === "graph");
+          return tab !== undefined
+            ? { leafId: node.id, tabKey: tab.key }
+            : null;
+        }
+        for (const child of node.children ?? []) {
+          const hit = findGraphLeafAndTab(child);
+          if (hit !== null) {
+            return hit;
+          }
+        }
+        return null;
+      };
+      const target = findGraphLeafAndTab(layout.root);
+      expect(target).not.toBeNull();
+      store.getState().focusWorkspaceLeafTab(target!.leafId, target!.tabKey);
+      await new Promise((r) => setTimeout(r, 10));
+      expect(projectCalls).toEqual(["vault-1", "vault-2"]);
+      expect(store.getState().graphProjection?.stateHash).toBe("hash-vault-2");
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = prevWindow;
+      }
+    }
   });
 });

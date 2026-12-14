@@ -1215,39 +1215,59 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     }
     await expect(guideNode).toHaveAttribute("data-pinned", "true");
 
-    // Right-click folder node hides Open/Split/Popout and keeps Focus/Pin/Customize/Group.
-    const folderNode = graphPanel.getByTestId(
-      "kveria-graph-node-item:src-folder-notes",
-    );
-    await folderNode.click({ button: "right" });
-    const folderCtxMenu = graphPanel.getByTestId("kveria-graph-context-menu");
-    await expect(folderCtxMenu).toBeVisible();
+    // Zero fake OS folder nodes; folders & FileGroups are rendered as cluster hulls.
     await expect(
-      folderCtxMenu.getByTestId("kveria-graph-menu-open-tab"),
+      graphPanel.getByTestId("kveria-graph-node-item:src-folder-notes"),
     ).toHaveCount(0);
     await expect(
-      folderCtxMenu.getByTestId("kveria-graph-menu-split-right"),
-    ).toHaveCount(0);
-    await expect(
-      folderCtxMenu.getByTestId("kveria-graph-menu-split-down"),
-    ).toHaveCount(0);
-    await expect(
-      folderCtxMenu.getByTestId("kveria-graph-menu-popout"),
-    ).toHaveCount(0);
-    await expect(
-      folderCtxMenu.getByTestId("kveria-graph-menu-focus-neighbors"),
+      graphPanel.getByTestId("kveria-graph-cluster-group:cross-study"),
     ).toBeVisible();
+
+    // Layer toggles, progressive-disclosure As-of panel, and Local graph toggle work smoothly.
+    await expect(graphPanel.getByTestId("kveria-graph-layer-l0")).toBeVisible();
+    await expect(graphPanel.getByTestId("kveria-graph-layer-l1")).toBeVisible();
     await expect(
-      folderCtxMenu.getByTestId("kveria-graph-menu-pin"),
+      graphPanel.getByTestId("kveria-graph-toggle-invalidated"),
     ).toBeVisible();
+    await graphPanel.getByTestId("kveria-graph-asof-toggle").click();
     await expect(
-      folderCtxMenu.getByTestId("kveria-graph-menu-customize"),
-    ).toBeVisible();
-    await expect(
-      folderCtxMenu.getByTestId("kveria-graph-menu-add-group"),
+      graphPanel.getByTestId("kveria-graph-asof-panel"),
     ).toBeVisible();
     await page.keyboard.press("Escape");
-    await expect(folderCtxMenu).toHaveCount(0);
+    await expect(graphPanel.getByTestId("kveria-graph-asof-panel")).toHaveCount(
+      0,
+    );
+
+    // Right-click evidence node hides Split/Popout/Customize/Group and keeps Open/Focus/Pin.
+    const evidenceNode = graphPanel.getByTestId(
+      "kveria-graph-node-evidence:ev-note-grounded-1",
+    );
+    await evidenceNode.click({ button: "right" });
+    const evidenceCtxMenu = graphPanel.getByTestId("kveria-graph-context-menu");
+    await expect(evidenceCtxMenu).toBeVisible();
+    await expect(
+      evidenceCtxMenu.getByTestId("kveria-graph-menu-split-right"),
+    ).toHaveCount(0);
+    await expect(
+      evidenceCtxMenu.getByTestId("kveria-graph-menu-split-down"),
+    ).toHaveCount(0);
+    await expect(
+      evidenceCtxMenu.getByTestId("kveria-graph-menu-popout"),
+    ).toHaveCount(0);
+    await expect(
+      evidenceCtxMenu.getByTestId("kveria-graph-menu-focus-neighbors"),
+    ).toBeVisible();
+    await expect(
+      evidenceCtxMenu.getByTestId("kveria-graph-menu-pin"),
+    ).toBeVisible();
+    await expect(
+      evidenceCtxMenu.getByTestId("kveria-graph-menu-customize"),
+    ).toHaveCount(0);
+    await expect(
+      evidenceCtxMenu.getByTestId("kveria-graph-menu-add-group"),
+    ).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(evidenceCtxMenu).toHaveCount(0);
 
     // Right-click note node context menu exposes all node actions.
     await guideNode.click({ button: "right" });

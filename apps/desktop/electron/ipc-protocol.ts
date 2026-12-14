@@ -50,6 +50,7 @@ import type {
   SqliteIntegrityReport,
   ToolCallRecord,
   VaultCreationViewKind,
+  VaultSemanticProjection,
 } from "@kveria/storage";
 import {
   IPC_CHANNELS,
@@ -3515,5 +3516,278 @@ export function validateAgentGetSessionHistoryRequest(
     ...(vaultId !== undefined ? { vaultId } : {}),
     sessionId,
     ...(limit !== undefined ? { limit } : {}),
+  };
+}
+
+/** Layer visibility mode accepted by `kveria:graph:project`. */
+export type GraphLayerMode = "l0_only" | "l1_only" | "l0_l1";
+
+/** Commit summary entry returned alongside a projected semantic graph. */
+export interface GraphCommitSummary {
+  readonly commitSeq: number;
+  readonly commitId: string;
+  readonly revealOrdinal: number;
+  readonly stage: string;
+  readonly createdAt: string;
+}
+
+/** IPC request payload for `kveria:graph:project`. */
+export interface GraphProjectRequest {
+  readonly vaultId?: string;
+  readonly layerMode?: GraphLayerMode;
+  readonly focusNodeId?: string | null;
+  readonly depth?: number;
+  readonly includeInvalidated?: boolean;
+  readonly includeNeedsReview?: boolean;
+  readonly includeIdentityLinks?: boolean;
+  readonly includeGroundingEdges?: boolean;
+  readonly asOfCommitSeq?: number;
+  readonly asOfTimestamp?: string;
+  readonly horizon?: number | null;
+  readonly maxRevealOrdinal?: number | null;
+  readonly maxCharEnd?: number | null;
+  readonly scopeFilter?: string | null;
+  readonly maxNodes?: number;
+  readonly maxEdges?: number;
+  readonly autoWarmCache?: boolean;
+  readonly fileGroups?: readonly VaultFileGroup[];
+}
+
+/** IPC response payload for `kveria:graph:project`. */
+export interface GraphProjectResponse {
+  readonly vaultId: string;
+  readonly layerMode: GraphLayerMode;
+  readonly projection: VaultSemanticProjection;
+  readonly commits: readonly GraphCommitSummary[];
+}
+
+const VALID_GRAPH_LAYER_MODES: ReadonlySet<string> = new Set([
+  "l0_only",
+  "l1_only",
+  "l0_l1",
+]);
+const ISO_DATE_PREFIX_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function optionalNullableNonNegativeInt(
+  record: Record<string, unknown>,
+  field: string,
+  max: number,
+  channel: string,
+): number | null | undefined {
+  const value = record[field];
+  if (value === undefined) {
+    return undefined;
+  }
+  if (value === null) {
+    return null;
+  }
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value < 0 ||
+    value > max
+  ) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${field} must be an integer between 0 and ${max}, or null.`,
+      channel,
+    );
+  }
+  return value;
+}
+
+function validateIsoDateOrTimestamp(raw: string, channel: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length < 10 || trimmed.length > 64) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Invalid asOfTimestamp "${raw}"; expected YYYY-MM-DD or ISO-8601 timestamp.`,
+      channel,
+    );
+  }
+  const datePart = trimmed.slice(0, 10);
+  if (!ISO_DATE_PREFIX_RE.test(datePart)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Invalid asOfTimestamp "${raw}"; expected YYYY-MM-DD prefix.`,
+      channel,
+    );
+  }
+  const year = Number(datePart.slice(0, 4));
+  const month = Number(datePart.slice(5, 7));
+  const day = Number(datePart.slice(8, 10));
+  const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const maxDays = [
+    31,
+    isLeap ? 29 : 28,
+    31,
+    30,
+    31,
+    30,
+    31,
+    31,
+    30,
+    31,
+    30,
+    31,
+  ];
+  const monthMax = maxDays[month - 1] ?? 0;
+  if (year === 0 || month < 1 || month > 12 || day < 1 || day > monthMax) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Invalid calendar date in asOfTimestamp "${raw}".`,
+      channel,
+    );
+  }
+  if (trimmed.length > 10 && Number.isNaN(Date.parse(trimmed))) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Invalid ISO-8601 timestamp in asOfTimestamp "${raw}".`,
+      channel,
+    );
+  }
+  return trimmed;
+}
+
+/**
+ * Validates payload for `kveria:graph:project`.
+ *
+ * @param payload Raw IPC request payload (`undefined` or `GraphProjectRequest`).
+ * @returns Validated `GraphProjectRequest`.
+ * @throws {IpcProtocolError} If layer mode, bounds, horizon, timestamp, or identifiers are invalid.
+ */
+export function validateGraphProjectRequest(
+  payload: unknown,
+): GraphProjectRequest {
+  const channel = IPC_CHANNELS.graphProject;
+  if (payload === undefined) {
+    return {};
+  }
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+
+  let layerMode: GraphLayerMode | undefined;
+  if (record.layerMode !== undefined) {
+    const rawMode = requireNonEmptyString(record, "layerMode", channel);
+    if (!VALID_GRAPH_LAYER_MODES.has(rawMode)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Unsupported layerMode: "${rawMode}". Expected "l0_only", "l1_only", or "l0_l1".`,
+        channel,
+      );
+    }
+    layerMode = rawMode as GraphLayerMode;
+  }
+
+  let focusNodeId: string | null | undefined;
+  if (record.focusNodeId !== undefined) {
+    if (record.focusNodeId === null) {
+      focusNodeId = null;
+    } else {
+      const cleaned = requireNonEmptyString(record, "focusNodeId", channel);
+      if (cleaned.length > 256) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          "focusNodeId must not exceed 256 characters.",
+          channel,
+        );
+      }
+      focusNodeId = cleaned;
+    }
+  }
+
+  const depth = optionalBoundedInt(record, "depth", 0, 6, channel);
+  const includeInvalidated = optionalBoolean(
+    record,
+    "includeInvalidated",
+    channel,
+  );
+  const includeNeedsReview = optionalBoolean(
+    record,
+    "includeNeedsReview",
+    channel,
+  );
+  const includeIdentityLinks = optionalBoolean(
+    record,
+    "includeIdentityLinks",
+    channel,
+  );
+  const includeGroundingEdges = optionalBoolean(
+    record,
+    "includeGroundingEdges",
+    channel,
+  );
+  const autoWarmCache = optionalBoolean(record, "autoWarmCache", channel);
+
+  const asOfCommitSeq = optionalBoundedInt(
+    record,
+    "asOfCommitSeq",
+    0,
+    10_000_000,
+    channel,
+  );
+
+  let asOfTimestamp: string | undefined;
+  if (record.asOfTimestamp !== undefined) {
+    const rawTs = requireNonEmptyString(record, "asOfTimestamp", channel);
+    asOfTimestamp = validateIsoDateOrTimestamp(rawTs, channel);
+  }
+
+  const horizon = optionalNullableNonNegativeInt(
+    record,
+    "horizon",
+    10_000_000,
+    channel,
+  );
+  const maxRevealOrdinal = optionalNullableNonNegativeInt(
+    record,
+    "maxRevealOrdinal",
+    10_000_000,
+    channel,
+  );
+  const maxCharEnd = optionalNullableNonNegativeInt(
+    record,
+    "maxCharEnd",
+    1_000_000_000,
+    channel,
+  );
+
+  let scopeFilter: string | null | undefined;
+  if (record.scopeFilter !== undefined) {
+    scopeFilter =
+      record.scopeFilter === null
+        ? null
+        : requireNonEmptyString(record, "scopeFilter", channel);
+  }
+
+  const maxNodes = optionalBoundedInt(record, "maxNodes", 1, 2000, channel);
+  const maxEdges = optionalBoundedInt(record, "maxEdges", 1, 5000, channel);
+  const fileGroups =
+    record.fileGroups !== undefined
+      ? validateFileGroups(record.fileGroups, channel)
+      : undefined;
+
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    ...(layerMode !== undefined ? { layerMode } : {}),
+    ...(focusNodeId !== undefined ? { focusNodeId } : {}),
+    ...(depth !== undefined ? { depth } : {}),
+    ...(includeInvalidated !== undefined ? { includeInvalidated } : {}),
+    ...(includeNeedsReview !== undefined ? { includeNeedsReview } : {}),
+    ...(includeIdentityLinks !== undefined ? { includeIdentityLinks } : {}),
+    ...(includeGroundingEdges !== undefined ? { includeGroundingEdges } : {}),
+    ...(asOfCommitSeq !== undefined ? { asOfCommitSeq } : {}),
+    ...(asOfTimestamp !== undefined ? { asOfTimestamp } : {}),
+    ...(horizon !== undefined ? { horizon } : {}),
+    ...(maxRevealOrdinal !== undefined ? { maxRevealOrdinal } : {}),
+    ...(maxCharEnd !== undefined ? { maxCharEnd } : {}),
+    ...(scopeFilter !== undefined ? { scopeFilter } : {}),
+    ...(maxNodes !== undefined ? { maxNodes } : {}),
+    ...(maxEdges !== undefined ? { maxEdges } : {}),
+    ...(autoWarmCache !== undefined ? { autoWarmCache } : {}),
+    ...(fileGroups !== undefined ? { fileGroups } : {}),
   };
 }

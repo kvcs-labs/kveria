@@ -102,6 +102,10 @@ import {
   type EvidenceCard,
   type EvidenceFilter,
   type GpuStatusSummary,
+  type GraphCommitSummary,
+  type GraphProjectionQuery,
+  type GraphProjectionSnapshot,
+  type GraphProvenanceTarget,
   type InstalledPluginEntry,
   type KveriaRendererBridge,
   type PrivacyCostSettings,
@@ -190,6 +194,11 @@ export interface WorkbenchState {
   readonly vaultGrepError: string | null;
   readonly vaultGrepResult: VaultGrepResult | null;
   readonly pendingJumpLocation: PendingJumpLocation | null;
+  readonly graphProjection: GraphProjectionSnapshot | null;
+  readonly graphCommits: readonly GraphCommitSummary[];
+  readonly graphLoading: boolean;
+  readonly graphError: string | null;
+  readonly graphQuery: GraphProjectionQuery;
   readonly agentTerminalOpen: boolean;
   readonly ptyCapabilityApproved: boolean;
   readonly ptySessions: readonly PtySessionRecord[];
@@ -253,6 +262,13 @@ export interface WorkbenchState {
   openExplorerNodeInSplit: (nodeId: string, axis: SplitAxis) => void;
   popOutExplorerNode: (nodeId: string) => Promise<void>;
   openGraphPanel: (targetLeafId?: string, axis?: SplitAxis) => void;
+  projectVaultGraph: (
+    overrides?: Partial<GraphProjectionQuery>,
+  ) => Promise<GraphProjectionSnapshot | null>;
+  jumpToGraphProvenance: (
+    target: GraphProvenanceTarget,
+    options?: { readonly openInNewTab?: boolean },
+  ) => void;
   openNewBlankTab: () => void;
   toggleRecoveryBar: (open?: boolean) => void;
   focusWorkspaceLeafTab: (leafId: string, tabKey: string) => void;
@@ -1030,6 +1046,29 @@ export function createWorkbenchStore(
   const initialEvidenceCards = initial.evidenceCards ?? [];
   let nextJumpSeq = 0;
   let latestVaultGrepReqSeq = 0;
+  let latestGraphProjectReqSeq = 0;
+
+  const clearedGraphState = () => {
+    latestGraphProjectReqSeq += 1;
+    return {
+      graphProjection: null,
+      graphCommits: [] as readonly GraphCommitSummary[],
+      graphLoading: false,
+      graphError: null,
+    };
+  };
+
+  const refreshGraphIfNeeded = (requireNull: boolean): void => {
+    const cur = get();
+    if (
+      getKveriaBridge()?.projectGraph === undefined ||
+      cur.activeVault === null ||
+      (requireNull && cur.graphProjection !== null)
+    ) {
+      return;
+    }
+    void cur.projectVaultGraph();
+  };
 
   const syncVaultTreeFromBridge = async (
     bridge: KveriaRendererBridge,
@@ -1208,6 +1247,16 @@ export function createWorkbenchStore(
       vaultGrepError: null,
       vaultGrepResult: null,
       pendingJumpLocation: null,
+      graphProjection: null,
+      graphCommits: [],
+      graphLoading: false,
+      graphError: null,
+      graphQuery: {
+        layerMode: "l0_l1",
+        focusNodeId: null,
+        depth: 2,
+        includeInvalidated: false,
+      },
       agentTerminalOpen: initial.agentTerminalOpen ?? false,
       ptyCapabilityApproved: initial.ptyCapabilityApproved ?? false,
       ptySessions: initial.ptySessions ?? [],
@@ -1727,14 +1776,20 @@ export function createWorkbenchStore(
         if (axis !== undefined) {
           const leafId = targetLeafId ?? get().workspaceLayout.focusedLeafId;
           const seq = get().workspaceLayout.nextNodeSeq;
-          const graphTab: PanelTabItem = {
+          const nextTab: PanelTabItem = {
             key: `tab-graph-${seq}`,
             kind: "graph",
             title: getWorkbenchTranslations(get().locale).explorerModeGraph,
             closable: true,
           };
-          get().splitWorkspaceLeaf(leafId, axis, graphTab, "after");
+          get().splitWorkspaceLeaf(leafId, axis, nextTab, "after");
           set({ activeTabId: "graph" });
+          if (
+            getKveriaBridge()?.projectGraph !== undefined &&
+            get().activeVault !== null
+          ) {
+            void get().projectVaultGraph();
+          }
           return;
         }
         set((prev) => {
@@ -1748,6 +1803,136 @@ export function createWorkbenchStore(
             layoutHistory: { ...prev.layoutHistory, present: nextLayout },
           };
         });
+        if (
+          getKveriaBridge()?.projectGraph !== undefined &&
+          get().activeVault !== null
+        ) {
+          void get().projectVaultGraph();
+        }
+      },
+
+      projectVaultGraph: async (overrides) => {
+        const current = get();
+        const nextQuery: GraphProjectionQuery = {
+          ...current.graphQuery,
+          ...overrides,
+        };
+        set({ graphQuery: nextQuery });
+
+        const bridge = getKveriaBridge();
+        if (
+          bridge?.projectGraph === undefined ||
+          current.activeVault === null
+        ) {
+          return null;
+        }
+
+        const reqSeq = ++latestGraphProjectReqSeq;
+        set({ graphLoading: true, graphError: null });
+        try {
+          const response = await bridge.projectGraph({
+            vaultId: current.activeVault.id,
+            layerMode: nextQuery.layerMode,
+            focusNodeId: nextQuery.focusNodeId,
+            depth: nextQuery.depth,
+            includeInvalidated: nextQuery.includeInvalidated,
+            ...(nextQuery.asOfCommitSeq !== undefined
+              ? { asOfCommitSeq: nextQuery.asOfCommitSeq }
+              : {}),
+            ...(nextQuery.asOfTimestamp !== undefined
+              ? { asOfTimestamp: nextQuery.asOfTimestamp }
+              : {}),
+            ...(nextQuery.horizon !== undefined
+              ? { horizon: nextQuery.horizon }
+              : {}),
+            ...(current.fileGroups.length > 0
+              ? { fileGroups: current.fileGroups }
+              : {}),
+            autoWarmCache: true,
+          });
+          if (reqSeq !== latestGraphProjectReqSeq) {
+            return null;
+          }
+          set({
+            graphProjection: response.projection,
+            graphCommits: response.commits,
+            graphLoading: false,
+            graphError: null,
+          });
+          return response.projection;
+        } catch (err: unknown) {
+          if (reqSeq !== latestGraphProjectReqSeq) {
+            return null;
+          }
+          set({
+            graphLoading: false,
+            graphError: sanitizeUserErrorMessage(err, get().locale),
+          });
+          return null;
+        }
+      },
+
+      jumpToGraphProvenance: (target, options) => {
+        const state = get();
+        const matchNodeByPath = (
+          list: readonly VaultExplorerNode[],
+        ): VaultExplorerNode | null => {
+          if (target.canonicalPath === null) {
+            return null;
+          }
+          const cleanTarget = target.canonicalPath.replace(/\\/g, "/");
+          for (const node of list) {
+            if (node.kind !== "folder") {
+              const cleanNode = node.path.replace(/\\/g, "/");
+              if (
+                cleanNode === cleanTarget ||
+                cleanNode.endsWith(`/${cleanTarget}`)
+              ) {
+                return node;
+              }
+            }
+            if (node.children !== undefined) {
+              const childMatch = matchNodeByPath(node.children);
+              if (childMatch !== null) {
+                return childMatch;
+              }
+            }
+          }
+          return null;
+        };
+
+        const matchingNode = matchNodeByPath(state.explorerSources);
+        if (matchingNode !== null) {
+          get().selectExplorerNode(matchingNode.id, options);
+        }
+
+        const ev = target.evidence;
+        if (ev !== null && ev.charStart !== null) {
+          const span: K5CitationSpan = {
+            charStart: ev.charStart,
+            charEnd: ev.charEnd ?? ev.charStart,
+            quote: ev.quote ?? "",
+            quoteSha256: ev.quoteSha256 ?? "",
+            docId: ev.docId ?? target.docId ?? "",
+            blockId: ev.blockId ?? null,
+          };
+          const targetPath =
+            matchingNode?.path ??
+            target.canonicalPath ??
+            state.activeNotePath ??
+            "";
+          set({
+            activeCitationSpan: span,
+            cursorUtf8Offset: ev.charStart,
+            pendingJumpLocation: {
+              notePath: targetPath,
+              line: 1,
+              utf8ByteOffset: ev.charStart,
+              matchLength: ev.quote?.length ?? 0,
+              seq: ++nextJumpSeq,
+            },
+          });
+        }
       },
 
       openNewBlankTab: () => {
@@ -1854,6 +2039,9 @@ export function createWorkbenchStore(
           };
         });
         syncNoteSelectionFromTab(focusedTab);
+        if (focusedTab?.kind === "graph") {
+          refreshGraphIfNeeded(true);
+        }
       },
 
       closeWorkspaceTabOrLeaf: (leafId, tabKey) => {
@@ -2283,7 +2471,10 @@ export function createWorkbenchStore(
                 profile: normalized,
                 profileDir: `${result.paths.profilesDir}/${normalized.id}`,
                 ...(result.quickstartVault !== null
-                  ? { activeVault: result.quickstartVault }
+                  ? {
+                      activeVault: result.quickstartVault,
+                      ...clearedGraphState(),
+                    }
                   : {}),
               });
               if (result.quickstartVault !== null) {
@@ -2291,6 +2482,9 @@ export function createWorkbenchStore(
                   bridge,
                   result.quickstartVault.id,
                 );
+                if (get().activeTabId === "graph") {
+                  refreshGraphIfNeeded(false);
+                }
               }
             })
             .catch(() => undefined);
@@ -2306,6 +2500,9 @@ export function createWorkbenchStore(
             layoutHistory: { ...prev.layoutHistory, present: nextLayout },
           };
         });
+        if (tab === "graph") {
+          refreshGraphIfNeeded(true);
+        }
       },
 
       setNoteBufferText: (notePath, text) => {
@@ -2559,6 +2756,12 @@ export function createWorkbenchStore(
               noteSaveNotice: getWorkbenchTranslations(prev.locale)
                 .headerSavedBadge,
             }));
+            if (
+              get().graphProjection !== null ||
+              get().activeTabId === "graph"
+            ) {
+              void get().projectVaultGraph();
+            }
             return true;
           } catch (err: unknown) {
             set({
@@ -2662,6 +2865,7 @@ export function createWorkbenchStore(
               : (initial.groundedCardCount ?? seeded.groundedCardCount),
           recoveryNotice: null,
           recoveryError: null,
+          ...clearedGraphState(),
         });
 
         const bridge = getKveriaBridge();
@@ -2671,8 +2875,11 @@ export function createWorkbenchStore(
               seedIfEmpty: true,
               ...(vaultRootUri !== undefined ? { rootUri: vaultRootUri } : {}),
             });
-            set({ activeVault: res.manifest });
+            set({ activeVault: res.manifest, ...clearedGraphState() });
             await syncVaultTreeFromBridge(bridge, res.manifest.id);
+            if (get().activeTabId === "graph") {
+              refreshGraphIfNeeded(false);
+            }
             return true;
           } catch {
             return false;
@@ -2714,8 +2921,12 @@ export function createWorkbenchStore(
               activeVault: res.manifest,
               recoveryNotice: null,
               recoveryError: null,
+              ...clearedGraphState(),
             });
             await syncVaultTreeFromBridge(bridge, res.manifest.id);
+            if (get().activeTabId === "graph") {
+              refreshGraphIfNeeded(false);
+            }
             return true;
           } catch (err: unknown) {
             set({
@@ -2762,12 +2973,16 @@ export function createWorkbenchStore(
               activeVault: created.manifest,
               recoveryNotice: null,
               recoveryError: null,
+              ...clearedGraphState(),
             });
             await syncVaultTreeFromBridge(
               bridge,
               created.manifest.id,
               created.initialNotePath,
             );
+            if (get().activeTabId === "graph") {
+              refreshGraphIfNeeded(false);
+            }
             return true;
           } catch (err: unknown) {
             set({
@@ -2791,6 +3006,7 @@ export function createWorkbenchStore(
           groundedCardCount: seeded.groundedCardCount,
           recoveryNotice: null,
           recoveryError: null,
+          ...clearedGraphState(),
         });
         return true;
       },
@@ -2813,12 +3029,16 @@ export function createWorkbenchStore(
               activeVault: created.manifest,
               recoveryNotice: null,
               recoveryError: null,
+              ...clearedGraphState(),
             });
             await syncVaultTreeFromBridge(
               bridge,
               created.manifest.id,
               created.initialNotePath,
             );
+            if (get().activeTabId === "graph") {
+              refreshGraphIfNeeded(false);
+            }
             return true;
           } catch (err: unknown) {
             set({
@@ -2844,6 +3064,7 @@ export function createWorkbenchStore(
           explorerSources: seeded.explorerSources,
           evidenceCards: seeded.evidenceCards,
           groundedCardCount: seeded.groundedCardCount,
+          ...clearedGraphState(),
         });
         return true;
       },
