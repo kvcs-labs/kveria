@@ -339,19 +339,93 @@ function extractUsage(rawUsage: unknown): AgentTurnUsage | undefined {
   }
   const usageObj = rawUsage as {
     readonly prompt_tokens?: unknown;
+    readonly input_tokens?: unknown;
     readonly completion_tokens?: unknown;
+    readonly output_tokens?: unknown;
     readonly total_tokens?: unknown;
     readonly prompt_tokens_details?: { readonly cached_tokens?: unknown };
+    readonly input_tokens_details?: { readonly cached_tokens?: unknown };
+    readonly prompt_cache_hit_tokens?: unknown;
+    readonly prompt_cache_miss_tokens?: unknown;
+    readonly cache_read_input_tokens?: unknown;
+    readonly cache_creation_input_tokens?: unknown;
   };
-  const promptTokens = toValidTokenCount(usageObj.prompt_tokens);
-  const cachedPromptTokens = toValidTokenCount(
-    usageObj.prompt_tokens_details?.cached_tokens,
+
+  const openAiPromptTokens = toValidTokenCount(usageObj.prompt_tokens);
+  const anthropicOrResponsesInputTokens = toValidTokenCount(
+    usageObj.input_tokens,
   );
-  const completionTokens = toValidTokenCount(usageObj.completion_tokens);
-  const totalTokens = toValidTokenCount(usageObj.total_tokens);
+  const cacheReadInputTokens = toValidTokenCount(
+    usageObj.cache_read_input_tokens,
+  );
+  const cacheCreationPromptTokens = toValidTokenCount(
+    usageObj.cache_creation_input_tokens,
+  );
+
+  const cachedPromptTokens =
+    toValidTokenCount(usageObj.prompt_tokens_details?.cached_tokens) ??
+    toValidTokenCount(usageObj.input_tokens_details?.cached_tokens) ??
+    toValidTokenCount(usageObj.prompt_cache_hit_tokens) ??
+    cacheReadInputTokens;
+
+  let promptTokens = openAiPromptTokens;
+  if (
+    promptTokens === undefined &&
+    !("prompt_tokens" in usageObj) &&
+    anthropicOrResponsesInputTokens !== undefined
+  ) {
+    // Anthropic-compatible payloads report `input_tokens` exclusive of cache read/write tokens.
+    const isAnthropicSplit =
+      cacheReadInputTokens !== undefined ||
+      cacheCreationPromptTokens !== undefined;
+    promptTokens = isAnthropicSplit
+      ? anthropicOrResponsesInputTokens +
+        (cacheReadInputTokens ?? 0) +
+        (cacheCreationPromptTokens ?? 0)
+      : anthropicOrResponsesInputTokens;
+  }
+
+  const completionTokens =
+    toValidTokenCount(usageObj.completion_tokens) ??
+    toValidTokenCount(usageObj.output_tokens);
+  const totalTokens =
+    "total_tokens" in usageObj
+      ? toValidTokenCount(usageObj.total_tokens)
+      : promptTokens !== undefined && completionTokens !== undefined
+        ? promptTokens + completionTokens
+        : undefined;
+
+  const explicitMissTokens = toValidTokenCount(
+    usageObj.prompt_cache_miss_tokens,
+  );
+  let uncachedPromptTokens = explicitMissTokens;
+  if (
+    uncachedPromptTokens === undefined &&
+    promptTokens !== undefined &&
+    (cachedPromptTokens !== undefined ||
+      cacheCreationPromptTokens !== undefined)
+  ) {
+    uncachedPromptTokens = Math.max(
+      0,
+      promptTokens -
+        (cachedPromptTokens ?? 0) -
+        (cacheCreationPromptTokens ?? 0),
+    );
+  }
+
+  let cacheReadRatio: number | undefined;
+  if (promptTokens !== undefined && cachedPromptTokens !== undefined) {
+    cacheReadRatio =
+      promptTokens > 0
+        ? Math.min(1, Math.max(0, cachedPromptTokens / promptTokens))
+        : 0;
+  }
+
   if (
     promptTokens === undefined &&
     cachedPromptTokens === undefined &&
+    cacheCreationPromptTokens === undefined &&
+    uncachedPromptTokens === undefined &&
     completionTokens === undefined &&
     totalTokens === undefined
   ) {
@@ -360,6 +434,9 @@ function extractUsage(rawUsage: unknown): AgentTurnUsage | undefined {
   return {
     promptTokens,
     cachedPromptTokens,
+    cacheCreationPromptTokens,
+    uncachedPromptTokens,
+    cacheReadRatio,
     completionTokens,
     totalTokens,
   };
