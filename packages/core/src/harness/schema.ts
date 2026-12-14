@@ -4,7 +4,7 @@ import type { VaultMigration } from "../storage/vault-schema.ts";
 export type HarnessMigration = VaultMigration;
 
 /** Current target schema version for Vault-scoped `harness.sqlite` databases. */
-export const HARNESS_SCHEMA_VERSION = 1;
+export const HARNESS_SCHEMA_VERSION = 2;
 
 /**
  * Ordered forward-only migrations applied to `harness.sqlite`.
@@ -136,6 +136,293 @@ export const HARNESS_MIGRATIONS: readonly HarnessMigration[] = [
       `CREATE INDEX IF NOT EXISTS idx_compaction_logs_summary_blob
         ON compaction_logs(summary_blob_sha256)
         WHERE summary_blob_sha256 IS NOT NULL;`,
+    ],
+  },
+  {
+    version: 2,
+    name: "episodic_decisions_tool_calls_and_fts5",
+    upSql: [
+      `CREATE TABLE IF NOT EXISTS decisions (
+        rowid INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        session_id TEXT NOT NULL,
+        turn_id TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+        agent_id TEXT,
+        title TEXT NOT NULL,
+        rationale TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'recorded' CHECK (status IN ('proposed', 'accepted', 'rejected', 'superseded', 'recorded')),
+        blob_sha256 TEXT CHECK (blob_sha256 IS NULL OR length(blob_sha256) = 64),
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+      );`,
+      `CREATE INDEX IF NOT EXISTS idx_decisions_session_created
+        ON decisions(session_id, created_at);`,
+      `CREATE INDEX IF NOT EXISTS idx_decisions_turn
+        ON decisions(turn_id, created_at);`,
+      `CREATE INDEX IF NOT EXISTS idx_decisions_agent
+        ON decisions(agent_id, created_at)
+        WHERE agent_id IS NOT NULL;`,
+      `CREATE INDEX IF NOT EXISTS idx_decisions_blob
+        ON decisions(blob_sha256)
+        WHERE blob_sha256 IS NOT NULL;`,
+      `CREATE TRIGGER IF NOT EXISTS decisions_immutable_update
+        BEFORE UPDATE ON decisions
+      BEGIN
+        SELECT RAISE(ABORT, 'decisions table is append-only; updates are forbidden');
+      END;`,
+      `CREATE TABLE IF NOT EXISTS tool_calls (
+        rowid INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        session_id TEXT NOT NULL,
+        turn_id TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+        agent_id TEXT,
+        tool_name TEXT NOT NULL,
+        call_id TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('pending', 'running', 'success', 'error', 'cancelled', 'denied', 'timeout')),
+        duration_ms INTEGER NOT NULL DEFAULT 0 CHECK (duration_ms >= 0),
+        input_preview TEXT NOT NULL DEFAULT '',
+        output_preview TEXT NOT NULL DEFAULT '',
+        blob_sha256 TEXT CHECK (blob_sha256 IS NULL OR length(blob_sha256) = 64),
+        error_code TEXT,
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+      );`,
+      `CREATE INDEX IF NOT EXISTS idx_tool_calls_session_created
+        ON tool_calls(session_id, created_at);`,
+      `CREATE INDEX IF NOT EXISTS idx_tool_calls_turn
+        ON tool_calls(turn_id, created_at);`,
+      `CREATE INDEX IF NOT EXISTS idx_tool_calls_name_created
+        ON tool_calls(tool_name, created_at);`,
+      `CREATE INDEX IF NOT EXISTS idx_tool_calls_call_id
+        ON tool_calls(session_id, call_id);`,
+      `CREATE INDEX IF NOT EXISTS idx_tool_calls_agent
+        ON tool_calls(agent_id, created_at)
+        WHERE agent_id IS NOT NULL;`,
+      `CREATE INDEX IF NOT EXISTS idx_tool_calls_blob
+        ON tool_calls(blob_sha256)
+        WHERE blob_sha256 IS NOT NULL;`,
+      `CREATE TRIGGER IF NOT EXISTS tool_calls_immutable_update
+        BEFORE UPDATE ON tool_calls
+      BEGIN
+        SELECT RAISE(ABORT, 'tool_calls table is append-only; updates are forbidden');
+      END;`,
+      `CREATE TABLE IF NOT EXISTS episode_commit_links (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        turn_id TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+        episode_kind TEXT NOT NULL CHECK (episode_kind IN ('turn', 'decision', 'tool_call')),
+        episode_id TEXT NOT NULL,
+        commit_id TEXT NOT NULL,
+        commit_seq INTEGER CHECK (commit_seq IS NULL OR commit_seq >= 0),
+        ordinal INTEGER NOT NULL DEFAULT 0 CHECK (ordinal >= 0),
+        created_at TEXT NOT NULL,
+        UNIQUE (episode_kind, episode_id, commit_id)
+      );`,
+      `CREATE INDEX IF NOT EXISTS idx_episode_commit_links_commit
+        ON episode_commit_links(commit_id, created_at);`,
+      `CREATE INDEX IF NOT EXISTS idx_episode_commit_links_commit_seq
+        ON episode_commit_links(commit_seq, created_at)
+        WHERE commit_seq IS NOT NULL;`,
+      `CREATE INDEX IF NOT EXISTS idx_episode_commit_links_session_turn
+        ON episode_commit_links(session_id, turn_id);`,
+      `CREATE INDEX IF NOT EXISTS idx_episode_commit_links_episode
+        ON episode_commit_links(episode_kind, episode_id, ordinal);`,
+      `CREATE TABLE IF NOT EXISTS episode_file_links (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        turn_id TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+        episode_kind TEXT NOT NULL CHECK (episode_kind IN ('turn', 'decision', 'tool_call')),
+        episode_id TEXT NOT NULL,
+        touched_path TEXT NOT NULL,
+        ordinal INTEGER NOT NULL DEFAULT 0 CHECK (ordinal >= 0),
+        created_at TEXT NOT NULL,
+        UNIQUE (episode_kind, episode_id, touched_path)
+      );`,
+      `CREATE INDEX IF NOT EXISTS idx_episode_file_links_path
+        ON episode_file_links(touched_path, created_at);`,
+      `CREATE INDEX IF NOT EXISTS idx_episode_file_links_session_turn
+        ON episode_file_links(session_id, turn_id);`,
+      `CREATE INDEX IF NOT EXISTS idx_episode_file_links_episode
+        ON episode_file_links(episode_kind, episode_id, ordinal);`,
+      `CREATE VIRTUAL TABLE IF NOT EXISTS episodic_fts USING fts5(
+        episode_kind UNINDEXED,
+        episode_id UNINDEXED,
+        session_id UNINDEXED,
+        turn_id UNINDEXED,
+        agent_id UNINDEXED,
+        title_or_tool,
+        summary_text,
+        created_at UNINDEXED,
+        tokenize='unicode61'
+      );`,
+      `CREATE TRIGGER IF NOT EXISTS turns_episodic_ai
+        AFTER INSERT ON turns
+      BEGIN
+        INSERT INTO episodic_fts(
+          episode_kind,
+          episode_id,
+          session_id,
+          turn_id,
+          agent_id,
+          title_or_tool,
+          summary_text,
+          created_at
+        ) VALUES (
+          'turn',
+          new.id,
+          new.session_id,
+          new.id,
+          '',
+          new.role,
+          new.content_preview,
+          new.created_at
+        );
+      END;`,
+      `CREATE TRIGGER IF NOT EXISTS turns_episodic_ad
+        AFTER DELETE ON turns
+      BEGIN
+        DELETE FROM episodic_fts
+        WHERE episode_kind = 'turn' AND episode_id = old.id;
+      END;`,
+      `CREATE TRIGGER IF NOT EXISTS decisions_episodic_ai
+        AFTER INSERT ON decisions
+      BEGIN
+        INSERT INTO episodic_fts(
+          episode_kind,
+          episode_id,
+          session_id,
+          turn_id,
+          agent_id,
+          title_or_tool,
+          summary_text,
+          created_at
+        ) VALUES (
+          'decision',
+          new.id,
+          new.session_id,
+          new.turn_id,
+          COALESCE(new.agent_id, ''),
+          new.title,
+          new.rationale,
+          new.created_at
+        );
+      END;`,
+      `CREATE TRIGGER IF NOT EXISTS decisions_episodic_ad
+        AFTER DELETE ON decisions
+      BEGIN
+        DELETE FROM episodic_fts
+        WHERE episode_kind = 'decision' AND episode_id = old.id;
+      END;`,
+      `CREATE TRIGGER IF NOT EXISTS tool_calls_episodic_ai
+        AFTER INSERT ON tool_calls
+      BEGIN
+        INSERT INTO episodic_fts(
+          episode_kind,
+          episode_id,
+          session_id,
+          turn_id,
+          agent_id,
+          title_or_tool,
+          summary_text,
+          created_at
+        ) VALUES (
+          'tool_call',
+          new.id,
+          new.session_id,
+          new.turn_id,
+          COALESCE(new.agent_id, ''),
+          new.tool_name,
+          trim(new.input_preview || ' ' || new.output_preview || COALESCE(' ' || new.error_code, '')),
+          new.created_at
+        );
+      END;`,
+      `CREATE TRIGGER IF NOT EXISTS tool_calls_episodic_ad
+        AFTER DELETE ON tool_calls
+      BEGIN
+        DELETE FROM episodic_fts
+        WHERE episode_kind = 'tool_call' AND episode_id = old.id;
+      END;`,
+      `INSERT INTO episodic_fts(
+        episode_kind,
+        episode_id,
+        session_id,
+        turn_id,
+        agent_id,
+        title_or_tool,
+        summary_text,
+        created_at
+      )
+      SELECT
+        'turn',
+        t.id,
+        t.session_id,
+        t.id,
+        '',
+        t.role,
+        t.content_preview,
+        t.created_at
+      FROM turns AS t
+      WHERE NOT EXISTS (
+        SELECT 1
+        FROM episodic_fts AS f
+        WHERE f.episode_kind = 'turn' AND f.episode_id = t.id
+      );`,
+      `INSERT OR IGNORE INTO episode_commit_links (
+        id,
+        session_id,
+        turn_id,
+        episode_kind,
+        episode_id,
+        commit_id,
+        commit_seq,
+        ordinal,
+        created_at
+      )
+      SELECT
+        'turn:' || t.id || ':' || CAST(je.key AS TEXT),
+        t.session_id,
+        t.id,
+        'turn',
+        t.id,
+        CAST(je.value AS TEXT),
+        CASE
+          WHEN CAST(je.value AS TEXT) GLOB '[0-9]*'
+            AND CAST(je.value AS TEXT) NOT GLOB '*[^0-9]*'
+            AND length(CAST(je.value AS TEXT)) <= 15
+            THEN CAST(je.value AS INTEGER)
+          ELSE NULL
+        END,
+        CAST(je.key AS INTEGER),
+        t.created_at
+      FROM turns AS t
+      JOIN json_each(t.produced_commits_json) AS je
+      WHERE json_valid(t.produced_commits_json)
+        AND je.type = 'text'
+        AND length(trim(CAST(je.value AS TEXT))) > 0;`,
+      `INSERT OR IGNORE INTO episode_file_links (
+        id,
+        session_id,
+        turn_id,
+        episode_kind,
+        episode_id,
+        touched_path,
+        ordinal,
+        created_at
+      )
+      SELECT
+        'turn:' || t.id || ':' || CAST(je.key AS TEXT),
+        t.session_id,
+        t.id,
+        'turn',
+        t.id,
+        CAST(je.value AS TEXT),
+        CAST(je.key AS INTEGER),
+        t.created_at
+      FROM turns AS t
+      JOIN json_each(t.touched_paths_json) AS je
+      WHERE json_valid(t.touched_paths_json)
+        AND je.type = 'text'
+        AND length(trim(CAST(je.value AS TEXT))) > 0;`,
     ],
   },
 ];

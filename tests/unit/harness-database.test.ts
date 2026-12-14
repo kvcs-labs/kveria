@@ -108,8 +108,8 @@ describe("Vault Harness SQLite & Content-Addressed Blob Store", () => {
       );
       expect(fkRows[0]?.foreign_keys).toBe(1);
 
-      expect(db.getAppliedMigrations()).toHaveLength(1);
-      expect(db.getAppliedMigrations()[0]?.version).toBe(
+      expect(db.getAppliedMigrations()).toHaveLength(HARNESS_MIGRATIONS.length);
+      expect(db.getAppliedMigrations().at(-1)?.version).toBe(
         HARNESS_SCHEMA_VERSION,
       );
 
@@ -166,13 +166,13 @@ describe("Vault Harness SQLite & Content-Addressed Blob Store", () => {
     const adapter = await openSqliteAdapter({ filename: ":memory:" });
     try {
       const applied = applyHarnessMigrations(adapter, HARNESS_MIGRATIONS);
-      expect(applied).toHaveLength(1);
+      expect(applied).toHaveLength(HARNESS_MIGRATIONS.length);
 
       expect(() =>
         applyHarnessMigrations(adapter, [
           ...HARNESS_MIGRATIONS,
           {
-            version: 2,
+            version: HARNESS_SCHEMA_VERSION + 1,
             name: "broken_harness_migration",
             upSql: [
               "CREATE TABLE partial_harness_table (id INTEGER PRIMARY KEY);",

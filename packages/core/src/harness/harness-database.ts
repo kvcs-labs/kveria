@@ -550,6 +550,23 @@ function parseStringArrayJson(raw: string): string[] {
   }
 }
 
+function hasSqliteTable(adapter: SqliteAdapter, tableName: string): boolean {
+  const row = adapter
+    .prepare<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+    )
+    .get(tableName);
+  return row !== undefined;
+}
+
+function parseOptionalCommitSeq(commitId: string): number | null {
+  if (!/^\d{1,15}$/.test(commitId)) {
+    return null;
+  }
+  const parsed = Number(commitId);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
 function validateSqlAlias(alias: string): string {
   const trimmed = alias.trim();
   if (
@@ -1044,6 +1061,29 @@ export async function openHarnessDatabase(
             return false;
           }
 
+          // Clean up episodic rows scoped directly to the deleted session even
+          // when attached to a shared ancestor turn retained by another fork.
+          if (hasSqliteTable(adapter, "episode_commit_links")) {
+            adapter
+              .prepare("DELETE FROM episode_commit_links WHERE session_id = ?")
+              .run(id);
+          }
+          if (hasSqliteTable(adapter, "episode_file_links")) {
+            adapter
+              .prepare("DELETE FROM episode_file_links WHERE session_id = ?")
+              .run(id);
+          }
+          if (hasSqliteTable(adapter, "decisions")) {
+            adapter
+              .prepare("DELETE FROM decisions WHERE session_id = ?")
+              .run(id);
+          }
+          if (hasSqliteTable(adapter, "tool_calls")) {
+            adapter
+              .prepare("DELETE FROM tool_calls WHERE session_id = ?")
+              .run(id);
+          }
+
           // Preserve shared ancestor turns reachable from any surviving forked session.
           const reachableRows = adapter
             .prepare<{ id: string }>(
@@ -1193,6 +1233,80 @@ export async function openHarnessDatabase(
               "UPDATE sessions SET head_turn_id = ?, updated_at = ? WHERE id = ?",
             )
             .run(id, createdAt, sessionId);
+
+          const producedCommits = input.producedCommits ?? [];
+          if (
+            producedCommits.length > 0 &&
+            hasSqliteTable(adapter, "episode_commit_links")
+          ) {
+            const insertCommitLink = adapter.prepare(
+              `INSERT OR IGNORE INTO episode_commit_links (
+                 id,
+                 session_id,
+                 turn_id,
+                 episode_kind,
+                 episode_id,
+                 commit_id,
+                 commit_seq,
+                 ordinal,
+                 created_at
+               ) VALUES (?, ?, ?, 'turn', ?, ?, ?, ?, ?)`,
+            );
+            for (
+              let ordinal = 0;
+              ordinal < producedCommits.length;
+              ordinal += 1
+            ) {
+              const commitId = producedCommits[ordinal]!.trim();
+              if (commitId.length === 0) {
+                continue;
+              }
+              insertCommitLink.run(
+                `turn:${id}:${ordinal}`,
+                sessionId,
+                id,
+                id,
+                commitId,
+                parseOptionalCommitSeq(commitId),
+                ordinal,
+                createdAt,
+              );
+            }
+          }
+
+          const touchedPaths = input.touchedPaths ?? [];
+          if (
+            touchedPaths.length > 0 &&
+            hasSqliteTable(adapter, "episode_file_links")
+          ) {
+            const insertFileLink = adapter.prepare(
+              `INSERT OR IGNORE INTO episode_file_links (
+                 id,
+                 session_id,
+                 turn_id,
+                 episode_kind,
+                 episode_id,
+                 touched_path,
+                 ordinal,
+                 created_at
+               ) VALUES (?, ?, ?, 'turn', ?, ?, ?, ?)`,
+            );
+            for (let ordinal = 0; ordinal < touchedPaths.length; ordinal += 1) {
+              const touchedPath = touchedPaths[ordinal]!.trim();
+              if (touchedPath.length === 0) {
+                continue;
+              }
+              insertFileLink.run(
+                `turn:${id}:${ordinal}`,
+                sessionId,
+                id,
+                id,
+                touchedPath,
+                ordinal,
+                createdAt,
+              );
+            }
+          }
 
           return getTurn(id)!;
         });
@@ -1570,6 +1684,28 @@ export async function openHarnessDatabase(
             for (const match of matches) {
               referenced.add(match.toLowerCase());
             }
+          }
+        }
+
+        if (hasSqliteTable(adapter, "decisions")) {
+          const decisionHashes = adapter
+            .prepare<{ hash: string }>(
+              "SELECT DISTINCT blob_sha256 AS hash FROM decisions WHERE blob_sha256 IS NOT NULL",
+            )
+            .all();
+          for (const row of decisionHashes) {
+            referenced.add(String(row.hash).toLowerCase());
+          }
+        }
+
+        if (hasSqliteTable(adapter, "tool_calls")) {
+          const toolCallHashes = adapter
+            .prepare<{ hash: string }>(
+              "SELECT DISTINCT blob_sha256 AS hash FROM tool_calls WHERE blob_sha256 IS NOT NULL",
+            )
+            .all();
+          for (const row of toolCallHashes) {
+            referenced.add(String(row.hash).toLowerCase());
           }
         }
 
