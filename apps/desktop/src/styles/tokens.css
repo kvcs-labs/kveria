@@ -1131,3 +1131,14 @@ dialog.kveria-palette-dialog[open] {
   background-color: var(--md-surface-container-low);
   font-weight: 600;
 }
+
+.kveria-fuzzy-mark {
+  background-color: var(--surface-k5-highlight);
+  color: var(--text-primary);
+  border-radius: 0.15rem;
+  font-weight: 700;
+  padding-inline: 0.05rem;
+  text-decoration: underline;
+  text-decoration-color: var(--border-k5-highlight);
+  text-underline-offset: 2px;
+}

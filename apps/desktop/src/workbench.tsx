@@ -13,7 +13,11 @@ import {
   type ThemeMode,
 } from "@kveria/core";
 import type { PanelTabItem } from "@kveria/panel-wm";
-import { MarkdownEditor, StreamdownMathView } from "./editor/index.ts";
+import {
+  MarkdownEditor,
+  StreamdownMathView,
+  utf8OffsetToUtf16,
+} from "./editor/index.ts";
 import {
   ResizeDivider,
   WorkspaceCompositor,
@@ -38,6 +42,7 @@ import {
   IconLayers,
   IconPlus,
   IconSave,
+  IconSearch,
   IconSettings,
   IconShield,
   IconSidebar,
@@ -46,6 +51,7 @@ import {
   RecoveryBar,
   SettingsDialog,
   VaultExplorer,
+  VaultGrepDialog,
   getKveriaBridge,
   getWorkbenchTranslations,
   type CommandPaletteActionItem,
@@ -258,9 +264,38 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
 
   const commandPaletteShortcut =
     shortcutForCommand.get("workbench.commandPalette") ?? "Mod+Shift+P";
+  const vaultSearchShortcut =
+    shortcutForCommand.get("workbench.vaultSearch") ?? "Mod+Shift+F";
 
   const stateActionsRef = useRef(state);
   stateActionsRef.current = state;
+  const lastConsumedJumpSeqRef = useRef(0);
+
+  useEffect(() => {
+    const pending = state.pendingJumpLocation;
+    if (pending === null || pending.seq === lastConsumedJumpSeqRef.current) {
+      return;
+    }
+    if (
+      state.activeNotePath !== null &&
+      state.activeNotePath !== pending.notePath
+    ) {
+      return;
+    }
+    lastConsumedJumpSeqRef.current = pending.seq;
+    const utf16Offset = utf8OffsetToUtf16(
+      state.activeDocumentText,
+      pending.utf8ByteOffset,
+    );
+    setJumpToRequest((prev) => ({
+      offset: utf16Offset,
+      seq: Math.max((prev?.seq ?? 0) + 1, pending.seq),
+    }));
+  }, [
+    state.pendingJumpLocation,
+    state.activeNotePath,
+    state.activeDocumentText,
+  ]);
 
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -271,6 +306,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
       if (
         current.settingsOpen ||
         current.commandPaletteOpen ||
+        current.vaultGrepOpen ||
         current.isFirstLaunch
       ) {
         return;
@@ -279,6 +315,8 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         shortcutForCommand.get("workbench.commandPalette") ?? "Mod+Shift+P";
       const quickOpenChord =
         shortcutForCommand.get("workbench.quickOpen") ?? "Mod+P";
+      const vaultSearchChord =
+        shortcutForCommand.get("workbench.vaultSearch") ?? "Mod+Shift+F";
       const sidebarChord =
         shortcutForCommand.get("workbench.toggleSidebar") ?? "Mod+B";
       const terminalChord =
@@ -292,6 +330,11 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
       if (matchesShortcutChord(event, quickOpenChord)) {
         event.preventDefault();
         current.setCommandPaletteOpen(true, "quick-open");
+        return;
+      }
+      if (matchesShortcutChord(event, vaultSearchChord)) {
+        event.preventDefault();
+        current.setVaultGrepOpen(true);
         return;
       }
       if (matchesShortcutChord(event, sidebarChord)) {
@@ -481,6 +524,14 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         onExecute: () => state.toggleAgentTerminal(),
       },
       {
+        id: "cmd-vault-grep",
+        label: uxT.commandCmdVaultGrep,
+        category: "action",
+        shortcut: vaultSearchShortcut,
+        keywords: "grep search regex find vault",
+        onExecute: () => state.setVaultGrepOpen(true),
+      },
+      {
         id: "cmd-open-settings",
         label: uxT.commandCmdOpenSettings,
         category: "action",
@@ -495,14 +546,16 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
       actions.push({
         id: `note-${node.id}`,
         label: node.name,
+        path: node.path,
         category: "note",
         keywords: `${node.path} ${node.kind}`,
-        onExecute: () => state.selectExplorerNode(node.id),
+        onExecute: (execOptions) =>
+          state.selectExplorerNode(node.id, execOptions),
       });
     }
 
     return actions;
-  }, [state, uxT, shortcutForCommand]);
+  }, [state, uxT, shortcutForCommand, vaultSearchShortcut]);
 
   const activeNoteTitle = useMemo(() => {
     if (state.activeNotePath === null) {
@@ -623,6 +676,21 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
               {t("workbenchCommandPaletteHint", {
                 shortcut: commandPaletteShortcut,
               })}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="kveria-open-vault-grep"
+            onClick={() => state.setVaultGrepOpen(true)}
+            className="kveria-pill-chip font-medium"
+          >
+            <IconSearch size={13} />
+            <span>
+              {uxT.headerVaultGrepHint.replace(
+                "{shortcut}",
+                vaultSearchShortcut,
+              )}
             </span>
           </button>
 
@@ -1585,6 +1653,25 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         mode={state.commandPaletteMode}
         items={commandPaletteItems}
         onClose={() => state.setCommandPaletteOpen(false)}
+      />
+
+      <VaultGrepDialog
+        open={state.vaultGrepOpen}
+        locale={state.locale}
+        query={state.vaultGrepQuery}
+        mode={state.vaultGrepMode}
+        caseSensitive={state.vaultGrepCaseSensitive}
+        loading={state.vaultGrepLoading}
+        error={state.vaultGrepError}
+        result={state.vaultGrepResult}
+        onClose={() => state.setVaultGrepOpen(false)}
+        onQueryChange={(query) => state.setVaultGrepQuery(query)}
+        onModeChange={(mode) => state.setVaultGrepMode(mode)}
+        onCaseSensitiveChange={(cs) => state.setVaultGrepCaseSensitive(cs)}
+        onSearch={(overrides) => state.runVaultGrep(overrides)}
+        onSelectMatch={(match, openInNewTab) =>
+          state.jumpToVaultGrepMatch(match, openInNewTab)
+        }
       />
 
       <SettingsDialog

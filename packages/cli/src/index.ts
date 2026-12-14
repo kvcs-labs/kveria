@@ -15,6 +15,7 @@ import { runPluginCommand } from "./plugin-commands.ts";
 import {
   runQueryCommand,
   runVaultDoctorCommand,
+  runVaultGrepCommand,
   runVaultReconcileCommand,
 } from "./vault-commands.ts";
 
@@ -43,6 +44,7 @@ export {
   resolveVaultManifestPath,
   runQueryCommand,
   runVaultDoctorCommand,
+  runVaultGrepCommand,
   runVaultReconcileCommand,
 } from "./vault-commands.ts";
 
@@ -58,6 +60,8 @@ const HELP_TEXT = [
   "                                 Audit Vault SQLite integrity and KVCS kernel ledger",
   "  kveria vault reconcile <vault> [--dry-run] [--confirm-missing] [--json]",
   "                                 Reconcile Vault sources against SQLite & KVCS ledger",
+  '  kveria vault grep <vault> "<pattern>" [--regex] [--case-sensitive] [--source-id <id>] [--max <n>] [--json]',
+  "                                 Search confined Vault source files by literal text or bounded regex",
   '  kveria query <vault> "<question>" [--as-of <YYYY-MM-DD>] [--horizon <int>] [--max-cards <int>] [--json]',
   "                                 Query grounded KVCS QCCE evidence and FTS5 chunks",
   "  kveria mcp serve --vault <vault> [--horizon <int>] [--as-of <YYYY-MM-DD>] [--read-only] [--source-id <id>] [--check] [--json]",
@@ -191,8 +195,9 @@ export function runCli(
 
 /**
  * Executes all Kveria CLI commands, supporting both synchronous utilities and
- * asynchronous Vault/KVCS, MCP, and plugin commands (`vault reconcile`, `query`,
- * `doctor --vault`, `mcp serve`, `plugin pack|verify|install`).
+ * asynchronous Vault/KVCS, MCP, and plugin commands (`vault reconcile`,
+ * `vault grep`, `query`, `doctor --vault`, `mcp serve`,
+ * `plugin pack|verify|install`).
  *
  * @param argv CLI arguments excluding `bun` and script name.
  * @param env Environment variable overrides (defaults to `process.env`).
@@ -219,12 +224,16 @@ export async function runCliAsync(
     if (subcommand === "reconcile") {
       return runVaultReconcileCommand(argv.slice(2), env);
     }
+    if (subcommand === "grep") {
+      return runVaultGrepCommand(argv.slice(2), env);
+    }
     return {
       exitCode: 1,
       stdout: "",
       stderr: [
         `Unknown vault subcommand: ${subcommand ?? "(missing)"}`,
         "Usage: kveria vault reconcile <vault> [--dry-run] [--confirm-missing] [--json]",
+        '       kveria vault grep <vault> "<pattern>" [--regex] [--case-sensitive] [--source-id <id>] [--max <n>] [--json]',
         "",
       ].join("\n"),
     };

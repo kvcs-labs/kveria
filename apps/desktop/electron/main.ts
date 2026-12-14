@@ -15,6 +15,7 @@ import {
   createQuickstartVaultManifest,
   DEFAULT_KEYBINDINGS,
   detectKeybindingConflicts,
+  grepVaultSources,
   KvpkgError,
   normalizeProfileConfig,
   openKvcsVaultLedger,
@@ -64,6 +65,7 @@ import {
   validateVaultCreateFolderRequest,
   validateVaultCreateNoteRequest,
   validateVaultCreateRequest,
+  validateVaultGrepRequest,
   validateVaultOpenRequest,
   validateVaultReadNoteRequest,
   validateVaultReconcileRequest,
@@ -90,6 +92,7 @@ import {
   type VaultCreateFolderResult,
   type VaultCreateNoteResult,
   type VaultCreateResult,
+  type VaultGrepResponse,
   type VaultOpenResult,
   type VaultReadNoteResult,
   type VaultSaveNoteResult,
@@ -1441,6 +1444,47 @@ export function createKveriaMainHost(
     };
   };
 
+  const handleVaultGrep = (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): VaultGrepResponse => {
+    const channel = IPC_CHANNELS.vaultGrep;
+    const req = validateVaultGrepRequest(payload);
+    const { manifest } = resolveActiveVaultAndRoots(req.vaultId, channel);
+    if (
+      req.sourceId !== undefined &&
+      !manifest.sources.some((src) => src.id === req.sourceId)
+    ) {
+      throw new IpcProtocolError(
+        "SOURCE_NOT_FOUND",
+        `SourceRef "${req.sourceId}" is not declared in Vault "${manifest.id}".`,
+        channel,
+      );
+    }
+
+    const paths = store.resolvePaths();
+    const mode = req.mode ?? "literal";
+    const caseSensitive = req.caseSensitive ?? false;
+    const grepResult = grepVaultSources({
+      manifest,
+      pattern: req.pattern,
+      mode,
+      caseSensitive,
+      sourceId: req.sourceId,
+      maxMatches: req.maxMatches,
+      env,
+      rootResolver: (rootUri) => resolveVaultRootUri(rootUri, env, paths),
+    });
+
+    return {
+      vaultId: manifest.id,
+      pattern: req.pattern,
+      mode,
+      caseSensitive,
+      ...grepResult,
+    };
+  };
+
   const handleQcceQuery = async (
     _event: IpcMainInvokeEventLike,
     payload?: unknown,
@@ -1871,6 +1915,7 @@ export function createKveriaMainHost(
     [IPC_CHANNELS.vaultSaveNote]: handleVaultSaveNote,
     [IPC_CHANNELS.vaultCreateNote]: handleVaultCreateNote,
     [IPC_CHANNELS.vaultCreateFolder]: handleVaultCreateFolder,
+    [IPC_CHANNELS.vaultGrep]: handleVaultGrep,
     [IPC_CHANNELS.qcceQuery]: handleQcceQuery,
     [IPC_CHANNELS.doctorRun]: handleDoctorRun,
     [IPC_CHANNELS.pluginInstallLocal]: handlePluginInstallLocal,

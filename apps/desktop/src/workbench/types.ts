@@ -7,6 +7,8 @@ import type {
   ProfileEditorBehaviorConfig,
   ThemeMode,
   VaultFileGroup,
+  VaultGrepMatch,
+  VaultGrepMode,
   VaultItemCustomization,
   VaultManifest,
   WorkspaceWmConfig,
@@ -241,6 +243,25 @@ export interface KveriaRendererBridge {
     readonly folderPath: string;
     readonly sourceRefId: string;
     readonly relativePath: string;
+  }>;
+  readonly vaultGrep?: (request: {
+    readonly vaultId?: string;
+    readonly pattern: string;
+    readonly mode?: VaultGrepMode;
+    readonly caseSensitive?: boolean;
+    readonly sourceId?: string;
+    readonly maxMatches?: number;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly pattern: string;
+    readonly mode: VaultGrepMode;
+    readonly caseSensitive: boolean;
+    readonly matches: readonly VaultGrepMatch[];
+    readonly totalMatches: number;
+    readonly truncated: boolean;
+    readonly searchedFiles: number;
+    readonly skippedBinaryFiles: number;
+    readonly skippedOversizeFiles: number;
   }>;
   readonly openDialogPath?: (request: {
     readonly mode: "open-folder" | "open-files" | "open-vault" | "open-kvpkg";

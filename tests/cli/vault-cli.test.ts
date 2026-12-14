@@ -623,7 +623,116 @@ describe("@kveria/cli Vault & KVCS Commands", () => {
     const helpRes = runCli(["--help"]);
     expect(helpRes.exitCode).toBe(0);
     expect(helpRes.stdout).toContain("vault reconcile");
+    expect(helpRes.stdout).toContain("vault grep");
     expect(helpRes.stdout).toContain("kveria query");
     expect(helpRes.stdout).toContain("doctor --vault");
+  });
+
+  test("kveria vault grep searches files deterministically with --regex, --case-sensitive, --source-id, --max, and --json", async () => {
+    const { vaultsDir, notesDir, env } = createIsolatedEnv("delta");
+    writeJsoncManifest(vaultsDir, "delta");
+
+    mkdirSync(join(notesDir, "sub"), { recursive: true });
+    writeFileSync(
+      join(notesDir, "a.md"),
+      "First line\n中文 K-5 token here\n",
+      "utf8",
+    );
+    writeFileSync(
+      join(notesDir, "sub", "b.md"),
+      "k-5 lowercase\nK-5 uppercase\n",
+      "utf8",
+    );
+
+    // Sync runCli rejects vault grep
+    expect(runCli(["vault", "grep", "delta", "K-5"], env).exitCode).toBe(1);
+
+    // JSON literal case-insensitive search
+    const jsonRes = await runCliAsync(
+      ["vault", "grep", "delta", "k-5", "--json"],
+      env,
+    );
+    expect(jsonRes.exitCode).toBe(0);
+    const parsed = JSON.parse(jsonRes.stdout) as {
+      vaultId: string;
+      mode: string;
+      caseSensitive: boolean;
+      totalMatches: number;
+      truncated: boolean;
+      matches: Array<{
+        relativePath: string;
+        line: number;
+        utf8ByteOffset: number;
+      }>;
+    };
+    expect(parsed.vaultId).toBe("delta");
+    expect(parsed.mode).toBe("literal");
+    expect(parsed.caseSensitive).toBe(false);
+    expect(parsed.totalMatches).toBe(3);
+    expect(parsed.truncated).toBe(false);
+    expect(parsed.matches[0]?.relativePath).toBe("a.md");
+    expect(parsed.matches[0]?.line).toBe(2);
+    expect(parsed.matches[0]?.utf8ByteOffset).toBe(
+      Buffer.byteLength("First line\n中文 ", "utf8"),
+    );
+
+    // --regex + --case-sensitive + --max=1
+    const regexRes = await runCliAsync(
+      [
+        "vault",
+        "grep",
+        "delta",
+        "^K-5\\s+upper",
+        "--regex",
+        "--case-sensitive",
+        "--source-id",
+        "primary",
+        "--max",
+        "1",
+        "--json",
+      ],
+      env,
+    );
+    expect(regexRes.exitCode).toBe(0);
+    const regexParsed = JSON.parse(regexRes.stdout) as {
+      mode: string;
+      caseSensitive: boolean;
+      matches: Array<{ relativePath: string; line: number }>;
+    };
+    expect(regexParsed.mode).toBe("regex");
+    expect(regexParsed.caseSensitive).toBe(true);
+    expect(regexParsed.matches).toHaveLength(1);
+    expect(regexParsed.matches[0]?.relativePath).toBe("sub/b.md");
+    expect(regexParsed.matches[0]?.line).toBe(2);
+
+    // Human output with 0 matches still exits 0
+    const noHitHuman = await runCliAsync(
+      ["vault", "grep", "delta", "nonexistent-needle"],
+      env,
+    );
+    expect(noHitHuman.exitCode).toBe(0);
+    expect(noHitHuman.stdout).toContain("Vault Grep: delta");
+    expect(noHitHuman.stdout).toContain("Matches: 0");
+
+    // Invalid invocations exit 1
+    expect((await runCliAsync(["vault", "grep", "delta"], env)).exitCode).toBe(
+      1,
+    );
+    expect(
+      (await runCliAsync(["vault", "grep", "delta", "(a+)+", "--regex"], env))
+        .exitCode,
+    ).toBe(1);
+    expect(
+      (
+        await runCliAsync(
+          ["vault", "grep", "delta", "K-5", "--source-id", "bogus"],
+          env,
+        )
+      ).exitCode,
+    ).toBe(1);
+    expect(
+      (await runCliAsync(["vault", "grep", "delta", "K-5", "--max", "0"], env))
+        .exitCode,
+    ).toBe(1);
   });
 });

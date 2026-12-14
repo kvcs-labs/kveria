@@ -6,8 +6,9 @@ import {
   useState,
   type KeyboardEvent,
 } from "react";
-import type { LocaleId } from "@kveria/core";
+import { fuzzyMatchItems, type LocaleId } from "@kveria/core";
 import type { CommandPaletteMode } from "../store.ts";
+import { renderHighlightedPositions } from "./fuzzy-highlight.tsx";
 import { getWorkbenchTranslations } from "./i18n.ts";
 import { IconCommand, IconSearch } from "./Icons.tsx";
 
@@ -18,7 +19,8 @@ export interface CommandPaletteActionItem {
   readonly category: "action" | "note" | "tab";
   readonly shortcut?: string;
   readonly keywords?: string;
-  readonly onExecute: () => void;
+  readonly path?: string;
+  readonly onExecute: (options?: { readonly openInNewTab?: boolean }) => void;
 }
 
 /** Props accepted by `CommandPaletteDialog`. */
@@ -97,28 +99,75 @@ export function CommandPaletteDialog({
   }, [items, mode]);
 
   const filteredItems = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    if (needle.length === 0) {
-      return scopedItems;
+    const trimmed = query.trim();
+    if (trimmed.length === 0) {
+      return scopedItems.map((item) => ({
+        item,
+        labelPositions: [] as readonly number[],
+        pathPositions: [] as readonly number[],
+      }));
     }
-    return scopedItems.filter(
-      (item) =>
-        item.label.toLowerCase().includes(needle) ||
-        (item.keywords?.toLowerCase().includes(needle) ?? false),
-    );
-  }, [scopedItems, query]);
+
+    const ranked = fuzzyMatchItems(scopedItems, trimmed, {
+      selector: (item) => {
+        const displayLabel = item.label.normalize();
+        const extra =
+          mode === "quick-open"
+            ? (item.path ?? item.keywords ?? "").normalize()
+            : (item.keywords ?? "").normalize();
+        return extra.length > 0 ? `${displayLabel}\n${extra}` : displayLabel;
+      },
+      extended: true,
+      casing: "smart-case",
+      limit: 100,
+    });
+
+    return ranked.map((entry) => {
+      const displayLabel = entry.item.label.normalize();
+      const labelLen = displayLabel.length;
+      const labelPositions: number[] = [];
+      const pathPositions: number[] = [];
+      const rawPath = mode === "quick-open" ? entry.item.path : undefined;
+      const normalizedPath =
+        rawPath !== undefined && rawPath.length > 0
+          ? rawPath.normalize()
+          : undefined;
+      const pathStart = labelLen + 1;
+      const pathLen = normalizedPath?.length ?? 0;
+
+      for (const pos of entry.positions) {
+        if (pos < labelLen) {
+          labelPositions.push(pos);
+        } else if (
+          normalizedPath !== undefined &&
+          pos >= pathStart &&
+          pos < pathStart + pathLen
+        ) {
+          pathPositions.push(pos - pathStart);
+        }
+      }
+      return {
+        item: entry.item,
+        labelPositions,
+        pathPositions,
+      };
+    });
+  }, [scopedItems, query, mode]);
 
   const clampedIndex =
     filteredItems.length === 0
       ? 0
       : Math.max(0, Math.min(filteredItems.length - 1, activeIndex));
 
-  const executeItem = (item: CommandPaletteActionItem | undefined): void => {
+  const executeItem = (
+    item: CommandPaletteActionItem | undefined,
+    openInNewTab = false,
+  ): void => {
     if (item === undefined) {
       return;
     }
     onClose();
-    item.onExecute();
+    item.onExecute(openInNewTab ? { openInNewTab: true } : undefined);
   };
 
   const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
@@ -141,7 +190,8 @@ export function CommandPaletteDialog({
       setActiveIndex(filteredItems.length - 1);
     } else if (event.key === "Enter") {
       event.preventDefault();
-      executeItem(filteredItems[clampedIndex]);
+      const openInNewTab = event.shiftKey || event.metaKey || event.ctrlKey;
+      executeItem(filteredItems[clampedIndex]?.item, openInNewTab);
     }
   };
 
@@ -255,37 +305,64 @@ export function CommandPaletteDialog({
             {t.commandPaletteEmpty}
           </li>
         ) : (
-          filteredItems.map((item, idx) => {
+          filteredItems.map((entry, idx) => {
+            const { item, labelPositions, pathPositions } = entry;
             const isActive = idx === clampedIndex;
+            const displayLabel = item.label.normalize();
+            const displayPath = item.path?.normalize();
             return (
-              <li key={item.id}>
+              <li
+                key={item.id}
+                className="flex items-center gap-1 rounded-lg"
+                style={{
+                  backgroundColor: isActive
+                    ? "var(--md-primary-container)"
+                    : "transparent",
+                  color: isActive
+                    ? "var(--md-on-primary-container)"
+                    : "var(--text-primary)",
+                }}
+              >
                 <button
                   type="button"
                   role="option"
                   aria-selected={isActive}
                   onMouseEnter={() => setActiveIndex(idx)}
-                  onClick={() => executeItem(item)}
-                  className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left transition-colors"
-                  style={{
-                    backgroundColor: isActive
-                      ? "var(--md-primary-container)"
-                      : "transparent",
-                    color: isActive
-                      ? "var(--md-on-primary-container)"
-                      : "var(--text-primary)",
-                  }}
+                  onClick={() => executeItem(item, false)}
+                  className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-3 py-2 text-left transition-colors"
                 >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <span
-                      className="rounded border px-1.5 py-0.5 text-[10px] font-medium"
-                      style={{
-                        borderColor: "var(--border-subtle)",
-                        color: "var(--text-muted)",
-                      }}
-                    >
-                      {categoryLabel(item.category)}
+                  <span className="flex min-w-0 flex-col gap-0.5">
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span
+                        className="rounded border px-1.5 py-0.5 text-[10px] font-medium"
+                        style={{
+                          borderColor: "var(--border-subtle)",
+                          color: isActive
+                            ? "var(--md-on-primary-container)"
+                            : "var(--text-muted)",
+                        }}
+                      >
+                        {categoryLabel(item.category)}
+                      </span>
+                      <span className="truncate font-medium">
+                        {renderHighlightedPositions(
+                          displayLabel,
+                          labelPositions,
+                        )}
+                      </span>
                     </span>
-                    <span className="truncate font-medium">{item.label}</span>
+                    {mode === "quick-open" && displayPath !== undefined && (
+                      <span
+                        className="truncate pl-1 text-[10px]"
+                        style={{
+                          color: isActive
+                            ? "var(--md-on-primary-container)"
+                            : "var(--text-muted)",
+                        }}
+                      >
+                        {renderHighlightedPositions(displayPath, pathPositions)}
+                      </span>
+                    )}
                   </span>
                   {item.shortcut !== undefined && (
                     <kbd
@@ -299,11 +376,32 @@ export function CommandPaletteDialog({
                     </kbd>
                   )}
                 </button>
+                {mode === "quick-open" && item.category === "note" && (
+                  <button
+                    type="button"
+                    data-testid={`kveria-quick-open-new-tab-${item.id}`}
+                    onClick={() => executeItem(item, true)}
+                    className="kveria-btn mr-1.5 shrink-0 px-2 py-1 text-[10px] font-medium"
+                  >
+                    {t.commandPaletteNewTabButton}
+                  </button>
+                )}
               </li>
             );
           })
         )}
       </ul>
+      {mode === "quick-open" && (
+        <footer
+          className="border-t px-4 py-1.5 text-[10px]"
+          style={{
+            borderColor: "var(--border-subtle)",
+            color: "var(--text-muted)",
+          }}
+        >
+          {t.commandPaletteQuickOpenHint}
+        </footer>
+      )}
     </dialog>
   );
 }
