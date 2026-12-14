@@ -1,15 +1,19 @@
 import { randomUUID } from "node:crypto";
+import { lookup } from "node:dns/promises";
 import {
   existsSync,
   lstatSync,
   mkdirSync,
   readFileSync,
   realpathSync,
+  type Stats,
 } from "node:fs";
+import { isIP } from "node:net";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   createBuiltInAgentRuntime,
   createPromptRevisionManager,
+  PromptRevisionError,
   type AgentApprovalDecision,
   type AgentApprovalRequest,
   type AgentFetchFn,
@@ -17,12 +21,16 @@ import {
   type AgentTurnResult,
   type BuiltInAgentRuntime,
   type PromptRevisionManager,
+  type SkillCatalog,
+  type SkillDescriptor,
 } from "@kveria/agent";
 import {
   computeManifestSha256,
   evaluateCapabilityAccess,
+  extractAndStripThinkingBlocks,
   resolveHarnessStoragePaths,
   resolveVaultStoragePaths,
+  ThreeZoneInvariantError,
   truncateUtf8OnCharBoundary,
   type AgentBudgetPolicy,
   type AgentProviderConfig,
@@ -47,10 +55,12 @@ import {
   assertSourceRefWritable,
   createEpisodicMemoryStore,
   createVaultBlobStore,
+  normalizeSha256Hex,
   openHarnessDatabase,
   openKvcsVaultLedger,
   openVaultDatabase,
   redactSecretsAndPaths,
+  resolveVaultCreationTarget,
   resolveVaultMounts,
   VaultTargetError,
   type EpisodicMemoryStore,
@@ -76,7 +86,6 @@ import {
   type AgentStartRunResult,
 } from "./ipc-protocol.ts";
 import type { PtySessionManager } from "./pty/types.ts";
-import { redactSecretsForLog } from "./security/scoped-fetch.ts";
 import {
   writeFileAtomicallyClean,
   type XdgPersistenceStore,
@@ -175,6 +184,7 @@ export interface AgentSessionRunnerOptions {
   readonly processSpawnExecutor?: AgentProcessSpawnExecutor;
   readonly externalFetchExecutor?: AgentExternalFetchExecutor;
   readonly extraTools?: readonly AgentToolDefinition[];
+  readonly skillCatalog?: SkillCatalog;
   readonly knownSecrets?: readonly string[];
 }
 
@@ -193,8 +203,8 @@ export interface AgentSessionRunner {
   ): Promise<AgentGetSessionHistoryResult>;
   waitForRun(runId: string): Promise<AgentTurnResult | undefined>;
   subscribe(listener: AgentRunnerEventSink): () => void;
-  disposeVault(vaultId: string): void;
-  disposeAll(): void;
+  disposeVault(vaultId: string): Promise<void>;
+  disposeAll(): Promise<void>;
 }
 
 interface VaultHarnessResources {
@@ -203,6 +213,7 @@ interface VaultHarnessResources {
   readonly episodic: EpisodicMemoryStore;
   readonly blobStore: VaultBlobStore;
   readonly revisionManager: PromptRevisionManager;
+  disposed: boolean;
 }
 
 interface PendingApprovalEntry {
@@ -221,7 +232,7 @@ interface ActiveAgentRun {
   status: "running" | "awaiting_approval";
   userDbTurnId?: string;
   readonly pendingApprovals: Map<string, PendingApprovalEntry>;
-  readonly completionPromise: Promise<AgentTurnResult>;
+  completionPromise: Promise<AgentTurnResult>;
 }
 
 interface ScopedVaultRoot {
@@ -230,12 +241,29 @@ interface ScopedVaultRoot {
   readonly canonicalRoot: string;
 }
 
+function expandKnownSecretVariants(knownSecrets: readonly string[]): string[] {
+  const variants = new Set<string>();
+  for (const raw of knownSecrets) {
+    if (typeof raw !== "string" || raw.length === 0) {
+      continue;
+    }
+    variants.add(raw);
+    if (raw.length >= 6) {
+      const encoded = encodeURIComponent(raw);
+      if (encoded !== raw) {
+        variants.add(encoded);
+      }
+      variants.add(Buffer.from(raw, "utf8").toString("base64"));
+    }
+  }
+  return [...variants].sort((a, b) => b.length - a.length);
+}
+
 function redactTextK10(raw: string, knownSecrets: readonly string[]): string {
-  const step1 = redactSecretsForLog(raw, knownSecrets);
-  return redactSecretsAndPaths(step1, {
+  return redactSecretsAndPaths(raw, {
     redactSecrets: true,
     redactPaths: true,
-    knownSecrets,
+    knownSecrets: expandKnownSecretVariants(knownSecrets),
   });
 }
 
@@ -432,6 +460,17 @@ function lineageToInitialDialogue(
   }));
 }
 
+function lstatIfPresent(targetPath: string): Stats | undefined {
+  try {
+    return lstatSync(targetPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
 function hasSymlinkBetween(rootDir: string, targetPath: string): boolean {
   const rel = relative(rootDir, targetPath);
   if (rel.length === 0) {
@@ -441,10 +480,11 @@ function hasSymlinkBetween(rootDir: string, targetPath: string): boolean {
   let cursor = rootDir;
   for (const segment of segments) {
     cursor = join(cursor, segment);
-    if (!existsSync(cursor)) {
-      break;
+    const stat = lstatIfPresent(cursor);
+    if (stat === undefined) {
+      continue;
     }
-    if (lstatSync(cursor).isSymbolicLink()) {
+    if (stat.isSymbolicLink()) {
       return true;
     }
   }
@@ -489,11 +529,11 @@ function resolveVaultScopedRoots(
       continue;
     }
     const src = sourceById.get(mount.sourceRefId);
-    if (src === undefined || !existsSync(mount.resolvedPath)) {
+    if (src === undefined) {
       continue;
     }
-    const stat = lstatSync(mount.resolvedPath);
-    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    const stat = lstatIfPresent(mount.resolvedPath);
+    if (stat === undefined || stat.isSymbolicLink() || !stat.isDirectory()) {
       continue;
     }
     roots.push({
@@ -505,15 +545,7 @@ function resolveVaultScopedRoots(
   return { vaultBaseDir, roots };
 }
 
-function resolveConfinedRelativeOrAbsoluteTarget(
-  rawPath: string,
-  roots: readonly ScopedVaultRoot[],
-  sourceRefId?: string,
-): {
-  readonly canonicalPath: string;
-  readonly root: ScopedVaultRoot;
-  readonly relativePosixPath: string;
-} {
+function validateSafeVaultPathInput(rawPath: string): string {
   const trimmed = rawPath.trim();
   if (trimmed.length === 0 || trimmed.includes("\0")) {
     throw new Error("Path must be a non-empty NUL-free string.");
@@ -521,7 +553,93 @@ function resolveConfinedRelativeOrAbsoluteTarget(
   if (trimmed.split(/[\\/]+/).includes("..")) {
     throw new Error("Path must not contain '..' traversal segments.");
   }
+  return trimmed;
+}
 
+function resolveTargetInsideRoot(
+  resolvedTarget: string,
+  root: ScopedVaultRoot,
+): {
+  readonly canonicalPath: string;
+  readonly root: ScopedVaultRoot;
+  readonly relativePosixPath: string;
+  readonly existingStat: Stats | undefined;
+} {
+  const existingTargetStat = lstatIfPresent(resolvedTarget);
+  if (existingTargetStat !== undefined && existingTargetStat.isSymbolicLink()) {
+    throw new Error("Symlink targets are forbidden inside Vault.");
+  }
+  if (hasSymlinkBetween(root.canonicalRoot, resolvedTarget)) {
+    throw new Error("Symlink traversal detected inside Vault.");
+  }
+
+  let cursor = resolvedTarget;
+  const missingSegments: string[] = [];
+  let cursorStat = lstatIfPresent(cursor);
+  while (cursorStat === undefined) {
+    const parent = dirname(cursor);
+    if (parent === cursor) {
+      throw new Error("Target path has no existing ancestor inside Vault.");
+    }
+    missingSegments.unshift(relative(parent, cursor));
+    cursor = parent;
+    cursorStat = lstatIfPresent(cursor);
+  }
+
+  if (cursorStat.isSymbolicLink()) {
+    throw new Error("Symlink targets are forbidden inside Vault.");
+  }
+  if (missingSegments.length > 0 && !cursorStat.isDirectory()) {
+    throw new Error("Target ancestor inside Vault is not a directory.");
+  }
+
+  const realAncestor = realpathSync(cursor);
+  if (
+    !isInsideCanonicalRoot(realAncestor, root.canonicalRoot, true) ||
+    hasSymlinkBetween(root.canonicalRoot, realAncestor)
+  ) {
+    throw new Error(
+      "Target path resides outside active Vault SourceRef scope.",
+    );
+  }
+
+  const canonicalPath =
+    missingSegments.length > 0
+      ? join(realAncestor, ...missingSegments)
+      : realAncestor;
+  if (!isInsideCanonicalRoot(canonicalPath, root.canonicalRoot, false)) {
+    throw new Error(
+      "Target path resides outside active Vault SourceRef scope.",
+    );
+  }
+
+  return {
+    canonicalPath,
+    root,
+    relativePosixPath: relative(root.canonicalRoot, canonicalPath).replace(
+      /\\/g,
+      "/",
+    ),
+    existingStat: existingTargetStat,
+  };
+}
+
+function resolveVaultReadTarget(
+  rawPath: string,
+  roots: readonly ScopedVaultRoot[],
+  sourceRefId?: string,
+):
+  | {
+      readonly found: true;
+      readonly canonicalPath: string;
+      readonly root: ScopedVaultRoot;
+      readonly relativePosixPath: string;
+    }
+  | {
+      readonly found: false;
+      readonly relativePath: string;
+    } {
+  const trimmed = validateSafeVaultPathInput(rawPath);
   const candidateRoots =
     sourceRefId !== undefined
       ? roots.filter((r) => r.sourceRef.id === sourceRefId)
@@ -533,64 +651,320 @@ function resolveConfinedRelativeOrAbsoluteTarget(
   if (isAbsolute(trimmed)) {
     const resolvedTarget = resolve(trimmed);
     for (const root of candidateRoots) {
-      const parentDir = dirname(resolvedTarget);
-      if (!existsSync(parentDir)) {
+      let resolved: ReturnType<typeof resolveTargetInsideRoot>;
+      try {
+        resolved = resolveTargetInsideRoot(resolvedTarget, root);
+      } catch (err) {
+        if (
+          err instanceof Error &&
+          err.message.toLowerCase().includes("symlink")
+        ) {
+          throw err;
+        }
         continue;
       }
-      const parentStat = lstatSync(parentDir);
-      if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
-        continue;
+      if (resolved.existingStat === undefined) {
+        return { found: false, relativePath: resolved.relativePosixPath };
       }
-      const realParent = realpathSync(parentDir);
-      if (
-        !isInsideCanonicalRoot(realParent, root.canonicalRoot, true) ||
-        hasSymlinkBetween(root.canonicalRoot, realParent)
-      ) {
-        continue;
+      if (!resolved.existingStat.isFile()) {
+        throw new Error("Target path inside Vault is not a regular file.");
       }
-      const candidatePath = existsSync(resolvedTarget)
-        ? (() => {
-            if (lstatSync(resolvedTarget).isSymbolicLink()) {
-              throw new Error("Symlink targets are forbidden inside Vault.");
-            }
-            return realpathSync(resolvedTarget);
-          })()
-        : join(realParent, resolvedTarget.slice(parentDir.length + 1));
-      if (isInsideCanonicalRoot(candidatePath, root.canonicalRoot, false)) {
-        return {
-          canonicalPath: candidatePath,
-          root,
-          relativePosixPath: relative(
-            root.canonicalRoot,
-            candidatePath,
-          ).replace(/\\/g, "/"),
-        };
-      }
+      return {
+        found: true,
+        canonicalPath: resolved.canonicalPath,
+        root: resolved.root,
+        relativePosixPath: resolved.relativePosixPath,
+      };
     }
     throw new Error(
       "Absolute path resides outside active Vault SourceRef scope.",
     );
   }
 
-  const targetRoot = candidateRoots[0]!;
+  for (const root of candidateRoots) {
+    const joined = resolve(root.canonicalRoot, trimmed);
+    if (!isInsideCanonicalRoot(joined, root.canonicalRoot, false)) {
+      throw new Error("Relative path escapes Vault SourceRef root.");
+    }
+    const resolved = resolveTargetInsideRoot(joined, root);
+    if (resolved.existingStat !== undefined) {
+      if (!resolved.existingStat.isFile()) {
+        throw new Error("Target path inside Vault is not a regular file.");
+      }
+      return {
+        found: true,
+        canonicalPath: resolved.canonicalPath,
+        root: resolved.root,
+        relativePosixPath: resolved.relativePosixPath,
+      };
+    }
+  }
+  return { found: false, relativePath: trimmed };
+}
+
+function resolveVaultWriteTarget(
+  rawPath: string,
+  manifest: VaultManifest,
+  vaultBaseDir: string,
+  env: EnvMap,
+  roots: readonly ScopedVaultRoot[],
+  sourceRefId?: string,
+): {
+  readonly canonicalPath: string;
+  readonly root: ScopedVaultRoot;
+  readonly relativePosixPath: string;
+} {
+  const trimmed = validateSafeVaultPathInput(rawPath);
+  const candidateRoots =
+    sourceRefId !== undefined
+      ? roots.filter((r) => r.sourceRef.id === sourceRefId)
+      : roots;
+
+  if (isAbsolute(trimmed)) {
+    if (candidateRoots.length === 0) {
+      throw new VaultTargetError(
+        "SOURCE_NOT_FOUND",
+        "No matching Vault SourceRef root is available.",
+        sourceRefId,
+      );
+    }
+    const resolvedTarget = resolve(trimmed);
+    for (const root of candidateRoots) {
+      let resolved: ReturnType<typeof resolveTargetInsideRoot>;
+      try {
+        resolved = resolveTargetInsideRoot(resolvedTarget, root);
+      } catch (err) {
+        if (
+          err instanceof Error &&
+          err.message.toLowerCase().includes("symlink")
+        ) {
+          throw new VaultTargetError(
+            "VAULT_SCOPE_VIOLATION",
+            err.message,
+            root.sourceRef.id,
+          );
+        }
+        continue;
+      }
+      assertSourceRefWritable(root.sourceRef, resolved.relativePosixPath);
+      return resolved;
+    }
+    throw new VaultTargetError(
+      "VAULT_SCOPE_VIOLATION",
+      "Absolute path resides outside active Vault SourceRef scope.",
+    );
+  }
+
+  const creationTarget = resolveVaultCreationTarget({
+    manifest,
+    vaultBaseDir,
+    env,
+    ...(sourceRefId !== undefined ? { sourceRefId } : {}),
+  });
+  const targetRoot: ScopedVaultRoot = {
+    sourceRef: creationTarget.sourceRef,
+    rawDir: creationTarget.dirPath,
+    canonicalRoot: creationTarget.canonicalRoot,
+  };
   const joined = resolve(targetRoot.canonicalRoot, trimmed);
   if (!isInsideCanonicalRoot(joined, targetRoot.canonicalRoot, false)) {
-    throw new Error("Relative path escapes Vault SourceRef root.");
+    throw new VaultTargetError(
+      "VAULT_SCOPE_VIOLATION",
+      "Relative path escapes Vault SourceRef root.",
+      targetRoot.sourceRef.id,
+    );
   }
-  if (existsSync(joined) && lstatSync(joined).isSymbolicLink()) {
-    throw new Error("Symlink targets are forbidden inside Vault.");
+  const resolved = resolveTargetInsideRoot(joined, targetRoot);
+  assertSourceRefWritable(targetRoot.sourceRef, resolved.relativePosixPath);
+  return resolved;
+}
+
+function createCodedError(code: string, message: string): Error {
+  const err = new Error(message) as Error & { code: string };
+  err.code = code;
+  return err;
+}
+
+function isPrivateOrRestrictedIp(rawIp: string): boolean {
+  const normalized = rawIp.trim().toLowerCase();
+  if (normalized.startsWith("::ffff:")) {
+    return isPrivateOrRestrictedIp(normalized.slice(7));
   }
-  if (hasSymlinkBetween(targetRoot.canonicalRoot, joined)) {
-    throw new Error("Symlink traversal detected inside Vault.");
+  if (isIP(normalized) === 4) {
+    const octets = normalized.split(".").map(Number);
+    if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n))) {
+      return true;
+    }
+    const [a, b] = octets as [number, number, number, number];
+    if (a === 0 || a === 10 || a === 127) {
+      return true;
+    }
+    if (a === 169 && b === 254) {
+      return true;
+    }
+    if (a === 172 && b >= 16 && b <= 31) {
+      return true;
+    }
+    if (a === 192 && b === 168) {
+      return true;
+    }
+    if (a === 100 && b >= 64 && b <= 127) {
+      return true;
+    }
+    if (a >= 224) {
+      return true;
+    }
+    return false;
   }
-  return {
-    canonicalPath: joined,
-    root: targetRoot,
-    relativePosixPath: relative(targetRoot.canonicalRoot, joined).replace(
-      /\\/g,
-      "/",
-    ),
-  };
+  if (isIP(normalized) === 6) {
+    if (normalized === "::" || normalized === "::1") {
+      return true;
+    }
+    if (normalized.startsWith("fc") || normalized.startsWith("fd")) {
+      return true;
+    }
+    if (
+      normalized.startsWith("fe8") ||
+      normalized.startsWith("fe9") ||
+      normalized.startsWith("fea") ||
+      normalized.startsWith("feb")
+    ) {
+      return true;
+    }
+    if (normalized.startsWith("ff")) {
+      return true;
+    }
+    return false;
+  }
+  return false;
+}
+
+async function assertSafeExternalUrl(
+  rawUrl: string,
+  checkDnsResolution: boolean,
+): Promise<URL> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw createCodedError("INVALID_URL", "External fetch URL is malformed.");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw createCodedError(
+      "INVALID_URL",
+      `Unsupported external fetch scheme "${parsed.protocol}"; only http: and https: are allowed.`,
+    );
+  }
+  if (parsed.username.length > 0 || parsed.password.length > 0) {
+    throw createCodedError(
+      "INVALID_URL",
+      "External fetch URL must not contain embedded userinfo credentials.",
+    );
+  }
+  const hostname = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    hostname.endsWith(".local") ||
+    hostname.endsWith(".internal")
+  ) {
+    throw createCodedError(
+      "SSRF_BLOCKED",
+      `External fetch blocked restricted hostname "${hostname}".`,
+    );
+  }
+  if (isIP(hostname) !== 0 && isPrivateOrRestrictedIp(hostname)) {
+    throw createCodedError(
+      "SSRF_BLOCKED",
+      `External fetch blocked private/restricted IP "${hostname}".`,
+    );
+  }
+  if (checkDnsResolution && isIP(hostname) === 0) {
+    let records: readonly { readonly address: string }[];
+    try {
+      records = await lookup(hostname, { all: true });
+    } catch {
+      records = [];
+    }
+    for (const rec of records) {
+      if (isPrivateOrRestrictedIp(rec.address)) {
+        throw createCodedError(
+          "SSRF_BLOCKED",
+          `External fetch blocked host resolving to private/restricted IP.`,
+        );
+      }
+    }
+  }
+  return parsed;
+}
+
+function areProviderConfigsEqual(
+  a: AgentProviderConfig,
+  b: AgentProviderConfig,
+): boolean {
+  if (
+    a.id !== b.id ||
+    a.kind !== b.kind ||
+    a.baseUrl !== b.baseUrl ||
+    a.model !== b.model ||
+    a.credentialKeyRef !== b.credentialKeyRef ||
+    a.apiKeyHeader !== b.apiKeyHeader ||
+    a.timeoutMs !== b.timeoutMs
+  ) {
+    return false;
+  }
+  if (
+    a.featureFlags.toolCalling !== b.featureFlags.toolCalling ||
+    a.featureFlags.structuredJson !== b.featureFlags.structuredJson ||
+    a.featureFlags.vision !== b.featureFlags.vision ||
+    a.featureFlags.prefixCacheHint !== b.featureFlags.prefixCacheHint
+  ) {
+    return false;
+  }
+  if ((a.pricing === undefined) !== (b.pricing === undefined)) {
+    return false;
+  }
+  if (a.pricing !== undefined && b.pricing !== undefined) {
+    if (
+      a.pricing.inputUsdPerMillion !== b.pricing.inputUsdPerMillion ||
+      a.pricing.outputUsdPerMillion !== b.pricing.outputUsdPerMillion ||
+      a.pricing.cachedInputUsdPerMillion !==
+        b.pricing.cachedInputUsdPerMillion ||
+      a.pricing.cacheWriteInputUsdPerMillion !==
+        b.pricing.cacheWriteInputUsdPerMillion
+    ) {
+      return false;
+    }
+  }
+  if ((a.credentials === undefined) !== (b.credentials === undefined)) {
+    return false;
+  }
+  if (a.credentials !== undefined && b.credentials !== undefined) {
+    if (
+      a.credentials.keyRef !== b.credentials.keyRef ||
+      a.credentials.profileId !== b.credentials.profileId ||
+      a.credentials.headerName !== b.credentials.headerName
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function extractErrorCodeFromPreview(outputPreview: string): string {
+  try {
+    const parsed: unknown = JSON.parse(outputPreview);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      typeof (parsed as { readonly error?: unknown }).error === "string"
+    ) {
+      return (parsed as { readonly error: string }).error;
+    }
+  } catch {
+    // Non-JSON preview; fall back to generic error code.
+  }
+  return "TOOL_EXECUTION_FAILED";
 }
 
 function mapToolStatusToEpisodic(
@@ -630,6 +1004,7 @@ export function createAgentSessionRunner(
     options.capabilityPolicy?.capabilityEvaluator ?? evaluateCapabilityAccess;
 
   const vaultResources = new Map<string, VaultHarnessResources>();
+  const disposingVaults = new Map<string, Promise<void>>();
   const sessionRuntimes = new Map<string, BuiltInAgentRuntime>();
   const sessionAllowedCapabilities = new Map<string, Set<string>>();
   const activeRuns = new Map<string, ActiveAgentRun>();
@@ -685,8 +1060,12 @@ export function createAgentSessionRunner(
   const getOrOpenVaultResources = async (
     vaultId: string,
   ): Promise<VaultHarnessResources> => {
+    const pendingDrain = disposingVaults.get(vaultId);
+    if (pendingDrain !== undefined) {
+      await pendingDrain;
+    }
     const existing = vaultResources.get(vaultId);
-    if (existing !== undefined) {
+    if (existing !== undefined && !existing.disposed) {
       return existing;
     }
     const storagePaths = resolveHarnessStoragePaths(vaultId, env);
@@ -724,6 +1103,7 @@ export function createAgentSessionRunner(
       episodic,
       blobStore,
       revisionManager,
+      disposed: false,
     };
     vaultResources.set(vaultId, handle);
     return handle;
@@ -801,6 +1181,7 @@ export function createAgentSessionRunner(
     vault: ActiveVaultDescriptor,
     resources: VaultHarnessResources,
     sessionCaps: ReadonlySet<string>,
+    sessionId: string,
   ): readonly AgentToolDefinition[] => {
     const { vaultBaseDir, roots } = resolveVaultScopedRoots(
       vault.manifest,
@@ -951,13 +1332,9 @@ export function createAgentSessionRunner(
         const sourceRefId =
           typeof args.sourceRefId === "string" ? args.sourceRefId : undefined;
         try {
-          const target = resolveConfinedRelativeOrAbsoluteTarget(
-            rawPath,
-            roots,
-            sourceRefId,
-          );
-          if (!existsSync(target.canonicalPath)) {
-            return { error: "FILE_NOT_FOUND", path: target.relativePosixPath };
+          const target = resolveVaultReadTarget(rawPath, roots, sourceRefId);
+          if (!target.found) {
+            return { error: "FILE_NOT_FOUND", path: target.relativePath };
           }
           const content = readFileSync(target.canonicalPath, "utf8");
           return {
@@ -1005,14 +1382,13 @@ export function createAgentSessionRunner(
         const sourceRefId =
           typeof args.sourceRefId === "string" ? args.sourceRefId : undefined;
         try {
-          const target = resolveConfinedRelativeOrAbsoluteTarget(
+          const target = resolveVaultWriteTarget(
             rawPath,
+            vault.manifest,
+            vaultBaseDir,
+            env,
             roots,
             sourceRefId,
-          );
-          assertSourceRefWritable(
-            target.root.sourceRef,
-            target.relativePosixPath,
           );
           mkdirSync(dirname(target.canonicalPath), { recursive: true });
           writeFileAtomicallyClean(target.canonicalPath, content);
@@ -1028,13 +1404,13 @@ export function createAgentSessionRunner(
             error instanceof VaultTargetError
               ? error.code
               : "VAULT_WRITE_FAILED";
-          return {
-            error: code,
-            message: redactTextK10(
+          throw createCodedError(
+            code,
+            redactTextK10(
               error instanceof Error ? error.message : String(error),
               knownSecrets,
             ),
-          };
+          );
         }
       },
     };
@@ -1051,6 +1427,7 @@ export function createAgentSessionRunner(
         properties: {
           rules: { type: "array", items: { type: "string" } },
           rationale: { type: "string" },
+          parentRevisionSha256: { type: ["string", "null"] },
           preferenceOnly: { type: "boolean" },
         },
         required: ["rules", "rationale"],
@@ -1062,19 +1439,76 @@ export function createAgentSessionRunner(
         const rationale =
           typeof args.rationale === "string" ? args.rationale : "";
         const preferenceOnly = args.preferenceOnly === true;
-        const proposal = resources.revisionManager.proposeRevision({
-          rules: rawRules,
-          rationale,
-          authorKind: "agent",
-          preferenceOnly,
-        });
-        return {
-          sha256: proposal.revision.sha256,
-          status: proposal.status,
-          autoApproved: proposal.autoApproved,
-          deduplicated: proposal.deduplicated,
-          hasChanges: proposal.diff.hasChanges,
-        };
+
+        const sessionPinnedSha =
+          resources.revisionManager.getSessionPinnedRevision(sessionId)
+            ?.sha256 ?? null;
+        const activeSha =
+          resources.revisionManager.getActiveRevision()?.sha256 ?? null;
+        const expectedBaseSha = sessionPinnedSha ?? activeSha;
+
+        let parentRevisionSha256: string | null | undefined = expectedBaseSha;
+        if (args.parentRevisionSha256 !== undefined) {
+          if (
+            args.parentRevisionSha256 !== null &&
+            typeof args.parentRevisionSha256 !== "string"
+          ) {
+            throw new PromptRevisionError(
+              "INVALID_REVISION_INPUT",
+              "parentRevisionSha256 must be a 64-character hex SHA-256 string or null.",
+            );
+          }
+          let normalizedParent: string | null = null;
+          if (typeof args.parentRevisionSha256 === "string") {
+            try {
+              normalizedParent = normalizeSha256Hex(
+                args.parentRevisionSha256,
+                "parentRevisionSha256",
+              );
+            } catch (error) {
+              throw new PromptRevisionError(
+                "INVALID_REVISION_INPUT",
+                error instanceof Error ? error.message : String(error),
+                error,
+              );
+            }
+          }
+          if (normalizedParent !== expectedBaseSha) {
+            throw new PromptRevisionError(
+              "INVALID_REVISION_INPUT",
+              `Stale or mismatched parentRevisionSha256: expected ${expectedBaseSha ?? "null"}.`,
+            );
+          }
+          parentRevisionSha256 = normalizedParent;
+        }
+
+        try {
+          const proposal = resources.revisionManager.proposeRevision({
+            rules: rawRules,
+            rationale,
+            parentRevisionSha256,
+            authorKind: "agent",
+            preferenceOnly,
+          });
+          return {
+            sha256: proposal.revision.sha256,
+            status: proposal.status,
+            autoApproved: proposal.autoApproved,
+            deduplicated: proposal.deduplicated,
+            hasChanges: proposal.diff.hasChanges,
+          };
+        } catch (error) {
+          if (error instanceof PromptRevisionError) {
+            throw error;
+          }
+          if (error instanceof ThreeZoneInvariantError) {
+            throw createCodedError("THREE_ZONE_INVARIANT", error.message);
+          }
+          throw createCodedError(
+            "PROMPT_PROPOSAL_FAILED",
+            error instanceof Error ? error.message : String(error),
+          );
+        }
       },
     };
 
@@ -1142,16 +1576,23 @@ export function createAgentSessionRunner(
       },
       async execute(args, signal) {
         if (isAirGapped()) {
-          return { error: "AIR_GAP_BLOCKED" };
+          throw createCodedError(
+            "AIR_GAP_BLOCKED",
+            "External network fetch is blocked while Air-Gapped mode is active.",
+          );
         }
         const urlStr = typeof args.url === "string" ? args.url.trim() : "";
         const method =
           typeof args.method === "string" && args.method.trim().length > 0
             ? args.method.trim().toUpperCase()
             : "GET";
+        const useDirectFetch =
+          options.externalFetchExecutor === undefined &&
+          options.fetchFn !== undefined;
+        const parsedUrl = await assertSafeExternalUrl(urlStr, useDirectFetch);
         if (options.externalFetchExecutor !== undefined) {
           return await options.externalFetchExecutor(
-            { url: urlStr, method },
+            { url: parsedUrl.toString(), method },
             signal,
           );
         }
@@ -1161,7 +1602,7 @@ export function createAgentSessionRunner(
               u: string,
               init?: RequestInit,
             ) => Promise<Response>
-          )(urlStr, { method, signal });
+          )(parsedUrl.toString(), { method, signal });
           const body = await resp.text();
           return {
             ok: resp.ok,
@@ -1172,7 +1613,10 @@ export function createAgentSessionRunner(
             ),
           };
         }
-        return { error: "EXTERNAL_FETCH_UNAVAILABLE" };
+        throw createCodedError(
+          "EXTERNAL_FETCH_UNAVAILABLE",
+          "No external fetch transport is configured.",
+        );
       },
     };
 
@@ -1201,10 +1645,7 @@ export function createAgentSessionRunner(
     const existing = sessionRuntimes.get(cacheKey);
     if (
       existing !== undefined &&
-      existing.provider.id === provider.id &&
-      existing.provider.model === provider.model &&
-      existing.provider.baseUrl === provider.baseUrl &&
-      existing.provider.kind === provider.kind
+      areProviderConfigsEqual(existing.provider, provider)
     ) {
       return existing;
     }
@@ -1217,6 +1658,7 @@ export function createAgentSessionRunner(
       promptRevisionManager: resources.revisionManager,
       harnessDatabase: resources.harnessDb,
       blobStore: resources.blobStore,
+      skillCatalog: options.skillCatalog,
       sessionId,
       vaultId,
       fetchFn: options.fetchFn,
@@ -1226,6 +1668,7 @@ export function createAgentSessionRunner(
       initialTurnCounter: parseMaxTurnNumberFromLineage(lineage),
       initialApprovedCapabilities: [...sessionCaps],
       redactPersistedText: (text) => redactTextK10(text, knownSecrets),
+      persistUserTurnEarly: true,
     });
     sessionRuntimes.set(cacheKey, runtime);
     return runtime;
@@ -1305,12 +1748,19 @@ export function createAgentSessionRunner(
 
     const resources = await getOrOpenVaultResources(vaultId);
     if (resources.harnessDb.getSession(sessionId) === undefined) {
+      const strippedQuestion = extractAndStripThinkingBlocks(
+        request.question,
+      ).cleanText.trim();
+      const rawTitle =
+        request.title ??
+        truncateUtf8OnCharBoundary(
+          strippedQuestion.length > 0 ? strippedQuestion : "New session",
+          80,
+        );
       resources.harnessDb.createSession({
         id: sessionId,
         vaultId,
-        title:
-          request.title ??
-          truncateUtf8OnCharBoundary(request.question.trim(), 80),
+        title: redactTextK10(rawTitle, knownSecrets),
         runtimeKind: "builtin",
         createdAt: nowIso(),
       });
@@ -1326,7 +1776,21 @@ export function createAgentSessionRunner(
     const tools =
       request.enableBuiltInTools === false
         ? options.extraTools
-        : buildVaultTools(vault, resources, sessionCaps);
+        : buildVaultTools(vault, resources, sessionCaps, sessionId);
+
+    const resolvedActiveSkills: SkillDescriptor[] = [];
+    if (
+      request.activeSkillNames !== undefined &&
+      request.activeSkillNames.length > 0 &&
+      options.skillCatalog !== undefined
+    ) {
+      for (const skillName of request.activeSkillNames) {
+        const descriptor = options.skillCatalog.get(skillName);
+        if (descriptor !== undefined) {
+          resolvedActiveSkills.push(descriptor);
+        }
+      }
+    }
 
     const runId = `run-${randomUUID()}`;
     const startedAt = nowIso();
@@ -1350,6 +1814,9 @@ export function createAgentSessionRunner(
         return await runtime.runTurn({
           question: request.question,
           tools,
+          ...(resolvedActiveSkills.length > 0
+            ? { activeSkills: resolvedActiveSkills }
+            : {}),
           maxOutputTokens: request.maxOutputTokens,
           temperature: request.temperature,
           allowDegradedFallback: request.allowDegradedFallback,
@@ -1367,7 +1834,7 @@ export function createAgentSessionRunner(
               sessionCaps,
             );
             if (latticeDecision.verdict === "deny") {
-              if (activeRun.userDbTurnId !== undefined) {
+              if (!resources.disposed && activeRun.userDbTurnId !== undefined) {
                 resources.episodic.recordDecision({
                   sessionId,
                   turnId: activeRun.userDbTurnId,
@@ -1423,53 +1890,50 @@ export function createAgentSessionRunner(
             );
           },
           onEvent: (event: AgentStreamEvent) => {
-            if (event.type === "turn_start") {
-              const userDbTurnId = `${sessionId}:turn-${event.turnId}-user`;
-              if (resources.harnessDb.getTurn(userDbTurnId) === undefined) {
-                resources.episodic.recordTurn({
-                  id: userDbTurnId,
+            if (!resources.disposed) {
+              const candidateUserDbTurnId = `${sessionId}:turn-${event.turnId}-user`;
+              if (
+                activeRun.userDbTurnId === undefined &&
+                event.type !== "turn_start" &&
+                resources.harnessDb.getTurn(candidateUserDbTurnId) !== undefined
+              ) {
+                activeRun.userDbTurnId = candidateUserDbTurnId;
+              }
+
+              if (
+                event.type === "tool_result" &&
+                activeRun.userDbTurnId !== undefined
+              ) {
+                resources.episodic.recordToolCall({
                   sessionId,
-                  role: "user",
-                  contentPreview: truncateUtf8OnCharBoundary(
-                    request.question,
-                    512,
-                  ),
-                  contentByteLength: Buffer.byteLength(
-                    request.question,
-                    "utf8",
-                  ),
+                  turnId: activeRun.userDbTurnId,
+                  toolName: event.toolName,
+                  callId: event.toolCallId,
+                  status: mapToolStatusToEpisodic(event.status),
+                  durationMs: event.durationMs,
+                  outputPreview: event.outputPreview,
+                  blobSha256: event.blobSha256 ?? null,
+                  errorCode:
+                    event.status === "denied"
+                      ? "APPROVAL_DENIED"
+                      : event.status === "error"
+                        ? extractErrorCodeFromPreview(event.outputPreview)
+                        : null,
+                  createdAt: event.timestamp,
+                });
+              } else if (
+                event.type === "error" &&
+                activeRun.userDbTurnId !== undefined
+              ) {
+                resources.episodic.recordDecision({
+                  sessionId,
+                  turnId: activeRun.userDbTurnId,
+                  status: event.aborted ? "rejected" : "recorded",
+                  title: `Run terminated (${event.code})`,
+                  rationale: event.message,
                   createdAt: event.timestamp,
                 });
               }
-              activeRun.userDbTurnId = userDbTurnId;
-            } else if (
-              event.type === "tool_result" &&
-              activeRun.userDbTurnId !== undefined
-            ) {
-              resources.episodic.recordToolCall({
-                sessionId,
-                turnId: activeRun.userDbTurnId,
-                toolName: event.toolName,
-                callId: event.toolCallId,
-                status: mapToolStatusToEpisodic(event.status),
-                durationMs: event.durationMs,
-                outputPreview: event.outputPreview,
-                blobSha256: event.blobSha256 ?? null,
-                errorCode: event.status === "denied" ? "APPROVAL_DENIED" : null,
-                createdAt: event.timestamp,
-              });
-            } else if (
-              event.type === "error" &&
-              activeRun.userDbTurnId !== undefined
-            ) {
-              resources.episodic.recordDecision({
-                sessionId,
-                turnId: activeRun.userDbTurnId,
-                status: event.aborted ? "rejected" : "recorded",
-                title: `Run terminated (${event.code})`,
-                rationale: event.message,
-                createdAt: event.timestamp,
-              });
             }
 
             emitEvent({
@@ -1495,11 +1959,8 @@ export function createAgentSessionRunner(
     // Prevent unhandled rejection warnings when callers listen via `kveria:agent:event`.
     completionPromise.catch(() => {});
 
-    const storedRun: ActiveAgentRun = {
-      ...activeRun,
-      completionPromise,
-    };
-    activeRuns.set(runId, storedRun);
+    activeRun.completionPromise = completionPromise;
+    activeRuns.set(runId, activeRun);
 
     return {
       runId,
@@ -1555,13 +2016,36 @@ export function createAgentSessionRunner(
     }
 
     const resources = await getOrOpenVaultResources(run.vaultId);
+    if (
+      request.decision !== "deny" &&
+      pending.request.operationKind === "external_network" &&
+      isAirGapped()
+    ) {
+      if (!resources.disposed && run.userDbTurnId !== undefined) {
+        resources.episodic.recordDecision({
+          sessionId: run.sessionId,
+          turnId: run.userDbTurnId,
+          status: "rejected",
+          title: `Air-gapped lockout blocked ${pending.request.capability}`,
+          rationale: pending.request.summary,
+          createdAt: nowIso(),
+        });
+      }
+      pending.resolve("deny");
+      throw k10Error(
+        "AIR_GAP_BLOCKED",
+        "Air-Gapped mode is active; external network approval cannot be granted.",
+        channel,
+      );
+    }
+
     if (request.decision === "allow_session") {
       getSessionCapabilities(run.vaultId, run.sessionId).add(
         pending.request.capability,
       );
     }
 
-    if (run.userDbTurnId !== undefined) {
+    if (!resources.disposed && run.userDbTurnId !== undefined) {
       resources.episodic.recordDecision({
         sessionId: run.sessionId,
         turnId: run.userDbTurnId,
@@ -1658,7 +2142,10 @@ export function createAgentSessionRunner(
 
     return {
       vaultId,
-      session: timeline.session,
+      session: {
+        ...timeline.session,
+        title: redactTextK10(timeline.session.title, knownSecrets),
+      },
       turns: timeline.turns,
       decisions: timeline.decisions,
       toolCalls: timeline.toolCalls,
@@ -1684,9 +2171,16 @@ export function createAgentSessionRunner(
     };
   };
 
-  const disposeVault = (vaultId: string): void => {
+  const disposeVault = (vaultId: string): Promise<void> => {
+    const existingDrain = disposingVaults.get(vaultId);
+    if (existingDrain !== undefined) {
+      return existingDrain;
+    }
+
+    const pendingPromises: Promise<unknown>[] = [];
     for (const run of activeRuns.values()) {
       if (run.vaultId === vaultId) {
+        pendingPromises.push(run.completionPromise);
         run.abortController.abort(
           new DOMException("Vault closed.", "AbortError"),
         );
@@ -1703,26 +2197,63 @@ export function createAgentSessionRunner(
       }
     }
     const handle = vaultResources.get(vaultId);
-    if (handle !== undefined) {
-      vaultResources.delete(vaultId);
-      handle.harnessDb.close();
+    if (handle === undefined) {
+      if (pendingPromises.length === 0) {
+        return Promise.resolve();
+      }
+      return Promise.allSettled(pendingPromises).then(() => undefined);
     }
+
+    vaultResources.delete(vaultId);
+    if (pendingPromises.length === 0) {
+      handle.disposed = true;
+      handle.harnessDb.close();
+      return Promise.resolve();
+    }
+
+    const drainPromise = Promise.allSettled(pendingPromises)
+      .then(() => {
+        handle.disposed = true;
+        handle.harnessDb.close();
+      })
+      .finally(() => {
+        disposingVaults.delete(vaultId);
+      });
+    disposingVaults.set(vaultId, drainPromise);
+    return drainPromise;
   };
 
-  const disposeAll = (): void => {
+  const disposeAll = (): Promise<void> => {
+    const pendingPromises: Promise<unknown>[] = [];
     for (const run of activeRuns.values()) {
+      pendingPromises.push(run.completionPromise);
       run.abortController.abort(
         new DOMException("Agent session runner disposed.", "AbortError"),
       );
     }
-    activeRuns.clear();
+    const handles = [...vaultResources.values()];
+    vaultResources.clear();
     sessionRuntimes.clear();
     sessionAllowedCapabilities.clear();
-    for (const handle of vaultResources.values()) {
-      handle.harnessDb.close();
-    }
-    vaultResources.clear();
     sinks.clear();
+
+    if (pendingPromises.length === 0) {
+      for (const handle of handles) {
+        handle.disposed = true;
+        handle.harnessDb.close();
+      }
+      return Promise.resolve();
+    }
+
+    return Promise.allSettled([
+      ...pendingPromises,
+      ...disposingVaults.values(),
+    ]).then(() => {
+      for (const handle of handles) {
+        handle.disposed = true;
+        handle.harnessDb.close();
+      }
+    });
   };
 
   return {

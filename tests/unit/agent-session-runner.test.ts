@@ -1,12 +1,25 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SkillCatalog } from "@kveria/agent";
 import {
   resolveHarnessStoragePaths,
   type AgentProviderConfig,
+  type VaultManifest,
 } from "@kveria/core";
-import { openHarnessDatabase } from "@kveria/storage";
+import {
+  createEpisodicMemoryStore,
+  openHarnessDatabase,
+} from "@kveria/storage";
 import {
   createKveriaMainHost,
   createKveriaPreloadApi,
@@ -594,6 +607,536 @@ describe("Main-Process Core Session Runner & Option 3A Capability Gating", () =>
       unsub();
     } finally {
       unregister();
+      host.dispose();
+    }
+  });
+
+  test("strips <think> from user turns & preserves CompactionLog/ContextRef without turnId collision after cancel", async () => {
+    const baseDir = makeTempDir();
+    const env = makeIsolatedEnv(baseDir);
+    let phase = 0;
+
+    const serverUrl = startMockOpenAiServer(async (_req, bodyText) => {
+      phase += 1;
+      const parsed = JSON.parse(bodyText) as {
+        readonly messages: ReadonlyArray<{
+          readonly role: string;
+          readonly content: string | null;
+        }>;
+      };
+      if (phase === 1) {
+        // Stay pending long enough for cancelRun.
+        await Bun.sleep(40);
+      }
+      return Response.json({
+        choices: [
+          {
+            finish_reason: "stop",
+            message: {
+              content: `Reply #${phase} (${parsed.messages.length} msgs) ${"detail-".repeat(25)}`,
+            },
+          },
+        ],
+      });
+    });
+
+    const { ipcMain, ipcRenderer, makeWebContents } =
+      createStreamingIpcHarness();
+    const host = createKveriaMainHost({
+      env,
+      agentRunnerOptions: {
+        budgetPolicy: {
+          confirmationThresholdUsd: 0.25,
+          perTurnUsdCap: 2.0,
+          perSessionUsdCap: 10.0,
+          maxToolLoopSteps: 4,
+          maxOutputTokens: 256,
+          dialogueBudgetBytes: 260,
+        },
+      },
+    });
+    const sink: Array<{ channel: string; payload: unknown }> = [];
+    host.attachWebContents(makeWebContents(sink));
+    const unregister = registerIpcHandlers(ipcMain, host);
+    const api = createKveriaPreloadApi(ipcRenderer);
+
+    try {
+      const vault = await api.createQuickstartVault({
+        name: "Compaction Runner Vault",
+      });
+      const provider = makeLocalToolProvider(serverUrl);
+
+      // 1. User turn containing <think> is cancelled mid-flight; <think> never enters turns/turns_fts.
+      const cancelledRun = await api.startAgentRun({
+        sessionId: "sess-compact-1",
+        question: "<think>USER_SECRET_THOUGHT</think>First question",
+        provider,
+      });
+      for (let i = 0; i < 100; i += 1) {
+        if (
+          sink.some(
+            (e) =>
+              e.channel === IPC_EVENT_CHANNELS.agentEvent &&
+              (e.payload as AgentRunnerStreamEvent).type === "cost_estimate",
+          )
+        ) {
+          break;
+        }
+        await Bun.sleep(2);
+      }
+      await api.cancelAgentRun({ runId: cancelledRun.runId });
+
+      // 2. Subsequent turns advance monotonically without turnId collision and trigger CompactionLog + ContextRef.
+      const run2 = await api.startAgentRun({
+        sessionId: "sess-compact-1",
+        question:
+          "<think>TURN2_THOUGHT</think>Second question " + "x".repeat(120),
+        provider,
+      });
+      await host.agentRunner.waitForRun(run2.runId);
+
+      const run3 = await api.startAgentRun({
+        sessionId: "sess-compact-1",
+        question: "Third question triggers compaction " + "y".repeat(180),
+        provider,
+      });
+      await host.agentRunner.waitForRun(run3.runId);
+
+      const history = await api.getAgentSessionHistory({
+        sessionId: "sess-compact-1",
+      });
+      expect(history.session.title).not.toContain("USER_SECRET_THOUGHT");
+      expect(JSON.stringify(history.turns)).not.toContain(
+        "USER_SECRET_THOUGHT",
+      );
+      expect(JSON.stringify(history.turns)).not.toContain("TURN2_THOUGHT");
+      expect(history.turns.length).toBeGreaterThanOrEqual(5);
+
+      const harnessPaths = resolveHarnessStoragePaths(vault.manifest.id, env);
+      const harnessDb = await openHarnessDatabase({
+        filename: harnessPaths.harnessDatabaseFile,
+        readonly: true,
+      });
+      try {
+        expect(harnessDb.searchTurnsFts("USER_SECRET_THOUGHT")).toHaveLength(0);
+        expect(harnessDb.searchTurnsFts("TURN2_THOUGHT")).toHaveLength(0);
+        const logs = harnessDb.listCompactionLogs("sess-compact-1");
+        const refs = harnessDb.listContextRefs("sess-compact-1");
+        expect(logs.length).toBeGreaterThanOrEqual(1);
+        expect(refs.length).toBeGreaterThanOrEqual(1);
+      } finally {
+        harnessDb.close();
+      }
+    } finally {
+      unregister();
+      await host.agentRunner.disposeAll();
+      host.dispose();
+    }
+  });
+
+  test("enforces parentRevisionSha256 mismatch as tool error, rejects dangling symlinks, falls back to defaultTargetSourceId, blocks mid-pause airGap, and drains disposeVault", async () => {
+    const baseDir = makeTempDir();
+    const env = makeIsolatedEnv(baseDir);
+    const readOnlyDir = join(baseDir, "readonly-src");
+    const writableDir = join(baseDir, "writable-src");
+    mkdirSync(readOnlyDir, { recursive: true });
+    mkdirSync(writableDir, { recursive: true });
+    writeFileSync(join(readOnlyDir, "ro-note.md"), "# ReadOnly Note\n", "utf8");
+    symlinkSync(
+      join(baseDir, "nonexistent-outside-target.md"),
+      join(writableDir, "dangling-link.md"),
+    );
+
+    const customManifest: VaultManifest = {
+      schemaVersion: 1,
+      id: "multi-root-vault",
+      name: "Multi Root Vault",
+      createdAt: "2026-12-14T16:00:00.000Z",
+      relocationHint: "prompt",
+      defaultTargetSourceId: "writable",
+      newFilePlacement: "active-folder",
+      sources: [
+        {
+          id: "readonly",
+          label: "ReadOnly Docs",
+          rootUri: readOnlyDir,
+          includeGlobs: ["**/*.md"],
+          excludeGlobs: [],
+          access: "read-only",
+        },
+        {
+          id: "writable",
+          label: "Writable Notes",
+          rootUri: writableDir,
+          includeGlobs: ["**/*.md"],
+          excludeGlobs: [],
+          access: "read-write",
+        },
+      ],
+    };
+
+    let step = 0;
+    let sawSkillSystemPrompt = false;
+    const serverUrl = startMockOpenAiServer((_req, bodyText) => {
+      step += 1;
+      const parsed = JSON.parse(bodyText) as {
+        readonly messages: ReadonlyArray<{
+          readonly role: string;
+          readonly content: string | null;
+        }>;
+      };
+      if (
+        parsed.messages.some((m) =>
+          (m.content ?? "").includes("CUSTOM_SKILL_BODY_MARKER"),
+        )
+      ) {
+        sawSkillSystemPrompt = true;
+      }
+
+      if (step === 1) {
+        return Response.json({
+          choices: [
+            {
+              finish_reason: "tool_calls",
+              message: {
+                content: null,
+                tool_calls: [
+                  {
+                    id: "call_read_ro",
+                    type: "function",
+                    function: {
+                      name: "vault_read_note",
+                      arguments: JSON.stringify({ relativePath: "ro-note.md" }),
+                    },
+                  },
+                  {
+                    id: "call_read_dangle",
+                    type: "function",
+                    function: {
+                      name: "vault_read_note",
+                      arguments: JSON.stringify({
+                        relativePath: "dangling-link.md",
+                      }),
+                    },
+                  },
+                  {
+                    id: "call_write_dangle",
+                    type: "function",
+                    function: {
+                      name: "vault_write_note",
+                      arguments: JSON.stringify({
+                        relativePath: "dangling-link.md",
+                        content: "blocked",
+                      }),
+                    },
+                  },
+                  {
+                    id: "call_write_nested",
+                    type: "function",
+                    function: {
+                      name: "vault_write_note",
+                      arguments: JSON.stringify({
+                        relativePath: "deep/nested/new-note.md",
+                        content: "# Nested Default Target\n",
+                      }),
+                    },
+                  },
+                  {
+                    id: "call_stale_rev",
+                    type: "function",
+                    function: {
+                      name: "propose_prompt_revision",
+                      arguments: JSON.stringify({
+                        rules: ["You are Kveria."],
+                        rationale: "Test stale parent",
+                        parentRevisionSha256: "a".repeat(64),
+                      }),
+                    },
+                  },
+                  {
+                    id: "call_ssrf",
+                    type: "function",
+                    function: {
+                      name: "external_fetch",
+                      arguments: JSON.stringify({
+                        url: "http://169.254.169.254/latest/meta-data",
+                      }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        });
+      }
+
+      if (step === 2) {
+        return Response.json({
+          choices: [
+            {
+              finish_reason: "stop",
+              message: { content: "All edge cases handled." },
+            },
+          ],
+        });
+      }
+
+      return Response.json({
+        choices: [
+          {
+            finish_reason: "stop",
+            message: { content: "Should not reach cloud call." },
+          },
+        ],
+      });
+    });
+
+    const skillCatalog = new SkillCatalog({
+      scanOnInit: false,
+      initialSkills: [
+        {
+          name: "vault-audit",
+          description: "Audit vault security",
+          triggers: ["audit"],
+          sourceKind: "user",
+          sourceId: "user",
+          rootDir: join(baseDir, "skills"),
+          skillDir: join(baseDir, "skills", "vault-audit"),
+          skillFilePath: join(baseDir, "skills", "vault-audit", "SKILL.md"),
+          instructions: "CUSTOM_SKILL_BODY_MARKER",
+          sha256: "b".repeat(64),
+          bundledScripts: [],
+          scriptsRequireApproval: true,
+        },
+      ],
+    });
+
+    const { ipcMain, ipcRenderer, makeWebContents } =
+      createStreamingIpcHarness();
+    const host = createKveriaMainHost({
+      env,
+      agentRunnerOptions: {
+        skillCatalog,
+        fetchFn: (url: string, init?: RequestInit) => {
+          if (url.startsWith(serverUrl)) {
+            return fetch(url, init);
+          }
+          return Promise.resolve(new Response("ok"));
+        },
+      },
+    });
+    host.setActiveVault(customManifest, join(baseDir, "multi.vault.jsonc"));
+    const sink: Array<{ channel: string; payload: unknown }> = [];
+    host.attachWebContents(makeWebContents(sink));
+    const unregister = registerIpcHandlers(ipcMain, host);
+    const api = createKveriaPreloadApi(ipcRenderer);
+
+    try {
+      const events: AgentRunnerStreamEvent[] = [];
+      const unsub = api.onAgentEvent((e) => events.push(e));
+
+      const started = await api.startAgentRun({
+        sessionId: "sess-edge",
+        question: "Test edge guards",
+        activeSkillNames: ["vault-audit"],
+        provider: makeLocalToolProvider(serverUrl),
+      });
+
+      const resolvedApprovalIds = new Set<string>();
+      const approveTool = async (toolName: string) => {
+        for (let i = 0; i < 200; i += 1) {
+          const errEvt = events.find(
+            (e): e is Extract<AgentRunnerStreamEvent, { type: "error" }> =>
+              e.type === "error" && e.runId === started.runId,
+          );
+          if (errEvt !== undefined) {
+            throw new Error(
+              `Run failed before ${toolName}: ${errEvt.code}: ${errEvt.message}`,
+            );
+          }
+          const found = events.find(
+            (
+              e,
+            ): e is Extract<
+              AgentRunnerStreamEvent,
+              { type: "approval_required" }
+            > =>
+              e.type === "approval_required" &&
+              e.runId === started.runId &&
+              e.approval.toolName === toolName &&
+              !resolvedApprovalIds.has(e.approval.approvalId) &&
+              !events.some(
+                (r) =>
+                  r.type === "tool_result" &&
+                  r.toolCallId === e.approval.toolCallId,
+              ),
+          );
+          if (found !== undefined) {
+            resolvedApprovalIds.add(found.approval.approvalId);
+            await api.resolveAgentApproval({
+              runId: started.runId,
+              approvalId: found.approval.approvalId,
+              decision: "approve_once",
+            });
+            return;
+          }
+          await Bun.sleep(5);
+        }
+        throw new Error(`Timed out waiting for approval on ${toolName}`);
+      };
+
+      await approveTool("vault_write_note");
+      await approveTool("vault_write_note");
+      await approveTool("propose_prompt_revision");
+      await approveTool("external_fetch");
+
+      const res = await host.agentRunner.waitForRun(started.runId);
+      expect(res?.answer).toBe("All edge cases handled.");
+      expect(sawSkillSystemPrompt).toBe(true);
+
+      // Nested subdirectory write landed in defaultTargetSourceId ("writable") even though sources[0] is read-only.
+      expect(
+        readFileSync(
+          join(writableDir, "deep", "nested", "new-note.md"),
+          "utf8",
+        ),
+      ).toBe("# Nested Default Target\n");
+
+      const toolResults = events.filter(
+        (e): e is Extract<AgentRunnerStreamEvent, { type: "tool_result" }> =>
+          e.type === "tool_result",
+      );
+      expect(
+        toolResults.find((t) => t.toolCallId === "call_read_ro")?.outputPreview,
+      ).toContain("ReadOnly Note");
+      expect(
+        toolResults.find((t) => t.toolCallId === "call_read_dangle")
+          ?.outputPreview,
+      ).toContain("Symlink");
+      expect(
+        toolResults.find((t) => t.toolCallId === "call_write_dangle")?.status,
+      ).toBe("error");
+      expect(
+        toolResults.find((t) => t.toolCallId === "call_stale_rev")?.status,
+      ).toBe("error");
+      expect(
+        toolResults.find((t) => t.toolCallId === "call_ssrf")?.status,
+      ).toBe("error");
+      expect(
+        toolResults.find((t) => t.toolCallId === "call_ssrf")?.outputPreview,
+      ).toContain("SSRF_BLOCKED");
+
+      // Mid-pause airGapped lockout blocks resolveApproval and unblocks the run.
+      const cloudProvider: AgentProviderConfig = {
+        id: "cloud-mid-pause",
+        kind: "cloud",
+        baseUrl: serverUrl,
+        model: "gpt-test",
+        pricing: {
+          inputUsdPerMillion: 1.0,
+          outputUsdPerMillion: 2.0,
+        },
+        featureFlags: {
+          toolCalling: false,
+          structuredJson: false,
+          vision: false,
+          prefixCacheHint: false,
+        },
+      };
+      const pausedCloud = await api.startAgentRun({
+        sessionId: "sess-mid-airgap",
+        question: "Pause then enable airGapped",
+        provider: cloudProvider,
+      });
+      let cloudAprId = "";
+      for (let i = 0; i < 200; i += 1) {
+        const errEvt = events.find(
+          (e): e is Extract<AgentRunnerStreamEvent, { type: "error" }> =>
+            e.type === "error" && e.runId === pausedCloud.runId,
+        );
+        if (errEvt !== undefined) {
+          throw new Error(
+            `pausedCloud errored before approval: ${errEvt.code}: ${errEvt.message}`,
+          );
+        }
+        const found = events.find(
+          (
+            e,
+          ): e is Extract<
+            AgentRunnerStreamEvent,
+            { type: "approval_required" }
+          > => e.type === "approval_required" && e.runId === pausedCloud.runId,
+        );
+        if (found !== undefined) {
+          cloudAprId = found.approval.approvalId;
+          break;
+        }
+        await Bun.sleep(5);
+      }
+      if (cloudAprId.length === 0) {
+        throw new Error(
+          `No approval_required emitted for pausedCloud; saw: ${JSON.stringify(
+            events.filter((e) => e.runId === pausedCloud.runId),
+          )}`,
+        );
+      }
+      expect(cloudAprId.length).toBeGreaterThan(0);
+
+      await api.updateProfile({ airGapped: true });
+      try {
+        await api.resolveAgentApproval({
+          runId: pausedCloud.runId,
+          approvalId: cloudAprId,
+          decision: "approve_once",
+        });
+        throw new Error("Expected AIR_GAP_BLOCKED on resolveApproval");
+      } catch (err) {
+        expect(err).toBeInstanceOf(IpcProtocolError);
+        expect((err as IpcProtocolError).code).toBe("AIR_GAP_BLOCKED");
+      }
+
+      // Reset airGapped=false and test disposeVault draining an active run while preserving abort DecisionRecord.
+      await api.updateProfile({ airGapped: false });
+      const drainRun = await api.startAgentRun({
+        sessionId: "sess-drain",
+        question: "Pause then disposeVault",
+        provider: cloudProvider,
+      });
+      for (let i = 0; i < 200; i += 1) {
+        if (
+          events.some(
+            (e) => e.type === "approval_required" && e.runId === drainRun.runId,
+          )
+        ) {
+          break;
+        }
+        await Bun.sleep(5);
+      }
+      await host.agentRunner.disposeVault(customManifest.id);
+
+      const harnessPaths = resolveHarnessStoragePaths(customManifest.id, env);
+      const harnessDb = await openHarnessDatabase({
+        filename: harnessPaths.harnessDatabaseFile,
+        readonly: true,
+      });
+      try {
+        const episodic = createEpisodicMemoryStore(harnessDb, {
+          redactOnQuery: true,
+        });
+        const decisions = episodic.listDecisions({ sessionId: "sess-drain" });
+        expect(
+          decisions.some(
+            (d) => d.status === "rejected" && d.title.includes("ABORTED"),
+          ),
+        ).toBe(true);
+      } finally {
+        harnessDb.close();
+      }
+
+      unsub();
+    } finally {
+      unregister();
+      await host.agentRunner.disposeAll();
       host.dispose();
     }
   });

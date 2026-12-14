@@ -876,7 +876,7 @@ export function createKveriaMainHost(
     attachedWebContents = null;
     watcherManager.close();
     unsubscribeAgent();
-    agentRunner.disposeAll();
+    void agentRunner.disposeAll().catch(() => {});
     unsubscribePty();
     ptyManager.disposeAll();
   };
@@ -890,7 +890,7 @@ export function createKveriaMainHost(
       activeVaultManifest !== null &&
       activeVaultManifest.id !== manifest?.id
     ) {
-      agentRunner.disposeVault(activeVaultManifest.id);
+      void agentRunner.disposeVault(activeVaultManifest.id).catch(() => {});
     }
     activeVaultManifest = manifest;
     activeVaultPath = manifestPath;

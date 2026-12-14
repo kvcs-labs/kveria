@@ -3042,15 +3042,8 @@ const VALID_AGENT_PROVIDER_KINDS: ReadonlySet<string> = new Set([
   "intranet",
   "local",
 ]);
-const FORBIDDEN_CREDENTIAL_SECRET_KEYS: ReadonlySet<string> = new Set([
-  "apiKey",
-  "api_key",
-  "secret",
-  "token",
-  "password",
-  "accessToken",
-  "authorization",
-]);
+const FORBIDDEN_CREDENTIAL_SECRET_KEY_RE =
+  /^(?:api[_-]?key|secret|client[_-]?secret|token|access[_-]?token|refresh[_-]?token|password|passwd|passphrase|private[_-]?key|authorization)$/i;
 
 function requireScopedIdentifier(
   record: Record<string, unknown>,
@@ -3120,7 +3113,7 @@ function validateAgentCredentialHandle(
 ): PluginCredentialHandle {
   const rec = assertPlainObject(rawCreds, channel);
   for (const key of Object.keys(rec)) {
-    if (FORBIDDEN_CREDENTIAL_SECRET_KEYS.has(key)) {
+    if (FORBIDDEN_CREDENTIAL_SECRET_KEY_RE.test(key)) {
       throw new IpcProtocolError(
         "INVALID_PAYLOAD",
         `provider.credentials must not contain raw secret field "${key}".`,
@@ -3144,7 +3137,7 @@ function validateAgentProviderConfig(
 ): AgentProviderConfig {
   const rec = assertPlainObject(rawProvider, channel);
   for (const key of Object.keys(rec)) {
-    if (FORBIDDEN_CREDENTIAL_SECRET_KEYS.has(key)) {
+    if (FORBIDDEN_CREDENTIAL_SECRET_KEY_RE.test(key)) {
       throw new IpcProtocolError(
         "INVALID_PAYLOAD",
         `provider must not contain raw secret field "${key}".`,

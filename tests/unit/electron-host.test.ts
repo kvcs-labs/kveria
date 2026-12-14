@@ -2369,6 +2369,27 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
         }),
         "INVALID_PAYLOAD",
       );
+      for (const secretField of ["api-key", "access_token", "clientSecret"]) {
+        await expectProtocolError(
+          host.invoke(IPC_CHANNELS.agentStartRun, {
+            question: "Test case-insensitive raw key rejection",
+            provider: {
+              id: "bad-prov-2",
+              kind: "cloud",
+              baseUrl: "https://api.example.test/v1",
+              model: "gpt-test",
+              [secretField]: "raw-forbidden-value",
+              featureFlags: {
+                toolCalling: false,
+                structuredJson: false,
+                vision: false,
+                prefixCacheHint: false,
+              },
+            },
+          }),
+          "INVALID_PAYLOAD",
+        );
+      }
       await expectProtocolError(
         host.invoke(IPC_CHANNELS.agentStartRun, {
           question: "Test userinfo URL rejection",

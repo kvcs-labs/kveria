@@ -368,6 +368,12 @@ export interface BuiltInAgentRuntimeOptions {
   readonly initialApprovedCapabilities?: readonly string[];
   /** Optional K-10 redaction transform applied before persisting text previews to `harness.sqlite`. */
   readonly redactPersistedText?: (text: string) => string;
+  /**
+   * When `true`, persists the stripped, redacted user turn to `harnessDatabase`
+   * immediately after pre-flight validation so live decisions and tool calls
+   * can link to `turns(id)` while keeping `CompactionLog` and `ContextRef` intact.
+   */
+  readonly persistUserTurnEarly?: boolean;
 }
 
 /** Alias of `BuiltInAgentRuntimeOptions` for callers referencing `AgentRuntimeOptions`. */

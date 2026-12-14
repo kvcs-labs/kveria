@@ -669,6 +669,7 @@ export function createBuiltInAgentRuntime(
   let previousUsage: AgentTurnUsage | undefined;
   let cumulativeSessionUsd = 0;
   let turnCounter = options.initialTurnCounter ?? 0;
+  let nextTurnSequence = options.initialTurnCounter ?? 0;
   let resetGeneration = 0;
   let activeContextRef: ContextRef | undefined;
   let spilledBlobCount = 0;
@@ -859,6 +860,7 @@ export function createBuiltInAgentRuntime(
     compiled: CompiledThreeZoneContext,
     entries: readonly DialogueEntry[],
     usage: AgentTurnUsage | undefined,
+    persistCompaction = true,
   ): void {
     const harnessDb = effectiveHarnessDb;
     if (harnessDb === undefined || sessionId === undefined) {
@@ -888,6 +890,7 @@ export function createBuiltInAgentRuntime(
     for (const entry of entries) {
       const dbTurnId = `${sessionId}:${entry.id}${genSuffix}`;
       if (harnessDb.getTurn(dbTurnId) !== undefined) {
+        entryIdToDbTurnId.set(entry.id, dbTurnId);
         continue;
       }
       const preview = redactPersistedText(
@@ -913,6 +916,7 @@ export function createBuiltInAgentRuntime(
     }
 
     if (
+      persistCompaction &&
       compiled.appliedCompactionTier > 0 &&
       compiled.contextRef !== undefined
     ) {
@@ -1076,7 +1080,8 @@ export function createBuiltInAgentRuntime(
     },
 
     async runTurn(request: AgentTurnRequest): Promise<AgentTurnResult> {
-      const nextTurnId = turnCounter + 1;
+      nextTurnSequence += 1;
+      const nextTurnId = nextTurnSequence;
       const effectiveAgentContext =
         request.agentContext ?? options.agentContext;
       const effectiveSessionId = resolveSessionId(effectiveAgentContext);
@@ -1357,6 +1362,16 @@ export function createBuiltInAgentRuntime(
           }
         }
 
+        if (options.persistUserTurnEarly === true) {
+          persistTurnToHarness(
+            effectiveSessionId,
+            compiled,
+            [userEntry],
+            undefined,
+            false,
+          );
+        }
+
         if (requireExternalNetworkApproval) {
           const networkDecision = await requestApprovalDecision({
             approvalId: `apr-${randomUUID()}`,
@@ -1574,10 +1589,31 @@ export function createBuiltInAgentRuntime(
               }
 
               if (permitted) {
-                rawToolResult = await awaitWithAbort(
-                  toolDef.execute(toolCall.parsedArguments, turnSignal),
-                  turnSignal,
-                );
+                try {
+                  rawToolResult = await awaitWithAbort(
+                    toolDef.execute(toolCall.parsedArguments, turnSignal),
+                    turnSignal,
+                  );
+                } catch (toolError) {
+                  if (isAbortError(toolError, turnSignal)) {
+                    throw toolError;
+                  }
+                  toolStatus = "error";
+                  const errorCode =
+                    typeof (toolError as { readonly code?: unknown })?.code ===
+                    "string"
+                      ? (toolError as { readonly code: string }).code
+                      : "TOOL_EXECUTION_FAILED";
+                  const rawMessage =
+                    toolError instanceof Error
+                      ? toolError.message
+                      : String(toolError);
+                  rawToolResult = {
+                    error: errorCode,
+                    toolName: toolCall.name,
+                    message: redactPersistedText(rawMessage),
+                  };
+                }
               }
             }
             const toolDurationMs = Math.max(
@@ -1956,6 +1992,7 @@ export function createBuiltInAgentRuntime(
       previousUsage = undefined;
       cumulativeSessionUsd = 0;
       turnCounter = 0;
+      nextTurnSequence = 0;
       resetGeneration += 1;
       activeContextRef = undefined;
       spilledBlobCount = 0;
