@@ -662,6 +662,17 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         keywords: "map folders offline device mount source",
         onExecute: () => state.openMapFoldersDialog(),
       },
+      {
+        id: "cmd-find-unused-attachments",
+        label: uxT.commandCmdFindUnusedAttachments,
+        category: "action",
+        keywords: "attachments images unused assets cleanup maintenance",
+        onExecute: () => {
+          state.setSettingsSection("editor");
+          state.setSettingsOpen(true);
+          void state.findUnusedAttachments();
+        },
+      },
     ];
 
     const leafNodes = flattenLeafNodes(state.explorerSources);
@@ -1327,6 +1338,11 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                   onSelectEvidenceCard={(cardId) =>
                     state.jumpToEvidenceCard(cardId)
                   }
+                  onFindUnusedAttachments={() => {
+                    state.setSettingsSection("editor");
+                    state.setSettingsOpen(true);
+                    void state.findUnusedAttachments();
+                  }}
                 />
               )}
             </aside>
@@ -1612,6 +1628,12 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                               showInlineTitle={
                                 state.editorBehavior.showInlineTitle
                               }
+                              resolveImageUrl={(rawSrc) =>
+                                state.resolveEditorImageUrl(
+                                  tab.notePath ?? state.activeNotePath,
+                                  rawSrc,
+                                )
+                              }
                             />
                           </>
                         ) : (
@@ -1658,6 +1680,21 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                               noteTitle={resolvedTitle}
                               jumpToRequest={jumpToRequest}
                               activeCitation={state.activeCitationSpan}
+                              compressOversizedImages={
+                                state.compressOversizedImages
+                              }
+                              onPasteOrDropAttachment={(attachment) =>
+                                state.savePastedOrDroppedAttachment(
+                                  tab.notePath ?? state.activeNotePath,
+                                  attachment,
+                                )
+                              }
+                              resolveImageUrl={(rawSrc) =>
+                                state.resolveEditorImageUrl(
+                                  tab.notePath ?? state.activeNotePath,
+                                  rawSrc,
+                                )
+                              }
                               onChange={(nextText) =>
                                 state.setNoteBufferText(
                                   tab.notePath ?? state.activeNotePath,
@@ -1956,6 +1993,11 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                         onDeleteFileGroup={(groupId) =>
                           state.deleteFileGroup(groupId)
                         }
+                        onFindUnusedAttachments={() => {
+                          state.setSettingsSection("editor");
+                          state.setSettingsOpen(true);
+                          void state.findUnusedAttachments();
+                        }}
                       />
                     );
                   }
@@ -2470,6 +2512,15 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
           void state.importLocalKvpkgPlugin(bundlePathOrName);
         }}
         onDismissPluginBanner={() => state.dismissPluginBanner()}
+        attachmentStorageMode={state.attachmentStorageMode}
+        compressOversizedImages={state.compressOversizedImages}
+        unusedAttachmentsReport={state.unusedAttachmentsReport}
+        unusedAttachmentsScanning={state.unusedAttachmentsScanning}
+        unusedAttachmentsError={state.unusedAttachmentsError}
+        onUpdateAttachmentSettings={(patch) =>
+          state.updateVaultAttachmentSettings(patch)
+        }
+        onFindUnusedAttachments={() => state.findUnusedAttachments()}
       />
 
       <MapFoldersDialog
@@ -2621,6 +2672,9 @@ export function FloatingWindowShell({
               theme={state.theme}
               noteTitle={params.notePath?.split(/[\\/]/).pop() ?? params.title}
               showInlineTitle={state.editorBehavior.showInlineTitle}
+              resolveImageUrl={(rawSrc) =>
+                state.resolveEditorImageUrl(floatingNotePath, rawSrc)
+              }
             />
           ) : (
             <MarkdownEditor
@@ -2635,6 +2689,16 @@ export function FloatingWindowShell({
               showInlineTitle={state.editorBehavior.showInlineTitle}
               noteTitle={params.notePath?.split(/[\\/]/).pop() ?? params.title}
               activeCitation={state.activeCitationSpan}
+              compressOversizedImages={state.compressOversizedImages}
+              onPasteOrDropAttachment={(attachment) =>
+                state.savePastedOrDroppedAttachment(
+                  floatingNotePath,
+                  attachment,
+                )
+              }
+              resolveImageUrl={(rawSrc) =>
+                state.resolveEditorImageUrl(floatingNotePath, rawSrc)
+              }
               onChange={(nextText) =>
                 state.setNoteBufferText(floatingNotePath, nextText)
               }
@@ -2859,6 +2923,11 @@ export function FloatingWindowShell({
             }
             onDeleteFileGroup={(groupId) => state.deleteFileGroup(groupId)}
             onSelectEvidenceCard={(cardId) => state.jumpToEvidenceCard(cardId)}
+            onFindUnusedAttachments={() => {
+              state.setSettingsSection("editor");
+              state.setSettingsOpen(true);
+              void state.findUnusedAttachments();
+            }}
           />
         )}
       </main>

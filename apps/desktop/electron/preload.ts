@@ -61,6 +61,8 @@ import type {
   VaultCreateRequest,
   VaultCreateResult,
   VaultExternalChangeEvent,
+  VaultFindUnusedAttachmentsRequest,
+  VaultFindUnusedAttachmentsResult,
   VaultGetMountStatusRequest,
   VaultGetMountStatusResult,
   VaultGrepRequest,
@@ -73,12 +75,16 @@ import type {
   VaultRelocateSourceRequest,
   VaultRenameItemRequest,
   VaultRenameItemResult,
+  VaultSaveAttachmentRequest,
+  VaultSaveAttachmentResult,
   VaultSaveNoteRequest,
   VaultSaveNoteResult,
   VaultScanTreeRequest,
   VaultScanTreeResult,
   VaultSetMountOverrideRequest,
   VaultSetMountOverrideResult,
+  VaultUpdateAttachmentSettingsRequest,
+  VaultUpdateAttachmentSettingsResult,
   VaultUpdateSettingsRequest,
   VaultUpdateSettingsResult,
   VaultWatcherStatusEvent,
@@ -147,6 +153,15 @@ export interface KveriaPreloadApi {
   createFolder(
     request: VaultCreateFolderRequest,
   ): Promise<VaultCreateFolderResult>;
+  saveAttachment(
+    request: VaultSaveAttachmentRequest,
+  ): Promise<VaultSaveAttachmentResult>;
+  findUnusedAttachments(
+    request?: VaultFindUnusedAttachmentsRequest,
+  ): Promise<VaultFindUnusedAttachmentsResult>;
+  updateVaultAttachmentSettings(
+    request: VaultUpdateAttachmentSettingsRequest,
+  ): Promise<VaultUpdateAttachmentSettingsResult>;
   vaultGrep(request: VaultGrepRequest): Promise<VaultGrepResponse>;
   projectGraph(request?: GraphProjectRequest): Promise<GraphProjectResponse>;
   queryQcce(request: QcceQueryRequest): Promise<QcceQueryResponse>;
@@ -320,6 +335,21 @@ export function createKveriaPreloadApi(
     createFolder: (request) =>
       invokeChannel<VaultCreateFolderResult>(
         IPC_CHANNELS.vaultCreateFolder,
+        request,
+      ),
+    saveAttachment: (request) =>
+      invokeChannel<VaultSaveAttachmentResult>(
+        IPC_CHANNELS.vaultSaveAttachment,
+        request,
+      ),
+    findUnusedAttachments: (request) =>
+      invokeChannel<VaultFindUnusedAttachmentsResult>(
+        IPC_CHANNELS.vaultFindUnusedAttachments,
+        request,
+      ),
+    updateVaultAttachmentSettings: (request) =>
+      invokeChannel<VaultUpdateAttachmentSettingsResult>(
+        IPC_CHANNELS.vaultUpdateAttachmentSettings,
         request,
       ),
     vaultGrep: (request) =>

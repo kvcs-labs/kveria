@@ -155,6 +155,10 @@ export type SourceRefAccessMode = "read-write" | "read-only";
 /** Placement strategy for top-level file/folder creation inside a Vault. */
 export type VaultNewFilePlacement = "active-folder" | "always-default";
 
+/** Storage policy for pasted images and dropped media attachments inside a Vault. */
+export type VaultAttachmentStorageMode =
+  "relative-assets" | "same-folder" | "vault-assets";
+
 /** Canonical identifier of the auto-provisioned Managed Vault Home `SourceRef`. */
 export const DEFAULT_MANAGED_VAULT_HOME_SOURCE_ID = "notes";
 
@@ -167,6 +171,8 @@ export interface SourceRef {
   readonly excludeGlobs: readonly string[];
   readonly access?: SourceRefAccessMode;
   readonly respectGitignore?: boolean;
+  readonly allowBinaryAttachments?: boolean;
+  readonly attachmentStorageMode?: VaultAttachmentStorageMode;
 }
 
 /** Options for constructing a Managed Vault Home `SourceRef`. */
@@ -228,6 +234,8 @@ export interface VaultManifest {
   readonly sources: readonly SourceRef[];
   readonly defaultTargetSourceId?: string;
   readonly newFilePlacement?: VaultNewFilePlacement;
+  readonly attachmentStorageMode?: VaultAttachmentStorageMode;
+  readonly compressOversizedImages?: boolean;
   readonly kvcsCommitHorizon?: number;
   readonly pluginOverrides?: Readonly<Record<string, VaultPluginOverride>>;
 }
@@ -337,6 +345,11 @@ const VALID_GRANT_MODES: ReadonlySet<string> = new Set([
   "allow",
   "prompt",
   "deny",
+]);
+const VALID_ATTACHMENT_STORAGE_MODES: ReadonlySet<string> = new Set([
+  "relative-assets",
+  "same-folder",
+  "vault-assets",
 ]);
 const FORBIDDEN_RECORD_KEYS: ReadonlySet<string> = new Set([
   "__proto__",
@@ -1160,6 +1173,51 @@ export function getSourceRefRespectGitignore(source: SourceRef): boolean {
 }
 
 /**
+ * Returns whether binary attachments (pasted images / dropped media) may be
+ * written inside `source`, defaulting to `true` when `allowBinaryAttachments`
+ * is omitted on a writable `SourceRef`.
+ *
+ * @param source `SourceRef` descriptor to inspect.
+ * @returns `true` unless `source.allowBinaryAttachments === false`.
+ */
+export function getSourceRefAllowBinaryAttachments(source: SourceRef): boolean {
+  return source.allowBinaryAttachments !== false;
+}
+
+/**
+ * Resolves the effective attachment storage mode for a Vault and optional
+ * active `SourceRef`, preferring any per-source override over the Vault-level
+ * setting and defaulting to `"relative-assets"`.
+ *
+ * @param manifest Owning `VaultManifest`.
+ * @param source Optional active `SourceRef` override.
+ * @returns Effective `VaultAttachmentStorageMode`.
+ */
+export function getVaultAttachmentStorageMode(
+  manifest: VaultManifest,
+  source?: SourceRef,
+): VaultAttachmentStorageMode {
+  return (
+    source?.attachmentStorageMode ??
+    manifest.attachmentStorageMode ??
+    "relative-assets"
+  );
+}
+
+/**
+ * Returns whether oversized clipboard bitmap images should be converted to WebP
+ * before saving in this Vault (defaults to `false`).
+ *
+ * @param manifest Owning `VaultManifest`.
+ * @returns `true` when `manifest.compressOversizedImages === true`.
+ */
+export function getVaultCompressOversizedImages(
+  manifest: VaultManifest,
+): boolean {
+  return manifest.compressOversizedImages === true;
+}
+
+/**
  * Builds the default writable Managed Vault Home `SourceRef` (`./notes`)
  * provisioned for new or empty Vaults so creation never fails with
  * `SOURCE_NOT_FOUND`.
@@ -1418,6 +1476,23 @@ function normalizeParsedSourceRef(raw: unknown, index: number): SourceRef {
   ) {
     throw new Error(`sources[${index}].respectGitignore must be a boolean.`);
   }
+  if (
+    raw.allowBinaryAttachments !== undefined &&
+    typeof raw.allowBinaryAttachments !== "boolean"
+  ) {
+    throw new Error(
+      `sources[${index}].allowBinaryAttachments must be a boolean.`,
+    );
+  }
+  if (
+    raw.attachmentStorageMode !== undefined &&
+    (typeof raw.attachmentStorageMode !== "string" ||
+      !VALID_ATTACHMENT_STORAGE_MODES.has(raw.attachmentStorageMode))
+  ) {
+    throw new Error(
+      `sources[${index}].attachmentStorageMode must be "relative-assets", "same-folder", or "vault-assets".`,
+    );
+  }
 
   return {
     id: raw.id,
@@ -1428,6 +1503,15 @@ function normalizeParsedSourceRef(raw: unknown, index: number): SourceRef {
     ...(raw.access !== undefined ? { access: raw.access } : {}),
     ...(raw.respectGitignore !== undefined
       ? { respectGitignore: raw.respectGitignore }
+      : {}),
+    ...(raw.allowBinaryAttachments !== undefined
+      ? { allowBinaryAttachments: raw.allowBinaryAttachments }
+      : {}),
+    ...(raw.attachmentStorageMode !== undefined
+      ? {
+          attachmentStorageMode:
+            raw.attachmentStorageMode as VaultAttachmentStorageMode,
+        }
       : {}),
   };
 }
@@ -1497,6 +1581,23 @@ export function parseValidatedVaultManifestRecord(
       `Invalid vault manifest at ${manifestLabel}: "newFilePlacement" must be "active-folder" or "always-default".`,
     );
   }
+  if (
+    parsed.attachmentStorageMode !== undefined &&
+    (typeof parsed.attachmentStorageMode !== "string" ||
+      !VALID_ATTACHMENT_STORAGE_MODES.has(parsed.attachmentStorageMode))
+  ) {
+    throw new Error(
+      `Invalid vault manifest at ${manifestLabel}: "attachmentStorageMode" must be "relative-assets", "same-folder", or "vault-assets".`,
+    );
+  }
+  if (
+    parsed.compressOversizedImages !== undefined &&
+    typeof parsed.compressOversizedImages !== "boolean"
+  ) {
+    throw new Error(
+      `Invalid vault manifest at ${manifestLabel}: "compressOversizedImages" must be a boolean.`,
+    );
+  }
 
   let normalizedSources: SourceRef[];
   try {
@@ -1527,6 +1628,15 @@ export function parseValidatedVaultManifestRecord(
       : {}),
     ...(parsed.newFilePlacement !== undefined
       ? { newFilePlacement: parsed.newFilePlacement }
+      : {}),
+    ...(parsed.attachmentStorageMode !== undefined
+      ? {
+          attachmentStorageMode:
+            parsed.attachmentStorageMode as VaultAttachmentStorageMode,
+        }
+      : {}),
+    ...(parsed.compressOversizedImages !== undefined
+      ? { compressOversizedImages: parsed.compressOversizedImages }
       : {}),
     ...(parsed.kvcsCommitHorizon !== undefined
       ? { kvcsCommitHorizon: parsed.kvcsCommitHorizon as number }
@@ -1638,6 +1748,22 @@ export function validateVaultManifest(
     ) {
       errors.push(`SourceRef ${src.id} respectGitignore must be a boolean.`);
     }
+    if (
+      src.allowBinaryAttachments !== undefined &&
+      typeof src.allowBinaryAttachments !== "boolean"
+    ) {
+      errors.push(
+        `SourceRef ${src.id} allowBinaryAttachments must be a boolean.`,
+      );
+    }
+    if (
+      src.attachmentStorageMode !== undefined &&
+      !VALID_ATTACHMENT_STORAGE_MODES.has(src.attachmentStorageMode)
+    ) {
+      errors.push(
+        `SourceRef ${src.id} attachmentStorageMode must be "relative-assets", "same-folder", or "vault-assets".`,
+      );
+    }
   }
   if (input.defaultTargetSourceId !== undefined) {
     if (typeof input.defaultTargetSourceId !== "string") {
@@ -1670,6 +1796,20 @@ export function validateVaultManifest(
     errors.push(
       'newFilePlacement must be "active-folder" or "always-default".',
     );
+  }
+  if (
+    input.attachmentStorageMode !== undefined &&
+    !VALID_ATTACHMENT_STORAGE_MODES.has(input.attachmentStorageMode)
+  ) {
+    errors.push(
+      'attachmentStorageMode must be "relative-assets", "same-folder", or "vault-assets".',
+    );
+  }
+  if (
+    input.compressOversizedImages !== undefined &&
+    typeof input.compressOversizedImages !== "boolean"
+  ) {
+    errors.push("compressOversizedImages must be a boolean.");
   }
   if (
     input.kvcsCommitHorizon !== undefined &&

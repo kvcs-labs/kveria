@@ -18,6 +18,23 @@ export {
   type K5SpanVerificationResult,
 } from "./k5-offsets.ts";
 export {
+  DEFAULT_IMAGE_COMPRESSION_THRESHOLD_BYTES,
+  DEFAULT_WEBP_COMPRESSION_QUALITY,
+  compressOversizedBitmapToWebp,
+  extractAttachmentFilesFromDataTransfer,
+  insertMarkdownAttachmentsInView,
+  prepareEditorAttachmentInput,
+  processEditorAttachmentTransfer,
+  type EditorAttachmentInput,
+  type EditorAttachmentSaveResult,
+  type EditorDataTransferLike,
+  type EditorImageUrlResolver,
+  type EditorPasteOrDropAttachmentHandler,
+  type EditorTransferFileLike,
+  type WebpCompressionOptions,
+  type WebpCompressionResult,
+} from "./attachments.ts";
+export {
   computeLivePreviewDecorations,
   jumpToK5CitationSpan,
   k5CitationHighlightExtension,
@@ -25,6 +42,7 @@ export {
   markdownLivePreviewExtension,
   setK5CitationHighlights,
   type LivePreviewDecorationSpec,
+  type MarkdownLivePreviewOptions,
   type SelectionInterval,
 } from "./live-preview.ts";
 export {

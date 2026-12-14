@@ -6,19 +6,33 @@ import {
   DEFAULT_PROFILE_EDITOR_BEHAVIOR,
   DEFAULT_WORKSPACE_WM_CONFIG,
   allocateNextAvailableSegmentName,
+  buildAttachmentCandidateFilenames,
+  buildKveriaMediaUrl,
   createDefaultManagedVaultHomeSource,
   createDefaultProfile,
   createQuickstartVaultManifest,
   detectKeybindingConflicts,
+  extractVaultLinks,
+  formatAttachmentMarkdownLink,
+  getPosixDirname,
   getSourceRefAccess,
+  getVaultAttachmentStorageMode,
+  getVaultCompressOversizedImages,
   grepInMemoryDocuments,
+  isSafeEditorImageSrc,
+  normalizePosixPath,
   normalizeProfileConfig,
+  parseKveriaMediaUrl,
   resolveKeybindings,
+  resolvePosixPath,
+  resolveSafeAttachmentType,
+  SAFE_ATTACHMENT_EXTENSIONS,
   shouldIncludeVaultPath,
   validateSafeRegexPattern,
   verifyVimActivationCommand,
   type AccentSeedId,
   type ExplorerViewMode,
+  type FindUnusedVaultAttachmentsResult,
   type InMemoryGrepDocument,
   type LocaleId,
   type ProfileAppearanceConfig,
@@ -28,6 +42,8 @@ import {
   type SourceRef,
   type SourceRefAccessMode,
   type ThemeMode,
+  type UnusedVaultAttachmentItem,
+  type VaultAttachmentStorageMode,
   type VaultCoverageTier,
   type VaultFileGroup,
   type VaultGrepMatch,
@@ -72,6 +88,8 @@ import {
 import {
   computeUtf8Sha256Hex,
   verifyK5CitationSpan,
+  type EditorAttachmentInput,
+  type EditorAttachmentSaveResult,
   type K5CitationSpan,
 } from "@kveria/editor";
 import {
@@ -265,6 +283,12 @@ export interface WorkbenchState {
   readonly activeFileGroupId: string | null;
   readonly creationWarning: CreationWarningBanner | null;
   readonly lastCreatedItemPath: string | null;
+  readonly attachmentStorageMode: VaultAttachmentStorageMode;
+  readonly compressOversizedImages: boolean;
+  readonly unusedAttachmentsReport: FindUnusedVaultAttachmentsResult | null;
+  readonly unusedAttachmentsScanning: boolean;
+  readonly unusedAttachmentsError: string | null;
+  readonly inMemoryAttachmentPreviews: Readonly<Record<string, string>>;
   readonly evidenceCards: readonly EvidenceCard[];
   readonly evidenceFilter: EvidenceFilter;
   readonly recoveryNotice: string | null;
@@ -379,6 +403,19 @@ export interface WorkbenchState {
   toggleLivePreview: () => void;
   setCursorUtf8Offset: (offset: number) => void;
   setActiveCitationSpan: (span: K5CitationSpan | null) => void;
+  updateVaultAttachmentSettings: (patch: {
+    readonly attachmentStorageMode?: VaultAttachmentStorageMode;
+    readonly compressOversizedImages?: boolean;
+  }) => Promise<boolean>;
+  savePastedOrDroppedAttachment: (
+    notePath: string | null,
+    attachment: EditorAttachmentInput,
+  ) => Promise<EditorAttachmentSaveResult | null>;
+  findUnusedAttachments: () => Promise<FindUnusedVaultAttachmentsResult | null>;
+  resolveEditorImageUrl: (
+    notePath: string | null,
+    rawSrc: string,
+  ) => string | null;
   openQuickstartVault: (vaultRootUri?: string) => void;
   openQuickstartVaultAsync: (vaultRootUri?: string) => Promise<boolean>;
   openVaultFromDisk: (vaultIdOrPath?: string) => Promise<boolean>;
@@ -1553,6 +1590,184 @@ function persistProfilePatchSafely(
   void bridge.updateProfile(patch).catch(() => undefined);
 }
 
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(bytes.byteLength, i + chunkSize));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+async function computeBytesSha256HexBrowser(
+  bytes: Uint8Array,
+): Promise<string> {
+  if (globalThis.crypto?.subtle !== undefined) {
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const digest = await globalThis.crypto.subtle.digest(
+      "SHA-256",
+      copy.buffer,
+    );
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  }
+  let acc = "";
+  for (let i = 0; i < Math.min(bytes.byteLength, 256); i += 1) {
+    acc += bytes[i]!.toString(16).padStart(2, "0");
+  }
+  return computeUtf8Sha256Hex(`${bytes.byteLength}:${acc}`);
+}
+
+function resolveExplorerNodeRelativePath(node: VaultExplorerNode): string {
+  const prefix = `node:${node.sourceRefId}:`;
+  if (node.id.startsWith(prefix)) {
+    return normalizePosixPath(node.id.slice(prefix.length));
+  }
+  return normalizePosixPath(node.name);
+}
+
+function scanInMemoryUnusedAttachments(input: {
+  readonly vaultId: string;
+  readonly explorerSources: readonly VaultExplorerNode[];
+  readonly noteBuffersByPath: Readonly<Record<string, NoteBufferEntry>>;
+  readonly activeNotePath: string | null;
+  readonly activeDocumentText: string;
+}): FindUnusedVaultAttachmentsResult {
+  const attachments: Array<{
+    readonly item: UnusedVaultAttachmentItem;
+    readonly key: string;
+    readonly basename: string;
+  }> = [];
+  const noteTexts: Array<{
+    readonly sourceRefId: string;
+    readonly relativePath: string;
+    readonly content: string;
+  }> = [];
+
+  const visit = (nodes: readonly VaultExplorerNode[]): void => {
+    for (const node of nodes) {
+      if (node.kind === "folder") {
+        if (node.children !== undefined) {
+          visit(node.children);
+        }
+        continue;
+      }
+      const relPath = resolveExplorerNodeRelativePath(node);
+      const lower = relPath.toLowerCase();
+      if (lower.endsWith(".md") || lower.endsWith(".markdown")) {
+        const bufferText =
+          input.noteBuffersByPath[node.path]?.text ??
+          (node.path === input.activeNotePath
+            ? input.activeDocumentText
+            : undefined) ??
+          node.documentText ??
+          "";
+        noteTexts.push({
+          sourceRefId: node.sourceRefId,
+          relativePath: relPath,
+          content: bufferText,
+        });
+        continue;
+      }
+      const dotIdx = lower.lastIndexOf(".");
+      const ext = dotIdx === -1 ? "" : lower.slice(dotIdx);
+      if (SAFE_ATTACHMENT_EXTENSIONS.has(ext)) {
+        const baseName = relPath.includes("/")
+          ? relPath.slice(relPath.lastIndexOf("/") + 1)
+          : relPath;
+        attachments.push({
+          item: {
+            sourceRefId: node.sourceRefId,
+            relativePath: relPath,
+            filePath: node.path,
+            byteSize: node.documentText?.length ?? 0,
+            mediaKind: ext === ".pdf" ? "pdf" : "image",
+            sourceAccess: "read-write",
+          },
+          key: `${node.sourceRefId}\0${relPath}`,
+          basename: baseName,
+        });
+      }
+    }
+  };
+  visit(input.explorerSources);
+
+  if (
+    input.activeNotePath !== null &&
+    !noteTexts.some(
+      (n) =>
+        n.relativePath === input.activeNotePath ||
+        findNodeByPathInTree(input.explorerSources, input.activeNotePath!) !==
+          null,
+    )
+  ) {
+    noteTexts.push({
+      sourceRefId: input.explorerSources[0]?.sourceRefId ?? "notes",
+      relativePath: normalizePosixPath(input.activeNotePath),
+      content: input.activeDocumentText,
+    });
+  }
+
+  const referencedKeys = new Set<string>();
+  const referencedPaths = new Set<string>();
+  const referencedBasenames = new Set<string>();
+
+  for (const note of noteTexts) {
+    const noteDir = getPosixDirname(note.relativePath);
+    const links = extractVaultLinks(note.content, { includeKveriaMedia: true });
+    for (const link of links) {
+      const target = link.rawTarget.trim();
+      if (target.toLowerCase().startsWith("kveria-media://")) {
+        const parsed = parseKveriaMediaUrl(target);
+        if (parsed !== null && parsed.vaultId === input.vaultId) {
+          referencedKeys.add(`${parsed.sourceId}\0${parsed.relativePath}`);
+        }
+        continue;
+      }
+      if (link.syntax === "markdown") {
+        const resolved = target.startsWith("/")
+          ? normalizePosixPath(target.slice(1))
+          : resolvePosixPath(noteDir, target);
+        referencedKeys.add(`${note.sourceRefId}\0${resolved}`);
+        referencedPaths.add(resolved);
+      } else if (target.startsWith("./") || target.startsWith("../")) {
+        const resolved = resolvePosixPath(noteDir, target);
+        referencedKeys.add(`${note.sourceRefId}\0${resolved}`);
+      } else if (target.includes("/")) {
+        const norm = normalizePosixPath(target);
+        referencedKeys.add(`${note.sourceRefId}\0${norm}`);
+        referencedPaths.add(norm);
+      } else {
+        referencedBasenames.add(target);
+      }
+    }
+  }
+
+  const unusedAttachments = attachments
+    .filter(
+      (att) =>
+        !referencedKeys.has(att.key) &&
+        !referencedPaths.has(att.item.relativePath) &&
+        !referencedBasenames.has(att.basename),
+    )
+    .map((att) => att.item);
+
+  return {
+    vaultId: input.vaultId,
+    unusedAttachments,
+    scannedAttachmentCount: attachments.length,
+    scannedNoteCount: noteTexts.length,
+    totalReclaimableBytes: unusedAttachments.reduce(
+      (sum, item) => sum + item.byteSize,
+      0,
+    ),
+    offlineSourceIds: [],
+  };
+}
+
 /**
  * Creates an isolated Zustand store instance for Kveria desktop UI and tests.
  * Zero-config first launch starts with `profile: null` and `activeVault: null`
@@ -1903,6 +2118,12 @@ export function createWorkbenchStore(
       activeFileGroupId: null,
       creationWarning: null,
       lastCreatedItemPath: null,
+      attachmentStorageMode: "relative-assets",
+      compressOversizedImages: false,
+      unusedAttachmentsReport: null,
+      unusedAttachmentsScanning: false,
+      unusedAttachmentsError: null,
+      inMemoryAttachmentPreviews: {},
       evidenceCards: initialEvidenceCards,
       evidenceFilter: "all",
       recoveryNotice: null,
@@ -1996,6 +2217,14 @@ export function createWorkbenchStore(
             mapFoldersDialogOpen: false,
             mapFoldersAutoPrompted: false,
             mapFoldersError: null,
+            ...(activeVault !== null
+              ? {
+                  attachmentStorageMode:
+                    getVaultAttachmentStorageMode(activeVault),
+                  compressOversizedImages:
+                    getVaultCompressOversizedImages(activeVault),
+                }
+              : {}),
           }));
 
           if (activeVault !== null) {
@@ -3478,6 +3707,298 @@ export function createWorkbenchStore(
         set({ activeCitationSpan: span });
       },
 
+      updateVaultAttachmentSettings: async (patch) => {
+        const state = get();
+        const nextMode =
+          patch.attachmentStorageMode ?? state.attachmentStorageMode;
+        const nextCompress =
+          patch.compressOversizedImages ?? state.compressOversizedImages;
+
+        set((prev) => ({
+          attachmentStorageMode: nextMode,
+          compressOversizedImages: nextCompress,
+          ...(prev.activeVault !== null
+            ? {
+                activeVault: {
+                  ...prev.activeVault,
+                  attachmentStorageMode: nextMode,
+                  compressOversizedImages: nextCompress,
+                },
+              }
+            : {}),
+        }));
+
+        const bridge = getKveriaBridge();
+        if (
+          bridge?.updateVaultAttachmentSettings !== undefined &&
+          state.activeVault !== null
+        ) {
+          try {
+            const res = await bridge.updateVaultAttachmentSettings({
+              vaultId: state.activeVault.id,
+              ...(patch.attachmentStorageMode !== undefined
+                ? { attachmentStorageMode: patch.attachmentStorageMode }
+                : {}),
+              ...(patch.compressOversizedImages !== undefined
+                ? { compressOversizedImages: patch.compressOversizedImages }
+                : {}),
+            });
+            set({
+              activeVault: res.manifest,
+              attachmentStorageMode: getVaultAttachmentStorageMode(
+                res.manifest,
+              ),
+              compressOversizedImages: getVaultCompressOversizedImages(
+                res.manifest,
+              ),
+            });
+            return true;
+          } catch (err: unknown) {
+            set({
+              recoveryError: sanitizeUserErrorMessage(err, get().locale),
+            });
+            return false;
+          }
+        }
+        return true;
+      },
+
+      savePastedOrDroppedAttachment: async (notePath, attachment) => {
+        const state = get();
+        const resolvedType = resolveSafeAttachmentType(
+          attachment.mimeType,
+          attachment.fileName,
+        );
+        if (resolvedType === null) {
+          return null;
+        }
+        const bridge = getKveriaBridge();
+        if (
+          bridge?.saveAttachment !== undefined &&
+          state.activeVault !== null
+        ) {
+          try {
+            const res = await bridge.saveAttachment({
+              vaultId: state.activeVault.id,
+              ...(notePath !== null ? { activeNotePath: notePath } : {}),
+              ...(attachment.fileName !== undefined
+                ? { fileName: attachment.fileName }
+                : {}),
+              mimeType: attachment.mimeType,
+              dataBase64: uint8ArrayToBase64(attachment.bytes),
+              isClipboardPaste: attachment.isClipboardPaste,
+              ...(attachment.altText !== undefined
+                ? { altText: attachment.altText }
+                : {}),
+              storageMode: state.attachmentStorageMode,
+            });
+            if (res.manifestUpdated && res.manifest !== undefined) {
+              set({ activeVault: res.manifest });
+            }
+            await syncVaultTreeFromBridge(
+              bridge,
+              state.activeVault.id,
+              notePath ?? undefined,
+            );
+            return {
+              markdown: res.markdown,
+              linkTarget: res.linkTarget,
+              previewUrl: res.mediaUrl,
+              fileName: res.fileName,
+              deduplicated: res.deduplicated,
+            };
+          } catch (err: unknown) {
+            set({
+              recoveryError: sanitizeUserErrorMessage(err, get().locale),
+            });
+            return null;
+          }
+        }
+
+        // Pure browser/demo fallback when running without Electron preload bridge.
+        const sha256Hex = await computeBytesSha256HexBrowser(attachment.bytes);
+        const candidates = buildAttachmentCandidateFilenames({
+          sha256Hex,
+          extension: resolvedType.extension,
+          fileName: attachment.fileName,
+          isClipboardPaste: attachment.isClipboardPaste,
+        });
+        const finalFileName = candidates.primaryFileName;
+        const vaultId = state.activeVault?.id ?? "quickstart-vault";
+        const noteNode =
+          notePath !== null
+            ? findNodeByPathInTree(state.explorerSources, notePath)
+            : null;
+        const activeSource =
+          state.activeVault?.sources.find(
+            (src) => src.id === noteNode?.sourceRefId,
+          ) ?? state.activeVault?.sources[0];
+        const fallsBackToVaultAssets =
+          state.attachmentStorageMode === "vault-assets" ||
+          activeSource?.access === "read-only" ||
+          activeSource?.allowBinaryAttachments === false;
+        const targetSourceId = fallsBackToVaultAssets
+          ? "notes"
+          : (activeSource?.id ?? "notes");
+        const relativePath =
+          state.attachmentStorageMode === "same-folder" &&
+          !fallsBackToVaultAssets
+            ? finalFileName
+            : `assets/${finalFileName}`;
+        const mediaUrl = buildKveriaMediaUrl(
+          vaultId,
+          targetSourceId,
+          relativePath,
+        );
+        const linkTarget = fallsBackToVaultAssets
+          ? mediaUrl
+          : state.attachmentStorageMode === "same-folder"
+            ? `./${finalFileName}`
+            : `./assets/${finalFileName}`;
+        const altLabel =
+          attachment.altText ?? finalFileName.replace(/\.[^.]+$/, "");
+        const markdown = formatAttachmentMarkdownLink({
+          altText: altLabel,
+          linkTarget,
+        });
+        const previewDataUrl =
+          resolvedType.mimeType !== "application/pdf" &&
+          resolvedType.mimeType !== "image/svg+xml"
+            ? `data:${resolvedType.mimeType};base64,${uint8ArrayToBase64(attachment.bytes)}`
+            : undefined;
+        const rootUri =
+          activeSource?.rootUri ?? "$KVERIA_VAULT_PATH/quickstart";
+        const { nextNodes } = appendIngestedNodesToTree(
+          state.explorerSources,
+          rootUri,
+          [
+            {
+              name: relativePath,
+              isDirectory: false,
+            },
+          ],
+        );
+        set((prev) => ({
+          explorerSources: nextNodes,
+          ...(previewDataUrl !== undefined
+            ? {
+                inMemoryAttachmentPreviews: {
+                  ...prev.inMemoryAttachmentPreviews,
+                  [linkTarget]: previewDataUrl,
+                  [mediaUrl]: previewDataUrl,
+                },
+              }
+            : {}),
+        }));
+        return {
+          markdown,
+          linkTarget,
+          ...(previewDataUrl !== undefined
+            ? { previewUrl: previewDataUrl }
+            : { previewUrl: mediaUrl }),
+          fileName: finalFileName,
+          deduplicated: false,
+        };
+      },
+
+      findUnusedAttachments: async () => {
+        const state = get();
+        const bridge = getKveriaBridge();
+        set({
+          unusedAttachmentsScanning: true,
+          unusedAttachmentsError: null,
+        });
+        if (
+          bridge?.findUnusedAttachments !== undefined &&
+          state.activeVault !== null
+        ) {
+          try {
+            const report = await bridge.findUnusedAttachments({
+              vaultId: state.activeVault.id,
+            });
+            set({
+              unusedAttachmentsReport: report,
+              unusedAttachmentsScanning: false,
+              unusedAttachmentsError: null,
+            });
+            return report;
+          } catch (err: unknown) {
+            set({
+              unusedAttachmentsScanning: false,
+              unusedAttachmentsError: sanitizeUserErrorMessage(
+                err,
+                get().locale,
+              ),
+            });
+            return null;
+          }
+        }
+        const report = scanInMemoryUnusedAttachments({
+          vaultId: state.activeVault?.id ?? "quickstart-vault",
+          explorerSources: state.explorerSources,
+          noteBuffersByPath: state.noteBuffersByPath,
+          activeNotePath: state.activeNotePath,
+          activeDocumentText: state.activeDocumentText,
+        });
+        set({
+          unusedAttachmentsReport: report,
+          unusedAttachmentsScanning: false,
+          unusedAttachmentsError: null,
+        });
+        return report;
+      },
+
+      resolveEditorImageUrl: (notePath, rawSrc) => {
+        const state = get();
+        const trimmed = rawSrc.trim();
+        if (!isSafeEditorImageSrc(trimmed)) {
+          return null;
+        }
+        const inMemory = state.inMemoryAttachmentPreviews[trimmed];
+        if (inMemory !== undefined) {
+          return inMemory;
+        }
+        if (
+          trimmed.toLowerCase().startsWith("kveria-media://") ||
+          trimmed.toLowerCase().startsWith("data:") ||
+          trimmed.toLowerCase().startsWith("blob:")
+        ) {
+          return trimmed;
+        }
+        if (state.activeVault === null || notePath === null) {
+          return trimmed;
+        }
+        const noteNode = findNodeByPathInTree(state.explorerSources, notePath);
+        const sourceRefId =
+          noteNode?.sourceRefId ?? state.activeVault.sources[0]?.id;
+        if (sourceRefId === undefined) {
+          return trimmed;
+        }
+        const noteRelPath =
+          noteNode !== null
+            ? resolveExplorerNodeRelativePath(noteNode)
+            : normalizePosixPath(notePath);
+        const noteRelDir = getPosixDirname(noteRelPath);
+        const targetRel = trimmed.startsWith("/")
+          ? normalizePosixPath(trimmed.slice(1))
+          : resolvePosixPath(noteRelDir, trimmed);
+        if (targetRel.length === 0 || targetRel.startsWith("..")) {
+          return null;
+        }
+        try {
+          const resolvedMedia = buildKveriaMediaUrl(
+            state.activeVault.id,
+            sourceRefId,
+            targetRel,
+          );
+          return (
+            state.inMemoryAttachmentPreviews[resolvedMedia] ?? resolvedMedia
+          );
+        } catch {
+          return null;
+        }
+      },
+
       openQuickstartVault: (vaultRootUri) => {
         void get().openQuickstartVaultAsync(vaultRootUri);
       },
@@ -3523,7 +4044,18 @@ export function createWorkbenchStore(
               seedIfEmpty: true,
               ...(vaultRootUri !== undefined ? { rootUri: vaultRootUri } : {}),
             });
-            set({ activeVault: res.manifest, ...clearedGraphState() });
+            set({
+              activeVault: res.manifest,
+              attachmentStorageMode: getVaultAttachmentStorageMode(
+                res.manifest,
+              ),
+              compressOversizedImages: getVaultCompressOversizedImages(
+                res.manifest,
+              ),
+              unusedAttachmentsReport: null,
+              unusedAttachmentsError: null,
+              ...clearedGraphState(),
+            });
             await syncVaultTreeFromBridge(bridge, res.manifest.id);
             if (get().activeTabId === "graph") {
               refreshGraphIfNeeded(false);
@@ -3575,6 +4107,14 @@ export function createWorkbenchStore(
               mapFoldersAutoPrompted: false,
               mapFoldersBusySourceId: null,
               mapFoldersError: null,
+              attachmentStorageMode: getVaultAttachmentStorageMode(
+                res.manifest,
+              ),
+              compressOversizedImages: getVaultCompressOversizedImages(
+                res.manifest,
+              ),
+              unusedAttachmentsReport: null,
+              unusedAttachmentsError: null,
               recoveryNotice: null,
               recoveryError: null,
               ...clearedGraphState(),
@@ -3636,6 +4176,14 @@ export function createWorkbenchStore(
               mapFoldersAutoPrompted: false,
               mapFoldersBusySourceId: null,
               mapFoldersError: null,
+              attachmentStorageMode: getVaultAttachmentStorageMode(
+                created.manifest,
+              ),
+              compressOversizedImages: getVaultCompressOversizedImages(
+                created.manifest,
+              ),
+              unusedAttachmentsReport: null,
+              unusedAttachmentsError: null,
               recoveryNotice: null,
               recoveryError: null,
               ...clearedGraphState(),
@@ -3702,6 +4250,14 @@ export function createWorkbenchStore(
               mapFoldersAutoPrompted: false,
               mapFoldersBusySourceId: null,
               mapFoldersError: null,
+              attachmentStorageMode: getVaultAttachmentStorageMode(
+                created.manifest,
+              ),
+              compressOversizedImages: getVaultCompressOversizedImages(
+                created.manifest,
+              ),
+              unusedAttachmentsReport: null,
+              unusedAttachmentsError: null,
               recoveryNotice: null,
               recoveryError: null,
               ...clearedGraphState(),

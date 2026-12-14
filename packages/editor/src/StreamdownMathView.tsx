@@ -1,7 +1,17 @@
 import { useMemo, type ReactNode } from "react";
 import { emitSVG, layout } from "@vectojs/tex";
-import type { LocaleId, ThemeMode } from "@kveria/core";
-import { Streamdown, defaultRemarkPlugins, type Components } from "streamdown";
+import {
+  isSafeEditorImageSrc,
+  type LocaleId,
+  type ThemeMode,
+} from "@kveria/core";
+import {
+  Streamdown,
+  defaultRehypePlugins,
+  defaultRemarkPlugins,
+  type Components,
+} from "streamdown";
+import type { EditorImageUrlResolver } from "./attachments.ts";
 import { getEditorTranslations } from "./i18n.ts";
 
 /** Props accepted by `StreamdownMathView`. */
@@ -13,6 +23,7 @@ export interface StreamdownMathViewProps {
   readonly noteTitle?: string;
   readonly showInlineTitle?: boolean;
   readonly className?: string;
+  readonly resolveImageUrl?: EditorImageUrlResolver;
 }
 
 /** Result returned by `renderTexToSvgDataUrl`. */
@@ -37,6 +48,7 @@ const MATH_FENCE_LANGUAGES: ReadonlySet<string> = new Set([
 interface MdastNode {
   type: string;
   value?: string;
+  url?: string;
   lang?: string | null;
   children?: MdastNode[];
   data?: {
@@ -147,6 +159,34 @@ function findClosingDelimiter(
     i += 1;
   }
   return -1;
+}
+
+function remarkResolveAttachmentImages(
+  resolveImageUrl?: EditorImageUrlResolver,
+) {
+  return (tree: MdastNode): void => {
+    const walk = (node: MdastNode): void => {
+      if (node.type === "image" && typeof node.url === "string") {
+        const resolved =
+          resolveImageUrl !== undefined ? resolveImageUrl(node.url) : node.url;
+        if (resolved === null || !isSafeEditorImageSrc(resolved)) {
+          node.url = "";
+        } else {
+          node.url = resolved;
+        }
+        return;
+      }
+      if (!Array.isArray(node.children)) {
+        return;
+      }
+      for (const child of node.children) {
+        if (child !== undefined) {
+          walk(child);
+        }
+      }
+    };
+    walk(tree);
+  };
 }
 
 function remarkVectoTexMath() {
@@ -370,6 +410,7 @@ export function StreamdownMathView({
   noteTitle,
   showInlineTitle = true,
   className = "",
+  resolveImageUrl,
 }: StreamdownMathViewProps) {
   const t = getEditorTranslations(locale);
 
@@ -429,17 +470,80 @@ export function StreamdownMathView({
           {children}
         </a>
       ),
+      img: ({ src, alt, title }) => {
+        const rawSrc = typeof src === "string" ? src : "";
+        const resolved =
+          resolveImageUrl !== undefined ? resolveImageUrl(rawSrc) : rawSrc;
+        if (resolved === null || !isSafeEditorImageSrc(resolved)) {
+          return (
+            <span className="cm-kv-image-blocked">[{alt ?? "image"}]</span>
+          );
+        }
+        return (
+          <img
+            src={resolved}
+            alt={alt ?? ""}
+            title={title}
+            loading="lazy"
+            className="my-2 max-w-full rounded-lg border"
+            style={{ borderColor: "var(--border-subtle)" }}
+          />
+        );
+      },
       blockquote: ({ children }) => (
         <blockquote className="cm-kv-quote my-3">{children}</blockquote>
       ),
     }),
-    [theme, t.editorMathRenderError],
+    [theme, t.editorMathRenderError, resolveImageUrl],
   );
 
   const remarkPlugins = useMemo(
-    () => [...Object.values(defaultRemarkPlugins), remarkVectoTexMath],
-    [],
+    () => [
+      ...Object.values(defaultRemarkPlugins),
+      remarkVectoTexMath,
+      () => remarkResolveAttachmentImages(resolveImageUrl),
+    ],
+    [resolveImageUrl],
   );
+
+  const rehypePlugins = useMemo(() => {
+    const sanitizeEntry = defaultRehypePlugins.sanitize;
+    const customizedSanitize =
+      Array.isArray(sanitizeEntry) &&
+      sanitizeEntry.length >= 2 &&
+      typeof sanitizeEntry[1] === "object" &&
+      sanitizeEntry[1] !== null
+        ? ([
+            sanitizeEntry[0],
+            {
+              ...(sanitizeEntry[1] as Record<string, unknown>),
+              protocols: {
+                ...((
+                  sanitizeEntry[1] as {
+                    readonly protocols?: Record<string, unknown>;
+                  }
+                ).protocols ?? {}),
+                src: [
+                  ...((
+                    sanitizeEntry[1] as {
+                      readonly protocols?: { readonly src?: readonly string[] };
+                    }
+                  ).protocols?.src ?? ["http", "https"]),
+                  "kveria-media",
+                ],
+              },
+            },
+          ] as typeof sanitizeEntry)
+        : sanitizeEntry;
+    return [
+      defaultRehypePlugins.raw,
+      customizedSanitize,
+      defaultRehypePlugins.undoubleClobberPrefix,
+      defaultRehypePlugins.harden,
+    ].filter(
+      (plugin): plugin is NonNullable<typeof plugin> => plugin !== undefined,
+    );
+  }, []);
 
   return (
     <article
@@ -474,8 +578,24 @@ export function StreamdownMathView({
         <Streamdown
           mode={mode}
           remarkPlugins={remarkPlugins}
+          rehypePlugins={rehypePlugins}
           controls={{ code: false, table: false }}
           linkSafety={{ enabled: false }}
+          urlTransform={(url, key) => {
+            if (key === "src") {
+              return isSafeEditorImageSrc(url) ? url : "";
+            }
+            const trimmed = url.trim();
+            const lower = trimmed.toLowerCase();
+            if (
+              lower.startsWith("javascript:") ||
+              lower.startsWith("vbscript:") ||
+              lower.startsWith("data:")
+            ) {
+              return "";
+            }
+            return trimmed;
+          }}
           components={components}
         >
           {markdown}

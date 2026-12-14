@@ -21,7 +21,7 @@ export const DEFAULT_DESKTOP_CSP = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self'",
-  "img-src 'self' data: blob:",
+  "img-src 'self' kveria-media: data: blob:",
   "font-src 'self' data:",
   "connect-src 'self'",
   "object-src 'none'",

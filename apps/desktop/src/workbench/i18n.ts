@@ -174,6 +174,20 @@ export interface WorkbenchTranslationCatalog {
   readonly settingsAutoPairBracketsLabel: string;
   readonly settingsSpellcheckLabel: string;
   readonly settingsVimModeLabel: string;
+  readonly settingsAttachmentsHeading: string;
+  readonly settingsAttachmentStorageModeLabel: string;
+  readonly settingsAttachmentModeRelativeAssets: string;
+  readonly settingsAttachmentModeSameFolder: string;
+  readonly settingsAttachmentModeVaultAssets: string;
+  readonly settingsCompressOversizedImagesLabel: string;
+  readonly settingsCompressOversizedImagesHint: string;
+  readonly settingsFindUnusedAttachmentsButton: string;
+  readonly settingsFindUnusedAttachmentsScanning: string;
+  readonly settingsUnusedAttachmentsEmpty: string;
+  readonly settingsUnusedAttachmentsSummaryFormat: string;
+  readonly settingsUnusedAttachmentsReadOnlyNotice: string;
+  readonly commandCmdFindUnusedAttachments: string;
+  readonly explorerUnusedAttachmentsButton: string;
   readonly settingsHotkeysSection: string;
   readonly settingsHotkeysDescription: string;
   readonly settingsHotkeysResetButton: string;
@@ -739,6 +753,26 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsAutoPairBracketsLabel: "Auto-Pair Brackets & Quotes",
     settingsSpellcheckLabel: "Enable Spellcheck",
     settingsVimModeLabel: "Vim Modal Preview",
+    settingsAttachmentsHeading: "Vault Attachments & Pasted Images",
+    settingsAttachmentStorageModeLabel: "Attachment Storage Location",
+    settingsAttachmentModeRelativeAssets:
+      "Relative ./assets/ subfolder next to note (Recommended)",
+    settingsAttachmentModeSameFolder: "Same folder as active note (./)",
+    settingsAttachmentModeVaultAssets: "Vault-managed assets/ folder",
+    settingsCompressOversizedImagesLabel:
+      "Compress oversized pasted images to WebP",
+    settingsCompressOversizedImagesHint:
+      "Converts large PNG/JPEG/BMP clipboard bitmaps (> 512 KiB) to WebP locally before saving.",
+    settingsFindUnusedAttachmentsButton: "Find unused attachments",
+    settingsFindUnusedAttachmentsScanning: "Scanning attachments...",
+    settingsUnusedAttachmentsEmpty:
+      "All scanned attachments are referenced by Vault notes.",
+    settingsUnusedAttachmentsSummaryFormat:
+      "{unused} unused of {scanned} attachments ({bytes} reclaimable)",
+    settingsUnusedAttachmentsReadOnlyNotice:
+      "Non-destructive scan only — no files were modified or deleted.",
+    commandCmdFindUnusedAttachments: "Vault: Find unused attachments",
+    explorerUnusedAttachmentsButton: "Unused assets",
     settingsHotkeysSection: "Hotkeys",
     settingsHotkeysDescription:
       "Customize workbench shortcuts. Collisions across global or overlapping scopes are highlighted immediately.",
@@ -1332,6 +1366,23 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsAutoPairBracketsLabel: "自动补全括号与引号",
     settingsSpellcheckLabel: "启用拼写检查",
     settingsVimModeLabel: "Vim 键盘模态预览",
+    settingsAttachmentsHeading: "Vault 附件与粘贴图片",
+    settingsAttachmentStorageModeLabel: "附件存储位置",
+    settingsAttachmentModeRelativeAssets: "笔记同级 ./assets/ 子目录（推荐）",
+    settingsAttachmentModeSameFolder: "与当前笔记同目录 (./)",
+    settingsAttachmentModeVaultAssets: "Vault 托管 assets/ 目录",
+    settingsCompressOversizedImagesLabel: "将超大粘贴图片压缩为 WebP",
+    settingsCompressOversizedImagesHint:
+      "在保存前将大于 512 KiB 的 PNG/JPEG/BMP 剪贴板位图本地转换为 WebP。",
+    settingsFindUnusedAttachmentsButton: "查找未使用的附件",
+    settingsFindUnusedAttachmentsScanning: "正在扫描附件...",
+    settingsUnusedAttachmentsEmpty: "所有已扫描的附件均已被 Vault 笔记引用。",
+    settingsUnusedAttachmentsSummaryFormat:
+      "共 {scanned} 个附件，其中 {unused} 个未引用（可回收 {bytes}）",
+    settingsUnusedAttachmentsReadOnlyNotice:
+      "仅执行无损只读扫描——不会修改或删除任何文件。",
+    commandCmdFindUnusedAttachments: "Vault：查找未使用的附件",
+    explorerUnusedAttachmentsButton: "未用附件",
     settingsHotkeysSection: "快捷键",
     settingsHotkeysDescription:
       "自定义工作台快捷键。全局或同作用域冲突会立即高亮提示。",
