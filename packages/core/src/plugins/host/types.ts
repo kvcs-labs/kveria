@@ -6,6 +6,9 @@ import type {
 /** Default per-invocation execution timeout in milliseconds (30 seconds). */
 export const DEFAULT_PLUGIN_TIMEOUT_MS = 30_000;
 
+/** Default startup and handshake timeout in milliseconds (5 seconds). */
+export const DEFAULT_PLUGIN_STARTUP_TIMEOUT_MS = 5_000;
+
 /**
  * Machine-readable error codes emitted by the isolated multi-runtime plugin host.
  */
@@ -149,6 +152,16 @@ export interface RegisteredPluginConfig {
   readonly fetchFor?: HostScopedFetchFn;
   /** Optional default per-call timeout override in milliseconds. */
   readonly defaultTimeoutMs?: number;
+  /** Optional startup and handshake timeout override in milliseconds (defaults to 5000ms). */
+  readonly startupTimeoutMs?: number;
+  /** Optional RPC/WASM method invoked as a startup handshake within `startupTimeoutMs`. */
+  readonly handshakeMethod?: string;
+  /** Optional structured parameters passed to `handshakeMethod`. */
+  readonly handshakeParams?: Record<string, unknown>;
+  /** Optional allowlist of Vault `SourceRef` IDs permitted for filesystem operations. */
+  readonly allowedSourceRefIds?: readonly string[];
+  /** When `true`, blocks outbound network operations during activation and runtime. */
+  readonly offlineMode?: boolean;
   /** Optional explicit runtime sandbox status override (defaults to `true`). */
   readonly runtimeSandboxPassed?: boolean;
 }
@@ -165,6 +178,8 @@ export interface PluginInvokeRequest {
   readonly requiredCapabilities?: readonly string[];
   /** Optional vault ID override for Layer 5 vault scope enforcement. */
   readonly vaultId?: string;
+  /** Optional Vault `SourceRef` ID targeted by this invocation for confinement checks. */
+  readonly sourceRefId?: string;
 }
 
 /** Lifecycle health state tracked per isolated plugin runtime instance. */
@@ -249,6 +264,8 @@ export interface PluginHostDispatcherOptions {
   readonly wasmAbiFactory?: WasmHostAbiFactory;
   /** Default per-invocation timeout in milliseconds. */
   readonly defaultTimeoutMs?: number;
+  /** Default startup and handshake timeout in milliseconds (defaults to 5000ms). */
+  readonly defaultStartupTimeoutMs?: number;
   /** Maximum permitted stdout JSON-RPC line length in bytes for sidecars. */
   readonly maxSidecarLineBytes?: number;
 }

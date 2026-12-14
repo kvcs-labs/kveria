@@ -436,6 +436,17 @@ export class RemoteRuntime implements PluginRuntimeAdapter {
       );
     }
 
+    if (this.config.offlineMode === true) {
+      throw new PluginHostError(
+        "NETWORK_NOT_ALLOWED",
+        `Remote plugin "${this.config.manifest.id}" cannot perform outbound network calls in offline mode.`,
+        {
+          blockingLayer: "runtimeSandboxPassed",
+          reasonCode: "OFFLINE_MODE_BLOCKED",
+        },
+      );
+    }
+
     const rawUrl = request.params?.url;
     if (typeof rawUrl !== "string" || rawUrl.trim().length === 0) {
       throw new PluginHostError(
@@ -501,6 +512,9 @@ export class RemoteRuntime implements PluginRuntimeAdapter {
           `Remote plugin "${this.config.manifest.id}" timed out after ${timeoutMs}ms.`,
           { cause: error },
         );
+      }
+      if (error instanceof PluginHostError) {
+        throw error;
       }
       throw new PluginHostError(
         "RUNTIME_CRASHED",

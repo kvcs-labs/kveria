@@ -1,6 +1,10 @@
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, resolve, sep } from "node:path";
-import { DEFAULT_PLUGIN_TIMEOUT_MS, PluginHostError } from "./types.ts";
+import {
+  DEFAULT_PLUGIN_STARTUP_TIMEOUT_MS,
+  DEFAULT_PLUGIN_TIMEOUT_MS,
+  PluginHostError,
+} from "./types.ts";
 
 const WINDOWS_DRIVE_PREFIX_RE = /^[a-zA-Z]:/;
 
@@ -152,6 +156,94 @@ export function resolveInvocationTimeoutMs(
     );
   }
   return Math.floor(effective);
+}
+
+/**
+ * Validates and normalizes a plugin startup/handshake timeout value in milliseconds.
+ * Defaults to `DEFAULT_PLUGIN_STARTUP_TIMEOUT_MS` (5000ms).
+ *
+ * Time Complexity: O(1).
+ * Space Complexity: O(1).
+ *
+ * @param configStartupTimeoutMs Plugin-level startup timeout override.
+ * @param hostStartupTimeoutMs Host-level startup timeout override.
+ * @returns Positive integer startup timeout in milliseconds.
+ * @throws {PluginHostError} With `INVALID_PLUGIN_CONFIG` if non-positive or non-finite.
+ */
+export function resolveStartupTimeoutMs(
+  configStartupTimeoutMs?: number,
+  hostStartupTimeoutMs?: number,
+): number {
+  const effective =
+    configStartupTimeoutMs ??
+    hostStartupTimeoutMs ??
+    DEFAULT_PLUGIN_STARTUP_TIMEOUT_MS;
+  if (!Number.isFinite(effective) || effective <= 0) {
+    throw new PluginHostError(
+      "INVALID_PLUGIN_CONFIG",
+      `Plugin startup timeout must be a positive finite number, got ${String(effective)}.`,
+    );
+  }
+  return Math.floor(effective);
+}
+
+/**
+ * Races an async startup or handshake promise against a strict timeout ceiling,
+ * ensuring non-Error rejections are wrapped as `Error` instances and timers are
+ * always cleared on settlement.
+ *
+ * Time Complexity: O(1).
+ * Space Complexity: O(1).
+ *
+ * @param operation Async startup or handshake operation.
+ * @param timeoutMs Timeout limit in milliseconds.
+ * @param pluginId Reverse-DNS plugin identifier used in timeout diagnostics.
+ * @returns Resolved value of `operation`.
+ * @throws {PluginHostError} With `RUNTIME_TIMEOUT` if `timeoutMs` elapses first.
+ */
+export function runPromiseWithStartupTimeout<T>(
+  operation: Promise<T>,
+  timeoutMs: number,
+  pluginId: string,
+): Promise<T> {
+  return new Promise<T>((resolveOp, rejectOp) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      rejectOp(
+        new PluginHostError(
+          "RUNTIME_TIMEOUT",
+          `Plugin "${pluginId}" startup/handshake timed out after ${timeoutMs}ms.`,
+        ),
+      );
+    }, timeoutMs);
+
+    operation.then(
+      (value) => {
+        clearTimeout(timer);
+        if (settled) {
+          return;
+        }
+        settled = true;
+        resolveOp(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        if (settled) {
+          return;
+        }
+        settled = true;
+        rejectOp(
+          error instanceof Error
+            ? error
+            : new Error(toDiagnosticMessage(error)),
+        );
+      },
+    );
+  });
 }
 
 /**

@@ -3,6 +3,7 @@ import {
   requireNodeBuiltinModule,
   resolveConfinedEntryPoint,
   resolveInvocationTimeoutMs,
+  resolveStartupTimeoutMs,
   toDiagnosticMessage,
 } from "./confinement.ts";
 import {
@@ -29,6 +30,8 @@ export interface SidecarRuntimeOptions {
   readonly config: RegisteredPluginConfig;
   /** Optional host-level default timeout in milliseconds. */
   readonly defaultTimeoutMs?: number;
+  /** Optional host-level startup timeout in milliseconds (defaults to 5000ms). */
+  readonly defaultStartupTimeoutMs?: number;
   /** Maximum permitted line length in bytes on stdout (defaults to 1 MiB). */
   readonly maxLineBytes?: number;
 }
@@ -44,6 +47,7 @@ export class SidecarRuntime implements PluginRuntimeAdapter {
 
   private readonly config: RegisteredPluginConfig;
   private readonly defaultTimeoutMs?: number;
+  private readonly defaultStartupTimeoutMs?: number;
   private readonly maxLineBytes: number;
   private readonly pending = new Map<string, PendingJsonRpcCall>();
   private child: ChildProcessWithoutNullStreams | undefined;
@@ -62,6 +66,7 @@ export class SidecarRuntime implements PluginRuntimeAdapter {
   constructor(options: SidecarRuntimeOptions) {
     this.config = options.config;
     this.defaultTimeoutMs = options.defaultTimeoutMs;
+    this.defaultStartupTimeoutMs = options.defaultStartupTimeoutMs;
     this.maxLineBytes = options.maxLineBytes ?? DEFAULT_MAX_LINE_BYTES;
   }
 
@@ -152,6 +157,11 @@ export class SidecarRuntime implements PluginRuntimeAdapter {
       );
     }
 
+    const startupTimeoutMs = resolveStartupTimeoutMs(
+      this.config.startupTimeoutMs,
+      this.defaultStartupTimeoutMs,
+    );
+
     const { spawn } =
       requireNodeBuiltinModule<typeof import("node:child_process")>(
         "node:child_process",
@@ -164,18 +174,43 @@ export class SidecarRuntime implements PluginRuntimeAdapter {
       env: {
         PATH: process.env.PATH ?? "",
         KVERIA_PLUGIN_ID: this.config.manifest.id,
+        ...(this.config.offlineMode === true ? { KVERIA_OFFLINE: "1" } : {}),
       },
     });
 
     await new Promise<void>((resolveStart, rejectStart) => {
       let settled = false;
 
+      const cleanupListeners = (): void => {
+        clearTimeout(startupTimer);
+        spawned.removeListener("spawn", onSpawn);
+        spawned.removeListener("error", onStartError);
+      };
+
+      const startupTimer = setTimeout(() => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanupListeners();
+        this.forceKillProcess(spawned);
+        if (!this.disposed) {
+          this.health = "crashed";
+        }
+        rejectStart(
+          new PluginHostError(
+            "RUNTIME_TIMEOUT",
+            `Sidecar "${this.config.manifest.id}" startup timed out after ${startupTimeoutMs}ms.`,
+          ),
+        );
+      }, startupTimeoutMs);
+
       const onSpawn = (): void => {
         if (settled) {
           return;
         }
         settled = true;
-        spawned.removeListener("error", onStartError);
+        cleanupListeners();
         resolveStart();
       };
 
@@ -184,7 +219,7 @@ export class SidecarRuntime implements PluginRuntimeAdapter {
           return;
         }
         settled = true;
-        spawned.removeListener("spawn", onSpawn);
+        cleanupListeners();
         if (!this.disposed) {
           this.health = "crashed";
         }
