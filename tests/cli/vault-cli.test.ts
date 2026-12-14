@@ -1038,4 +1038,160 @@ describe("@kveria/cli Vault & KVCS Commands", () => {
       ),
     ).toBe(true);
   });
+
+  test("vault create provisions Managed Vault Home ./notes and vault create-note enforces read-only policy and glob warnings", async () => {
+    const { rootDir, vaultsDir, env } = createIsolatedEnv("cli-create-base");
+
+    // 1. kveria vault create provisions $KVERIA_VAULT_PATH/<id>/notes with defaultTargetSourceId: "notes".
+    const createRes = await runCliAsync(
+      ["vault", "create", "Research Notes", "--json"],
+      env,
+    );
+    expect(createRes.exitCode).toBe(0);
+    expect(createRes.stderr).toBe("");
+    const createPayload = JSON.parse(createRes.stdout) as {
+      ok: boolean;
+      vaultId: string;
+      manifestPath: string;
+      defaultTargetSourceId: string;
+      notesDir: string;
+      manifest: {
+        defaultTargetSourceId?: string;
+        newFilePlacement?: string;
+        sources: Array<{ id: string; rootUri: string; access?: string }>;
+      };
+    };
+    expect(createPayload.ok).toBe(true);
+    expect(createPayload.vaultId).toBe("research-notes");
+    expect(createPayload.defaultTargetSourceId).toBe("notes");
+    expect(createPayload.manifestPath).toBe(
+      join(vaultsDir, "research-notes", "research-notes.vault.jsonc"),
+    );
+    expect(createPayload.notesDir).toBe(
+      join(vaultsDir, "research-notes", "notes"),
+    );
+    expect(existsSync(createPayload.notesDir)).toBe(true);
+    expect(createPayload.manifest.sources[0]).toMatchObject({
+      id: "notes",
+      rootUri: "./notes",
+      access: "read-write",
+    });
+
+    // Duplicate vault create fails closed.
+    const dupRes = await runCliAsync(
+      ["vault", "create", "Research Notes"],
+      env,
+    );
+    expect(dupRes.exitCode).toBe(1);
+    expect(dupRes.stderr).toContain("already exists");
+
+    // 2. Attach a read-only reference library and verify CLI create-note behavior.
+    const roLibDir = join(rootDir, "ro-lib");
+    mkdirSync(roLibDir, { recursive: true });
+    const manifestJson = JSON.parse(
+      readFileSync(createPayload.manifestPath, "utf8"),
+    ) as Record<string, unknown>;
+    const updatedManifest = {
+      ...manifestJson,
+      sources: [
+        ...(manifestJson.sources as unknown[]),
+        {
+          id: "ro-lib",
+          label: "Read-Only Library",
+          rootUri: roLibDir,
+          includeGlobs: ["**/*"],
+          excludeGlobs: [],
+          access: "read-only",
+        },
+      ],
+    };
+    writeFileSync(
+      createPayload.manifestPath,
+      `${JSON.stringify(updatedManifest, null, 2)}\n`,
+      "utf8",
+    );
+
+    // Explicit --source-id on read-only source fails closed with SOURCE_READ_ONLY.
+    const roFail = await runCliAsync(
+      [
+        "vault",
+        "create-note",
+        "research-notes",
+        "forbidden",
+        "--source-id",
+        "ro-lib",
+      ],
+      env,
+    );
+    expect(roFail.exitCode).toBe(1);
+    expect(roFail.stderr).toContain("SOURCE_READ_ONLY");
+
+    // Unselected create-note lands in Managed Vault Home ./notes and reconciles cleanly.
+    const okNote = await runCliAsync(
+      [
+        "vault",
+        "create-note",
+        "research-notes",
+        "Untitled.md",
+        "--auto-rename",
+        "--json",
+      ],
+      env,
+    );
+    expect(okNote.exitCode).toBe(0);
+    const notePayload = JSON.parse(okNote.stdout) as {
+      sourceRefId: string;
+      relativePath: string;
+      hiddenByGlob: boolean;
+    };
+    expect(notePayload.sourceRefId).toBe("notes");
+    expect(notePayload.relativePath).toBe("Untitled.md");
+    expect(notePayload.hiddenByGlob).toBe(false);
+
+    const autoIncNote = await runCliAsync(
+      [
+        "vault",
+        "create-note",
+        "research-notes",
+        "Untitled.md",
+        "--auto-rename",
+        "--json",
+      ],
+      env,
+    );
+    expect(autoIncNote.exitCode).toBe(0);
+    expect(
+      (JSON.parse(autoIncNote.stdout) as { relativePath: string }).relativePath,
+    ).toBe("Untitled 1.md");
+
+    // Generic file outside includeGlobs reports hiddenByGlob warning.
+    const genericNote = await runCliAsync(
+      [
+        "vault",
+        "create-note",
+        "research-notes",
+        "board.excalidraw",
+        "--generic",
+        "--json",
+      ],
+      env,
+    );
+    expect(genericNote.exitCode).toBe(0);
+    const genericPayload = JSON.parse(genericNote.stdout) as {
+      relativePath: string;
+      hiddenByGlob: boolean;
+      globWarning?: string;
+    };
+    expect(genericPayload.relativePath).toBe("board.excalidraw");
+    expect(genericPayload.hiddenByGlob).toBe(true);
+    expect(genericPayload.globWarning).toContain("includeGlobs");
+
+    // doctor --vault works cleanly on the newly created nested Vault.
+    const doctorRes = await runCliAsync(
+      ["doctor", "--vault", "research-notes", "--json"],
+      env,
+    );
+    expect(doctorRes.exitCode).toBe(0);
+    expect((JSON.parse(doctorRes.stdout) as { ok: boolean }).ok).toBe(true);
+  });
 });

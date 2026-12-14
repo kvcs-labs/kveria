@@ -11,6 +11,7 @@ import {
   executeKvcsGetEvidence,
   executeKvcsProposeAssertion,
   executeKvcsQueryClosure,
+  executeVaultCreateNote,
   executeVaultFuzzyFind,
   executeVaultGrep,
   executeVaultReadSpan,
@@ -341,6 +342,38 @@ export function createKveriaMcpServer(
     },
     (args) => runMcpTool(() => executeVaultFuzzyFind(options, args)),
   );
+
+  if (options.enableFileWriteTools === true) {
+    server.registerTool(
+      "vault_create_note",
+      {
+        description:
+          "Create a note or generic file inside a writable SourceRef while enforcing read-only source guards, context-first fallback, collision prevention, and glob visibility checks.",
+        inputSchema: {
+          sourceRefId: z.string().min(1).optional(),
+          parentDir: z.string().min(1).optional(),
+          activePath: z.string().min(1).optional(),
+          activeSourceRefId: z.string().min(1).optional(),
+          viewKind: z
+            .enum(["tree", "clusters", "graph", "file-group"])
+            .optional(),
+          placement: z.enum(["active-folder", "always-default"]).optional(),
+          fileName: z.string().min(1),
+          content: z.string().optional(),
+          genericFile: z.boolean().optional(),
+          autoRenameOnCollision: z.boolean().optional(),
+          overwrite: z.boolean().optional(),
+        },
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: false,
+        },
+      },
+      (args) => runMcpTool(() => executeVaultCreateNote(options, args)),
+    );
+  }
 
   return {
     server,

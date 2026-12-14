@@ -1,3 +1,4 @@
+import type { SourceRefAccessMode } from "../../vault/manifest.ts";
 import type { EnvMap } from "../../paths.ts";
 import type {
   CapabilityGrantMode,
@@ -26,8 +27,7 @@ export type PluginLifecycleState =
 /** Reason why a plugin is paused in `"pending-consent"` state. */
 export type PluginConsentReason = "initial-consent" | "capability-escalation";
 
-/** Filesystem access posture of a Vault `SourceRef` used for confinement checks. */
-export type SourceRefAccessMode = "read-only" | "read-write";
+export type { SourceRefAccessMode };
 
 /** Recorded user consent baseline for a plugin inside a Profile. */
 export interface ProfilePluginConsentRecord {

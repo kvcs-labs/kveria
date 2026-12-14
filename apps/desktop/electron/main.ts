@@ -19,10 +19,17 @@ import {
 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  allocateNonCollidingFileName,
+  assertSourceRefWritable,
+  checkCaseOnlyPathCollision,
+  checkCreatedPathGlobVisibility,
+  createDefaultManagedVaultHomeSource,
   createDefaultProfile,
   createQuickstartVaultManifest,
   DEFAULT_KEYBINDINGS,
   detectKeybindingConflicts,
+  ensureManagedVaultHome,
+  getSourceRefAccess,
   grepVaultSources,
   KvpkgError,
   normalizeProfileConfig,
@@ -30,11 +37,14 @@ import {
   openVaultDatabase,
   reconcileVault,
   resolveKeybindings,
+  resolveVaultCreationTarget,
   resolveVaultMounts,
   resolveVaultStoragePaths,
   runKvcsQcceQuery,
   SIDECAR_KVPKG_MAX_BYTES,
+  validateSafeVaultSegmentName,
   validateVaultManifest,
+  VaultTargetError,
   type EnvMap,
   type KvcsVaultLedger,
   type KveriaPaths,
@@ -42,6 +52,7 @@ import {
   type SourceRef,
   type VaultDatabase,
   type VaultManifest,
+  type VaultTargetErrorCode,
 } from "@kveria/core";
 import { validatePluginManifest } from "@kveria/plugin-sdk";
 import {
@@ -87,6 +98,7 @@ import {
   type DialogOpenPathResult,
   type DoctorRunResponse,
   type IpcChannelName,
+  type IpcErrorCode,
   type PathsResolveResult,
   type PluginInstallLocalResult,
   type PopoutPanelKind,
@@ -463,7 +475,10 @@ function isInsideCanonicalRoot(
   return candidatePath.startsWith(`${canonicalRoot}${sep}`);
 }
 
-function normalizeNoteFileName(rawName: string): string {
+function normalizeNoteFileName(rawName: string, genericFile = false): string {
+  if (genericFile) {
+    return rawName;
+  }
   const lower = rawName.toLowerCase();
   if (
     lower.endsWith(".md") ||
@@ -473,6 +488,29 @@ function normalizeNoteFileName(rawName: string): string {
     return rawName;
   }
   return `${rawName}.md`;
+}
+
+function mapVaultTargetErrorToIpc(
+  error: unknown,
+  channel: string,
+): IpcProtocolError {
+  if (error instanceof IpcProtocolError) {
+    return error;
+  }
+  if (error instanceof VaultTargetError) {
+    const codeMap: Record<VaultTargetErrorCode, IpcErrorCode> = {
+      SOURCE_READ_ONLY: "SOURCE_READ_ONLY",
+      SOURCE_NOT_FOUND: "SOURCE_NOT_FOUND",
+      SOURCE_OFFLINE: "SOURCE_NOT_FOUND",
+      VAULT_SCOPE_VIOLATION: "VAULT_SCOPE_VIOLATION",
+      INVALID_FILENAME: "INVALID_PAYLOAD",
+      CASE_COLLISION: "FILE_EXISTS",
+      FILE_EXISTS: "FILE_EXISTS",
+    };
+    return new IpcProtocolError(codeMap[error.code], error.message, channel);
+  }
+  const msg = error instanceof Error ? error.message : String(error);
+  return new IpcProtocolError("INTERNAL_ERROR", msg, channel);
 }
 
 function slugifyVaultName(name: string): string {
@@ -1029,54 +1067,108 @@ export function createKveriaMainHost(
       );
     }
 
-    const rootUri =
-      req.rootPath !== undefined
-        ? resolve(req.rootPath)
-        : `$KVERIA_VAULT_PATH/${vaultId}`;
-    const resolvedRootDir = resolveVaultRootUri(rootUri, env, paths);
+    const createdAt =
+      req.createdAt ?? (nowIso ? nowIso() : new Date().toISOString());
+    const newFilePlacement = req.newFilePlacement ?? "active-folder";
+    let manifest: VaultManifest;
+    let manifestPath: string;
+    let canonicalRootDir: string;
 
-    if (existsSync(resolvedRootDir)) {
-      const stat = lstatSync(resolvedRootDir);
-      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    if (req.rootPath !== undefined) {
+      const rootUri = resolve(req.rootPath);
+      const resolvedRootDir = resolveVaultRootUri(rootUri, env, paths);
+      if (existsSync(resolvedRootDir)) {
+        const stat = lstatSync(resolvedRootDir);
+        if (stat.isSymbolicLink() || !stat.isDirectory()) {
+          throw new IpcProtocolError(
+            "VAULT_SCOPE_VIOLATION",
+            `Vault root directory must be a non-symlink directory: ${resolvedRootDir}`,
+            channel,
+          );
+        }
+      } else {
+        mkdirSync(resolvedRootDir, { recursive: true });
+      }
+      canonicalRootDir = realpathSync(resolvedRootDir);
+      manifest = {
+        schemaVersion: 1,
+        id: vaultId,
+        name: req.name,
+        createdAt,
+        relocationHint: "prompt",
+        defaultTargetSourceId: "notes",
+        newFilePlacement,
+        sources: [
+          {
+            id: "notes",
+            label: "Notes",
+            rootUri,
+            includeGlobs: ["**/*.md", "**/*.txt"],
+            excludeGlobs: ["**/.git/**", "**/node_modules/**"],
+            access: "read-write",
+          },
+        ],
+      };
+
+      const validation = validateVaultManifest(manifest);
+      if (!validation.valid) {
         throw new IpcProtocolError(
-          "VAULT_SCOPE_VIOLATION",
-          `Vault root directory must be a non-symlink directory: ${resolvedRootDir}`,
+          "VAULT_MANIFEST_INVALID",
+          validation.errors.join("; "),
           channel,
         );
       }
+      manifestPath = store.saveVaultManifest(manifest);
     } else {
-      mkdirSync(resolvedRootDir, { recursive: true });
+      const vaultBaseDir = join(paths.defaultVaultsDir, vaultId);
+      if (existsSync(vaultBaseDir)) {
+        const stat = lstatSync(vaultBaseDir);
+        if (stat.isSymbolicLink() || !stat.isDirectory()) {
+          throw new IpcProtocolError(
+            "VAULT_SCOPE_VIOLATION",
+            `Vault directory must be a non-symlink directory: ${vaultBaseDir}`,
+            channel,
+          );
+        }
+      } else {
+        mkdirSync(vaultBaseDir, { recursive: true });
+      }
+      const homeSource = createDefaultManagedVaultHomeSource();
+      const draftManifest: VaultManifest = {
+        schemaVersion: 1,
+        id: vaultId,
+        name: req.name,
+        createdAt,
+        relocationHint: "prompt",
+        defaultTargetSourceId: homeSource.id,
+        newFilePlacement,
+        sources: [homeSource],
+      };
+      const validation = validateVaultManifest(draftManifest);
+      if (!validation.valid) {
+        throw new IpcProtocolError(
+          "VAULT_MANIFEST_INVALID",
+          validation.errors.join("; "),
+          channel,
+        );
+      }
+
+      let ensured;
+      try {
+        ensured = ensureManagedVaultHome({
+          manifest: draftManifest,
+          vaultBaseDir,
+          env,
+        });
+      } catch (error: unknown) {
+        throw mapVaultTargetErrorToIpc(error, channel);
+      }
+      manifest = ensured.manifest;
+      canonicalRootDir = ensured.dirPath;
+      const targetManifestPath = join(vaultBaseDir, `${vaultId}.vault.jsonc`);
+      manifestPath = store.saveVaultManifest(manifest, targetManifestPath);
     }
 
-    const canonicalRootDir = realpathSync(resolvedRootDir);
-    const manifest: VaultManifest = {
-      schemaVersion: 1,
-      id: vaultId,
-      name: req.name,
-      createdAt:
-        req.createdAt ?? (nowIso ? nowIso() : new Date().toISOString()),
-      relocationHint: "prompt",
-      sources: [
-        {
-          id: "primary-notes",
-          label: "Notes",
-          rootUri,
-          includeGlobs: ["**/*.md", "**/*.txt"],
-          excludeGlobs: ["**/.git/**", "**/node_modules/**"],
-        },
-      ],
-    };
-
-    const validation = validateVaultManifest(manifest);
-    if (!validation.valid) {
-      throw new IpcProtocolError(
-        "VAULT_MANIFEST_INVALID",
-        validation.errors.join("; "),
-        channel,
-      );
-    }
-
-    const manifestPath = store.saveVaultManifest(manifest);
     setActiveVault(manifest, manifestPath);
 
     const welcomeName = normalizeNoteFileName(
@@ -1243,6 +1335,7 @@ export function createKveriaMainHost(
           kind: "folder",
           status: "missing",
           sourceRefId: src.id,
+          access: getSourceRefAccess(src),
           expanded: false,
           children: [],
         });
@@ -1259,6 +1352,7 @@ export function createKveriaMainHost(
           kind: "folder",
           status: "missing",
           sourceRefId: src.id,
+          access: getSourceRefAccess(src),
           expanded: false,
           children: [],
         });
@@ -1282,6 +1376,7 @@ export function createKveriaMainHost(
         kind: "folder",
         status: "synced",
         sourceRefId: src.id,
+        access: getSourceRefAccess(src),
         expanded: true,
         children,
       });
@@ -1319,6 +1414,13 @@ export function createKveriaMainHost(
     };
   };
 
+  const resolveManifestBaseDir = (manifest: VaultManifest): string =>
+    activeVaultManifest !== null &&
+    activeVaultManifest.id === manifest.id &&
+    activeVaultPath !== null
+      ? dirname(activeVaultPath)
+      : dirname(store.resolveVaultManifestPath(manifest.id));
+
   const handleVaultSaveNote = async (
     _event: IpcMainInvokeEventLike,
     payload?: unknown,
@@ -1329,12 +1431,17 @@ export function createKveriaMainHost(
       req.vaultId,
       channel,
     );
-    const { canonicalPath } = resolveWritablePathInsideVault(
+    const { canonicalPath, root } = resolveWritablePathInsideVault(
       req.filePath,
       roots,
       channel,
       false,
     );
+    try {
+      assertSourceRefWritable(root.sourceRef, "save note");
+    } catch (error: unknown) {
+      throw mapVaultTargetErrorToIpc(error, channel);
+    }
 
     writeFileAtomicallyClean(canonicalPath, req.content);
     const byteSize = Buffer.byteLength(req.content, "utf8");
@@ -1357,49 +1464,6 @@ export function createKveriaMainHost(
     };
   };
 
-  const resolveTargetParentDir = (
-    manifest: VaultManifest,
-    roots: readonly ScopedVaultRoot[],
-    parentDir: string | undefined,
-    sourceRefId: string | undefined,
-    channel: string,
-  ): { readonly dirPath: string; readonly root: ScopedVaultRoot } => {
-    if (parentDir !== undefined) {
-      const checked = resolveWritablePathInsideVault(
-        parentDir,
-        roots,
-        channel,
-        true,
-      );
-      if (existsSync(checked.canonicalPath)) {
-        const stat = lstatSync(checked.canonicalPath);
-        if (!stat.isDirectory()) {
-          throw new IpcProtocolError(
-            "INVALID_PAYLOAD",
-            `parentDir is not a directory: ${parentDir}`,
-            channel,
-          );
-        }
-      }
-      return { dirPath: checked.canonicalPath, root: checked.root };
-    }
-
-    const targetRoot =
-      sourceRefId !== undefined
-        ? roots.find((r) => r.sourceRef.id === sourceRefId)
-        : roots[0];
-    if (targetRoot === undefined) {
-      throw new IpcProtocolError(
-        "SOURCE_NOT_FOUND",
-        sourceRefId !== undefined
-          ? `SourceRef "${sourceRefId}" is missing or offline in Vault "${manifest.id}".`
-          : `Vault "${manifest.id}" has no online SourceRef directory.`,
-        channel,
-      );
-    }
-    return { dirPath: targetRoot.canonicalRoot, root: targetRoot };
-  };
-
   const handleVaultCreateNote = async (
     _event: IpcMainInvokeEventLike,
     payload?: unknown,
@@ -1410,33 +1474,94 @@ export function createKveriaMainHost(
       req.vaultId,
       channel,
     );
-    const { dirPath, root } = resolveTargetParentDir(
-      manifest,
-      roots,
-      req.parentDir,
-      req.sourceRefId,
-      channel,
-    );
+    const vaultBaseDir = resolveManifestBaseDir(manifest);
 
-    const normalizedName = normalizeNoteFileName(req.fileName);
-    const targetFile = join(dirPath, normalizedName);
-    const { canonicalPath } = resolveWritablePathInsideVault(
+    let target;
+    let baseFileName: string;
+    try {
+      target = resolveVaultCreationTarget({
+        manifest,
+        vaultBaseDir,
+        env,
+        parentDir: req.parentDir,
+        sourceRefId: req.sourceRefId,
+        activePath: req.activePath,
+        activeSourceRefId: req.activeSourceRefId,
+        viewKind: req.viewKind,
+        placement: req.placement,
+      });
+      baseFileName = validateSafeVaultSegmentName(
+        normalizeNoteFileName(req.fileName, req.genericFile === true),
+        "fileName",
+      );
+    } catch (error: unknown) {
+      throw mapVaultTargetErrorToIpc(error, channel);
+    }
+
+    let finalFileName = baseFileName;
+    if (req.autoRenameOnCollision === true && req.overwrite !== true) {
+      try {
+        finalFileName = allocateNonCollidingFileName({
+          targetDir: target.dirPath,
+          desiredName: baseFileName,
+          relativeDir: target.relativeDir,
+          sourceRefId: target.sourceRefId,
+        }).fileName;
+      } catch (error: unknown) {
+        throw mapVaultTargetErrorToIpc(error, channel);
+      }
+    }
+
+    const targetFile = join(target.dirPath, finalFileName);
+    const { canonicalPath, root } = resolveWritablePathInsideVault(
       targetFile,
       roots,
       channel,
       false,
     );
-
-    if (existsSync(canonicalPath) && req.overwrite !== true) {
-      throw new IpcProtocolError(
-        "FILE_EXISTS",
-        `Note already exists: ${canonicalPath}`,
-        channel,
-      );
+    try {
+      assertSourceRefWritable(root.sourceRef, "create note");
+    } catch (error: unknown) {
+      throw mapVaultTargetErrorToIpc(error, channel);
     }
 
-    const title = normalizedName.replace(/\.(md|markdown|txt)$/i, "");
-    const content = req.content ?? `# ${title}\n\n`;
+    const relPosix = relative(root.canonicalRoot, canonicalPath)
+      .replace(/\\/g, "/")
+      .normalize("NFC");
+
+    if (existsSync(canonicalPath)) {
+      if (req.overwrite !== true) {
+        throw new IpcProtocolError(
+          "FILE_EXISTS",
+          `Note already exists: ${canonicalPath}`,
+          channel,
+        );
+      }
+    } else if (existsSync(target.dirPath)) {
+      const siblingEntries = readdirSync(target.dirPath).map((entry) =>
+        target.relativeDir.length === 0
+          ? entry
+          : `${target.relativeDir}/${entry}`,
+      );
+      const caseCollision = checkCaseOnlyPathCollision(
+        relPosix,
+        siblingEntries,
+        root.sourceRef.id,
+      );
+      if (caseCollision !== undefined) {
+        throw new IpcProtocolError(
+          "FILE_EXISTS",
+          `Case-only filename collision in "${root.sourceRef.id}": ${caseCollision.collidingPaths.join(" vs ")}`,
+          channel,
+        );
+      }
+    }
+
+    const isMarkdownOrText = /\.(md|markdown|txt)$/i.test(finalFileName);
+    const title = finalFileName.replace(/\.(md|markdown|txt)$/i, "");
+    const content = req.content ?? (isMarkdownOrText ? `# ${title}\n\n` : "");
+    const visibility = checkCreatedPathGlobVisibility(root.sourceRef, relPosix);
+
     writeFileAtomicallyClean(canonicalPath, content);
     await reconcileActiveVault(manifest);
 
@@ -1444,10 +1569,12 @@ export function createKveriaMainHost(
       vaultId: manifest.id,
       filePath: canonicalPath,
       sourceRefId: root.sourceRef.id,
-      relativePath: relative(root.canonicalRoot, canonicalPath).replace(
-        /\\/g,
-        "/",
-      ),
+      relativePath: relPosix,
+      hiddenByGlob: visibility.hiddenByGlob,
+      ...(visibility.warningMessage !== undefined
+        ? { globWarning: visibility.warningMessage }
+        : {}),
+      ...(target.fellBackToDefault ? { fellBackToDefault: true } : {}),
     };
   };
 
@@ -1461,21 +1588,43 @@ export function createKveriaMainHost(
       req.vaultId,
       channel,
     );
-    const { dirPath, root } = resolveTargetParentDir(
-      manifest,
-      roots,
-      req.parentDir,
-      req.sourceRefId,
-      channel,
-    );
+    const vaultBaseDir = resolveManifestBaseDir(manifest);
 
-    const targetFolder = join(dirPath, req.folderName);
-    const { canonicalPath } = resolveWritablePathInsideVault(
+    let target;
+    let folderName: string;
+    try {
+      target = resolveVaultCreationTarget({
+        manifest,
+        vaultBaseDir,
+        env,
+        parentDir: req.parentDir,
+        sourceRefId: req.sourceRefId,
+        activePath: req.activePath,
+        activeSourceRefId: req.activeSourceRefId,
+        viewKind: req.viewKind,
+        placement: req.placement,
+      });
+      folderName = validateSafeVaultSegmentName(req.folderName, "folderName");
+    } catch (error: unknown) {
+      throw mapVaultTargetErrorToIpc(error, channel);
+    }
+
+    const targetFolder = join(target.dirPath, folderName);
+    const { canonicalPath, root } = resolveWritablePathInsideVault(
       targetFolder,
       roots,
       channel,
       false,
     );
+    try {
+      assertSourceRefWritable(root.sourceRef, "create folder");
+    } catch (error: unknown) {
+      throw mapVaultTargetErrorToIpc(error, channel);
+    }
+
+    const relPosix = relative(root.canonicalRoot, canonicalPath)
+      .replace(/\\/g, "/")
+      .normalize("NFC");
 
     if (existsSync(canonicalPath)) {
       throw new IpcProtocolError(
@@ -1484,16 +1633,43 @@ export function createKveriaMainHost(
         channel,
       );
     }
+    if (existsSync(target.dirPath)) {
+      const siblingEntries = readdirSync(target.dirPath).map((entry) =>
+        target.relativeDir.length === 0
+          ? entry
+          : `${target.relativeDir}/${entry}`,
+      );
+      const caseCollision = checkCaseOnlyPathCollision(
+        relPosix,
+        siblingEntries,
+        root.sourceRef.id,
+      );
+      if (caseCollision !== undefined) {
+        throw new IpcProtocolError(
+          "FILE_EXISTS",
+          `Case-only folder collision in "${root.sourceRef.id}": ${caseCollision.collidingPaths.join(" vs ")}`,
+          channel,
+        );
+      }
+    }
+
+    const visibility = checkCreatedPathGlobVisibility(
+      root.sourceRef,
+      relPosix,
+      { isDirectory: true },
+    );
 
     mkdirSync(canonicalPath, { recursive: true });
     return {
       vaultId: manifest.id,
       folderPath: canonicalPath,
       sourceRefId: root.sourceRef.id,
-      relativePath: relative(root.canonicalRoot, canonicalPath).replace(
-        /\\/g,
-        "/",
-      ),
+      relativePath: relPosix,
+      hiddenByGlob: visibility.hiddenByGlob,
+      ...(visibility.warningMessage !== undefined
+        ? { globWarning: visibility.warningMessage }
+        : {}),
+      ...(target.fellBackToDefault ? { fellBackToDefault: true } : {}),
     };
   };
 

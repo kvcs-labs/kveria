@@ -538,7 +538,12 @@ export function createXdgPersistenceStore(
       );
     }
     if (VAULT_ID_RE.test(trimmed)) {
-      return join(resolvePaths().defaultVaultsDir, `${trimmed}.vault.jsonc`);
+      const vaultsDir = resolvePaths().defaultVaultsDir;
+      const nestedPath = join(vaultsDir, trimmed, `${trimmed}.vault.jsonc`);
+      if (existsSync(nestedPath)) {
+        return nestedPath;
+      }
+      return join(vaultsDir, `${trimmed}.vault.jsonc`);
     }
     if (!isSafeExplicitManifestPath(trimmed)) {
       throw new Error(
@@ -616,10 +621,17 @@ export function createXdgPersistenceStore(
     targetPath?: string,
   ): string => {
     assertValidVaultManifestObject(manifest);
+    const vaultsDir = resolvePaths().defaultVaultsDir;
+    const nestedPath = join(
+      vaultsDir,
+      manifest.id,
+      `${manifest.id}.vault.jsonc`,
+    );
+    const defaultPath = existsSync(nestedPath)
+      ? nestedPath
+      : join(vaultsDir, `${manifest.id}.vault.jsonc`);
     const destination =
-      targetPath !== undefined
-        ? targetPath.trim()
-        : join(resolvePaths().defaultVaultsDir, `${manifest.id}.vault.jsonc`);
+      targetPath !== undefined ? targetPath.trim() : defaultPath;
     if (destination.length === 0 || destination.includes("\0")) {
       throw new Error("Vault manifest target path must be non-empty.");
     }

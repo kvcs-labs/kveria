@@ -1,8 +1,23 @@
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
 import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import {
+  allocateNonCollidingFileName,
+  assertSourceRefWritable,
+  checkCaseOnlyPathCollision,
+  checkCreatedPathGlobVisibility,
   collectVaultSourceRelativePaths,
+  createDefaultManagedVaultHomeSource,
   detectCaseOnlyPathCollisions,
+  ensureManagedVaultHome,
   grepVaultSources,
   openKvcsVaultLedger,
   openVaultDatabase,
@@ -11,9 +26,13 @@ import {
   reconcileVault,
   resolveKveriaPaths,
   resolveSourceRootUri as resolveCoreSourceRootUri,
+  resolveVaultCreationTarget,
   resolveVaultMounts,
   resolveVaultStoragePaths,
   runKvcsQcceQuery,
+  validateSafeVaultSegmentName,
+  validateVaultManifest,
+  VaultTargetError,
   type CaseOnlyPathCollision,
   type DoctorReport,
   type EnvMap,
@@ -27,6 +46,7 @@ import {
   type VaultGrepMode,
   type VaultManifest,
   type VaultMountResolutionReport,
+  type VaultNewFilePlacement,
 } from "@kveria/core";
 import { readFlagValue } from "./flag-utils.ts";
 import type { CliExecutionResult } from "./types.ts";
@@ -36,6 +56,10 @@ const DATE_YYYY_MM_DD_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const NON_NEGATIVE_INT_PATTERN = /^(?:0|[1-9]\d*)$/;
 const POSITIVE_INT_PATTERN = /^[1-9]\d*$/;
 
+const VAULT_CREATE_USAGE =
+  "Usage: kveria vault create <name> [--id <vaultId>] [--placement <active-folder|always-default>] [--json]";
+const VAULT_CREATE_NOTE_USAGE =
+  "Usage: kveria vault create-note <vault> <fileName> [--source-id <id>] [--parent-dir <dir>] [--content <text>] [--generic] [--auto-rename] [--json]";
 const RECONCILE_USAGE =
   "Usage: kveria vault reconcile <vault> [--dry-run] [--confirm-missing] [--json]";
 const VAULT_GREP_USAGE =
@@ -94,6 +118,10 @@ export function resolveVaultManifestPath(
   }
 
   const { defaultVaultsDir } = resolveKveriaPaths(env);
+  const nestedPath = join(defaultVaultsDir, trimmed, `${trimmed}.vault.jsonc`);
+  if (existsSync(nestedPath)) {
+    return nestedPath;
+  }
   return join(defaultVaultsDir, `${trimmed}.vault.jsonc`);
 }
 
@@ -1074,4 +1102,407 @@ export function runVaultGrepCommand(
   env: EnvMap = process.env,
 ): Promise<CliExecutionResult> {
   return Promise.resolve(executeVaultGrepCommand(args, env));
+}
+
+function writeFileAtomically(filePath: string, content: string): void {
+  const dir = dirname(filePath);
+  mkdirSync(dir, { recursive: true });
+  const tempPath = `${filePath}.tmp-${process.pid}-${globalThis.crypto.randomUUID()}`;
+  try {
+    writeFileSync(tempPath, content, "utf8");
+    renameSync(tempPath, filePath);
+  } catch (error) {
+    rmSync(tempPath, { force: true });
+    throw error;
+  }
+}
+
+function slugifyVaultId(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+}
+
+/**
+ * Executes `kveria vault create <name> [--id <vaultId>] [--placement <active-folder|always-default>] [--json]`.
+ * Provisions a new Vault manifest alongside its writable Managed Vault Home
+ * `./notes` `SourceRef` under `$KVERIA_VAULT_PATH/<vault-id>/notes` bound as
+ * `defaultTargetSourceId`.
+ *
+ * @param args CLI arguments following `vault create`.
+ * @param env Environment variable overrides (defaults to `process.env`).
+ * @returns Exit code `0` on creation or `1` on invalid arguments or existing Vault.
+ */
+export function runVaultCreateCommand(
+  args: readonly string[],
+  env: EnvMap = process.env,
+): Promise<CliExecutionResult> {
+  let nameArg: string | undefined;
+  let idArg: string | undefined;
+  let placement: VaultNewFilePlacement = "active-folder";
+  let asJson = false;
+
+  try {
+    for (let i = 0; i < args.length; i += 1) {
+      const arg = args[i]!;
+      if (arg === "--help" || arg === "-h") {
+        return Promise.resolve({
+          exitCode: 0,
+          stdout: `${VAULT_CREATE_USAGE}\n`,
+          stderr: "",
+        });
+      }
+      if (arg === "--json") {
+        asJson = true;
+      } else if (arg === "--id" || arg.startsWith("--id=")) {
+        const parsed = readFlagValue(args, i, "--id");
+        i = parsed.nextIndex;
+        idArg = parsed.value.trim();
+      } else if (arg === "--placement" || arg.startsWith("--placement=")) {
+        const parsed = readFlagValue(args, i, "--placement");
+        i = parsed.nextIndex;
+        if (
+          parsed.value !== "active-folder" &&
+          parsed.value !== "always-default"
+        ) {
+          return Promise.resolve(
+            formatErrorResult(
+              `Invalid --placement "${parsed.value}". Expected "active-folder" or "always-default".`,
+              VAULT_CREATE_USAGE,
+            ),
+          );
+        }
+        placement = parsed.value;
+      } else if (arg.startsWith("-")) {
+        return Promise.resolve(
+          formatErrorResult(`Unknown option: ${arg}`, VAULT_CREATE_USAGE),
+        );
+      } else if (nameArg === undefined) {
+        nameArg = arg;
+      } else {
+        return Promise.resolve(
+          formatErrorResult(`Unexpected argument: ${arg}`, VAULT_CREATE_USAGE),
+        );
+      }
+    }
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    return Promise.resolve(formatErrorResult(message, VAULT_CREATE_USAGE));
+  }
+
+  const cleanName = nameArg?.trim() ?? "";
+  if (cleanName.length === 0) {
+    return Promise.resolve(
+      formatErrorResult(
+        "Missing required <name> argument.",
+        VAULT_CREATE_USAGE,
+      ),
+    );
+  }
+
+  const vaultId =
+    idArg !== undefined && idArg.length > 0 ? idArg : slugifyVaultId(cleanName);
+  if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(vaultId)) {
+    return Promise.resolve(
+      formatErrorResult(`Invalid Vault id "${vaultId}".`, VAULT_CREATE_USAGE),
+    );
+  }
+
+  const paths = resolveKveriaPaths(env);
+  const vaultBaseDir = join(paths.defaultVaultsDir, vaultId);
+  const nestedManifestPath = join(vaultBaseDir, `${vaultId}.vault.jsonc`);
+  const flatManifestPath = join(
+    paths.defaultVaultsDir,
+    `${vaultId}.vault.jsonc`,
+  );
+
+  if (existsSync(nestedManifestPath) || existsSync(flatManifestPath)) {
+    return Promise.resolve(
+      formatErrorResult(`Vault "${vaultId}" already exists.`),
+    );
+  }
+
+  try {
+    if (existsSync(vaultBaseDir)) {
+      const stat = lstatSync(vaultBaseDir);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        return Promise.resolve(
+          formatErrorResult(
+            `Vault directory must be a non-symlink directory: ${vaultBaseDir}`,
+          ),
+        );
+      }
+    } else {
+      mkdirSync(vaultBaseDir, { recursive: true });
+    }
+
+    const homeSource = createDefaultManagedVaultHomeSource();
+    const draftManifest: VaultManifest = {
+      schemaVersion: 1,
+      id: vaultId,
+      name: cleanName,
+      createdAt: new Date().toISOString(),
+      relocationHint: "prompt",
+      defaultTargetSourceId: homeSource.id,
+      newFilePlacement: placement,
+      sources: [homeSource],
+    };
+
+    const validation = validateVaultManifest(draftManifest);
+    if (!validation.valid) {
+      return Promise.resolve(
+        formatErrorResult(
+          `Invalid Vault manifest: ${validation.errors.join("; ")}`,
+        ),
+      );
+    }
+
+    const ensured = ensureManagedVaultHome({
+      manifest: draftManifest,
+      vaultBaseDir,
+      env,
+    });
+    writeFileAtomically(
+      nestedManifestPath,
+      `${JSON.stringify(ensured.manifest, null, 2)}\n`,
+    );
+
+    const payload = {
+      ok: true,
+      action: "vault-create",
+      vaultId: ensured.manifest.id,
+      manifestPath: nestedManifestPath,
+      vaultBaseDir,
+      defaultTargetSourceId: ensured.defaultTargetSourceId,
+      notesDir: ensured.dirPath,
+      manifest: ensured.manifest,
+    };
+
+    const stdout = asJson
+      ? `${JSON.stringify(payload, null, 2)}\n`
+      : [
+          `Vault Created: ${ensured.manifest.id}`,
+          `  Manifest: ${nestedManifestPath}`,
+          `  Default Target (${ensured.defaultTargetSourceId}): ${ensured.dirPath}`,
+          "",
+        ].join("\n");
+
+    return Promise.resolve({ exitCode: 0, stdout, stderr: "" });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    return Promise.resolve(
+      formatErrorResult(`Vault create failed: ${message}`),
+    );
+  }
+}
+
+/**
+ * Executes `kveria vault create-note <vault> <fileName> [--source-id <id>] [--parent-dir <dir>] [--content <text>] [--generic] [--auto-rename] [--json]`.
+ * Uses `@kveria/core` target resolution and `SourceRef.access` enforcement so
+ * explicit writes to `read-only` sources fail closed with `SOURCE_READ_ONLY`,
+ * unselected calls land in `defaultTargetSourceId`, and glob visibility warnings
+ * are surfaced cleanly.
+ *
+ * @param args CLI arguments following `vault create-note`.
+ * @param env Environment variable overrides (defaults to `process.env`).
+ * @returns Exit code `0` on success or `1` on read-only rejection / collision / invalid args.
+ */
+export async function runVaultCreateNoteCommand(
+  args: readonly string[],
+  env: EnvMap = process.env,
+): Promise<CliExecutionResult> {
+  const positionals: string[] = [];
+  let sourceRefId: string | undefined;
+  let parentDir: string | undefined;
+  let contentArg: string | undefined;
+  let genericFile = false;
+  let autoRename = false;
+  let asJson = false;
+
+  try {
+    for (let i = 0; i < args.length; i += 1) {
+      const arg = args[i]!;
+      if (arg === "--help" || arg === "-h") {
+        return {
+          exitCode: 0,
+          stdout: `${VAULT_CREATE_NOTE_USAGE}\n`,
+          stderr: "",
+        };
+      }
+      if (arg === "--json") {
+        asJson = true;
+      } else if (arg === "--generic") {
+        genericFile = true;
+      } else if (arg === "--auto-rename") {
+        autoRename = true;
+      } else if (arg === "--source-id" || arg.startsWith("--source-id=")) {
+        const parsed = readFlagValue(args, i, "--source-id");
+        i = parsed.nextIndex;
+        sourceRefId = parsed.value.trim();
+      } else if (arg === "--parent-dir" || arg.startsWith("--parent-dir=")) {
+        const parsed = readFlagValue(args, i, "--parent-dir");
+        i = parsed.nextIndex;
+        parentDir = parsed.value.trim();
+      } else if (arg === "--content" || arg.startsWith("--content=")) {
+        const parsed = readFlagValue(args, i, "--content");
+        i = parsed.nextIndex;
+        contentArg = parsed.value;
+      } else if (arg.startsWith("-")) {
+        return formatErrorResult(
+          `Unknown option: ${arg}`,
+          VAULT_CREATE_NOTE_USAGE,
+        );
+      } else {
+        positionals.push(arg);
+      }
+    }
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    return formatErrorResult(message, VAULT_CREATE_NOTE_USAGE);
+  }
+
+  if (positionals.length < 2) {
+    return formatErrorResult(
+      "Missing required <vault> and <fileName> arguments.",
+      VAULT_CREATE_NOTE_USAGE,
+    );
+  }
+  if (positionals.length > 2) {
+    return formatErrorResult(
+      `Unexpected extra argument: ${positionals[2]}`,
+      VAULT_CREATE_NOTE_USAGE,
+    );
+  }
+
+  const vaultArg = positionals[0]!;
+  const rawFileName = positionals[1]!;
+
+  let loaded: LoadedVaultManifestContext;
+  try {
+    loaded = loadValidatedVaultManifestWithPath(vaultArg, env);
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    return formatErrorResult(message);
+  }
+
+  try {
+    const target = resolveVaultCreationTarget({
+      manifest: loaded.manifest,
+      vaultBaseDir: loaded.vaultBaseDir,
+      env,
+      parentDir,
+      sourceRefId,
+    });
+    assertSourceRefWritable(target.sourceRef, "CLI vault create-note");
+
+    const normalizedRaw = genericFile
+      ? rawFileName
+      : /\.(md|markdown|txt)$/i.test(rawFileName)
+        ? rawFileName
+        : `${rawFileName}.md`;
+    const validatedName = validateSafeVaultSegmentName(
+      normalizedRaw,
+      "fileName",
+    );
+
+    const finalName = autoRename
+      ? allocateNonCollidingFileName({
+          targetDir: target.dirPath,
+          desiredName: validatedName,
+          relativeDir: target.relativeDir,
+          sourceRefId: target.sourceRefId,
+        }).fileName
+      : validatedName;
+
+    const targetFilePath = join(target.dirPath, finalName);
+    const relPosix = relative(target.canonicalRoot, targetFilePath)
+      .replace(/\\/g, "/")
+      .normalize("NFC");
+
+    if (existsSync(targetFilePath)) {
+      return formatErrorResult(`File already exists: ${targetFilePath}`);
+    }
+    if (existsSync(target.dirPath)) {
+      const siblings = readdirSync(target.dirPath).map((entry) =>
+        target.relativeDir.length === 0
+          ? entry
+          : `${target.relativeDir}/${entry}`,
+      );
+      const caseCollision = checkCaseOnlyPathCollision(
+        relPosix,
+        siblings,
+        target.sourceRefId,
+      );
+      if (caseCollision !== undefined) {
+        return formatErrorResult(
+          `Case-only filename collision in "${target.sourceRefId}": ${caseCollision.collidingPaths.join(" vs ")}`,
+        );
+      }
+    }
+
+    const isMdOrTxt = /\.(md|markdown|txt)$/i.test(finalName);
+    const title = finalName.replace(/\.(md|markdown|txt)$/i, "");
+    const content = contentArg ?? (isMdOrTxt ? `# ${title}\n\n` : "");
+    const visibility = checkCreatedPathGlobVisibility(
+      target.sourceRef,
+      relPosix,
+    );
+
+    writeFileAtomically(targetFilePath, content);
+
+    const storagePaths = resolveVaultStoragePaths(loaded.manifest.id, env);
+    let database: VaultDatabase | undefined;
+    let ledger: KvcsVaultLedger | undefined;
+    try {
+      database = await openVaultDatabase({
+        filename: storagePaths.databaseFile,
+      });
+      ledger = await openKvcsVaultLedger({
+        repoId: loaded.manifest.id,
+        database,
+      });
+      reconcileVault({
+        manifest: loaded.manifest,
+        database,
+        ledger,
+        vaultBaseDir: loaded.vaultBaseDir,
+        env,
+      });
+    } finally {
+      closeVaultHandles(ledger, database);
+    }
+
+    const payload = {
+      ok: true,
+      action: "vault-create-note",
+      vaultId: loaded.manifest.id,
+      sourceRefId: target.sourceRefId,
+      filePath: targetFilePath,
+      relativePath: relPosix,
+      hiddenByGlob: visibility.hiddenByGlob,
+      ...(visibility.warningMessage !== undefined
+        ? { globWarning: visibility.warningMessage }
+        : {}),
+    };
+
+    const stdout = asJson
+      ? `${JSON.stringify(payload, null, 2)}\n`
+      : [
+          `Created: ${target.sourceRefId}:${relPosix} (${targetFilePath})`,
+          ...(visibility.warningMessage !== undefined
+            ? [`Warning: ${visibility.warningMessage}`]
+            : []),
+          "",
+        ].join("\n");
+
+    return { exitCode: 0, stdout, stderr: "" };
+  } catch (error: unknown) {
+    if (error instanceof VaultTargetError) {
+      return formatErrorResult(error.message);
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    return formatErrorResult(`Vault create-note failed: ${message}`);
+  }
 }

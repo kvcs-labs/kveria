@@ -14,6 +14,7 @@ import {
   computeManifestSha256,
   computeQuoteHash,
   createKveriaMcpServer,
+  executeVaultCreateNote,
   KveriaMcpError,
   openKvcsVaultLedger,
   openVaultDatabase,
@@ -27,6 +28,7 @@ import {
   type McpProposalDecision,
   type McpQueryClosureResult,
   type McpReadSpanResult,
+  type McpVaultCreateNoteResult,
   type McpVaultFuzzyFindResult,
   type McpVaultGrepResult,
   type VaultDatabase,
@@ -1505,6 +1507,123 @@ describe("Kveria Local MCP Server & kveria mcp serve CLI", () => {
       expect(
         parseToolJson<{ error: { code: string } }>(forbiddenFuzzy).error.code,
       ).toBe("SCOPE_FORBIDDEN");
+    } finally {
+      await client.close();
+      await mcp.close();
+      fixture.ledger.close();
+      fixture.database.close();
+    }
+  });
+
+  test("enforces SourceRef.access === 'read-only' on kvcs_propose_assertion and vault_create_note", async () => {
+    const fixture = await createTestVaultFixture();
+    const roManifest: VaultManifest = {
+      ...fixture.manifest,
+      defaultTargetSourceId: "src-main",
+      sources: fixture.manifest.sources.map((src) =>
+        src.id === "src-private"
+          ? { ...src, access: "read-only" }
+          : { ...src, access: "read-write" },
+      ),
+    };
+    const roPrivateLocator = fixture.database
+      .listLocatorsBySource("src-private")
+      .find((loc) => loc.status === "active");
+    expect(roPrivateLocator).toBeDefined();
+    const roChunk = fixture.database.adapter
+      .prepare<{ chunk_id: string; content: string }>(
+        "SELECT chunk_id, content FROM source_chunks WHERE doc_id = ? LIMIT 1",
+      )
+      .get(roPrivateLocator!.docId);
+    expect(roChunk).toBeDefined();
+
+    const mcp = createKveriaMcpServer({
+      manifest: roManifest,
+      vaultDir: fixture.rootDir,
+      database: fixture.database,
+      ledger: fixture.ledger,
+      acl: makeAcl(fixture, {
+        allowedSourceRefIds: ["src-main", "src-private"],
+      }),
+      env: fixture.env,
+      enableFileWriteTools: true,
+    });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "ro-write-client", version: "0.0.1" });
+
+    try {
+      await Promise.all([mcp.server.connect(st), client.connect(ct)]);
+
+      // 1. kvcs_propose_assertion against read-only SourceRef fails closed with SOURCE_READ_ONLY.
+      const roQuote = roChunk!.content.slice(0, 6);
+      const roProposeRes = await client.callTool({
+        name: "kvcs_propose_assertion",
+        arguments: {
+          subjectId: "ent:nebula",
+          predicate: "described_in",
+          objectRef: "ent:doc",
+          docId: roPrivateLocator!.docId,
+          blockId: roChunk!.chunk_id,
+          charStart: 0,
+          charEnd: 6,
+          quote: roQuote,
+          quoteSha256: computeQuoteHash(roQuote),
+        },
+      });
+      expect(roProposeRes.isError).toBe(true);
+      expect(
+        parseToolJson<{ error: { code: string } }>(roProposeRes).error.code,
+      ).toBe("SOURCE_READ_ONLY");
+
+      // 2. vault_create_note targeting read-only SourceRef explicitly fails closed with SOURCE_READ_ONLY.
+      const roCreateRes = await client.callTool({
+        name: "vault_create_note",
+        arguments: {
+          sourceRefId: "src-private",
+          fileName: "forbidden",
+        },
+      });
+      expect(roCreateRes.isError).toBe(true);
+      expect(
+        parseToolJson<{ error: { code: string } }>(roCreateRes).error.code,
+      ).toBe("SOURCE_READ_ONLY");
+
+      // 3. Context-first activeSourceRefId on read-only SourceRef falls back cleanly to defaultTargetSourceId.
+      const fallbackCreateRes = await client.callTool({
+        name: "vault_create_note",
+        arguments: {
+          activeSourceRefId: "src-private",
+          fileName: "agent-summary.excalidraw",
+          genericFile: true,
+          content: "{}",
+        },
+      });
+      expect(fallbackCreateRes.isError).toBeUndefined();
+      const created =
+        parseToolJson<McpVaultCreateNoteResult>(fallbackCreateRes);
+      expect(created.sourceRefId).toBe("src-main");
+      expect(created.fellBackToDefault).toBe(true);
+      expect(created.relativePath).toBe("agent-summary.excalidraw");
+      expect(created.hiddenByGlob).toBe(true);
+      expect(created.globWarning).toContain("includeGlobs");
+
+      // 4. executeVaultCreateNote also enforces ACL allowedSourceRefIds even on fallback.
+      expect(() =>
+        executeVaultCreateNote(
+          {
+            manifest: roManifest,
+            vaultDir: fixture.rootDir,
+            database: fixture.database,
+            ledger: fixture.ledger,
+            acl: makeAcl(fixture, { allowedSourceRefIds: ["src-private"] }),
+            env: fixture.env,
+          },
+          {
+            activeSourceRefId: "src-private",
+            fileName: "blocked-by-acl",
+          },
+        ),
+      ).toThrow(KveriaMcpError);
     } finally {
       await client.close();
       await mcp.close();

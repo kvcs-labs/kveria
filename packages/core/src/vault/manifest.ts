@@ -2,7 +2,7 @@ import { SUPPORTED_LOCALES, type LocaleId } from "../i18n/index.ts";
 import {
   isVaultRelativeRootUri,
   normalizeVaultRelativePath,
-} from "./mounts.ts";
+} from "./path-utils.ts";
 
 /** Supported appearance modes in user profiles. */
 export type ThemeMode = "system" | "light" | "dark";
@@ -148,6 +148,15 @@ export const DEFAULT_PROFILE_AVATAR: ProfileAvatarConfig = {
 /** Maximum allowed character length for base64 image data URLs (256 KB). */
 export const MAX_AVATAR_IMAGE_DATA_URL_LENGTH = 262_144;
 
+/** Access policy governing whether UI, CLI, and Agent/MCP tools may write to a `SourceRef`. */
+export type SourceRefAccessMode = "read-write" | "read-only";
+
+/** Placement strategy for top-level file/folder creation inside a Vault. */
+export type VaultNewFilePlacement = "active-folder" | "always-default";
+
+/** Canonical identifier of the auto-provisioned Managed Vault Home `SourceRef`. */
+export const DEFAULT_MANAGED_VAULT_HOME_SOURCE_ID = "notes";
+
 /** External directory reference aggregated into a Vault without file duplication. */
 export interface SourceRef {
   readonly id: string;
@@ -155,6 +164,16 @@ export interface SourceRef {
   readonly rootUri: string;
   readonly includeGlobs: readonly string[];
   readonly excludeGlobs: readonly string[];
+  readonly access?: SourceRefAccessMode;
+}
+
+/** Options for constructing a Managed Vault Home `SourceRef`. */
+export interface CreateManagedVaultHomeSourceOptions {
+  readonly id?: string;
+  readonly label?: string;
+  readonly rootUri?: string;
+  readonly includeGlobs?: readonly string[];
+  readonly excludeGlobs?: readonly string[];
 }
 
 /** Centralized Vault manifest (`*.vault.jsonc`) descriptor. */
@@ -165,6 +184,8 @@ export interface VaultManifest {
   readonly createdAt: string;
   readonly relocationHint: "prompt" | "update-manifest";
   readonly sources: readonly SourceRef[];
+  readonly defaultTargetSourceId?: string;
+  readonly newFilePlacement?: VaultNewFilePlacement;
   readonly kvcsCommitHorizon?: number;
 }
 
@@ -823,6 +844,48 @@ export function createDefaultProfile(
 }
 
 /**
+ * Returns the effective write access mode for a `SourceRef`, defaulting to
+ * `"read-write"` when `access` is omitted for backward compatibility.
+ *
+ * @param source `SourceRef` descriptor to inspect.
+ * @returns `"read-only"` or `"read-write"`.
+ */
+export function getSourceRefAccess(source: SourceRef): SourceRefAccessMode {
+  return source.access === "read-only" ? "read-only" : "read-write";
+}
+
+/**
+ * Builds the default writable Managed Vault Home `SourceRef` (`./notes`)
+ * provisioned for new or empty Vaults so creation never fails with
+ * `SOURCE_NOT_FOUND`.
+ *
+ * @param options Optional overrides for `id`, `label`, `rootUri`, and globs.
+ * @returns Writable `SourceRef` pointing to `./notes` by default.
+ */
+export function createDefaultManagedVaultHomeSource(
+  options: CreateManagedVaultHomeSourceOptions = {},
+): SourceRef {
+  const cleanId = options.id?.trim();
+  const cleanLabel = options.label?.trim();
+  const cleanRootUri = options.rootUri?.trim();
+  return {
+    id:
+      cleanId !== undefined && cleanId.length > 0
+        ? cleanId
+        : DEFAULT_MANAGED_VAULT_HOME_SOURCE_ID,
+    label:
+      cleanLabel !== undefined && cleanLabel.length > 0 ? cleanLabel : "Notes",
+    rootUri:
+      cleanRootUri !== undefined && cleanRootUri.length > 0
+        ? cleanRootUri
+        : "./notes",
+    includeGlobs: options.includeGlobs ?? ["**/*.md", "**/*.txt"],
+    excludeGlobs: options.excludeGlobs ?? ["**/.git/**", "**/node_modules/**"],
+    access: "read-write",
+  };
+}
+
+/**
  * Generates an optional starter Vault manifest after onboarding completes.
  *
  * @param name Human-friendly display name for the Vault.
@@ -851,6 +914,8 @@ export function createQuickstartVaultManifest(
     name: cleanName,
     createdAt,
     relocationHint: "prompt",
+    defaultTargetSourceId: "primary-notes",
+    newFilePlacement: "active-folder",
     sources: [
       {
         id: "primary-notes",
@@ -858,6 +923,7 @@ export function createQuickstartVaultManifest(
         rootUri: cleanUri,
         includeGlobs: ["**/*.md", "**/*.txt"],
         excludeGlobs: ["**/.git/**", "**/node_modules/**"],
+        access: "read-write",
       },
     ],
   };
@@ -1032,6 +1098,15 @@ function normalizeParsedSourceRef(raw: unknown, index: number): SourceRef {
       `sources[${index}].excludeGlobs must be an array of strings.`,
     );
   }
+  if (
+    raw.access !== undefined &&
+    raw.access !== "read-write" &&
+    raw.access !== "read-only"
+  ) {
+    throw new Error(
+      `sources[${index}].access must be "read-write" or "read-only".`,
+    );
+  }
 
   return {
     id: raw.id,
@@ -1039,6 +1114,7 @@ function normalizeParsedSourceRef(raw: unknown, index: number): SourceRef {
     rootUri: raw.rootUri,
     includeGlobs: raw.includeGlobs ?? [],
     excludeGlobs: raw.excludeGlobs ?? [],
+    ...(raw.access !== undefined ? { access: raw.access } : {}),
   };
 }
 
@@ -1090,6 +1166,23 @@ export function parseValidatedVaultManifestRecord(
       `Invalid vault manifest at ${manifestLabel}: "relocationHint" must be "prompt" or "update-manifest".`,
     );
   }
+  if (
+    parsed.defaultTargetSourceId !== undefined &&
+    typeof parsed.defaultTargetSourceId !== "string"
+  ) {
+    throw new Error(
+      `Invalid vault manifest at ${manifestLabel}: "defaultTargetSourceId" must be a string.`,
+    );
+  }
+  if (
+    parsed.newFilePlacement !== undefined &&
+    parsed.newFilePlacement !== "active-folder" &&
+    parsed.newFilePlacement !== "always-default"
+  ) {
+    throw new Error(
+      `Invalid vault manifest at ${manifestLabel}: "newFilePlacement" must be "active-folder" or "always-default".`,
+    );
+  }
 
   let normalizedSources: SourceRef[];
   try {
@@ -1110,6 +1203,12 @@ export function parseValidatedVaultManifestRecord(
     createdAt: typeof parsed.createdAt === "string" ? parsed.createdAt : "",
     relocationHint: parsed.relocationHint ?? "prompt",
     sources: normalizedSources,
+    ...(parsed.defaultTargetSourceId !== undefined
+      ? { defaultTargetSourceId: parsed.defaultTargetSourceId }
+      : {}),
+    ...(parsed.newFilePlacement !== undefined
+      ? { newFilePlacement: parsed.newFilePlacement }
+      : {}),
     ...(parsed.kvcsCommitHorizon !== undefined
       ? { kvcsCommitHorizon: parsed.kvcsCommitHorizon as number }
       : {}),
@@ -1179,6 +1278,47 @@ export function validateVaultManifest(
         );
       }
     }
+    if (
+      src.access !== undefined &&
+      src.access !== "read-write" &&
+      src.access !== "read-only"
+    ) {
+      errors.push(
+        `SourceRef ${src.id} access must be "read-write" or "read-only".`,
+      );
+    }
+  }
+  if (input.defaultTargetSourceId !== undefined) {
+    if (typeof input.defaultTargetSourceId !== "string") {
+      errors.push("defaultTargetSourceId must be a string.");
+    } else {
+      const cleanDefaultId = input.defaultTargetSourceId.trim();
+      if (
+        cleanDefaultId.length === 0 ||
+        hasControlCharsOrNul(input.defaultTargetSourceId) ||
+        FORBIDDEN_RECORD_KEYS.has(cleanDefaultId)
+      ) {
+        errors.push(
+          "defaultTargetSourceId must be a non-empty safe identifier.",
+        );
+      } else if (
+        input.sources.length > 0 &&
+        !seenSourceIds.has(cleanDefaultId)
+      ) {
+        errors.push(
+          `defaultTargetSourceId "${cleanDefaultId}" must reference a declared SourceRef id.`,
+        );
+      }
+    }
+  }
+  if (
+    input.newFilePlacement !== undefined &&
+    input.newFilePlacement !== "active-folder" &&
+    input.newFilePlacement !== "always-default"
+  ) {
+    errors.push(
+      'newFilePlacement must be "active-folder" or "always-default".',
+    );
   }
   if (
     input.kvcsCommitHorizon !== undefined &&

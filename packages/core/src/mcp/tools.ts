@@ -4,13 +4,27 @@ import {
   constants as fsConstants,
   existsSync,
   fstatSync,
+  lstatSync,
   openSync,
+  readdirSync,
   readSync,
   realpathSync,
+  renameSync,
+  rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { resolveVaultSourceMount } from "../vault/mounts.ts";
+import { checkCaseOnlyPathCollision } from "../vault/path-utils.ts";
+import {
+  allocateNonCollidingFileName,
+  assertSourceRefWritable,
+  checkCreatedPathGlobVisibility,
+  resolveVaultCreationTarget,
+  validateSafeVaultSegmentName,
+  VaultTargetError,
+} from "../vault/target-resolver.ts";
 import { validateSafeRegexPattern } from "../retrieval/fuzzy-and-grep-browser.ts";
 import { computeQuoteHash } from "../retrieval/qcce-pipeline.ts";
 import { runKvcsQcceQuery } from "../retrieval/qcce-wasm.ts";
@@ -33,6 +47,8 @@ import {
   type McpQueryClosureResult,
   type McpReadSpanInput,
   type McpReadSpanResult,
+  type McpVaultCreateNoteInput,
+  type McpVaultCreateNoteResult,
   type McpVaultFuzzyFindInput,
   type McpVaultFuzzyFindResult,
   type McpVaultGrepInput,
@@ -947,6 +963,25 @@ export async function executeKvcsProposeAssertion(
     options.manifest.id,
   );
 
+  const owningSource = options.manifest.sources.find(
+    (src) => src.id === locator.sourceRefId,
+  );
+  if (owningSource !== undefined) {
+    try {
+      assertSourceRefWritable(owningSource, "kvcs_propose_assertion");
+    } catch (error: unknown) {
+      if (
+        error instanceof VaultTargetError &&
+        error.code === "SOURCE_READ_ONLY"
+      ) {
+        throw new KveriaMcpError("SOURCE_READ_ONLY", error.message, {
+          sourceRefId: owningSource.id,
+        });
+      }
+      throw error;
+    }
+  }
+
   const chunkRow = options.database.adapter
     .prepare<SourceChunkRow>(
       `SELECT chunk_id, doc_id, start_offset, end_offset, quote_sha256, content
@@ -1470,5 +1505,197 @@ export function executeVaultFuzzyFind(
     vaultId: options.manifest.id,
     query: input.query,
     ...result,
+  };
+}
+
+function mapVaultTargetErrorToMcp(error: unknown): KveriaMcpError {
+  if (error instanceof KveriaMcpError) {
+    return error;
+  }
+  if (error instanceof VaultTargetError) {
+    if (error.code === "SOURCE_READ_ONLY") {
+      return new KveriaMcpError("SOURCE_READ_ONLY", error.message, {
+        sourceRefId: error.sourceRefId,
+      });
+    }
+    if (error.code === "SOURCE_NOT_FOUND" || error.code === "SOURCE_OFFLINE") {
+      return new KveriaMcpError("NOT_FOUND", error.message, {
+        sourceRefId: error.sourceRefId,
+      });
+    }
+    if (error.code === "VAULT_SCOPE_VIOLATION") {
+      return new KveriaMcpError("PATH_TRAVERSAL", error.message, {
+        sourceRefId: error.sourceRefId,
+      });
+    }
+    return new KveriaMcpError("INVALID_ARGUMENT", error.message, {
+      sourceRefId: error.sourceRefId,
+    });
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return new KveriaMcpError("INTERNAL_ERROR", message);
+}
+
+/**
+ * Executes `vault_create_note`: enforces `vault:write` capability,
+ * `allowedSourceRefIds` ACL confinement, `SourceRef.access === "read-only"`
+ * write-protection, shared `@kveria/core` target resolution, symlink
+ * confinement, case-collision protection, and glob visibility warnings.
+ *
+ * @param options Active MCP server Vault, database, ledger, and ACL options.
+ * @param input Target specification, filename, content, and placement flags.
+ * @returns Created note path, resolved `SourceRef.id`, and glob visibility info.
+ * @throws {KveriaMcpError} On `SOURCE_READ_ONLY`, `CAPABILITY_DENIED`, `SCOPE_FORBIDDEN`, `PATH_TRAVERSAL`, or collision.
+ */
+export function executeVaultCreateNote(
+  options: KveriaMcpServerOptions,
+  input: McpVaultCreateNoteInput,
+): McpVaultCreateNoteResult {
+  assertMcpCapability(
+    options.acl,
+    "vault:write",
+    input.sourceRefId,
+    options.manifest.id,
+  );
+
+  let target;
+  let desiredName: string;
+  try {
+    target = resolveVaultCreationTarget({
+      manifest: options.manifest,
+      vaultBaseDir: options.vaultDir,
+      env: options.env,
+      parentDir: input.parentDir,
+      sourceRefId: input.sourceRefId,
+      activePath: input.activePath,
+      activeSourceRefId: input.activeSourceRefId,
+      viewKind: input.viewKind,
+      placement: input.placement,
+    });
+
+    assertMcpCapability(
+      options.acl,
+      "vault:write",
+      target.sourceRefId,
+      options.manifest.id,
+    );
+    assertSourceRefWritable(target.sourceRef, "vault_create_note");
+
+    const normalizedRaw =
+      input.genericFile === true
+        ? input.fileName
+        : /\.(md|markdown|txt)$/i.test(input.fileName)
+          ? input.fileName
+          : `${input.fileName}.md`;
+    desiredName = validateSafeVaultSegmentName(normalizedRaw, "fileName");
+  } catch (error: unknown) {
+    throw mapVaultTargetErrorToMcp(error);
+  }
+
+  if (isSensitivePathSegment(desiredName)) {
+    throw new KveriaMcpError(
+      "SENSITIVE_PATH",
+      `Creating sensitive file "${desiredName}" is forbidden.`,
+    );
+  }
+
+  let finalName = desiredName;
+  if (input.autoRenameOnCollision === true && input.overwrite !== true) {
+    try {
+      finalName = allocateNonCollidingFileName({
+        targetDir: target.dirPath,
+        desiredName,
+        relativeDir: target.relativeDir,
+        sourceRefId: target.sourceRefId,
+      }).fileName;
+    } catch (error: unknown) {
+      throw mapVaultTargetErrorToMcp(error);
+    }
+  }
+
+  const realRoot = realpathSync(target.canonicalRoot);
+  if (!existsSync(target.dirPath)) {
+    throw new KveriaMcpError(
+      "NOT_FOUND",
+      `Target directory does not exist on disk: ${target.dirPath}`,
+    );
+  }
+  const dirStat = lstatSync(target.dirPath);
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    throw new KveriaMcpError(
+      "SYMLINK_ESCAPE",
+      `Target directory must be a non-symlink directory: ${target.dirPath}`,
+    );
+  }
+  const realDir = realpathSync(target.dirPath);
+  if (realDir !== realRoot && !isInsideRealRoot(realRoot, realDir)) {
+    throw new KveriaMcpError(
+      "SYMLINK_ESCAPE",
+      `Target directory escapes SourceRef "${target.sourceRefId}" root.`,
+    );
+  }
+
+  const targetFilePath = join(realDir, finalName);
+  const relPosix = relative(realRoot, targetFilePath)
+    .replace(/\\/g, "/")
+    .normalize("NFC");
+
+  if (existsSync(targetFilePath)) {
+    const existingStat = lstatSync(targetFilePath);
+    if (existingStat.isSymbolicLink()) {
+      throw new KveriaMcpError(
+        "SYMLINK_ESCAPE",
+        `Target file is a symbolic link and cannot be overwritten: ${relPosix}`,
+      );
+    }
+    if (input.overwrite !== true) {
+      throw new KveriaMcpError(
+        "INVALID_ARGUMENT",
+        `File already exists: ${relPosix}`,
+      );
+    }
+  } else {
+    const siblings = readdirSync(realDir).map((entry) =>
+      target.relativeDir.length === 0
+        ? entry
+        : `${target.relativeDir}/${entry}`,
+    );
+    const collision = checkCaseOnlyPathCollision(
+      relPosix,
+      siblings,
+      target.sourceRefId,
+    );
+    if (collision !== undefined) {
+      throw new KveriaMcpError(
+        "INVALID_ARGUMENT",
+        `Case-only filename collision in "${target.sourceRefId}": ${collision.collidingPaths.join(" vs ")}`,
+      );
+    }
+  }
+
+  const isMdOrTxt = /\.(md|markdown|txt)$/i.test(finalName);
+  const title = finalName.replace(/\.(md|markdown|txt)$/i, "");
+  const content = input.content ?? (isMdOrTxt ? `# ${title}\n\n` : "");
+  const visibility = checkCreatedPathGlobVisibility(target.sourceRef, relPosix);
+
+  const tempPath = `${targetFilePath}.tmp-${process.pid}-${randomUUID()}`;
+  try {
+    writeFileSync(tempPath, content, "utf8");
+    renameSync(tempPath, targetFilePath);
+  } catch (error: unknown) {
+    rmSync(tempPath, { force: true });
+    throw error;
+  }
+
+  return {
+    vaultId: options.manifest.id,
+    sourceRefId: target.sourceRefId,
+    filePath: targetFilePath,
+    relativePath: relPosix,
+    hiddenByGlob: visibility.hiddenByGlob,
+    ...(visibility.warningMessage !== undefined
+      ? { globWarning: visibility.warningMessage }
+      : {}),
+    fellBackToDefault: target.fellBackToDefault,
   };
 }
