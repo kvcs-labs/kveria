@@ -29,6 +29,14 @@ export interface VaultStoragePaths {
   readonly cacheDir: string;
 }
 
+/** Vault-scoped agent harness SQLite ledger and content-addressed blob paths. */
+export interface HarnessStoragePaths {
+  readonly vaultId: string;
+  readonly dataDir: string;
+  readonly harnessDatabaseFile: string;
+  readonly blobsDir: string;
+}
+
 /** Predicate checking whether a file or directory path exists on disk. */
 export type PathExistsFn = (targetPath: string) => boolean;
 
@@ -36,6 +44,15 @@ export type PathExistsFn = (targetPath: string) => boolean;
 export type EnvMap = Readonly<Record<string, string | undefined>>;
 
 const APP_DIR_NAME = "kveria";
+const SAFE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+function normalizeVaultId(vaultId: string): string {
+  const normalized = vaultId.trim();
+  if (!SAFE_ID_PATTERN.test(normalized)) {
+    throw new Error(`Invalid Vault identifier: ${vaultId}`);
+  }
+  return normalized;
+}
 
 function resolveBaseHome(env: EnvMap): string {
   const home = env.HOME ?? env.USERPROFILE ?? "/tmp";
@@ -122,7 +139,7 @@ export function resolveProfilePaths(
   env: EnvMap = process.env,
 ): ProfilePaths {
   const normalized = profileId.trim();
-  if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(normalized)) {
+  if (!SAFE_ID_PATTERN.test(normalized)) {
     throw new Error(`Invalid profile identifier: ${profileId}`);
   }
   const { profilesDir } = resolveKveriaPaths(env);
@@ -151,10 +168,7 @@ export function resolveVaultStoragePaths(
   vaultId: string,
   env: EnvMap = process.env,
 ): VaultStoragePaths {
-  const normalized = vaultId.trim();
-  if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(normalized)) {
-    throw new Error(`Invalid Vault identifier: ${vaultId}`);
-  }
+  const normalized = normalizeVaultId(vaultId);
   const { dataHome, cacheHome } = resolveKveriaPaths(env);
   const dataDir = join(dataHome, "vaults", normalized);
   return {
@@ -162,6 +176,31 @@ export function resolveVaultStoragePaths(
     dataDir,
     databaseFile: join(dataDir, "vault.sqlite"),
     cacheDir: join(cacheHome, "vaults", normalized),
+  };
+}
+
+/**
+ * Resolves Vault-scoped agent harness SQLite and content-addressed blob paths.
+ * Keeps `harness.sqlite` and `blobs/` under `$KVERIA_DATA_PATH/vaults/<vaultId>`
+ * isolated from `vault.sqlite` and excluded from publication exports.
+ *
+ * @param vaultId Target Vault identifier (lowercase alphanumeric, `_`, `-`).
+ * @param env Environment variable map (defaults to `process.env`).
+ * @returns Vault-scoped data directory, `harness.sqlite` path, and `blobs/` path.
+ * @throws {Error} If `vaultId` is empty or contains invalid path characters.
+ */
+export function resolveHarnessStoragePaths(
+  vaultId: string,
+  env: EnvMap = process.env,
+): HarnessStoragePaths {
+  const normalized = normalizeVaultId(vaultId);
+  const { dataHome } = resolveKveriaPaths(env);
+  const dataDir = join(dataHome, "vaults", normalized);
+  return {
+    vaultId: normalized,
+    dataDir,
+    harnessDatabaseFile: join(dataDir, "harness.sqlite"),
+    blobsDir: join(dataDir, "blobs"),
   };
 }
 
