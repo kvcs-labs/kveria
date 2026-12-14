@@ -5,6 +5,7 @@ export * from "./harness/promotion.ts";
 export * from "./vault/mounts.ts";
 export * from "./vault/target-resolver.ts";
 export * from "./vault/annotations.ts";
+export * from "./vault/link-rewriter.ts";
 export * from "./vault/reconciler.ts";
 export * from "./vault/publication-export.ts";
 

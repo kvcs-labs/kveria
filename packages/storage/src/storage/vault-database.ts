@@ -292,6 +292,19 @@ export interface VaultDatabase {
   getLocatorByDocId(docId: string): DocLocatorRecord | undefined;
 
   /**
+   * Fetches the active (non-retracted) document locator matching
+   * `(sourceRefId, canonicalPath)` in `O(1)` via `idx_doc_locators_active_path`.
+   *
+   * @param sourceRefId Owning `SourceRef` identifier.
+   * @param canonicalPath Normalized NFC POSIX relative path inside `sourceRefId`.
+   * @returns Matching non-retracted locator record or `undefined`.
+   */
+  getActiveLocatorByPath(
+    sourceRefId: string,
+    canonicalPath: string,
+  ): DocLocatorRecord | undefined;
+
+  /**
    * Lists all document locators registered under a `SourceRef`.
    *
    * @param sourceRefId Source reference identifier.
@@ -976,6 +989,23 @@ export async function openVaultDatabase(
         const row = adapter
           .prepare<SqliteRow>("SELECT * FROM doc_locators WHERE doc_id = ?")
           .get(docId);
+        return row === undefined ? undefined : mapLocatorRow(row);
+      },
+
+      getActiveLocatorByPath(
+        sourceRefId: string,
+        canonicalPath: string,
+      ): DocLocatorRecord | undefined {
+        const normalizedPath = canonicalPath.normalize("NFC");
+        const row = adapter
+          .prepare<SqliteRow>(
+            `SELECT * FROM doc_locators
+             WHERE source_ref_id = ?
+               AND canonical_path = ?
+               AND status != 'retracted'
+             LIMIT 1`,
+          )
+          .get(sourceRefId, normalizedPath);
         return row === undefined ? undefined : mapLocatorRow(row);
       },
 

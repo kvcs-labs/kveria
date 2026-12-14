@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
-import type {
-  AccentSeedId,
-  ProjectionCoverageTier,
-  VaultFileGroup,
+import {
+  extractVaultLinks,
+  type AccentSeedId,
+  type ProjectionCoverageTier,
+  type VaultFileGroup,
 } from "@kveria/core";
 import type { SqliteRow } from "../storage/sqlite-adapter.ts";
 import { KvcsLedgerGuardError } from "../storage/kvcs-ledger-guard.ts";
@@ -246,15 +247,6 @@ const TERMINAL_EPISTEMIC_STATUSES = new Set([
   "INVALIDATED",
 ]);
 
-const EXTERNAL_SCHEME_PREFIXES = [
-  "http://",
-  "https://",
-  "mailto:",
-  "tel:",
-  "data:",
-  "javascript:",
-];
-
 function compareStrings(a: string, b: string): number {
   if (a < b) {
     return -1;
@@ -393,119 +385,11 @@ function normalizeRelativeVaultPath(rawPath: string): string {
 export function extractMarkdownAndWikiLinks(
   text: string,
 ): readonly ExtractedDocumentLink[] {
-  const links: ExtractedDocumentLink[] = [];
-  const lines = text.split(/\r?\n/);
-  let activeFence: string | null = null;
-
-  for (const line of lines) {
-    const trimmed = line.trimStart();
-    if (activeFence !== null) {
-      if (trimmed.startsWith(activeFence)) {
-        activeFence = null;
-      }
-      continue;
-    }
-    if (trimmed.startsWith("```")) {
-      activeFence = "```";
-      continue;
-    }
-    if (trimmed.startsWith("~~~")) {
-      activeFence = "~~~";
-      continue;
-    }
-
-    let i = 0;
-    while (i < line.length) {
-      const ch = line[i]!;
-
-      // Skip inline backtick code spans.
-      if (ch === "`") {
-        let ticks = 1;
-        while (i + ticks < line.length && line[i + ticks] === "`") {
-          ticks += 1;
-        }
-        const closeToken = "`".repeat(ticks);
-        const closeIdx = line.indexOf(closeToken, i + ticks);
-        i = closeIdx === -1 ? line.length : closeIdx + ticks;
-        continue;
-      }
-
-      // Wiki-link: [[target#heading|alias]]
-      if (ch === "[" && line[i + 1] === "[") {
-        const closeIdx = line.indexOf("]]", i + 2);
-        if (closeIdx !== -1) {
-          const inner = line.slice(i + 2, closeIdx);
-          const pipeIdx = inner.indexOf("|");
-          const targetPart = (
-            pipeIdx === -1 ? inner : inner.slice(0, pipeIdx)
-          ).trim();
-          const aliasPart =
-            pipeIdx === -1 ? null : inner.slice(pipeIdx + 1).trim();
-          const hashIdx = targetPart.indexOf("#");
-          const cleanTarget = (
-            hashIdx === -1 ? targetPart : targetPart.slice(0, hashIdx)
-          ).trim();
-          if (cleanTarget.length > 0) {
-            links.push({
-              syntax: "wikilink",
-              rawTarget: cleanTarget,
-              label:
-                aliasPart !== null && aliasPart.length > 0 ? aliasPart : null,
-            });
-          }
-          i = closeIdx + 2;
-          continue;
-        }
-      }
-
-      // Markdown link: [label](target "title")
-      if (ch === "[") {
-        const closeBracket = line.indexOf("]", i + 1);
-        if (
-          closeBracket !== -1 &&
-          line[closeBracket + 1] === "(" &&
-          !line.slice(i + 1, closeBracket).includes("[")
-        ) {
-          const closeParen = line.indexOf(")", closeBracket + 2);
-          if (closeParen !== -1) {
-            const label = line.slice(i + 1, closeBracket).trim();
-            let href = line.slice(closeBracket + 2, closeParen).trim();
-            if (href.startsWith("<") && href.includes(">")) {
-              href = href.slice(1, href.indexOf(">")).trim();
-            } else {
-              const spaceIdx = href.search(/\s/);
-              if (spaceIdx !== -1) {
-                href = href.slice(0, spaceIdx).trim();
-              }
-            }
-            const hashIdx = href.indexOf("#");
-            const withoutHash = hashIdx === -1 ? href : href.slice(0, hashIdx);
-            const queryIdx = withoutHash.indexOf("?");
-            const cleanTarget = (
-              queryIdx === -1 ? withoutHash : withoutHash.slice(0, queryIdx)
-            ).trim();
-            const lower = cleanTarget.toLowerCase();
-            const isExternal = EXTERNAL_SCHEME_PREFIXES.some((prefix) =>
-              lower.startsWith(prefix),
-            );
-            if (cleanTarget.length > 0 && !isExternal) {
-              links.push({
-                syntax: "markdown",
-                rawTarget: cleanTarget,
-                label: label.length > 0 ? label : null,
-              });
-            }
-            i = closeParen + 1;
-            continue;
-          }
-        }
-      }
-
-      i += 1;
-    }
-  }
-
-  return links;
+  return extractVaultLinks(text).map((link) => ({
+    syntax: link.syntax,
+    rawTarget: link.rawTarget,
+    label: link.label,
+  }));
 }
 
 function commitHasValidTimeBounds(commit: KvcsCommitEnvelope): boolean {

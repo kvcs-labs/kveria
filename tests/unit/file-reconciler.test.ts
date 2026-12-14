@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   renameSync,
@@ -18,6 +19,7 @@ import {
   computePathEditDistance,
   openKvcsVaultLedger,
   openVaultDatabase,
+  reconcileTargetedRenameOrMove,
   reconcileVault,
   scanVaultSourceRoot,
   type ScannedFileEntry,
@@ -1071,5 +1073,476 @@ describe("Vault File Reconciler & Zero-LLM Relocation", () => {
         lastTimestampMs: 2000,
       },
     ]);
+  });
+});
+
+describe("FileReconciler O(1) Targeted Rename/Move Hints", () => {
+  test("reconcileTargetedRenameOrMove and reconcileVault(renameMoveHints) relocate across dirs and SourceRefs without scanning sibling files", async () => {
+    const dir = makeTempDir("kveria-o1-hints-");
+    const rootA = join(dir, "src-a");
+    const rootB = join(dir, "src-b");
+    const lockedSiblingDir = join(rootA, "unreadable-sibling-dir");
+    mkdirSync(join(rootA, "inbox"), { recursive: true });
+    mkdirSync(join(rootA, "archive"), { recursive: true });
+    mkdirSync(lockedSiblingDir, { recursive: true });
+    mkdirSync(rootB, { recursive: true });
+
+    const noteContent =
+      "Targeted hint reconciliation preserves docId and K-5 chunk anchors.\nSecond line for FTS.";
+    const notePath = join(rootA, "inbox", "target.md");
+    const siblingPath = join(rootA, "inbox", "sibling-indexed.md");
+    writeFileSync(notePath, noteContent, "utf8");
+    writeFileSync(siblingPath, "Sibling indexed document.", "utf8");
+    writeFileSync(
+      join(lockedSiblingDir, "secret.md"),
+      "Locked sibling note.",
+      "utf8",
+    );
+
+    const db = await openVaultDatabase({ filename: join(dir, "vault.sqlite") });
+    const ledger = await openKvcsVaultLedger({
+      repoId: "targeted-hints-vault",
+      database: db,
+    });
+
+    try {
+      const manifest = makeManifest([
+        {
+          id: "src-a",
+          label: "Source A",
+          rootUri: rootA,
+          includeGlobs: ["**/*.md"],
+          excludeGlobs: ["**/unreadable-sibling-dir/**"],
+        },
+        {
+          id: "src-b",
+          label: "Source B",
+          rootUri: rootB,
+          includeGlobs: ["**/*.md"],
+          excludeGlobs: [],
+        },
+      ]);
+      const nowIso = makeDeterministicClock();
+      const idGen = makeDeterministicIdGen();
+
+      const initial = reconcileVault({
+        manifest,
+        database: db,
+        ledger,
+        nowIso,
+        idGenerator: idGen,
+      });
+      expect(initial.summary.addedCount).toBe(2);
+
+      const targetDoc = db.getActiveLocatorByPath("src-a", "inbox/target.md");
+      expect(targetDoc).toBeDefined();
+      const docId = targetDoc!.docId;
+      const chunksBefore = db.listDocChunks(docId);
+      expect(chunksBefore).toHaveLength(1);
+
+      // Add a grounded K-5 assertion citing this doc's chunk before moving.
+      const chunkSpan = {
+        doc_id: docId,
+        block_id: chunksBefore[0]!.chunkId,
+        char_start: 0,
+        char_end: 20,
+        quote_sha256: ledger.core.sha256Hex(noteContent.slice(0, 20)),
+        quote: noteContent.slice(0, 20),
+      };
+      ledger.appendCommit({
+        createdAt: nowIso(),
+        ops: [
+          {
+            op_id: "op:c2:ent:1",
+            op_kind: "ADD_ENTITY",
+            scope_id: "scope:main",
+            target_id: "ent:note",
+            payload: {
+              entity_type: "Note",
+            },
+            evidence: chunkSpan,
+            op_order: 0,
+          },
+          {
+            op_id: "op:c2:ent:2",
+            op_kind: "ADD_ENTITY",
+            scope_id: "scope:main",
+            target_id: "ent:reloc",
+            payload: {
+              entity_type: "Concept",
+            },
+            evidence: chunkSpan,
+            op_order: 1,
+          },
+          {
+            op_id: "op:c2:assert:1",
+            op_kind: "ADD_ASSERTION",
+            scope_id: "scope:main",
+            target_id: "asrt:1",
+            payload: {
+              subject_id: "ent:note",
+              predicate: "documents",
+              object_ref: "ent:reloc",
+              epistemic_status: "OBSERVED",
+            },
+            evidence: chunkSpan,
+            op_order: 2,
+          },
+        ],
+      });
+
+      // Drop an unindexed sibling file and lock an unrelated sibling directory (0o000) to prove O(1) skips directory scans.
+      writeFileSync(
+        join(rootA, "inbox", "unindexed-sibling.md"),
+        "Must not be scanned by O(1) hint path.",
+        "utf8",
+      );
+      chmodSync(lockedSiblingDir, 0o000);
+
+      // 1. Cross-directory move via reconcileTargetedRenameOrMove.
+      const movedSameSource = join(rootA, "archive", "target-moved.md");
+      renameSync(notePath, movedSameSource);
+
+      const targetedRes = reconcileTargetedRenameOrMove({
+        manifest,
+        database: db,
+        ledger,
+        hints: [
+          {
+            oldSourceRefId: "src-a",
+            oldRelativePath: "inbox/target.md",
+            newSourceRefId: "src-a",
+            newRelativePath: "archive/target-moved.md",
+          },
+        ],
+        nowIso,
+      });
+
+      expect(targetedRes.targeted).toBe(true);
+      expect(targetedRes.targetedFastPathUsed).toBe(true);
+      expect(targetedRes.hintsApplied).toBe(1);
+      expect(targetedRes.hintsFallbackCount).toBe(0);
+      expect(targetedRes.summary.relocatedCount).toBe(1);
+      expect(targetedRes.summary.addedCount).toBe(0);
+      expect(targetedRes.summary.kvcsCommitsAppended).toBe(1);
+      expect(targetedRes.changes[0]).toMatchObject({
+        action: "relocated",
+        docId,
+        sourceRefId: "src-a",
+        relativePath: "archive/target-moved.md",
+        previousSourceRefId: "src-a",
+        previousRelativePath: "inbox/target.md",
+        llmExtractionNeeded: false,
+      });
+      // Unindexed sibling file was NOT scanned or added.
+      expect(
+        db.getActiveLocatorByPath("src-a", "inbox/unindexed-sibling.md"),
+      ).toBeUndefined();
+      // K-5 chunks remain identical and FTS5 stays intact.
+      expect(db.listDocChunks(docId)).toEqual(chunksBefore);
+      expect(db.searchChunksFts("FTS")[0]?.docId).toBe(docId);
+
+      // 2. Cross-SourceRef move via reconcileVault({ renameMoveHints }).
+      const movedCrossSource = join(rootB, "sub", "target-final.md");
+      mkdirSync(join(rootB, "sub"), { recursive: true });
+      renameSync(movedSameSource, movedCrossSource);
+
+      const fastVaultRes = reconcileVault({
+        manifest,
+        database: db,
+        ledger,
+        renameMoveHints: [
+          {
+            oldSourceRefId: "src-a",
+            oldRelativePath: "archive/target-moved.md",
+            newSourceRefId: "src-b",
+            newRelativePath: "sub/target-final.md",
+          },
+        ],
+        nowIso,
+        idGenerator: idGen,
+      });
+
+      expect(fastVaultRes.targetedFastPathUsed).toBe(true);
+      expect(fastVaultRes.summary.relocatedCount).toBe(1);
+      expect(fastVaultRes.summary.addedCount).toBe(0);
+      expect(
+        db.getActiveLocatorByPath("src-b", "sub/target-final.md")?.docId,
+      ).toBe(docId);
+      expect(
+        db.getActiveLocatorByPath("src-a", "archive/target-moved.md"),
+      ).toBeUndefined();
+
+      const doctor = ledger.runDoctor({
+        checkHorizons: true,
+        checkCharCutoffs: true,
+        blockTexts: {
+          [chunksBefore[0]!.chunkId]: noteContent,
+        },
+      });
+      expect(doctor.ok).toBe(true);
+      expect(doctor.violations).toHaveLength(0);
+    } finally {
+      chmodSync(lockedSiblingDir, 0o755);
+      ledger.close();
+      db.close();
+    }
+  });
+
+  test("falls back cleanly on contentSha256 mismatch, missing targets, symlinks, conflicts, and handles path swaps", async () => {
+    const dir = makeTempDir("kveria-o1-fallback-");
+    const root = join(dir, "vault");
+    const outside = join(dir, "outside");
+    mkdirSync(root, { recursive: true });
+    mkdirSync(outside, { recursive: true });
+
+    const alphaText = buildMultiChunkText([
+      "Chunk zero stays unchanged for Jaccard fallback.",
+      "Chunk one stays unchanged for Jaccard fallback.",
+      "Chunk two stays unchanged for Jaccard fallback.",
+      "Chunk three will be edited after move.",
+    ]);
+    const betaText = "Beta unique file content.";
+    writeFileSync(join(root, "alpha.md"), alphaText, "utf8");
+    writeFileSync(join(root, "beta.md"), betaText, "utf8");
+
+    const db = await openVaultDatabase({ filename: ":memory:" });
+    const ledger = await openKvcsVaultLedger({
+      repoId: "targeted-fallback-vault",
+      database: db,
+    });
+
+    try {
+      const manifest = makeManifest([
+        {
+          id: "src-main",
+          label: "Main",
+          rootUri: root,
+          includeGlobs: ["**/*.md"],
+          excludeGlobs: [],
+        },
+      ]);
+      const nowIso = makeDeterministicClock();
+      const idGen = makeDeterministicIdGen();
+
+      reconcileVault({
+        manifest,
+        database: db,
+        ledger,
+        nowIso,
+        idGenerator: idGen,
+      });
+
+      const alphaDocId = db.getActiveLocatorByPath(
+        "src-main",
+        "alpha.md",
+      )!.docId;
+      const betaDocId = db.getActiveLocatorByPath("src-main", "beta.md")!.docId;
+
+      // 1. Move + edit alpha.md -> alpha-edited.md (contentSha256 diverges!).
+      const editedAlphaText = buildMultiChunkText([
+        "Chunk zero stays unchanged for Jaccard fallback.",
+        "Chunk one stays unchanged for Jaccard fallback.",
+        "Chunk two stays unchanged for Jaccard fallback.",
+        "Chunk three was rewritten completely.",
+      ]);
+      renameSync(join(root, "alpha.md"), join(root, "alpha-edited.md"));
+      writeFileSync(join(root, "alpha-edited.md"), editedAlphaText, "utf8");
+
+      const targetedMismatch = reconcileTargetedRenameOrMove({
+        manifest,
+        database: db,
+        ledger,
+        hints: [
+          {
+            oldSourceRefId: "src-main",
+            oldRelativePath: "alpha.md",
+            newSourceRefId: "src-main",
+            newRelativePath: "alpha-edited.md",
+          },
+          {
+            oldSourceRefId: "src-main",
+            oldRelativePath: "beta.md",
+            newSourceRefId: "src-main",
+            newRelativePath: "does-not-exist.md",
+          },
+        ],
+        nowIso,
+      });
+
+      expect(targetedMismatch.fallbackTriggered).toBe(true);
+      expect(targetedMismatch.hintsApplied).toBe(0);
+      expect(targetedMismatch.hintsFallbackCount).toBe(2);
+      expect(targetedMismatch.hintOutcomes[0]).toMatchObject({
+        status: "fallback",
+        docId: alphaDocId,
+        fallbackReason: "content-sha256-mismatch",
+      });
+      expect(targetedMismatch.hintOutcomes[1]).toMatchObject({
+        status: "fallback",
+        docId: betaDocId,
+        fallbackReason: "target-missing",
+      });
+
+      // Full reconcileVault with mismatched hint falls back cleanly to Case 3 move+edit!
+      const autoFallbackRes = reconcileVault({
+        manifest,
+        database: db,
+        ledger,
+        renameMoveHints: [
+          {
+            oldSourceRefId: "src-main",
+            oldRelativePath: "alpha.md",
+            newSourceRefId: "src-main",
+            newRelativePath: "alpha-edited.md",
+          },
+        ],
+        nowIso,
+        idGenerator: idGen,
+      });
+      expect(autoFallbackRes.targetedFastPathUsed).toBe(false);
+      expect(autoFallbackRes.summary.movedAndEditedCount).toBe(1);
+      expect(
+        db.getActiveLocatorByPath("src-main", "alpha-edited.md")?.docId,
+      ).toBe(alphaDocId);
+
+      // 2. Rejects symlink targets and path conflicts cleanly.
+      writeFileSync(join(outside, "evil.md"), betaText, "utf8");
+      symlinkSync(join(outside, "evil.md"), join(root, "symlink-target.md"));
+      const symlinkCheck = reconcileTargetedRenameOrMove({
+        manifest,
+        database: db,
+        hints: [
+          {
+            oldSourceRefId: "src-main",
+            oldRelativePath: "beta.md",
+            newSourceRefId: "src-main",
+            newRelativePath: "symlink-target.md",
+          },
+          {
+            oldSourceRefId: "src-main",
+            oldRelativePath: "missing-old.md",
+            newSourceRefId: "src-main",
+            newRelativePath: "beta.md",
+          },
+        ],
+        nowIso,
+      });
+      expect(symlinkCheck.hintOutcomes[0]?.fallbackReason).toBe(
+        "symlink-rejected",
+      );
+      expect(symlinkCheck.hintOutcomes[1]?.fallbackReason).toBe(
+        "locator-not-found",
+      );
+
+      // 3. Atomic path swap in a single targeted hint batch (alpha-edited.md <-> beta.md).
+      const tempSwap = join(root, "swap.tmp");
+      renameSync(join(root, "alpha-edited.md"), tempSwap);
+      renameSync(join(root, "beta.md"), join(root, "alpha-edited.md"));
+      renameSync(tempSwap, join(root, "beta.md"));
+
+      const swapRes = reconcileTargetedRenameOrMove({
+        manifest,
+        database: db,
+        ledger,
+        hints: [
+          {
+            oldSourceRefId: "src-main",
+            oldRelativePath: "alpha-edited.md",
+            newSourceRefId: "src-main",
+            newRelativePath: "beta.md",
+          },
+          {
+            oldSourceRefId: "src-main",
+            oldRelativePath: "beta.md",
+            newSourceRefId: "src-main",
+            newRelativePath: "alpha-edited.md",
+          },
+        ],
+        nowIso,
+      });
+      expect(swapRes.hintsApplied).toBe(2);
+      expect(swapRes.hintsFallbackCount).toBe(0);
+      expect(db.getActiveLocatorByPath("src-main", "beta.md")?.docId).toBe(
+        alphaDocId,
+      );
+      expect(
+        db.getActiveLocatorByPath("src-main", "alpha-edited.md")?.docId,
+      ).toBe(betaDocId);
+
+      // 4. Multi-hop chain B -> C -> D where D is occupied by unmoved E: iterative pruning avoids SQLITE_CONSTRAINT_UNIQUE.
+      writeFileSync(join(root, "node-b.md"), "Node B content.", "utf8");
+      writeFileSync(join(root, "node-c.md"), "Node C content.", "utf8");
+      writeFileSync(join(root, "node-d.md"), "Node D occupied.", "utf8");
+      reconcileVault({
+        manifest,
+        database: db,
+        ledger,
+        nowIso,
+        idGenerator: idGen,
+      });
+      const nodeBDocId = db.getActiveLocatorByPath(
+        "src-main",
+        "node-b.md",
+      )!.docId;
+      const nodeCDocId = db.getActiveLocatorByPath(
+        "src-main",
+        "node-c.md",
+      )!.docId;
+      const nodeDDocId = db.getActiveLocatorByPath(
+        "src-main",
+        "node-d.md",
+      )!.docId;
+
+      // Simulate disk state matching B -> C, C -> D (divergent/occupied at D).
+      writeFileSync(join(root, "node-c.md"), "Node B content.", "utf8");
+      writeFileSync(join(root, "node-d.md"), "Node C content.", "utf8");
+
+      const chainRes = reconcileTargetedRenameOrMove({
+        manifest,
+        database: db,
+        ledger,
+        hints: [
+          {
+            oldSourceRefId: "src-main",
+            oldRelativePath: "node-b.md",
+            newSourceRefId: "src-main",
+            newRelativePath: "node-c.md",
+          },
+          {
+            oldSourceRefId: "src-main",
+            oldRelativePath: "node-c.md",
+            newSourceRefId: "src-main",
+            newRelativePath: "node-d.md",
+          },
+        ],
+        nowIso,
+      });
+
+      expect(chainRes.hintsApplied).toBe(0);
+      expect(chainRes.hintsFallbackCount).toBe(2);
+      expect(chainRes.hintOutcomes[0]).toMatchObject({
+        status: "fallback",
+        docId: nodeBDocId,
+        fallbackReason: "path-conflict",
+      });
+      expect(chainRes.hintOutcomes[1]).toMatchObject({
+        status: "fallback",
+        docId: nodeCDocId,
+        fallbackReason: "path-conflict",
+      });
+      expect(db.getActiveLocatorByPath("src-main", "node-b.md")?.docId).toBe(
+        nodeBDocId,
+      );
+      expect(db.getActiveLocatorByPath("src-main", "node-c.md")?.docId).toBe(
+        nodeCDocId,
+      );
+      expect(db.getActiveLocatorByPath("src-main", "node-d.md")?.docId).toBe(
+        nodeDDocId,
+      );
+    } finally {
+      ledger.close();
+      db.close();
+    }
   });
 });

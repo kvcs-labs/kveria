@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+  existsSync,
   lstatSync,
   readdirSync,
   readFileSync,
@@ -12,6 +13,7 @@ import {
   classifyL1Eligibility,
   type EnvMap,
   matchesVaultGlob,
+  normalizeVaultRelativePath,
   shouldIncludeVaultPath,
   type SourceRef,
   type VaultManifest,
@@ -29,7 +31,7 @@ import {
   resolveVaultAnnotationsDir,
   type SkippedAnnotationSidecar,
 } from "./annotations.ts";
-import { resolveVaultMounts } from "./mounts.ts";
+import { resolveVaultMounts, resolveVaultSourceMount } from "./mounts.ts";
 
 /** Stable fingerprint metadata tracked for a single document inside a Vault. */
 export interface FileFingerprint {
@@ -127,6 +129,44 @@ export interface ReconcileSummary {
   readonly llmCallsSavedByRelocation: number;
 }
 
+/** Caller-supplied `(oldPath, newPath)` rename or move hint for `O(1)` targeted reconciliation. */
+export interface RenameMoveHint {
+  /** SourceRef ID where the document previously resided. */
+  readonly oldSourceRefId: string;
+  /** Previous relative path inside `oldSourceRefId`. */
+  readonly oldRelativePath: string;
+  /** Destination SourceRef ID where the document now resides. */
+  readonly newSourceRefId: string;
+  /** New relative path inside `newSourceRefId`. */
+  readonly newRelativePath: string;
+  /** Optional caller-observed SHA-256 hex digest to verify before applying. */
+  readonly expectedSha256?: string;
+}
+
+/** Reason why a `RenameMoveHint` fell back instead of applying as an `O(1)` targeted relocation. */
+export type TargetedHintFallbackReason =
+  | "invalid-path"
+  | "locator-not-found"
+  | "source-not-found"
+  | "source-offline"
+  | "symlink-rejected"
+  | "scope-violation"
+  | "excluded-by-glob"
+  | "target-missing"
+  | "target-not-file"
+  | "content-sha256-mismatch"
+  | "path-conflict";
+
+/** Per-hint diagnostic outcome produced by `reconcileTargetedRenameOrMove` and hint-aware `reconcileVault`. */
+export interface TargetedHintOutcome {
+  readonly hint: RenameMoveHint;
+  readonly status: "relocated" | "unchanged" | "fallback";
+  readonly docId?: string;
+  readonly fallbackReason?: TargetedHintFallbackReason;
+  readonly observedSha256?: string;
+  readonly expectedSha256?: string;
+}
+
 /** Configuration options accepted by `reconcileVault`. */
 export interface ReconcileVaultOptions {
   readonly manifest: VaultManifest;
@@ -138,10 +178,28 @@ export interface ReconcileVaultOptions {
   readonly env?: EnvMap;
   readonly mountsFilePath?: string;
   readonly scannedSources?: Readonly<Record<string, SourceScanResult>>;
+  readonly renameMoveHints?: readonly RenameMoveHint[];
+  readonly targetedHintsOnly?: boolean;
   readonly dryRun?: boolean;
   readonly confirmMissing?: boolean;
   readonly jaccardThreshold?: number;
   readonly caseInsensitive?: boolean;
+  readonly nowIso?: () => string;
+  readonly idGenerator?: () => string;
+}
+
+/** Options accepted by `reconcileTargetedRenameOrMove`. */
+export interface ReconcileTargetedRenameOrMoveOptions {
+  readonly manifest: VaultManifest;
+  readonly database: VaultDatabase;
+  readonly hints: readonly RenameMoveHint[];
+  readonly ledger?: KvcsVaultLedger;
+  readonly rootResolver?: (rootUri: string) => string;
+  readonly vaultBaseDir?: string;
+  readonly env?: EnvMap;
+  readonly mountsFilePath?: string;
+  readonly dryRun?: boolean;
+  readonly fallbackToFullReconcile?: boolean;
   readonly nowIso?: () => string;
   readonly idGenerator?: () => string;
 }
@@ -162,6 +220,18 @@ export interface ReconcileVaultResult {
   readonly changes: readonly ReconcileChangeItem[];
   readonly summary: ReconcileSummary;
   readonly annotations?: ReconcileAnnotationsReport;
+  readonly targetedFastPathUsed?: boolean;
+  readonly targetedHintOutcomes?: readonly TargetedHintOutcome[];
+}
+
+/** Result returned by `reconcileTargetedRenameOrMove`. */
+export interface ReconcileTargetedRenameOrMoveResult extends ReconcileVaultResult {
+  readonly targeted: boolean;
+  readonly hintsApplied: number;
+  readonly hintsFallbackCount: number;
+  readonly fallbackTriggered: boolean;
+  readonly fullReconcileFallbackRan: boolean;
+  readonly hintOutcomes: readonly TargetedHintOutcome[];
 }
 
 const DEFAULT_CHUNK_MAX_CHARS = 1000;
@@ -1152,6 +1222,818 @@ interface PlannedLocatorUpdate {
   readonly emitsKvcsOps: boolean;
 }
 
+function summarizeReconcileChanges(
+  changes: readonly ReconcileChangeItem[],
+  kvcsCommitsAppended: number,
+): ReconcileSummary {
+  let unchangedCount = 0;
+  let addedCount = 0;
+  let editedCount = 0;
+  let relocatedCount = 0;
+  let movedAndEditedCount = 0;
+  let sourceOfflineCount = 0;
+  let missingPendingCount = 0;
+  let retractedCount = 0;
+  let restoredCount = 0;
+  let skippedChunkTotal = 0;
+  let llmCallsSavedByRelocation = 0;
+
+  for (const change of changes) {
+    skippedChunkTotal += change.skippedChunkCount;
+    switch (change.action) {
+      case "unchanged":
+        unchangedCount += 1;
+        break;
+      case "added":
+        addedCount += 1;
+        break;
+      case "edited":
+        editedCount += 1;
+        break;
+      case "relocated":
+        relocatedCount += 1;
+        llmCallsSavedByRelocation += 1;
+        break;
+      case "moved-and-edited":
+        movedAndEditedCount += 1;
+        break;
+      case "source-offline":
+        sourceOfflineCount += 1;
+        break;
+      case "missing-pending":
+        missingPendingCount += 1;
+        break;
+      case "retracted":
+        retractedCount += 1;
+        break;
+      case "restored":
+        restoredCount += 1;
+        break;
+    }
+  }
+
+  return {
+    unchangedCount,
+    addedCount,
+    editedCount,
+    relocatedCount,
+    movedAndEditedCount,
+    sourceOfflineCount,
+    missingPendingCount,
+    retractedCount,
+    restoredCount,
+    skippedChunkTotal,
+    kvcsCommitsAppended,
+    llmCallsSavedByRelocation,
+  };
+}
+
+function appendRelocationKvcsOpsForLocator(params: {
+  readonly database: VaultDatabase;
+  readonly ledger: KvcsVaultLedger;
+  readonly loc: DocLocatorRecord;
+  readonly targetCanonicalPath: string;
+  readonly targetContentSha256: string;
+  readonly firstScannedChunk?: SourceChunkInput;
+  readonly nextCommitSeq: number;
+  readonly effectiveDate: string;
+  readonly cachedVersions: Record<string, readonly Record<string, unknown>[]>;
+  readonly cachedDocuments: Record<string, Record<string, unknown>>;
+  readonly kvcsOps: GraphOp[];
+  readonly pushKvcsOp: (op: Omit<GraphOp, "op_order">) => void;
+}): void {
+  const {
+    database,
+    ledger,
+    loc,
+    targetCanonicalPath,
+    targetContentSha256,
+    firstScannedChunk,
+    nextCommitSeq,
+    effectiveDate,
+    cachedVersions,
+    cachedDocuments,
+    kvcsOps,
+    pushKvcsOp,
+  } = params;
+
+  const versionInfo = inspectLedgerDocVersions(
+    ledger,
+    loc.docId,
+    cachedVersions,
+    cachedDocuments,
+  );
+  let fromVersion = versionInfo.activeVersion;
+  let nextNum = versionInfo.registeredCount + 1;
+  if (fromVersion === null) {
+    fromVersion = `v${nextNum}`;
+    nextNum += 1;
+    pushKvcsOp({
+      op_id: `op:c${nextCommitSeq}:reg-prior:${loc.docId}`,
+      op_kind: "REGISTER_DOCUMENT",
+      scope_id: "scope:main",
+      target_id: loc.docId,
+      payload: {
+        doc_id: loc.docId,
+        version: fromVersion,
+        effective_from: effectiveDate,
+        content_sha256: loc.contentSha256,
+      },
+    });
+  }
+  const toVersion = `v${nextNum}`;
+  const evidenceSpan = resolveRelocationEvidenceSpan(
+    database,
+    loc.docId,
+    targetCanonicalPath,
+    {
+      sourceRefId: loc.sourceRefId,
+      relativePath: targetCanonicalPath,
+      contentSha256: targetContentSha256,
+      byteSize: loc.byteSize,
+      mtimeMs: loc.mtimeMs,
+      osFileId: loc.osFileId,
+      mediaKind: loc.mediaKind,
+      chunkHashes: loc.chunkHashes,
+      ...(firstScannedChunk !== undefined
+        ? { chunks: [firstScannedChunk] }
+        : {}),
+    },
+  );
+  const nameId = `name:${loc.docId}:c${nextCommitSeq}:${kvcsOps.length}`;
+
+  pushKvcsOp({
+    op_id: `op:c${nextCommitSeq}:reg-reloc:${loc.docId}`,
+    op_kind: "REGISTER_DOCUMENT",
+    scope_id: "scope:main",
+    target_id: loc.docId,
+    payload: {
+      doc_id: loc.docId,
+      version: toVersion,
+      effective_from: effectiveDate,
+      content_sha256: targetContentSha256,
+    },
+  });
+  pushKvcsOp({
+    op_id: `op:c${nextCommitSeq}:sup-reloc:${loc.docId}`,
+    op_kind: "SUPERSEDE_DOCUMENT",
+    scope_id: "scope:main",
+    target_id: loc.docId,
+    payload: {
+      doc_id: loc.docId,
+      from_version: fromVersion,
+      to_version: toVersion,
+      reason: "relocated",
+      effective_from: effectiveDate,
+    },
+  });
+  pushKvcsOp({
+    op_id: `op:c${nextCommitSeq}:name-reloc:${loc.docId}`,
+    op_kind: "ADD_NAME",
+    scope_id: "scope:main",
+    target_id: nameId,
+    payload: {
+      name_id: nameId,
+      entity_id: `ent:${loc.docId}`,
+      display_text: targetCanonicalPath,
+      name_kind: "alias",
+    },
+    evidence: evidenceSpan,
+  });
+}
+
+function hasSymlinkComponentBetween(
+  rootDir: string,
+  targetPath: string,
+): boolean {
+  const rel = relative(rootDir, targetPath);
+  if (rel.length === 0) {
+    return false;
+  }
+  const segments = rel.split(/[\\/]+/).filter((seg) => seg.length > 0);
+  let cursor = rootDir;
+  for (const seg of segments) {
+    cursor = join(cursor, seg);
+    if (!existsSync(cursor)) {
+      return false;
+    }
+    if (lstatSync(cursor).isSymbolicLink()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+interface ResolvedTargetedRoot {
+  readonly ok: boolean;
+  readonly rootDir?: string;
+  readonly rootRealDir?: string;
+  readonly reason?: TargetedHintFallbackReason;
+}
+
+interface InspectedTargetedFile {
+  readonly contentSha256: string;
+  readonly byteSize: number;
+  readonly mtimeMs: number;
+  readonly osFileId: string | null;
+  readonly mediaKind: DocMediaKind;
+}
+
+function resolveTargetedSourceRoot(
+  source: SourceRef,
+  options: {
+    readonly manifest: VaultManifest;
+    readonly rootResolver?: (rootUri: string) => string;
+    readonly vaultBaseDir?: string;
+    readonly env?: EnvMap;
+    readonly mountsFilePath?: string;
+  },
+): ResolvedTargetedRoot {
+  let rootDir: string | undefined;
+  if (options.rootResolver !== undefined) {
+    rootDir = options.rootResolver(source.rootUri);
+  } else if (options.vaultBaseDir !== undefined) {
+    const mount = resolveVaultSourceMount(
+      source,
+      options.manifest.id,
+      options.vaultBaseDir,
+      {
+        env: options.env,
+        mountsFilePath: options.mountsFilePath,
+      },
+    );
+    if (mount.state !== "resolved" || mount.resolvedPath === undefined) {
+      return { ok: false, reason: "source-offline" };
+    }
+    rootDir = mount.resolvedPath;
+  } else {
+    rootDir = source.rootUri;
+  }
+
+  if (rootDir.trim().length === 0 || !existsSync(rootDir)) {
+    return { ok: false, reason: "source-offline" };
+  }
+
+  try {
+    const rootStats = lstatSync(rootDir);
+    if (rootStats.isSymbolicLink()) {
+      return { ok: false, reason: "symlink-rejected" };
+    }
+    if (!rootStats.isDirectory()) {
+      return { ok: false, reason: "source-offline" };
+    }
+    const rootRealDir = realpathSync(rootDir);
+    return { ok: true, rootDir, rootRealDir };
+  } catch {
+    return { ok: false, reason: "source-offline" };
+  }
+}
+
+function inspectTargetedFileOnDisk(
+  source: SourceRef,
+  resolvedRoot: ResolvedTargetedRoot,
+  canonicalPath: string,
+):
+  | { readonly ok: true; readonly file: InspectedTargetedFile }
+  | { readonly ok: false; readonly reason: TargetedHintFallbackReason } {
+  if (!resolvedRoot.ok || !resolvedRoot.rootDir || !resolvedRoot.rootRealDir) {
+    return { ok: false, reason: resolvedRoot.reason ?? "source-offline" };
+  }
+  if (
+    !shouldIncludeVaultPath(
+      canonicalPath,
+      source.includeGlobs,
+      source.excludeGlobs,
+    )
+  ) {
+    return { ok: false, reason: "excluded-by-glob" };
+  }
+
+  const targetPath = join(resolvedRoot.rootDir, canonicalPath);
+  if (!existsSync(targetPath)) {
+    return { ok: false, reason: "target-missing" };
+  }
+
+  try {
+    const linkStats = lstatSync(targetPath);
+    if (
+      linkStats.isSymbolicLink() ||
+      hasSymlinkComponentBetween(resolvedRoot.rootDir, targetPath)
+    ) {
+      return { ok: false, reason: "symlink-rejected" };
+    }
+    const realTarget = realpathSync(targetPath);
+    if (!isPathInsideRealRoot(resolvedRoot.rootRealDir, realTarget)) {
+      return { ok: false, reason: "scope-violation" };
+    }
+    const fileStats = statSync(realTarget);
+    if (!fileStats.isFile()) {
+      return { ok: false, reason: "target-not-file" };
+    }
+    const rawBuffer = readFileSync(realTarget);
+    return {
+      ok: true,
+      file: {
+        contentSha256: sha256HexBuffer(rawBuffer),
+        byteSize: fileStats.size,
+        mtimeMs: fileStats.mtimeMs,
+        osFileId: buildOsFileId(fileStats),
+        mediaKind: classifyMediaKind(canonicalPath),
+      },
+    };
+  } catch {
+    return { ok: false, reason: "target-missing" };
+  }
+}
+
+interface TargetedPlanExecution {
+  readonly hintOutcomes: TargetedHintOutcome[];
+  readonly changes: ReconcileChangeItem[];
+  readonly plannedMoves: Array<{
+    readonly oldLocator: DocLocatorRecord;
+    readonly nextRecord: DocLocatorRecord;
+    readonly changeIndex: number;
+    readonly targetCanonicalPath: string;
+  }>;
+  readonly offlineSourceIds: string[];
+  readonly hintsApplied: number;
+  readonly hintsFallbackCount: number;
+}
+
+function planTargetedHints(options: {
+  readonly manifest: VaultManifest;
+  readonly database: VaultDatabase;
+  readonly hints: readonly RenameMoveHint[];
+  readonly rootResolver?: (rootUri: string) => string;
+  readonly vaultBaseDir?: string;
+  readonly env?: EnvMap;
+  readonly mountsFilePath?: string;
+  readonly now: string;
+}): TargetedPlanExecution {
+  const sourceById = new Map<string, SourceRef>(
+    options.manifest.sources.map((src) => [src.id, src] as const),
+  );
+  const rootCache = new Map<string, ResolvedTargetedRoot>();
+  const offlineSet = new Set<string>();
+
+  const getCachedRoot = (source: SourceRef): ResolvedTargetedRoot => {
+    const existing = rootCache.get(source.id);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const resolved = resolveTargetedSourceRoot(source, options);
+    rootCache.set(source.id, resolved);
+    if (!resolved.ok && resolved.reason === "source-offline") {
+      offlineSet.add(source.id);
+    }
+    return resolved;
+  };
+
+  interface ValidatedHintCandidate {
+    readonly index: number;
+    readonly hint: RenameMoveHint;
+    readonly oldLocator: DocLocatorRecord;
+    readonly newSource: SourceRef;
+    readonly newCanonicalPath: string;
+    readonly inspected: InspectedTargetedFile;
+    readonly isSamePath: boolean;
+  }
+
+  const outcomeSlots = new Array<TargetedHintOutcome | undefined>(
+    options.hints.length,
+  );
+  const candidates: ValidatedHintCandidate[] = [];
+  const claimedOldDocIds = new Set<string>();
+  const claimedDestinations = new Set<string>();
+
+  for (let i = 0; i < options.hints.length; i += 1) {
+    const hint = options.hints[i]!;
+    const oldSource = sourceById.get(hint.oldSourceRefId);
+    const newSource = sourceById.get(hint.newSourceRefId);
+    if (oldSource === undefined || newSource === undefined) {
+      outcomeSlots[i] = {
+        hint,
+        status: "fallback",
+        fallbackReason: "source-not-found",
+      };
+      continue;
+    }
+
+    let oldCanonical: string;
+    let newCanonical: string;
+    try {
+      oldCanonical = normalizeVaultRelativePath(hint.oldRelativePath, {
+        allowRootDot: false,
+      });
+      newCanonical = normalizeVaultRelativePath(hint.newRelativePath, {
+        allowRootDot: false,
+      });
+    } catch {
+      outcomeSlots[i] = {
+        hint,
+        status: "fallback",
+        fallbackReason: "invalid-path",
+      };
+      continue;
+    }
+
+    const oldLocator = options.database.getActiveLocatorByPath(
+      hint.oldSourceRefId,
+      oldCanonical,
+    );
+    if (oldLocator === undefined) {
+      outcomeSlots[i] = {
+        hint,
+        status: "fallback",
+        fallbackReason: "locator-not-found",
+      };
+      continue;
+    }
+
+    if (claimedOldDocIds.has(oldLocator.docId)) {
+      outcomeSlots[i] = {
+        hint,
+        status: "fallback",
+        docId: oldLocator.docId,
+        fallbackReason: "path-conflict",
+      };
+      continue;
+    }
+
+    const destKey = `${newSource.id}\0${newCanonical}`;
+    if (claimedDestinations.has(destKey)) {
+      outcomeSlots[i] = {
+        hint,
+        status: "fallback",
+        docId: oldLocator.docId,
+        fallbackReason: "path-conflict",
+      };
+      continue;
+    }
+
+    const resolvedRoot = getCachedRoot(newSource);
+    const inspected = inspectTargetedFileOnDisk(
+      newSource,
+      resolvedRoot,
+      newCanonical,
+    );
+    if (!inspected.ok) {
+      outcomeSlots[i] = {
+        hint,
+        status: "fallback",
+        docId: oldLocator.docId,
+        fallbackReason: inspected.reason,
+      };
+      continue;
+    }
+
+    if (
+      inspected.file.contentSha256 !== oldLocator.contentSha256 ||
+      (hint.expectedSha256 !== undefined &&
+        inspected.file.contentSha256 !== hint.expectedSha256)
+    ) {
+      outcomeSlots[i] = {
+        hint,
+        status: "fallback",
+        docId: oldLocator.docId,
+        fallbackReason: "content-sha256-mismatch",
+        observedSha256: inspected.file.contentSha256,
+        expectedSha256: hint.expectedSha256 ?? oldLocator.contentSha256,
+      };
+      continue;
+    }
+
+    claimedOldDocIds.add(oldLocator.docId);
+    claimedDestinations.add(destKey);
+    candidates.push({
+      index: i,
+      hint,
+      oldLocator,
+      newSource,
+      newCanonicalPath: newCanonical,
+      inspected: inspected.file,
+      isSamePath:
+        hint.oldSourceRefId === newSource.id &&
+        oldLocator.canonicalPath === newCanonical,
+    });
+  }
+
+  // Fixed-point pruning: iteratively drop any candidate whose destination is occupied by a locator
+  // that is not actually vacating in the surviving move set (e.g. multi-hop B -> C -> D where D is occupied).
+  const destLookupCache = new Map<string, DocLocatorRecord | undefined>();
+  const getExistingAtDest = (
+    sourceRefId: string,
+    canonicalPath: string,
+  ): DocLocatorRecord | undefined => {
+    const key = `${sourceRefId}\0${canonicalPath}`;
+    if (destLookupCache.has(key)) {
+      return destLookupCache.get(key);
+    }
+    const found = options.database.getActiveLocatorByPath(
+      sourceRefId,
+      canonicalPath,
+    );
+    destLookupCache.set(key, found);
+    return found;
+  };
+
+  const vacatingDocIds = new Set<string>(
+    candidates
+      .filter((cand) => !cand.isSamePath)
+      .map((cand) => cand.oldLocator.docId),
+  );
+  const prunedCandidateIndices = new Set<number>();
+
+  let prunedAny = true;
+  while (prunedAny) {
+    prunedAny = false;
+    for (const cand of candidates) {
+      if (cand.isSamePath || prunedCandidateIndices.has(cand.index)) {
+        continue;
+      }
+      const existingAtDest = getExistingAtDest(
+        cand.newSource.id,
+        cand.newCanonicalPath,
+      );
+      if (
+        existingAtDest !== undefined &&
+        !vacatingDocIds.has(existingAtDest.docId)
+      ) {
+        prunedCandidateIndices.add(cand.index);
+        vacatingDocIds.delete(cand.oldLocator.docId);
+        outcomeSlots[cand.index] = {
+          hint: cand.hint,
+          status: "fallback",
+          docId: cand.oldLocator.docId,
+          fallbackReason: "path-conflict",
+        };
+        prunedAny = true;
+      }
+    }
+  }
+
+  const changes: ReconcileChangeItem[] = [];
+  const plannedMoves: TargetedPlanExecution["plannedMoves"] = [];
+  let hintsApplied = 0;
+
+  for (const cand of candidates) {
+    if (prunedCandidateIndices.has(cand.index)) {
+      continue;
+    }
+
+    if (cand.isSamePath) {
+      outcomeSlots[cand.index] = {
+        hint: cand.hint,
+        status: "unchanged",
+        docId: cand.oldLocator.docId,
+        observedSha256: cand.inspected.contentSha256,
+        expectedSha256: cand.oldLocator.contentSha256,
+      };
+      changes.push({
+        action: "unchanged",
+        docId: cand.oldLocator.docId,
+        sourceRefId: cand.newSource.id,
+        relativePath: cand.newCanonicalPath,
+        skippedChunkCount: cand.oldLocator.chunkHashes.length,
+        llmExtractionNeeded: false,
+      });
+      continue;
+    }
+
+    const changeIndex = changes.length;
+    changes.push({
+      action: "relocated",
+      docId: cand.oldLocator.docId,
+      sourceRefId: cand.newSource.id,
+      relativePath: cand.newCanonicalPath,
+      previousSourceRefId: cand.oldLocator.sourceRefId,
+      previousRelativePath: cand.oldLocator.relativePath,
+      skippedChunkCount: cand.oldLocator.chunkHashes.length,
+      llmExtractionNeeded: false,
+    });
+
+    plannedMoves.push({
+      oldLocator: cand.oldLocator,
+      nextRecord: {
+        ...cand.oldLocator,
+        sourceRefId: cand.newSource.id,
+        relativePath: cand.newCanonicalPath,
+        canonicalPath: cand.newCanonicalPath,
+        byteSize: cand.inspected.byteSize,
+        mtimeMs: cand.inspected.mtimeMs,
+        osFileId: cand.inspected.osFileId,
+        mediaKind: cand.inspected.mediaKind,
+        status: "active",
+        updatedAt: options.now,
+      },
+      changeIndex,
+      targetCanonicalPath: cand.newCanonicalPath,
+    });
+
+    outcomeSlots[cand.index] = {
+      hint: cand.hint,
+      status: "relocated",
+      docId: cand.oldLocator.docId,
+      observedSha256: cand.inspected.contentSha256,
+      expectedSha256: cand.oldLocator.contentSha256,
+    };
+    hintsApplied += 1;
+  }
+
+  const hintOutcomes = outcomeSlots.map(
+    (slot, idx) =>
+      slot ?? {
+        hint: options.hints[idx]!,
+        status: "fallback" as const,
+        fallbackReason: "locator-not-found" as const,
+      },
+  );
+  const hintsFallbackCount = hintOutcomes.filter(
+    (item) => item.status === "fallback",
+  ).length;
+
+  return {
+    hintOutcomes,
+    changes,
+    plannedMoves,
+    offlineSourceIds: [...offlineSet].sort(compareStrings),
+    hintsApplied,
+    hintsFallbackCount,
+  };
+}
+
+function commitTargetedPlan(params: {
+  readonly manifest: VaultManifest;
+  readonly database: VaultDatabase;
+  readonly ledger?: KvcsVaultLedger;
+  readonly dryRun: boolean;
+  readonly now: string;
+  readonly plan: TargetedPlanExecution;
+}): {
+  readonly changes: ReconcileChangeItem[];
+  readonly kvcsCommitsAppended: number;
+} {
+  const { database, ledger, dryRun, now, plan } = params;
+  const changes = [...plan.changes];
+  const kvcsOps: GraphOp[] = [];
+  let kvcsCommitsAppended = 0;
+
+  if (!dryRun && plan.plannedMoves.length > 0) {
+    const nextCommitSeq =
+      ledger !== undefined ? ledger.getHeadCommitSeq() + 1 : 0;
+    const effectiveDate = now.slice(0, 10);
+    const projectedState =
+      ledger !== undefined && ledger.getHeadCommitSeq() > 0
+        ? ledger.project()
+        : undefined;
+    const cachedVersions = projectedState?.document_versions ?? {};
+    const cachedDocuments = projectedState?.documents ?? {};
+
+    const pushKvcsOp = (op: Omit<GraphOp, "op_order">): void => {
+      kvcsOps.push({
+        ...op,
+        op_order: kvcsOps.length,
+      });
+    };
+
+    if (ledger !== undefined) {
+      for (const move of plan.plannedMoves) {
+        appendRelocationKvcsOpsForLocator({
+          database,
+          ledger,
+          loc: move.oldLocator,
+          targetCanonicalPath: move.targetCanonicalPath,
+          targetContentSha256: move.nextRecord.contentSha256,
+          nextCommitSeq,
+          effectiveDate,
+          cachedVersions,
+          cachedDocuments,
+          kvcsOps,
+          pushKvcsOp,
+        });
+      }
+    }
+
+    let committedId: string | undefined;
+    database.adapter.transaction(() => {
+      for (const move of plan.plannedMoves) {
+        database.upsertLocator({
+          ...move.oldLocator,
+          status: "retracted",
+          updatedAt: now,
+        });
+      }
+      for (const move of plan.plannedMoves) {
+        database.upsertLocator(move.nextRecord);
+      }
+      if (ledger !== undefined && kvcsOps.length > 0) {
+        const envelope = ledger.appendCommit({
+          createdAt: now,
+          ops: kvcsOps,
+        });
+        committedId = envelope.commitId;
+        kvcsCommitsAppended = 1;
+      }
+    });
+
+    if (committedId !== undefined) {
+      for (const move of plan.plannedMoves) {
+        if (ledger !== undefined) {
+          const prev = changes[move.changeIndex]!;
+          changes[move.changeIndex] = {
+            ...prev,
+            kvcsCommitId: committedId,
+          };
+        }
+      }
+    }
+  }
+
+  return { changes, kvcsCommitsAppended };
+}
+
+/**
+ * Reconciles caller-supplied `(oldSourceRefId, oldRelativePath, newSourceRefId, newRelativePath)`
+ * rename/move hints in **`O(1)` per hint** via indexed SQLite path lookup
+ * (`idx_doc_locators_active_path`) and direct single-file inspection, preserving
+ * immutable `docId` and K-5 `source_chunks` anchors and emitting KVCS relocation
+ * ops without rescanning unrelated directories or sibling files on disk.
+ *
+ * Complexity: Time `O(H)` in `hints.length` when hints resolve directly; Space `O(H)`.
+ *
+ * @param options Manifest, SQLite database, rename/move hints, and optional KVCS ledger / fallback flags.
+ * @returns Deterministic `ReconcileTargetedRenameOrMoveResult` with per-hint outcomes and fallback status.
+ */
+export function reconcileTargetedRenameOrMove(
+  options: ReconcileTargetedRenameOrMoveOptions,
+): ReconcileTargetedRenameOrMoveResult {
+  const dryRun = options.dryRun ?? false;
+  const nowIso = options.nowIso ?? (() => new Date().toISOString());
+  const now = nowIso();
+
+  const plan = planTargetedHints({
+    manifest: options.manifest,
+    database: options.database,
+    hints: options.hints,
+    rootResolver: options.rootResolver,
+    vaultBaseDir: options.vaultBaseDir,
+    env: options.env,
+    mountsFilePath: options.mountsFilePath,
+    now,
+  });
+
+  if (plan.hintsFallbackCount > 0 && options.fallbackToFullReconcile === true) {
+    const fallbackResult = reconcileVault({
+      manifest: options.manifest,
+      database: options.database,
+      ledger: options.ledger,
+      rootResolver: options.rootResolver,
+      vaultBaseDir: options.vaultBaseDir,
+      env: options.env,
+      mountsFilePath: options.mountsFilePath,
+      renameMoveHints: options.hints,
+      targetedHintsOnly: false,
+      dryRun,
+      nowIso: () => now,
+      idGenerator: options.idGenerator,
+    });
+    return {
+      ...fallbackResult,
+      targeted: false,
+      hintsApplied: plan.hintsApplied,
+      hintsFallbackCount: plan.hintsFallbackCount,
+      fallbackTriggered: true,
+      fullReconcileFallbackRan: true,
+      hintOutcomes: plan.hintOutcomes,
+    };
+  }
+
+  const { changes, kvcsCommitsAppended } = commitTargetedPlan({
+    manifest: options.manifest,
+    database: options.database,
+    ledger: options.ledger,
+    dryRun,
+    now,
+    plan,
+  });
+
+  return {
+    vaultId: options.manifest.id,
+    dryRun,
+    offlineSourceIds: plan.offlineSourceIds,
+    changes,
+    summary: summarizeReconcileChanges(changes, kvcsCommitsAppended),
+    targetedFastPathUsed: true,
+    targetedHintOutcomes: plan.hintOutcomes,
+    targeted: true,
+    hintsApplied: plan.hintsApplied,
+    hintsFallbackCount: plan.hintsFallbackCount,
+    fallbackTriggered: plan.hintsFallbackCount > 0,
+    fullReconcileFallbackRan: false,
+    hintOutcomes: plan.hintOutcomes,
+  };
+}
+
 /**
  * Reconciles all `SourceRef` roots declared in `options.manifest` against the
  * Vault SQLite ledger (`doc_locators`, `source_chunks`, FTS5) and optional
@@ -1192,6 +2074,54 @@ export function reconcileVault(
 
   const now = nowIso();
   const effectiveDate = now.slice(0, 10);
+
+  let targetedHintOutcomes: TargetedHintOutcome[] | undefined;
+
+  if (
+    options.renameMoveHints !== undefined &&
+    options.renameMoveHints.length > 0 &&
+    options.scannedSources === undefined
+  ) {
+    const targetedPlan = planTargetedHints({
+      manifest: options.manifest,
+      database: options.database,
+      hints: options.renameMoveHints,
+      rootResolver: options.rootResolver,
+      vaultBaseDir: options.vaultBaseDir,
+      env: options.env,
+      mountsFilePath: options.mountsFilePath,
+      now,
+    });
+    targetedHintOutcomes = targetedPlan.hintOutcomes;
+
+    if (
+      options.targetedHintsOnly === true ||
+      targetedPlan.hintsFallbackCount === 0
+    ) {
+      const { changes: targetedChanges, kvcsCommitsAppended } =
+        commitTargetedPlan({
+          manifest: options.manifest,
+          database: options.database,
+          ledger: options.ledger,
+          dryRun,
+          now,
+          plan: targetedPlan,
+        });
+      return {
+        vaultId: options.manifest.id,
+        dryRun,
+        offlineSourceIds: targetedPlan.offlineSourceIds,
+        changes: targetedChanges,
+        summary: summarizeReconcileChanges(
+          targetedChanges,
+          kvcsCommitsAppended,
+        ),
+        targetedFastPathUsed: true,
+        targetedHintOutcomes,
+      };
+    }
+  }
+
   const nextCommitSeq =
     options.ledger !== undefined ? options.ledger.getHeadCommitSeq() + 1 : 0;
 
@@ -1505,14 +2435,138 @@ export function reconcileVault(
     }
   }
 
-  // Case 2: Pure rename / cross-folder move (identical SHA-256, $0 LLM cost).
-  const relocatedPairs = pairBySha256TieBreaker(
+  // Case 2: Caller-supplied hint fast pairings followed by SHA-256 tie-breaker ($0 LLM cost).
+  const relocatedPairs: Array<{
+    readonly fileIdx: number;
+    readonly locatorIdx: number;
+  }> = [];
+
+  if (
+    options.renameMoveHints !== undefined &&
+    options.renameMoveHints.length > 0
+  ) {
+    const fileIndexByPathKey = new Map<string, number>();
+    for (const fileIdx of unmatchedFileIndices) {
+      const file = scannedOnlineFiles[fileIdx]!;
+      const fileCanonical = normalizeCanonicalPath(file.relativePath);
+      fileIndexByPathKey.set(
+        buildPathMatchKey(file.sourceRefId, fileCanonical, false),
+        fileIdx,
+      );
+      if (caseInsensitive) {
+        fileIndexByPathKey.set(
+          buildPathMatchKey(file.sourceRefId, fileCanonical, true),
+          fileIdx,
+        );
+      }
+    }
+
+    const hintOutcomeList: TargetedHintOutcome[] = [];
+    for (const hint of options.renameMoveHints) {
+      let oldCanonical: string;
+      let newCanonical: string;
+      try {
+        oldCanonical = normalizeVaultRelativePath(hint.oldRelativePath, {
+          allowRootDot: false,
+        });
+        newCanonical = normalizeVaultRelativePath(hint.newRelativePath, {
+          allowRootDot: false,
+        });
+      } catch {
+        hintOutcomeList.push({
+          hint,
+          status: "fallback",
+          fallbackReason: "invalid-path",
+        });
+        continue;
+      }
+
+      const oldKeyExact = buildPathMatchKey(
+        hint.oldSourceRefId,
+        oldCanonical,
+        false,
+      );
+      const locIdx =
+        locatorByPathKey.get(oldKeyExact) ??
+        (caseInsensitive
+          ? locatorByPathKey.get(
+              buildPathMatchKey(hint.oldSourceRefId, oldCanonical, true),
+            )
+          : undefined);
+      if (locIdx === undefined || !unmatchedLocatorIndices.has(locIdx)) {
+        hintOutcomeList.push({
+          hint,
+          status: "fallback",
+          fallbackReason: "locator-not-found",
+        });
+        continue;
+      }
+
+      const loc = onlineLocators[locIdx]!;
+      const newKeyExact = buildPathMatchKey(
+        hint.newSourceRefId,
+        newCanonical,
+        false,
+      );
+      const fileIdx =
+        fileIndexByPathKey.get(newKeyExact) ??
+        (caseInsensitive
+          ? fileIndexByPathKey.get(
+              buildPathMatchKey(hint.newSourceRefId, newCanonical, true),
+            )
+          : undefined);
+      if (fileIdx === undefined || !unmatchedFileIndices.has(fileIdx)) {
+        hintOutcomeList.push({
+          hint,
+          status: "fallback",
+          docId: loc.docId,
+          fallbackReason: "target-missing",
+        });
+        continue;
+      }
+
+      const file = scannedOnlineFiles[fileIdx]!;
+      if (
+        file.contentSha256 !== loc.contentSha256 ||
+        (hint.expectedSha256 !== undefined &&
+          file.contentSha256 !== hint.expectedSha256)
+      ) {
+        hintOutcomeList.push({
+          hint,
+          status: "fallback",
+          docId: loc.docId,
+          fallbackReason: "content-sha256-mismatch",
+          observedSha256: file.contentSha256,
+          expectedSha256: hint.expectedSha256 ?? loc.contentSha256,
+        });
+        continue;
+      }
+
+      unmatchedFileIndices.delete(fileIdx);
+      unmatchedLocatorIndices.delete(locIdx);
+      relocatedPairs.push({ fileIdx, locatorIdx: locIdx });
+      hintOutcomeList.push({
+        hint,
+        status: "relocated",
+        docId: loc.docId,
+        observedSha256: file.contentSha256,
+        expectedSha256: loc.contentSha256,
+      });
+    }
+    if (targetedHintOutcomes === undefined) {
+      targetedHintOutcomes = hintOutcomeList;
+    }
+  }
+
+  for (const pair of pairBySha256TieBreaker(
     scannedOnlineFiles,
     unmatchedFileIndices,
     onlineLocators,
     unmatchedLocatorIndices,
     caseInsensitive,
-  );
+  )) {
+    relocatedPairs.push(pair);
+  }
 
   for (const { fileIdx, locatorIdx } of relocatedPairs) {
     const file = scannedOnlineFiles[fileIdx]!;
@@ -1534,76 +2588,19 @@ export function reconcileVault(
     let emitsKvcsOps = false;
     if (options.ledger !== undefined && !dryRun) {
       emitsKvcsOps = true;
-      const versionInfo = inspectLedgerDocVersions(
-        options.ledger,
-        loc.docId,
+      appendRelocationKvcsOpsForLocator({
+        database: options.database,
+        ledger: options.ledger,
+        loc,
+        targetCanonicalPath: fileCanonical,
+        targetContentSha256: file.contentSha256,
+        firstScannedChunk: file.chunks?.[0],
+        nextCommitSeq,
+        effectiveDate,
         cachedVersions,
         cachedDocuments,
-      );
-      let fromVersion = versionInfo.activeVersion;
-      let nextNum = versionInfo.registeredCount + 1;
-      if (fromVersion === null) {
-        fromVersion = `v${nextNum}`;
-        nextNum += 1;
-        pushKvcsOp({
-          op_id: `op:c${nextCommitSeq}:reg-prior:${loc.docId}`,
-          op_kind: "REGISTER_DOCUMENT",
-          scope_id: "scope:main",
-          target_id: loc.docId,
-          payload: {
-            doc_id: loc.docId,
-            version: fromVersion,
-            effective_from: effectiveDate,
-            content_sha256: loc.contentSha256,
-          },
-        });
-      }
-      const toVersion = `v${nextNum}`;
-      const evidenceSpan = resolveRelocationEvidenceSpan(
-        options.database,
-        loc.docId,
-        fileCanonical,
-        file,
-      );
-      const nameId = `name:${loc.docId}:c${nextCommitSeq}:${kvcsOps.length}`;
-
-      pushKvcsOp({
-        op_id: `op:c${nextCommitSeq}:reg-reloc:${loc.docId}`,
-        op_kind: "REGISTER_DOCUMENT",
-        scope_id: "scope:main",
-        target_id: loc.docId,
-        payload: {
-          doc_id: loc.docId,
-          version: toVersion,
-          effective_from: effectiveDate,
-          content_sha256: file.contentSha256,
-        },
-      });
-      pushKvcsOp({
-        op_id: `op:c${nextCommitSeq}:sup-reloc:${loc.docId}`,
-        op_kind: "SUPERSEDE_DOCUMENT",
-        scope_id: "scope:main",
-        target_id: loc.docId,
-        payload: {
-          doc_id: loc.docId,
-          from_version: fromVersion,
-          to_version: toVersion,
-          reason: "relocated",
-          effective_from: effectiveDate,
-        },
-      });
-      pushKvcsOp({
-        op_id: `op:c${nextCommitSeq}:name-reloc:${loc.docId}`,
-        op_kind: "ADD_NAME",
-        scope_id: "scope:main",
-        target_id: nameId,
-        payload: {
-          name_id: nameId,
-          entity_id: `ent:${loc.docId}`,
-          display_text: fileCanonical,
-          name_kind: "alias",
-        },
-        evidence: evidenceSpan,
+        kvcsOps,
+        pushKvcsOp,
       });
     }
 
@@ -2145,73 +3142,20 @@ export function reconcileVault(
     };
   }
 
-  let unchangedCount = 0;
-  let addedCount = 0;
-  let editedCount = 0;
-  let relocatedCount = 0;
-  let movedAndEditedCount = 0;
-  let sourceOfflineCount = 0;
-  let missingPendingCount = 0;
-  let retractedCount = 0;
-  let restoredCount = 0;
-  let skippedChunkTotal = 0;
-  let llmCallsSavedByRelocation = 0;
-
-  for (const change of changes) {
-    skippedChunkTotal += change.skippedChunkCount;
-    switch (change.action) {
-      case "unchanged":
-        unchangedCount += 1;
-        break;
-      case "added":
-        addedCount += 1;
-        break;
-      case "edited":
-        editedCount += 1;
-        break;
-      case "relocated":
-        relocatedCount += 1;
-        llmCallsSavedByRelocation += 1;
-        break;
-      case "moved-and-edited":
-        movedAndEditedCount += 1;
-        break;
-      case "source-offline":
-        sourceOfflineCount += 1;
-        break;
-      case "missing-pending":
-        missingPendingCount += 1;
-        break;
-      case "retracted":
-        retractedCount += 1;
-        break;
-      case "restored":
-        restoredCount += 1;
-        break;
-    }
-  }
-
   return {
     vaultId: options.manifest.id,
     dryRun,
     offlineSourceIds,
     changes,
-    summary: {
-      unchangedCount,
-      addedCount,
-      editedCount,
-      relocatedCount,
-      movedAndEditedCount,
-      sourceOfflineCount,
-      missingPendingCount,
-      retractedCount,
-      restoredCount,
-      skippedChunkTotal,
-      kvcsCommitsAppended,
-      llmCallsSavedByRelocation,
-    },
+    summary: summarizeReconcileChanges(changes, kvcsCommitsAppended),
     ...(annotationsReport !== undefined
       ? { annotations: annotationsReport }
+      : {}),
+    ...(targetedHintOutcomes !== undefined
+      ? {
+          targetedFastPathUsed: false,
+          targetedHintOutcomes,
+        }
       : {}),
   };
 }
