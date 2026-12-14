@@ -2406,8 +2406,10 @@ export function createWorkbenchStore(
               filePath: notePath,
             });
             set((prev) => {
-              const existing = prev.noteBuffersByPath[res.filePath];
-              if (existing?.dirty === true) {
+              if (
+                prev.noteBuffersByPath[res.filePath]?.dirty === true ||
+                prev.noteBuffersByPath[notePath]?.dirty === true
+              ) {
                 return prev;
               }
               const isCurrent =
@@ -2529,7 +2531,11 @@ export function createWorkbenchStore(
               });
               return false;
             }
-            const nextSha256 = saveRes?.sha256 ?? expectedSha256;
+            const nextSha256 =
+              saveRes?.sha256 ??
+              (contentToSave === targetEntry?.lastSavedText
+                ? expectedSha256
+                : undefined);
             set((prev) => ({
               savingNote: false,
               noteBuffersByPath: {
@@ -2866,21 +2872,28 @@ export function createWorkbenchStore(
               state.activeVault.id,
               res.filePath,
             );
-            set((prev) => ({
-              activeTabId: "notes",
-              activeNotePath: res.filePath,
-              activeDocumentText: initialContent,
-              lastSavedDocumentText: initialContent,
-              noteDirty: false,
-              noteBuffersByPath: {
-                ...prev.noteBuffersByPath,
-                [res.filePath]: {
-                  text: initialContent,
-                  lastSavedText: initialContent,
-                  dirty: false,
+            set((prev) => {
+              const existingSha256 =
+                prev.noteBuffersByPath[res.filePath]?.lastSavedSha256;
+              return {
+                activeTabId: "notes",
+                activeNotePath: res.filePath,
+                activeDocumentText: initialContent,
+                lastSavedDocumentText: initialContent,
+                noteDirty: false,
+                noteBuffersByPath: {
+                  ...prev.noteBuffersByPath,
+                  [res.filePath]: {
+                    text: initialContent,
+                    lastSavedText: initialContent,
+                    dirty: false,
+                    ...(existingSha256 !== undefined
+                      ? { lastSavedSha256: existingSha256 }
+                      : {}),
+                  },
                 },
-              },
-            }));
+              };
+            });
             return true;
           } catch (err: unknown) {
             set({
@@ -3221,6 +3234,9 @@ export function createWorkbenchStore(
                       text: nextText,
                       lastSavedText: nextLastSaved,
                       dirty: nextDirty,
+                      ...(existingBuffer?.lastSavedSha256 !== undefined
+                        ? { lastSavedSha256: existingBuffer.lastSavedSha256 }
+                        : {}),
                     },
                   },
                 }
@@ -3634,6 +3650,9 @@ export function createWorkbenchStore(
                       text: nextText,
                       lastSavedText: nextLastSaved,
                       dirty: nextDirty,
+                      ...(existingBuffer?.lastSavedSha256 !== undefined
+                        ? { lastSavedSha256: existingBuffer.lastSavedSha256 }
+                        : {}),
                     },
                   },
                 }

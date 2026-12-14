@@ -505,4 +505,111 @@ describe("SourceRef .gitignore Parser, Heavy Exclusion & Watcher Manager", () =>
     expect(largeStatuses[0]?.maxWatchedFiles).toBe(2);
     largeTreeManager.dispose();
   });
+
+  test("SourceRefWatcherManager.flush recovers after failed batches, forwards scheduled errors to onError, and ignores *.tmp-* artifacts", async () => {
+    const root = makeTempDir();
+    const notePath = join(root, "doc.md");
+    const tmpArtifact = join(root, "doc.md.tmp-1234-abcd");
+    writeFileSync(notePath, "# Initial\n", "utf8");
+    writeFileSync(tmpArtifact, "# Atomic temp\n", "utf8");
+
+    let watchListener:
+      | ((
+          eventType: FsWatchEventType,
+          filename: string | Buffer | null,
+        ) => void)
+      | undefined;
+    let shouldFail = true;
+    const errors: Error[] = [];
+    const batches: WatcherCoalescedBatch[] = [];
+
+    const source: SourceRef = {
+      id: "src-recover",
+      label: "Recover",
+      rootUri: root,
+      includeGlobs: ["**/*"],
+      excludeGlobs: [],
+    };
+    const manifest = makeManifest([source]);
+
+    const manager = new SourceRefWatcherManager({
+      debounceMs: 15,
+      maxBatchMs: 60,
+      fsWatchFactory(_dir, _opts, listener) {
+        watchListener = listener;
+        return { close() {} };
+      },
+      reconcileRunner() {
+        if (shouldFail) {
+          throw new Error("Transient SQLite lock");
+        }
+        return {
+          vaultId: manifest.id,
+          dryRun: false,
+          offlineSourceIds: [],
+          changes: [],
+          summary: {
+            unchangedCount: 1,
+            addedCount: 0,
+            editedCount: 0,
+            relocatedCount: 0,
+            movedAndEditedCount: 0,
+            sourceOfflineCount: 0,
+            missingPendingCount: 0,
+            retractedCount: 0,
+            restoredCount: 0,
+            skippedChunkTotal: 0,
+            kvcsCommitsAppended: 0,
+            llmCallsSavedByRelocation: 0,
+          },
+        };
+      },
+      onBatch(batch) {
+        batches.push(batch);
+      },
+      onError(err) {
+        errors.push(err);
+      },
+    });
+
+    try {
+      manager.start(manifest);
+
+      // Atomic temp artifact is ignored even when includeGlobs is ["**/*"].
+      watchListener?.("rename", "doc.md.tmp-1234-abcd");
+      await new Promise((r) => setTimeout(r, 40));
+      expect(errors).toHaveLength(0);
+      expect(batches).toHaveLength(0);
+
+      // 1. Timer-triggered flush failure reports to onError without stalling flushChain.
+      writeFileSync(notePath, "# Change 1\n", "utf8");
+      watchListener?.("change", "doc.md");
+      await new Promise((r) => setTimeout(r, 45));
+      expect(errors).toHaveLength(1);
+      expect(errors[0]?.message).toContain("Transient SQLite lock");
+      expect(batches).toHaveLength(0);
+
+      // 2. Explicit flush failure rejects caller, yet subsequent flush still recovers cleanly.
+      writeFileSync(notePath, "# Change 2\n", "utf8");
+      watchListener?.("change", "doc.md");
+      let caughtExplicit = false;
+      try {
+        await manager.flush();
+      } catch (err: unknown) {
+        caughtExplicit =
+          err instanceof Error && err.message.includes("Transient SQLite lock");
+      }
+      expect(caughtExplicit).toBe(true);
+
+      // 3. Recovery: next change flushes cleanly after prior failures.
+      shouldFail = false;
+      writeFileSync(notePath, "# Change 3\n", "utf8");
+      watchListener?.("change", "doc.md");
+      await manager.flush();
+      expect(batches).toHaveLength(1);
+      expect(batches[0]?.events[0]?.canonicalPath).toBe("doc.md");
+    } finally {
+      manager.dispose();
+    }
+  });
 });

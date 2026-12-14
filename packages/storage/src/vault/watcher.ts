@@ -150,6 +150,7 @@ export interface SourceRefWatcherManagerOptions {
   readonly onStatusChange?: (
     statuses: readonly SourceRefWatcherStatus[],
   ) => void;
+  readonly onError?: (error: Error) => void;
   readonly reconcileRunner?: (
     manifest: VaultManifest,
     affectedSourceRefIds: readonly string[],
@@ -170,6 +171,13 @@ type SegmentToken =
         readonly end: number;
       }[];
     };
+
+function isAtomicTempArtifact(relativePath: string): boolean {
+  const slashIdx = relativePath.lastIndexOf("/");
+  const leafName =
+    slashIdx === -1 ? relativePath : relativePath.slice(slashIdx + 1);
+  return leafName.includes(".tmp-");
+}
 
 function compareStrings(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -986,6 +994,7 @@ export class SourceRefWatcherManager {
   private readonly onStatusChange?: (
     statuses: readonly SourceRefWatcherStatus[],
   ) => void;
+  private readonly onError?: (error: Error) => void;
   private readonly reconcileRunner?: (
     manifest: VaultManifest,
     affectedSourceRefIds: readonly string[],
@@ -1020,6 +1029,7 @@ export class SourceRefWatcherManager {
     this.nowMs = options.nowMs ?? (() => Date.now());
     this.onBatch = options.onBatch;
     this.onStatusChange = options.onStatusChange;
+    this.onError = options.onError;
     this.reconcileRunner = options.reconcileRunner;
 
     if (!Number.isFinite(this.debounceMs) || this.debounceMs < 0) {
@@ -1307,7 +1317,10 @@ export class SourceRefWatcherManager {
       return;
     }
 
-    if (hasHeavyExcludedDirectorySegment(relPath)) {
+    if (
+      hasHeavyExcludedDirectorySegment(relPath) ||
+      isAtomicTempArtifact(relPath)
+    ) {
       return;
     }
 
@@ -1409,58 +1422,63 @@ export class SourceRefWatcherManager {
   /**
    * Immediately flushes any buffered filesystem events through burst coalescing,
    * optional `reconcileRunner`, and `onBatch`, awaiting any active flush.
+   *
+   * @returns Promise resolving once the drained batch has been reconciled and emitted.
    */
   async flush(): Promise<void> {
     this.clearTimers();
-    this.flushChain = this.flushChain.then(async () => {
-      if (this.disposed || this.activeManifest === null) {
+    const nextFlush = this.flushChain
+      .catch(() => undefined)
+      .then(async () => {
+        if (this.disposed || this.activeManifest === null) {
+          this.pendingEvents = [];
+          return;
+        }
+        if (this.pendingEvents.length === 0) {
+          return;
+        }
+
+        const drained = this.pendingEvents;
         this.pendingEvents = [];
-        return;
-      }
-      if (this.pendingEvents.length === 0) {
-        return;
-      }
 
-      const drained = this.pendingEvents;
-      this.pendingEvents = [];
-
-      const coalesced = coalesceFilesystemEvents(
-        drained,
-        this.coalesceWindowMs,
-      );
-      if (coalesced.length === 0) {
-        return;
-      }
-
-      const affectedSet = new Set<string>();
-      for (const item of coalesced) {
-        affectedSet.add(item.sourceRefId);
-      }
-      const affectedSourceRefIds = [...affectedSet].sort(compareStrings);
-
-      const manifest = this.activeManifest;
-      let reconcile: ReconcileVaultResult | undefined;
-      if (this.reconcileRunner !== undefined) {
-        reconcile = await this.reconcileRunner(
-          manifest,
-          affectedSourceRefIds,
-          coalesced,
+        const coalesced = coalesceFilesystemEvents(
+          drained,
+          this.coalesceWindowMs,
         );
-      }
+        if (coalesced.length === 0) {
+          return;
+        }
 
-      if (this.disposed) {
-        return;
-      }
+        const affectedSet = new Set<string>();
+        for (const item of coalesced) {
+          affectedSet.add(item.sourceRefId);
+        }
+        const affectedSourceRefIds = [...affectedSet].sort(compareStrings);
 
-      await this.onBatch?.({
-        vaultId: manifest.id,
-        events: coalesced,
-        affectedSourceRefIds,
-        ...(reconcile !== undefined ? { reconcile } : {}),
+        const manifest = this.activeManifest;
+        let reconcile: ReconcileVaultResult | undefined;
+        if (this.reconcileRunner !== undefined) {
+          reconcile = await this.reconcileRunner(
+            manifest,
+            affectedSourceRefIds,
+            coalesced,
+          );
+        }
+
+        if (this.disposed) {
+          return;
+        }
+
+        await this.onBatch?.({
+          vaultId: manifest.id,
+          events: coalesced,
+          affectedSourceRefIds,
+          ...(reconcile !== undefined ? { reconcile } : {}),
+        });
       });
-    });
 
-    await this.flushChain;
+    this.flushChain = nextFlush;
+    await nextFlush;
   }
 
   /**
@@ -1490,16 +1508,26 @@ export class SourceRefWatcherManager {
       this.debounceTimer = null;
     }
 
+    const runScheduledFlush = (): void => {
+      void this.flush().catch((error: unknown) => {
+        if (this.disposed) {
+          return;
+        }
+        const err = error instanceof Error ? error : new Error(String(error));
+        this.onError?.(err);
+      });
+    };
+
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = null;
-      void this.flush();
+      runScheduledFlush();
     }, this.debounceMs);
     this.debounceTimer.unref?.();
 
     if (this.maxBatchTimer === null) {
       this.maxBatchTimer = setTimeout(() => {
         this.maxBatchTimer = null;
-        void this.flush();
+        runScheduledFlush();
       }, this.maxBatchMs);
       this.maxBatchTimer.unref?.();
     }
