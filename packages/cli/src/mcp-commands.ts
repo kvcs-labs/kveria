@@ -20,7 +20,6 @@ import {
   closeVaultHandles,
   isValidCalendarDate,
   loadValidatedVaultManifest,
-  resolveSourceRootUri,
   resolveVaultManifestPath,
 } from "./vault-commands.ts";
 
@@ -329,7 +328,6 @@ export async function runMcpServeCommand(
       ledger,
       acl,
       env,
-      rootResolver: (uri) => resolveSourceRootUri(uri, env),
     });
 
     const onSignal = (): void => {

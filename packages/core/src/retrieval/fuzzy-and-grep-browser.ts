@@ -55,6 +55,7 @@ export interface VaultGrepResult {
   readonly searchedFiles: number;
   readonly skippedBinaryFiles: number;
   readonly skippedOversizeFiles: number;
+  readonly skippedUnavailableSources?: readonly string[];
 }
 
 /** Options configuring `fuzzyMatchItems` powered by `fzf`. */

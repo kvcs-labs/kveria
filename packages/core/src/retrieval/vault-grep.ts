@@ -12,6 +12,7 @@ import {
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { type EnvMap, resolveKveriaPaths } from "../paths.ts";
 import type { SourceRef, VaultManifest } from "../vault/manifest.ts";
+import { resolveVaultMounts } from "../vault/mounts.ts";
 import {
   DEFAULT_VAULT_GREP_MAX_MATCHES,
   MAX_VAULT_GREP_MAX_MATCHES,
@@ -94,6 +95,7 @@ export interface FuzzyFindVaultFilesResult {
   readonly matches: readonly FuzzyVaultFileMatch[];
   readonly totalCandidates: number;
   readonly truncated: boolean;
+  readonly skippedUnavailableSources?: readonly string[];
 }
 
 /** Options accepted by `grepVaultSources`. */
@@ -106,6 +108,8 @@ export interface GrepVaultSourcesOptions {
   readonly allowedSourceRefIds?: readonly string[];
   readonly maxMatches?: number;
   readonly env?: EnvMap;
+  readonly vaultBaseDir?: string;
+  readonly mountsFilePath?: string;
   readonly rootResolver?: (rootUri: string) => string;
 }
 
@@ -117,6 +121,8 @@ export interface FuzzyFindVaultFilesOptions {
   readonly allowedSourceRefIds?: readonly string[];
   readonly maxResults?: number;
   readonly env?: EnvMap;
+  readonly vaultBaseDir?: string;
+  readonly mountsFilePath?: string;
   readonly rootResolver?: (rootUri: string) => string;
 }
 
@@ -319,37 +325,75 @@ function walkSourceDirectory(
   }
 }
 
+/** Options accepted by `collectVaultSourceFiles`. */
+export interface CollectVaultSourceFilesOptions {
+  readonly sourceId?: string;
+  readonly allowedSourceRefIds?: readonly string[];
+  readonly env?: EnvMap;
+  readonly vaultBaseDir?: string;
+  readonly mountsFilePath?: string;
+  readonly rootResolver?: (rootUri: string) => string;
+}
+
+/** Confined files and unavailable `SourceRef` IDs discovered during source collection. */
+export interface CollectedVaultSourceFilesDiagnostics {
+  readonly files: readonly VaultSourceFileEntry[];
+  readonly skippedUnavailableSources: readonly string[];
+}
+
 /**
  * Collects confined, non-sensitive regular files across online `SourceRef`
- * roots in deterministic lexicographical order.
+ * roots alongside any `unmapped` / `missing_on_disk` / symlinked unavailable
+ * `SourceRef` IDs (excluding `offline_on_device` intentional partial mounts).
  *
  * @param manifest Active Vault manifest.
- * @param options Optional `sourceId`, `allowedSourceRefIds`, `env`, and `rootResolver`.
- * @returns Deterministically sorted list of confined source files.
+ * @param options Optional `sourceId`, `allowedSourceRefIds`, `env`, `vaultBaseDir`, `mountsFilePath`, and `rootResolver`.
+ * @returns Deterministically sorted files and unavailable `SourceRef` IDs.
  */
-export function collectVaultSourceFiles(
+export function collectVaultSourceFilesWithDiagnostics(
   manifest: VaultManifest,
-  options: {
-    readonly sourceId?: string;
-    readonly allowedSourceRefIds?: readonly string[];
-    readonly env?: EnvMap;
-    readonly rootResolver?: (rootUri: string) => string;
-  } = {},
-): readonly VaultSourceFileEntry[] {
+  options: CollectVaultSourceFilesOptions = {},
+): CollectedVaultSourceFilesDiagnostics {
   const sources = selectActiveSources(
     manifest,
     options.sourceId,
     options.allowedSourceRefIds,
   );
+  const mountById =
+    options.rootResolver === undefined && options.vaultBaseDir !== undefined
+      ? new Map(
+          resolveVaultMounts({
+            manifest: { ...manifest, sources },
+            vaultBaseDir: options.vaultBaseDir,
+            env: options.env,
+            mountsFilePath: options.mountsFilePath,
+          }).sources.map((item) => [item.sourceRefId, item] as const),
+        )
+      : undefined;
   const files: VaultSourceFileEntry[] = [];
+  const skippedUnavailableSources: string[] = [];
 
   for (const sourceRef of sources) {
-    const resolvedRoot =
-      options.rootResolver !== undefined
-        ? options.rootResolver(sourceRef.rootUri)
-        : resolveGrepSourceRootUri(sourceRef.rootUri, options.env);
+    let resolvedRoot: string;
+    if (options.rootResolver !== undefined) {
+      resolvedRoot = options.rootResolver(sourceRef.rootUri);
+    } else if (mountById !== undefined) {
+      const mount = mountById.get(sourceRef.id);
+      if (mount?.state === "offline_on_device") {
+        // Intentional partial mount on this device: skip quietly.
+        continue;
+      }
+      if (mount?.state !== "resolved" || mount.resolvedPath === undefined) {
+        skippedUnavailableSources.push(sourceRef.id);
+        continue;
+      }
+      resolvedRoot = mount.resolvedPath;
+    } else {
+      resolvedRoot = resolveGrepSourceRootUri(sourceRef.rootUri, options.env);
+    }
 
     if (!existsSync(resolvedRoot)) {
+      skippedUnavailableSources.push(sourceRef.id);
       continue;
     }
 
@@ -357,9 +401,11 @@ export function collectVaultSourceFiles(
     try {
       rootStat = lstatSync(resolvedRoot);
     } catch {
+      skippedUnavailableSources.push(sourceRef.id);
       continue;
     }
     if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+      skippedUnavailableSources.push(sourceRef.id);
       continue;
     }
 
@@ -375,8 +421,27 @@ export function collectVaultSourceFiles(
     }
     return compareStrings(a.relativePath, b.relativePath);
   });
+  skippedUnavailableSources.sort(compareStrings);
 
-  return files;
+  return { files, skippedUnavailableSources };
+}
+
+/**
+ * Collects confined, non-sensitive regular files across online `SourceRef`
+ * roots in deterministic lexicographical order. When `vaultBaseDir` is
+ * supplied without a custom `rootResolver`, resolves `./...` relative paths
+ * and honors `$KVERIA_STATE_PATH/vault-mounts.json` overrides and
+ * `offline_on_device` exclusions.
+ *
+ * @param manifest Active Vault manifest.
+ * @param options Optional `sourceId`, `allowedSourceRefIds`, `env`, `vaultBaseDir`, `mountsFilePath`, and `rootResolver`.
+ * @returns Deterministically sorted list of confined source files.
+ */
+export function collectVaultSourceFiles(
+  manifest: VaultManifest,
+  options: CollectVaultSourceFilesOptions = {},
+): readonly VaultSourceFileEntry[] {
+  return collectVaultSourceFilesWithDiagnostics(manifest, options).files;
 }
 
 function readExactFileFd(fd: number, totalBytes: number): Buffer {
@@ -440,12 +505,15 @@ export function grepVaultSources(
   }
   const effectiveMax = Math.min(maxMatches, MAX_VAULT_GREP_MAX_MATCHES);
 
-  const candidates = collectVaultSourceFiles(options.manifest, {
-    sourceId: options.sourceId,
-    allowedSourceRefIds: options.allowedSourceRefIds,
-    env: options.env,
-    rootResolver: options.rootResolver,
-  });
+  const { files: candidates, skippedUnavailableSources } =
+    collectVaultSourceFilesWithDiagnostics(options.manifest, {
+      sourceId: options.sourceId,
+      allowedSourceRefIds: options.allowedSourceRefIds,
+      env: options.env,
+      vaultBaseDir: options.vaultBaseDir,
+      mountsFilePath: options.mountsFilePath,
+      rootResolver: options.rootResolver,
+    });
 
   const matches: VaultGrepMatch[] = [];
   let totalMatches = 0;
@@ -536,6 +604,7 @@ export function grepVaultSources(
     searchedFiles,
     skippedBinaryFiles,
     skippedOversizeFiles,
+    skippedUnavailableSources,
   };
 }
 
@@ -558,12 +627,15 @@ export function fuzzyFindVaultFiles(
   }
   const effectiveMax = Math.min(rawMax, MAX_FUZZY_FILE_RESULTS);
 
-  const candidates = collectVaultSourceFiles(options.manifest, {
-    sourceId: options.sourceId,
-    allowedSourceRefIds: options.allowedSourceRefIds,
-    env: options.env,
-    rootResolver: options.rootResolver,
-  });
+  const { files: candidates, skippedUnavailableSources } =
+    collectVaultSourceFilesWithDiagnostics(options.manifest, {
+      sourceId: options.sourceId,
+      allowedSourceRefIds: options.allowedSourceRefIds,
+      env: options.env,
+      vaultBaseDir: options.vaultBaseDir,
+      mountsFilePath: options.mountsFilePath,
+      rootResolver: options.rootResolver,
+    });
 
   const ranked = fuzzyMatchItems(candidates, options.query, {
     selector: (item) => item.relativePath,
@@ -585,5 +657,6 @@ export function fuzzyFindVaultFiles(
       options.query.trim().length === 0
         ? candidates.length > effectiveMax
         : ranked.length >= effectiveMax && candidates.length > effectiveMax,
+    skippedUnavailableSources,
   };
 }

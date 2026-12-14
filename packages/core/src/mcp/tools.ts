@@ -10,7 +10,7 @@ import {
   statSync,
 } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import { type EnvMap, resolveKveriaPaths } from "../paths.ts";
+import { resolveVaultSourceMount } from "../vault/mounts.ts";
 import { validateSafeRegexPattern } from "../retrieval/fuzzy-and-grep-browser.ts";
 import { computeQuoteHash } from "../retrieval/qcce-pipeline.ts";
 import { runKvcsQcceQuery } from "../retrieval/qcce-wasm.ts";
@@ -80,67 +80,6 @@ function asString(value: unknown): string {
 
 function compareStrings(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
-}
-
-function resolveMcpSourceRootUri(
-  rootUri: string,
-  env: EnvMap = process.env,
-): string {
-  const trimmed = rootUri.trim();
-  if (trimmed.length === 0) {
-    throw new KveriaMcpError(
-      "INVALID_ARGUMENT",
-      "SourceRef rootUri must be non-empty.",
-    );
-  }
-
-  if (
-    trimmed === "$HOME" ||
-    trimmed.startsWith("$HOME/") ||
-    trimmed.startsWith("$HOME\\")
-  ) {
-    const homeDir =
-      env.HOME !== undefined && env.HOME.trim().length > 0
-        ? env.HOME.trim()
-        : env.USERPROFILE !== undefined && env.USERPROFILE.trim().length > 0
-          ? env.USERPROFILE.trim()
-          : undefined;
-    if (homeDir === undefined) {
-      throw new KveriaMcpError(
-        "INTERNAL_ERROR",
-        "Cannot resolve $HOME in SourceRef rootUri: HOME and USERPROFILE are unset.",
-      );
-    }
-    return trimmed === "$HOME"
-      ? resolve(homeDir)
-      : resolve(homeDir, trimmed.slice("$HOME".length + 1));
-  }
-
-  const paths = resolveKveriaPaths(env);
-  const envBindings: ReadonlyArray<readonly [string, string]> = [
-    ["$KVERIA_VAULT_PATH", paths.defaultVaultsDir],
-    ["$KVERIA_CONFIG_PATH", paths.configHome],
-    ["$KVERIA_DATA_PATH", paths.dataHome],
-  ];
-
-  for (const [token, baseDir] of envBindings) {
-    if (trimmed === token) {
-      return resolve(baseDir);
-    }
-    if (trimmed.startsWith(`${token}/`) || trimmed.startsWith(`${token}\\`)) {
-      return resolve(baseDir, trimmed.slice(token.length + 1));
-    }
-  }
-
-  if (trimmed.startsWith("file://")) {
-    const parsedUrl = new URL(trimmed);
-    const decodedPath = decodeURIComponent(parsedUrl.pathname);
-    return process.platform === "win32" && /^\/[a-zA-Z]:\//.test(decodedPath)
-      ? decodedPath.slice(1)
-      : decodedPath;
-  }
-
-  return resolve(trimmed);
 }
 
 function resolveManifestCapabilities(
@@ -1180,10 +1119,24 @@ export function executeVaultReadSpan(
     hardMaxBytes,
   );
 
-  const resolvedRoot =
-    options.rootResolver !== undefined
-      ? options.rootResolver(sourceRef.rootUri)
-      : resolveMcpSourceRootUri(sourceRef.rootUri, options.env);
+  let resolvedRoot: string;
+  if (options.rootResolver !== undefined) {
+    resolvedRoot = options.rootResolver(sourceRef.rootUri);
+  } else {
+    const mount = resolveVaultSourceMount(
+      sourceRef,
+      options.manifest.id,
+      options.vaultDir,
+      { env: options.env },
+    );
+    if (mount.state !== "resolved" || mount.resolvedPath === undefined) {
+      throw new KveriaMcpError(
+        "NOT_FOUND",
+        `SourceRef "${sourceRefId}" root directory is ${mount.state === "offline_on_device" ? "offline on this device" : "offline or missing"}.`,
+      );
+    }
+    resolvedRoot = mount.resolvedPath;
+  }
 
   if (!existsSync(resolvedRoot) || !statSync(resolvedRoot).isDirectory()) {
     throw new KveriaMcpError(
@@ -1460,6 +1413,7 @@ export function executeVaultGrep(
     allowedSourceRefIds: options.acl.allowedSourceRefIds,
     maxMatches: effectiveMax,
     env: options.env,
+    vaultBaseDir: options.vaultDir,
     rootResolver: options.rootResolver,
   });
 
@@ -1508,6 +1462,7 @@ export function executeVaultFuzzyFind(
     allowedSourceRefIds: options.acl.allowedSourceRefIds,
     maxResults: effectiveMax,
     env: options.env,
+    vaultBaseDir: options.vaultDir,
     rootResolver: options.rootResolver,
   });
 

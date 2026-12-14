@@ -205,6 +205,18 @@ export function resolveHarnessStoragePaths(
 }
 
 /**
+ * Resolves the non-synced, machine-local Vault mount overrides registry path
+ * (`$KVERIA_STATE_PATH/vault-mounts.json`).
+ *
+ * @param env Environment variable map (defaults to `process.env`).
+ * @returns Absolute path to `vault-mounts.json` inside `stateHome`.
+ */
+export function resolveVaultMountsFilePath(env: EnvMap = process.env): string {
+  const { stateHome } = resolveKveriaPaths(env);
+  return join(stateHome, "vault-mounts.json");
+}
+
+/**
  * Determines whether Kveria is running in a zero-config first-launch state.
  * Zero-config invariant: `$XDG_CONFIG_HOME/kveria` and the default profile do not
  * exist before onboarding completes.

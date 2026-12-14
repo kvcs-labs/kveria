@@ -18,6 +18,7 @@ import {
   runVaultGrepCommand,
   runVaultReconcileCommand,
 } from "./vault-commands.ts";
+import { runVaultMountsCommand } from "./vault-mount-commands.ts";
 
 export type { CliExecutionResult } from "./types.ts";
 export {
@@ -39,6 +40,7 @@ export {
 } from "./plugin-commands.ts";
 export {
   loadValidatedVaultManifest,
+  loadValidatedVaultManifestWithPath,
   parseJsonc,
   resolveSourceRootUri,
   resolveVaultManifestPath,
@@ -46,7 +48,10 @@ export {
   runVaultDoctorCommand,
   runVaultGrepCommand,
   runVaultReconcileCommand,
+  type LoadedVaultManifestContext,
+  type VaultDoctorWarning,
 } from "./vault-commands.ts";
+export { runVaultMountsCommand } from "./vault-mount-commands.ts";
 
 const HELP_TEXT = [
   "kveria - Kveria Knowledge Workbench CLI (v0.0.1)",
@@ -62,6 +67,10 @@ const HELP_TEXT = [
   "                                 Reconcile Vault sources against SQLite & KVCS ledger",
   '  kveria vault grep <vault> "<pattern>" [--regex] [--case-sensitive] [--source-id <id>] [--max <n>] [--json]',
   "                                 Search confined Vault source files by literal text or bounded regex",
+  "  kveria vault mounts <vault> [--json]",
+  "                                 Inspect local SourceRef mount resolution states",
+  "  kveria vault mounts set <vault> --source <id> (--path <dir> | --offline | --clear) [--update-manifest] [--json]",
+  "                                 Manage non-synced local mount overrides in vault-mounts.json",
   '  kveria query <vault> "<question>" [--as-of <YYYY-MM-DD>] [--horizon <int>] [--max-cards <int>] [--json]',
   "                                 Query grounded KVCS QCCE evidence and FTS5 chunks",
   "  kveria mcp serve --vault <vault> [--horizon <int>] [--as-of <YYYY-MM-DD>] [--read-only] [--source-id <id>] [--check] [--json]",
@@ -227,6 +236,9 @@ export async function runCliAsync(
     if (subcommand === "grep") {
       return runVaultGrepCommand(argv.slice(2), env);
     }
+    if (subcommand === "mounts") {
+      return runVaultMountsCommand(argv.slice(2), env, cwd);
+    }
     return {
       exitCode: 1,
       stdout: "",
@@ -234,6 +246,8 @@ export async function runCliAsync(
         `Unknown vault subcommand: ${subcommand ?? "(missing)"}`,
         "Usage: kveria vault reconcile <vault> [--dry-run] [--confirm-missing] [--json]",
         '       kveria vault grep <vault> "<pattern>" [--regex] [--case-sensitive] [--source-id <id>] [--max <n>] [--json]',
+        "       kveria vault mounts <vault> [--json]",
+        "       kveria vault mounts set <vault> --source <id> (--path <dir> | --offline | --clear) [--update-manifest] [--json]",
         "",
       ].join("\n"),
     };

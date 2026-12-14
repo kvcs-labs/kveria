@@ -1,27 +1,32 @@
 import { existsSync, readFileSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import {
+  collectVaultSourceRelativePaths,
+  detectCaseOnlyPathCollisions,
   grepVaultSources,
   openKvcsVaultLedger,
   openVaultDatabase,
+  parseValidatedVaultManifestRecord,
+  parseVaultManifestJsonc,
   reconcileVault,
   resolveKveriaPaths,
+  resolveSourceRootUri as resolveCoreSourceRootUri,
+  resolveVaultMounts,
   resolveVaultStoragePaths,
   runKvcsQcceQuery,
-  validateVaultManifest,
+  type CaseOnlyPathCollision,
   type DoctorReport,
   type EnvMap,
   type FtsChunkHit,
   type GroundedEvidenceCard,
   type KvcsVaultLedger,
   type ReconcileVaultResult,
-  type SourceRef,
   type SqliteIntegrityReport,
   type VaultDatabase,
   type VaultGrepMatch,
   type VaultGrepMode,
   type VaultManifest,
+  type VaultMountResolutionReport,
 } from "@kveria/core";
 import { readFlagValue } from "./flag-utils.ts";
 import type { CliExecutionResult } from "./types.ts";
@@ -40,129 +45,6 @@ const QUERY_USAGE =
 const DOCTOR_VAULT_USAGE =
   "Usage: kveria doctor --vault <vault> [--since <commitId>] [--json]";
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function isStringArray(value: unknown): value is readonly string[] {
-  return (
-    Array.isArray(value) && value.every((item) => typeof item === "string")
-  );
-}
-
-function isAsciiWhitespace(ch: string): boolean {
-  return ch === " " || ch === "\t" || ch === "\n" || ch === "\r";
-}
-
-function stripJsoncComments(raw: string): string {
-  const input = raw.startsWith("\uFEFF") ? raw.slice(1) : raw;
-  const out: string[] = [];
-  let inString = false;
-  let escaped = false;
-  let i = 0;
-
-  while (i < input.length) {
-    const ch = input[i]!;
-
-    if (inString) {
-      out.push(ch);
-      if (escaped) {
-        escaped = false;
-      } else if (ch === "\\") {
-        escaped = true;
-      } else if (ch === '"') {
-        inString = false;
-      }
-      i += 1;
-      continue;
-    }
-
-    if (ch === '"') {
-      inString = true;
-      out.push(ch);
-      i += 1;
-      continue;
-    }
-
-    const next = input[i + 1];
-    if (ch === "/" && next === "/") {
-      i += 2;
-      while (i < input.length && input[i] !== "\n" && input[i] !== "\r") {
-        i += 1;
-      }
-      continue;
-    }
-
-    if (ch === "/" && next === "*") {
-      i += 2;
-      let closed = false;
-      while (i < input.length) {
-        if (input[i] === "*" && input[i + 1] === "/") {
-          i += 2;
-          closed = true;
-          break;
-        }
-        i += 1;
-      }
-      if (!closed) {
-        throw new Error("Unterminated block comment in JSONC.");
-      }
-      continue;
-    }
-
-    out.push(ch);
-    i += 1;
-  }
-
-  return out.join("");
-}
-
-function stripTrailingCommas(commentFree: string): string {
-  const out: string[] = [];
-  let inString = false;
-  let escaped = false;
-
-  for (let i = 0; i < commentFree.length; i += 1) {
-    const ch = commentFree[i]!;
-
-    if (inString) {
-      out.push(ch);
-      if (escaped) {
-        escaped = false;
-      } else if (ch === "\\") {
-        escaped = true;
-      } else if (ch === '"') {
-        inString = false;
-      }
-      continue;
-    }
-
-    if (ch === '"') {
-      inString = true;
-      out.push(ch);
-      continue;
-    }
-
-    if (ch === ",") {
-      let lookahead = i + 1;
-      while (
-        lookahead < commentFree.length &&
-        isAsciiWhitespace(commentFree[lookahead]!)
-      ) {
-        lookahead += 1;
-      }
-      const nextToken = commentFree[lookahead];
-      if (nextToken === "}" || nextToken === "]") {
-        continue;
-      }
-    }
-
-    out.push(ch);
-  }
-
-  return out.join("");
-}
-
 /**
  * Parses a JSONC string by stripping `//` line comments, `/* ... *\/` block
  * comments (respecting quoted strings and backslash escapes), and trailing
@@ -175,9 +57,7 @@ function stripTrailingCommas(commentFree: string): string {
  * @throws {Error} If a block comment is unterminated or JSON syntax is invalid.
  */
 export function parseJsonc(raw: string): unknown {
-  const withoutComments = stripJsoncComments(raw);
-  const cleanedJson = stripTrailingCommas(withoutComments);
-  return JSON.parse(cleanedJson);
+  return parseVaultManifestJsonc(raw);
 }
 
 /**
@@ -217,52 +97,26 @@ export function resolveVaultManifestPath(
   return join(defaultVaultsDir, `${trimmed}.vault.jsonc`);
 }
 
-function normalizeParsedSourceRef(raw: unknown, index: number): SourceRef {
-  if (!isPlainRecord(raw)) {
-    throw new Error(`sources[${index}] must be a JSON object.`);
-  }
-  if (typeof raw.id !== "string") {
-    throw new Error(`sources[${index}].id must be a string.`);
-  }
-  if (typeof raw.rootUri !== "string") {
-    throw new Error(`sources[${index}].rootUri must be a string.`);
-  }
-  if (raw.label !== undefined && typeof raw.label !== "string") {
-    throw new Error(`sources[${index}].label must be a string.`);
-  }
-  if (raw.includeGlobs !== undefined && !isStringArray(raw.includeGlobs)) {
-    throw new Error(
-      `sources[${index}].includeGlobs must be an array of strings.`,
-    );
-  }
-  if (raw.excludeGlobs !== undefined && !isStringArray(raw.excludeGlobs)) {
-    throw new Error(
-      `sources[${index}].excludeGlobs must be an array of strings.`,
-    );
-  }
-
-  return {
-    id: raw.id,
-    label: typeof raw.label === "string" ? raw.label : raw.id,
-    rootUri: raw.rootUri,
-    includeGlobs: raw.includeGlobs ?? [],
-    excludeGlobs: raw.excludeGlobs ?? [],
-  };
+/** Loaded Vault manifest paired with its resolved manifest path and base directory. */
+export interface LoadedVaultManifestContext {
+  readonly manifest: VaultManifest;
+  readonly manifestPath: string;
+  readonly vaultBaseDir: string;
 }
 
 /**
- * Reads, parses (JSONC), and validates a Vault manifest identified by Vault ID
- * or explicit manifest path.
+ * Reads, parses (JSONC), and validates a Vault manifest along with its resolved
+ * file path and `vaultBaseDir` (`dirname(manifestPath)`).
  *
  * @param vaultArg Vault identifier or explicit manifest path.
  * @param env Environment variable overrides (defaults to `process.env`).
- * @returns Validated `VaultManifest` object.
+ * @returns Manifest, resolved manifest path, and `vaultBaseDir`.
  * @throws {Error} If the manifest file is missing, malformed JSONC, or fails `validateVaultManifest`.
  */
-export function loadValidatedVaultManifest(
+export function loadValidatedVaultManifestWithPath(
   vaultArg: string,
   env: EnvMap = process.env,
-): VaultManifest {
+): LoadedVaultManifestContext {
   const manifestPath = resolveVaultManifestPath(vaultArg, env);
   if (!existsSync(manifestPath)) {
     throw new Error(`Vault manifest not found: ${manifestPath}`);
@@ -280,126 +134,52 @@ export function loadValidatedVaultManifest(
     );
   }
 
-  if (!isPlainRecord(parsed)) {
-    throw new Error(
-      `Invalid vault manifest at ${manifestPath}: root must be a JSON object.`,
-    );
-  }
-  if (typeof parsed.id !== "string") {
-    throw new Error(
-      `Invalid vault manifest at ${manifestPath}: "id" must be a string.`,
-    );
-  }
-  if (typeof parsed.name !== "string") {
-    throw new Error(
-      `Invalid vault manifest at ${manifestPath}: "name" must be a string.`,
-    );
-  }
-  if (!Array.isArray(parsed.sources)) {
-    throw new Error(
-      `Invalid vault manifest at ${manifestPath}: "sources" must be an array.`,
-    );
-  }
-  if (parsed.createdAt !== undefined && typeof parsed.createdAt !== "string") {
-    throw new Error(
-      `Invalid vault manifest at ${manifestPath}: "createdAt" must be a string.`,
-    );
-  }
-  if (
-    parsed.relocationHint !== undefined &&
-    parsed.relocationHint !== "prompt" &&
-    parsed.relocationHint !== "update-manifest"
-  ) {
-    throw new Error(
-      `Invalid vault manifest at ${manifestPath}: "relocationHint" must be "prompt" or "update-manifest".`,
-    );
-  }
+  const normalizedManifest = parseValidatedVaultManifestRecord(
+    parsed,
+    manifestPath,
+  );
 
-  const normalizedManifest: VaultManifest = {
-    schemaVersion: parsed.schemaVersion as 1,
-    id: parsed.id,
-    name: parsed.name,
-    createdAt: typeof parsed.createdAt === "string" ? parsed.createdAt : "",
-    relocationHint: parsed.relocationHint ?? "prompt",
-    sources: parsed.sources.map((src, idx) =>
-      normalizeParsedSourceRef(src, idx),
-    ),
-    ...(parsed.kvcsCommitHorizon !== undefined
-      ? { kvcsCommitHorizon: parsed.kvcsCommitHorizon as number }
-      : {}),
+  return {
+    manifest: normalizedManifest,
+    manifestPath,
+    vaultBaseDir: dirname(manifestPath),
   };
+}
 
-  const validation = validateVaultManifest(normalizedManifest);
-  if (!validation.valid) {
-    throw new Error(
-      `Invalid vault manifest at ${manifestPath}: ${validation.errors.join("; ")}`,
-    );
-  }
-
-  return normalizedManifest;
+/**
+ * Reads, parses (JSONC), and validates a Vault manifest identified by Vault ID
+ * or explicit manifest path.
+ *
+ * @param vaultArg Vault identifier or explicit manifest path.
+ * @param env Environment variable overrides (defaults to `process.env`).
+ * @returns Validated `VaultManifest` object.
+ * @throws {Error} If the manifest file is missing, malformed JSONC, or fails `validateVaultManifest`.
+ */
+export function loadValidatedVaultManifest(
+  vaultArg: string,
+  env: EnvMap = process.env,
+): VaultManifest {
+  return loadValidatedVaultManifestWithPath(vaultArg, env).manifest;
 }
 
 /**
  * Expands leading `$KVERIA_VAULT_PATH`, `$KVERIA_CONFIG_PATH`,
- * `$KVERIA_DATA_PATH`, or `$HOME` prefixes in a `SourceRef.rootUri` against
- * `env`, or converts `file://` URIs and relative paths to absolute paths.
+ * `$KVERIA_DATA_PATH`, `$KVERIA_STATE_PATH`, `$KVERIA_CACHE_PATH`, or `$HOME`
+ * prefixes in a `SourceRef.rootUri` against `env`, or resolves `file://` URIs
+ * and Vault-relative `./...` paths against `vaultBaseDir`.
  *
  * @param rootUri Raw `SourceRef.rootUri` declared in a Vault manifest.
  * @param env Environment variable overrides (defaults to `process.env`).
+ * @param vaultBaseDir Optional Vault directory used when resolving `./...` relative paths.
  * @returns Resolved absolute filesystem path.
- * @throws {Error} If `rootUri` is empty after trimming or `$HOME` is referenced while `HOME` and `USERPROFILE` are unset.
+ * @throws {Error} If `rootUri` is empty, unmapped, or `$HOME` is referenced while `HOME` and `USERPROFILE` are unset.
  */
 export function resolveSourceRootUri(
   rootUri: string,
   env: EnvMap = process.env,
+  vaultBaseDir?: string,
 ): string {
-  const trimmed = rootUri.trim();
-  if (trimmed.length === 0) {
-    throw new Error("SourceRef rootUri must be non-empty.");
-  }
-
-  if (
-    trimmed === "$HOME" ||
-    trimmed.startsWith("$HOME/") ||
-    trimmed.startsWith("$HOME\\")
-  ) {
-    const homeDir =
-      env.HOME !== undefined && env.HOME.trim().length > 0
-        ? env.HOME.trim()
-        : env.USERPROFILE !== undefined && env.USERPROFILE.trim().length > 0
-          ? env.USERPROFILE.trim()
-          : undefined;
-    if (homeDir === undefined) {
-      throw new Error(
-        "Cannot resolve $HOME in SourceRef rootUri: neither HOME nor USERPROFILE is set.",
-      );
-    }
-    return trimmed === "$HOME"
-      ? resolve(homeDir)
-      : resolve(homeDir, trimmed.slice("$HOME".length + 1));
-  }
-
-  const paths = resolveKveriaPaths(env);
-  const envBindings: ReadonlyArray<readonly [string, string]> = [
-    ["$KVERIA_VAULT_PATH", paths.defaultVaultsDir],
-    ["$KVERIA_CONFIG_PATH", paths.configHome],
-    ["$KVERIA_DATA_PATH", paths.dataHome],
-  ];
-
-  for (const [token, baseDir] of envBindings) {
-    if (trimmed === token) {
-      return resolve(baseDir);
-    }
-    if (trimmed.startsWith(`${token}/`) || trimmed.startsWith(`${token}\\`)) {
-      return resolve(baseDir, trimmed.slice(token.length + 1));
-    }
-  }
-
-  if (trimmed.startsWith("file://")) {
-    return fileURLToPath(trimmed);
-  }
-
-  return resolve(trimmed);
+  return resolveCoreSourceRootUri(rootUri, env, vaultBaseDir);
 }
 
 /**
@@ -533,19 +313,49 @@ function formatQueryHumanReport(report: QueryJsonReport): string {
   return `${lines.join("\n")}\n`;
 }
 
+/** Non-fatal portability or mount warning reported by `kveria doctor --vault`. */
+export interface VaultDoctorWarning {
+  readonly code:
+    | "SOURCE_UNMAPPED"
+    | "SOURCE_MISSING_ON_DISK"
+    | "CASE_ONLY_PATH_COLLISION"
+    | "VAULT_MOUNTS_INVALID";
+  readonly sourceRefId: string;
+  readonly message: string;
+}
+
 interface VaultDoctorJsonReport {
   readonly vaultId: string;
   readonly ok: boolean;
   readonly sqlite: SqliteIntegrityReport;
   readonly kvcs: DoctorReport;
+  readonly mounts: VaultMountResolutionReport;
+  readonly caseCollisions: readonly CaseOnlyPathCollision[];
+  readonly caseCollisionStatus: "complete" | "partial" | "unavailable";
+  readonly warnings: readonly VaultDoctorWarning[];
 }
 
 function formatDoctorHumanReport(report: VaultDoctorJsonReport): string {
+  const warningSuffix =
+    report.warnings.length > 0 ? ` (${report.warnings.length} warnings)` : "";
+  const collisionStatusSuffix =
+    report.caseCollisionStatus !== "complete"
+      ? ` (${report.caseCollisionStatus}; local vault-mounts.json unreadable)`
+      : "";
   const lines: string[] = [
-    `Vault Doctor: ${report.vaultId} -> ${report.ok ? "OK" : "VIOLATIONS FOUND"}`,
+    `Vault Doctor: ${report.vaultId} -> ${report.ok ? "OK" : "VIOLATIONS FOUND"}${warningSuffix}`,
     `  SQLite Integrity: ${report.sqlite.ok ? "ok" : "failed"} (${report.sqlite.messages.join("; ")})`,
     `  KVCS Audit: ${report.kvcs.ok ? "ok" : "failed"} (checked_commits=${report.kvcs.checked_commits}, checked_horizons=${report.kvcs.checked_horizons}, checked_char_cutoffs=${report.kvcs.checked_char_cutoffs}, violations=${report.kvcs.violations.length})`,
+    `  Mounts: resolved=${report.mounts.resolvedCount}, unmapped=${report.mounts.unmappedCount}, offline_on_device=${report.mounts.offlineOnDeviceCount}, missing_on_disk=${report.mounts.missingOnDiskCount}`,
+    `  Case Collisions: ${report.caseCollisions.length}${collisionStatusSuffix}`,
   ];
+
+  if (report.warnings.length > 0) {
+    lines.push("Warnings:");
+    for (const warning of report.warnings) {
+      lines.push(`  - [${warning.code}] ${warning.message}`);
+    }
+  }
 
   if (report.kvcs.violations.length > 0) {
     lines.push("Violations:");
@@ -599,8 +409,11 @@ export async function runVaultReconcileCommand(
   }
 
   let manifest: VaultManifest;
+  let vaultBaseDir: string;
   try {
-    manifest = loadValidatedVaultManifest(vaultArg, env);
+    const loaded = loadValidatedVaultManifestWithPath(vaultArg, env);
+    manifest = loaded.manifest;
+    vaultBaseDir = loaded.vaultBaseDir;
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     return formatErrorResult(message);
@@ -628,7 +441,8 @@ export async function runVaultReconcileCommand(
       manifest,
       database,
       ledger,
-      rootResolver: (uri) => resolveSourceRootUri(uri, env),
+      vaultBaseDir,
+      env,
       dryRun,
       confirmMissing,
     });
@@ -859,8 +673,11 @@ export async function runVaultDoctorCommand(
   }
 
   let manifest: VaultManifest;
+  let vaultBaseDir: string;
   try {
-    manifest = loadValidatedVaultManifest(vaultArg, env);
+    const loaded = loadValidatedVaultManifestWithPath(vaultArg, env);
+    manifest = loaded.manifest;
+    vaultBaseDir = loaded.vaultBaseDir;
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     return formatErrorResult(message);
@@ -935,12 +752,137 @@ export async function runVaultDoctorCommand(
       };
     }
 
+    let mounts: VaultMountResolutionReport;
+    let mountsParseError: string | undefined;
+    try {
+      mounts = resolveVaultMounts({
+        manifest,
+        vaultBaseDir,
+        env,
+      });
+    } catch (error: unknown) {
+      mountsParseError = error instanceof Error ? error.message : String(error);
+      mounts = {
+        vaultId: manifest.id,
+        vaultBaseDir,
+        mountsFilePath: "",
+        sources: [],
+        resolvedCount: 0,
+        unmappedCount: 0,
+        offlineOnDeviceCount: 0,
+        missingOnDiskCount: 0,
+        needsMapping: false,
+      };
+    }
+
+    const sourceById = new Map(manifest.sources.map((src) => [src.id, src]));
+    const pathEntries: Array<{
+      readonly sourceRefId: string;
+      readonly relativePath: string;
+      readonly kind?: "file" | "dir";
+    }> = [];
+    let caseCollisionStatus: "complete" | "partial" | "unavailable" =
+      "complete";
+
+    if (mountsParseError !== undefined) {
+      let readableLocatorSources = 0;
+      for (const source of manifest.sources) {
+        try {
+          const locators = database.listLocatorsBySource(source.id);
+          readableLocatorSources += 1;
+          for (const loc of locators) {
+            if (loc.status === "active" || loc.status === "offline") {
+              pathEntries.push({
+                sourceRefId: source.id,
+                relativePath: loc.relativePath,
+              });
+            }
+          }
+        } catch {
+          // Database corruption is already surfaced via sqlite/kvcs checks.
+        }
+      }
+      caseCollisionStatus =
+        readableLocatorSources > 0 && pathEntries.length > 0
+          ? "partial"
+          : "unavailable";
+    } else {
+      for (const mount of mounts.sources) {
+        const source = sourceById.get(mount.sourceRefId);
+        if (source === undefined) {
+          continue;
+        }
+        if (mount.state === "resolved" && mount.resolvedPath !== undefined) {
+          for (const item of collectVaultSourceRelativePaths(
+            source,
+            mount.resolvedPath,
+          )) {
+            pathEntries.push({
+              sourceRefId: source.id,
+              relativePath: item.relativePath,
+              kind: item.kind,
+            });
+          }
+        } else {
+          try {
+            const locators = database.listLocatorsBySource(source.id);
+            for (const loc of locators) {
+              if (loc.status === "active" || loc.status === "offline") {
+                pathEntries.push({
+                  sourceRefId: source.id,
+                  relativePath: loc.relativePath,
+                });
+              }
+            }
+          } catch {
+            // Database corruption is already surfaced via sqlite/kvcs checks.
+          }
+        }
+      }
+    }
+
+    const caseCollisions = detectCaseOnlyPathCollisions(pathEntries);
+    const warnings: VaultDoctorWarning[] = [];
+    if (mountsParseError !== undefined) {
+      warnings.push({
+        code: "VAULT_MOUNTS_INVALID",
+        sourceRefId: "*",
+        message: `Failed to read local vault-mounts.json: ${mountsParseError}`,
+      });
+    }
+    for (const mount of mounts.sources) {
+      if (mount.state === "unmapped") {
+        warnings.push({
+          code: "SOURCE_UNMAPPED",
+          sourceRefId: mount.sourceRefId,
+          message: `SourceRef "${mount.sourceRefId}" is unmapped on this device (${mount.reason ?? mount.manifestRootUri}).`,
+        });
+      } else if (mount.state === "missing_on_disk") {
+        warnings.push({
+          code: "SOURCE_MISSING_ON_DISK",
+          sourceRefId: mount.sourceRefId,
+          message: `SourceRef "${mount.sourceRefId}" directory is missing on disk: ${mount.resolvedPath ?? mount.manifestRootUri}.`,
+        });
+      }
+    }
+    for (const collision of caseCollisions) {
+      warnings.push({
+        code: "CASE_ONLY_PATH_COLLISION",
+        sourceRefId: collision.sourceRefId,
+        message: `Case-only ${collision.kind} path collision in "${collision.sourceRefId}": ${collision.collidingPaths.join(" vs ")}`,
+      });
+    }
+
     const ok = sqlite.ok && kvcs.ok;
     const report: VaultDoctorJsonReport = {
       vaultId: manifest.id,
       ok,
       sqlite,
       kvcs,
+      mounts,
+      caseCollisions,
+      caseCollisionStatus,
+      warnings,
     };
 
     const stdout = asJson
@@ -967,13 +909,19 @@ interface VaultGrepJsonReport {
   readonly searchedFiles: number;
   readonly skippedBinaryFiles: number;
   readonly skippedOversizeFiles: number;
+  readonly skippedUnavailableSources?: readonly string[];
 }
 
 function formatVaultGrepHumanReport(report: VaultGrepJsonReport): string {
+  const unavailableSuffix =
+    report.skippedUnavailableSources !== undefined &&
+    report.skippedUnavailableSources.length > 0
+      ? ` | Unavailable Sources: ${report.skippedUnavailableSources.join(", ")}`
+      : "";
   const lines: string[] = [
     `Vault Grep: ${report.vaultId} (${report.mode}${report.caseSensitive ? ", case-sensitive" : ""})`,
     `  Pattern: ${report.pattern}`,
-    `  Matches: ${report.matches.length}${report.truncated ? ` (truncated from ${report.totalMatches})` : ""} | Files Searched: ${report.searchedFiles} | Skipped Binary: ${report.skippedBinaryFiles} | Skipped >4MiB: ${report.skippedOversizeFiles}`,
+    `  Matches: ${report.matches.length}${report.truncated ? ` (truncated from ${report.totalMatches})` : ""} | Files Searched: ${report.searchedFiles} | Skipped Binary: ${report.skippedBinaryFiles} | Skipped >4MiB: ${report.skippedOversizeFiles}${unavailableSuffix}`,
   ];
   for (const hit of report.matches) {
     lines.push(
@@ -1065,8 +1013,11 @@ function executeVaultGrepCommand(
   }
 
   let manifest: VaultManifest;
+  let vaultBaseDir: string;
   try {
-    manifest = loadValidatedVaultManifest(vaultArg, env);
+    const loaded = loadValidatedVaultManifestWithPath(vaultArg, env);
+    manifest = loaded.manifest;
+    vaultBaseDir = loaded.vaultBaseDir;
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     return formatErrorResult(message);
@@ -1090,7 +1041,7 @@ function executeVaultGrepCommand(
       sourceId,
       maxMatches,
       env,
-      rootResolver: (rootUri) => resolveSourceRootUri(rootUri, env),
+      vaultBaseDir,
     });
 
     const report: VaultGrepJsonReport = {

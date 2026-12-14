@@ -1,12 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+  lstatSync,
   readdirSync,
   readFileSync,
   realpathSync,
   statSync,
   type Stats,
 } from "node:fs";
-import { join, posix, relative } from "node:path";
+import { isAbsolute, join, posix, relative, sep } from "node:path";
+import type { EnvMap } from "../paths.ts";
 import type { GraphOp, KvcsVaultLedger, SourceSpan } from "../kvcs/ledger.ts";
 import type {
   DocLocatorRecord,
@@ -15,6 +17,7 @@ import type {
   VaultDatabase,
 } from "../storage/vault-database.ts";
 import type { SourceRef, VaultManifest } from "./manifest.ts";
+import { resolveVaultMounts } from "./mounts.ts";
 
 /** Stable fingerprint metadata tracked for a single document inside a Vault. */
 export interface FileFingerprint {
@@ -118,6 +121,9 @@ export interface ReconcileVaultOptions {
   readonly database: VaultDatabase;
   readonly ledger?: KvcsVaultLedger;
   readonly rootResolver?: (rootUri: string) => string;
+  readonly vaultBaseDir?: string;
+  readonly env?: EnvMap;
+  readonly mountsFilePath?: string;
   readonly scannedSources?: Readonly<Record<string, SourceScanResult>>;
   readonly dryRun?: boolean;
   readonly confirmMissing?: boolean;
@@ -247,10 +253,10 @@ function matchWildcardSegment(pattern: string, text: string): boolean {
  * and `?` over slash-delimited segments in `O(P * S)` segment DP time.
  */
 function matchesGlob(relativePath: string, globPattern: string): boolean {
-  const pathSegments = toPosixRelativePath(relativePath)
+  const pathSegments = normalizeCanonicalPath(relativePath)
     .split("/")
     .filter((seg) => seg.length > 0);
-  const rawPatternSegments = toPosixRelativePath(globPattern)
+  const rawPatternSegments = normalizeCanonicalPath(globPattern)
     .split("/")
     .filter((seg) => seg.length > 0);
 
@@ -731,7 +737,7 @@ export function scanVaultSourceRoot(
         continue;
       }
 
-      const relPath = toPosixRelativePath(relative(rootDir, fullPath));
+      const relPath = normalizeCanonicalPath(relative(rootDir, fullPath));
       if (
         !shouldIncludeFile(relPath, source.includeGlobs, source.excludeGlobs)
       ) {
@@ -796,6 +802,108 @@ export function scanVaultSourceRoot(
     online: true,
     files,
   };
+}
+
+/** Relative path entry collected during case-collision scanning of a `SourceRef` root. */
+export interface CollectedSourceRelativePath {
+  readonly relativePath: string;
+  readonly kind: "file" | "dir";
+}
+
+function isPathInsideRealRoot(realRoot: string, targetPath: string): boolean {
+  const rel = relative(realRoot, targetPath);
+  if (rel === "") {
+    return true;
+  }
+  return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+/**
+ * Lists non-excluded relative POSIX/NFC file and directory paths under `rootDir`
+ * with strict `lstatSync` symlink rejection and `realpathSync` root confinement.
+ * Used by `kveria doctor --vault` for deterministic case-only collision detection
+ * (including empty sibling directories such as `Notes` vs `notes`).
+ *
+ * Complexity: Time `O(F log F)` in walked entries, Space `O(D + F)`.
+ *
+ * @param source `SourceRef` declaration providing `excludeGlobs`.
+ * @param rootDir Resolved local filesystem directory path for `source`.
+ * @returns Deterministically sorted relative path entries, or `[]` when `rootDir` is inaccessible or a symlink.
+ */
+export function collectVaultSourceRelativePaths(
+  source: SourceRef,
+  rootDir: string,
+): readonly CollectedSourceRelativePath[] {
+  let rootStats: Stats;
+  let rootRealDir: string;
+  try {
+    rootStats = lstatSync(rootDir);
+    if (rootStats.isSymbolicLink() || !rootStats.isDirectory()) {
+      return [];
+    }
+    rootRealDir = realpathSync(rootDir);
+  } catch {
+    return [];
+  }
+
+  const visitedRealDirs = new Set<string>([rootRealDir]);
+  const pendingDirs: string[] = [rootDir];
+  const collected: CollectedSourceRelativePath[] = [];
+
+  while (pendingDirs.length > 0) {
+    const currentDir = pendingDirs.pop()!;
+    let entries;
+    try {
+      entries = readdirSync(currentDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    entries.sort((a, b) => compareStrings(a.name, b.name));
+
+    for (const entry of entries) {
+      const fullPath = join(currentDir, entry.name);
+      let entryStats: Stats;
+      let realTarget: string;
+      try {
+        entryStats = lstatSync(fullPath);
+        if (entryStats.isSymbolicLink()) {
+          continue;
+        }
+        realTarget = realpathSync(fullPath);
+      } catch {
+        continue;
+      }
+
+      if (!isPathInsideRealRoot(rootRealDir, realTarget)) {
+        continue;
+      }
+
+      const relPath = normalizeCanonicalPath(relative(rootDir, fullPath));
+      if (source.excludeGlobs.some((glob) => matchesGlob(relPath, glob))) {
+        continue;
+      }
+
+      if (entryStats.isDirectory()) {
+        collected.push({ relativePath: relPath, kind: "dir" });
+        if (!visitedRealDirs.has(realTarget)) {
+          visitedRealDirs.add(realTarget);
+          pendingDirs.push(fullPath);
+        }
+        continue;
+      }
+
+      if (entryStats.isFile()) {
+        collected.push({ relativePath: relPath, kind: "file" });
+      }
+    }
+  }
+
+  collected.sort((a, b) => {
+    const byPath = compareStrings(a.relativePath, b.relativePath);
+    return byPath !== 0 ? byPath : compareStrings(a.kind, b.kind);
+  });
+  return collected;
 }
 
 interface CandidateMatchPair {
@@ -1168,10 +1276,38 @@ export function reconcileVault(
   const onlineSourceIds = new Set<string>();
   const offlineSourceIds: string[] = [];
 
+  const mountLookup =
+    options.rootResolver === undefined && options.vaultBaseDir !== undefined
+      ? new Map(
+          resolveVaultMounts({
+            manifest: options.manifest,
+            vaultBaseDir: options.vaultBaseDir,
+            env: options.env,
+            mountsFilePath: options.mountsFilePath,
+          }).sources.map((item) => [item.sourceRefId, item] as const),
+        )
+      : undefined;
+
   for (const source of options.manifest.sources) {
-    const scan =
-      options.scannedSources?.[source.id] ??
-      scanVaultSourceRoot(source, rootResolver(source.rootUri));
+    const preScanned = options.scannedSources?.[source.id];
+    let scan: SourceScanResult;
+    if (preScanned !== undefined) {
+      scan = preScanned;
+    } else if (mountLookup !== undefined) {
+      const mount = mountLookup.get(source.id);
+      if (mount?.state === "resolved" && mount.resolvedPath !== undefined) {
+        scan = scanVaultSourceRoot(source, mount.resolvedPath);
+      } else {
+        scan = {
+          sourceRefId: source.id,
+          rootDir: mount?.resolvedPath ?? "",
+          online: false,
+          files: [],
+        };
+      }
+    } else {
+      scan = scanVaultSourceRoot(source, rootResolver(source.rootUri));
+    }
     scanResults.push(scan);
     if (scan.online) {
       onlineSourceIds.add(source.id);
