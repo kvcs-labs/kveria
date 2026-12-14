@@ -45,6 +45,13 @@ export interface TranslationCatalog {
   readonly workbenchAgentTerminalSubtitle: string;
   readonly securityPermissionPromptTitle: string;
   readonly securityLayerBlocked: string;
+  readonly coverageL0IndexedBadge: string;
+  readonly coverageL0IndexedMessage: string;
+  readonly coverageL1PartialBadge: string;
+  readonly coverageL1PartialMessage: string;
+  readonly coverageL1CompleteBadge: string;
+  readonly coverageL1CompleteMessage: string;
+  readonly coverageQueryUnextractedMessage: string;
 }
 
 /** English (`en`) baseline translation catalog. */
@@ -102,4 +109,16 @@ export const EN_CATALOG: TranslationCatalog = {
     "Inspect live peer agents, CarryCtx worktrees, and sandboxed shell streams.",
   securityPermissionPromptTitle: "Capability Approval Required: {capability}",
   securityLayerBlocked: "Blocked at lattice layer: {layer}",
+  coverageL0IndexedBadge: "L0 Indexed · {l0Count} docs ($0)",
+  coverageL0IndexedMessage:
+    "Keyword and path index only ({l0Count} indexed, 0 of {l1EligibleCount} L1-eligible documents extracted, {excludedCount} raw code/spreadsheet files excluded by default). Semantic graph answers may miss unextracted links.",
+  coverageL1PartialBadge: "L1 Partial · {l1Count}/{l1EligibleCount} extracted",
+  coverageL1PartialMessage:
+    "Partial semantic extraction: {l1Count} of {l1EligibleCount} L1-eligible documents extracted ({pendingL1Count} pending, {excludedCount} raw code/spreadsheet files excluded by default).",
+  coverageL1CompleteBadge:
+    "L1 Complete · {l1Count}/{l1EligibleCount} extracted",
+  coverageL1CompleteMessage:
+    "Semantic extraction complete across {l1Count} of {l1EligibleCount} L1-eligible documents ({excludedCount} raw code/spreadsheet files remain L0-indexed by default).",
+  coverageQueryUnextractedMessage:
+    "Keyword match only ({unextractedHitCount} matching documents not L1-extracted yet; semantic graph may be incomplete).",
 };

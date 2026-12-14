@@ -5,6 +5,11 @@ import type {
   QueryIr,
 } from "../kvcs/ledger.ts";
 import type { VaultDatabase } from "../storage/vault-database.ts";
+import {
+  computeQueryCoverage,
+  type L1EligibilityPolicy,
+  type QueryCoverageMetadata,
+} from "./coverage.ts";
 
 /** High-degree structural predicates pruned by default to avoid mega-hub starvation. */
 export const STRUCTURAL_HUB_PREDICATES: readonly string[] = [
@@ -60,6 +65,8 @@ export interface KvcsQcceQueryOptions {
   readonly invalidatedAssertionIds?: ReadonlySet<string> | readonly string[];
   readonly needsReviewAssertionIds?: ReadonlySet<string> | readonly string[];
   readonly allowedDocIds?: ReadonlySet<string> | readonly string[];
+  readonly eligibilityPolicy?: L1EligibilityPolicy;
+  readonly locale?: "en" | "zh-CN";
 }
 
 /** Output structure containing packed evidence cards and explicit rejection counters. */
@@ -76,6 +83,7 @@ export interface KvcsQcceQueryResult {
   readonly rejectedAclCount: number;
   readonly rejectedOutOfHorizonCount: number;
   readonly totalPackedBytes: number;
+  readonly coverage: QueryCoverageMetadata;
 }
 
 interface DocBucket {
@@ -522,11 +530,24 @@ export function runKvcsQcceQuery(
     maxContextBytes,
   );
 
+  const sortedFtsDocIds = [...ftsMatchedDocIds].sort(compareStrings);
+  const matchedDocIds = [
+    ...new Set([...sortedFtsDocIds, ...cards.map((card) => card.docId)]),
+  ].sort(compareStrings);
+  const coverage = computeQueryCoverage({
+    database: options.database,
+    ledger,
+    projected,
+    matchedDocIds,
+    eligibilityPolicy: options.eligibilityPolicy,
+    locale: options.locale,
+  });
+
   return {
     ir,
     stateHash: bundle.state_hash,
     cards,
-    ftsMatchedDocIds: [...ftsMatchedDocIds].sort(compareStrings),
+    ftsMatchedDocIds: sortedFtsDocIds,
     seedEntities: [...new Set([...mergedSeeds, ...ir.seed_entities])].sort(
       compareStrings,
     ),
@@ -537,5 +558,6 @@ export function runKvcsQcceQuery(
     rejectedAclCount,
     rejectedOutOfHorizonCount,
     totalPackedBytes,
+    coverage,
   };
 }

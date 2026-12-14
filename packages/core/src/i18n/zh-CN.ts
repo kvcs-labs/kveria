@@ -54,4 +54,15 @@ export const ZH_CN_CATALOG: TranslationCatalog = {
     "实时观察并行 Agent 状态、CarryCtx 工作树与受控终端输出。",
   securityPermissionPromptTitle: "需要授权能力：{capability}",
   securityLayerBlocked: "能力格拦截层级：{layer}",
+  coverageL0IndexedBadge: "L0 已索引 · {l0Count} 篇文档 ($0)",
+  coverageL0IndexedMessage:
+    "当前仅建立关键词与路径索引（共索引 {l0Count} 篇，{l1EligibleCount} 篇可抽取文档中已抽取 0 篇，默认排除 {excludedCount} 篇代码/表格文件）。语义图谱尚未抽取。",
+  coverageL1PartialBadge: "L1 部分抽取 · {l1Count}/{l1EligibleCount} 篇",
+  coverageL1PartialMessage:
+    "已完成部分语义抽取：在 {l1EligibleCount} 篇可抽取文档中已抽取 {l1Count} 篇（待抽取 {pendingL1Count} 篇，默认排除 {excludedCount} 篇代码/表格文件）。",
+  coverageL1CompleteBadge: "L1 已完整抽取 · {l1Count}/{l1EligibleCount} 篇",
+  coverageL1CompleteMessage:
+    "已完成 {l1EligibleCount} 篇可抽取文档中的 {l1Count} 篇语义抽取（默认保留 {excludedCount} 篇代码/表格文件仅作 L0 索引）。",
+  coverageQueryUnextractedMessage:
+    "仅关键词匹配（{unextractedHitCount} 篇命中文档尚未完成 L1 语义抽取，结果可能缺少语义关联）。",
 };
