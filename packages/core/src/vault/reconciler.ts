@@ -16,6 +16,7 @@ import type {
   SourceChunkInput,
   VaultDatabase,
 } from "../storage/vault-database.ts";
+import { classifyL1Eligibility } from "../retrieval/coverage.ts";
 import type { SourceRef, VaultManifest } from "./manifest.ts";
 import { resolveVaultMounts } from "./mounts.ts";
 
@@ -164,6 +165,12 @@ const TEXT_EXTENSIONS = new Set<string>([
   ".py",
   ".rs",
   ".go",
+  ".c",
+  ".cc",
+  ".cpp",
+  ".cxx",
+  ".h",
+  ".hpp",
 ]);
 
 const IMAGE_EXTENSIONS = new Set<string>([
@@ -1487,9 +1494,13 @@ export function reconcileVault(
       }
     } else {
       const diff = computeChunkDiff(loc.chunkHashes, file.chunkHashes);
+      const l1Eligible = classifyL1Eligibility({
+        relativePath: file.relativePath,
+        mediaKind: file.mediaKind,
+        chunkCount: file.chunkHashes.length,
+      }).eligible;
       const llmExtractionNeeded =
-        diff.changedChunkIndices.length > 0 ||
-        (file.mediaKind !== "text" && file.contentSha256 !== loc.contentSha256);
+        l1Eligible && diff.changedChunkIndices.length > 0;
 
       const changeIndex = changes.length;
       changes.push({
@@ -1713,8 +1724,13 @@ export function reconcileVault(
     const loc = onlineLocators[locatorIdx]!;
     const fileCanonical = normalizeCanonicalPath(file.relativePath);
     const diff = computeChunkDiff(loc.chunkHashes, file.chunkHashes);
+    const l1Eligible = classifyL1Eligibility({
+      relativePath: file.relativePath,
+      mediaKind: file.mediaKind,
+      chunkCount: file.chunkHashes.length,
+    }).eligible;
     const llmExtractionNeeded =
-      diff.changedChunkIndices.length > 0 || file.mediaKind !== "text";
+      l1Eligible && diff.changedChunkIndices.length > 0;
 
     const changeIndex = changes.length;
     changes.push({
@@ -1895,7 +1911,12 @@ export function reconcileVault(
       relativePath: file.relativePath,
       changedChunkIndices: file.chunkHashes.map((_, idx) => idx),
       skippedChunkCount: 0,
-      llmExtractionNeeded: file.chunkHashes.length > 0,
+      llmExtractionNeeded:
+        classifyL1Eligibility({
+          relativePath: file.relativePath,
+          mediaKind: file.mediaKind,
+          chunkCount: file.chunkHashes.length,
+        }).eligible && file.chunkHashes.length > 0,
     });
 
     let emitsKvcsOps = false;

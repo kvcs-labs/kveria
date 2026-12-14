@@ -21,6 +21,16 @@ import {
   type SnapshotFact,
 } from "../context/three-zone.ts";
 import {
+  formatCoverageDisclosureForZone2,
+  type QueryCoverageMetadata,
+} from "../retrieval/coverage.ts";
+import {
+  formatL0SpansForTrailingTurn,
+  selectDeterministicL0Spans,
+  type L0SourceSpan,
+  type SelectDeterministicL0SpansResult,
+} from "../retrieval/l0-spans.ts";
+import {
   computeQuoteHash,
   runQccePipeline,
   type EvidenceCard,
@@ -172,15 +182,20 @@ function buildStatusBanner(reason: AgentFallbackReason): string {
 function buildDegradedFallbackAnswer(
   banner: string,
   cards: readonly EvidenceCard[],
+  coverage?: QueryCoverageMetadata,
 ): string {
+  const coverageLine =
+    coverage !== undefined
+      ? `\nCoverage: ${coverage.disclosure.badgeLabel} — ${coverage.disclosure.message}`
+      : "";
   if (cards.length === 0) {
-    return `${banner}\n\nNo matching local L0 or FTS5 evidence cards were found in the active Vault.`;
+    return `${banner}${coverageLine}\n\nNo matching local L0 or FTS5 evidence cards were found in the active Vault.`;
   }
   const lines = cards.map(
     (card, index) =>
       `${index + 1}. [${card.sourceId} @ ${card.startOffset}-${card.endOffset}] ${card.excerpt}`,
   );
-  return `${banner}\n\nGrounded local evidence:\n${lines.join("\n")}`;
+  return `${banner}${coverageLine}\n\nGrounded local evidence:\n${lines.join("\n")}`;
 }
 
 async function retrieveLocalEvidence(
@@ -617,6 +632,35 @@ export function createBuiltInAgentRuntime(
     }
   }
 
+  function appendL0CoverageFacts(
+    semiStaticFacts: SnapshotFact[],
+    request: AgentTurnRequest,
+  ): SelectDeterministicL0SpansResult | undefined {
+    if (options.database === undefined) {
+      return undefined;
+    }
+    const spanResult = selectDeterministicL0Spans({
+      query: request.question,
+      database: options.database,
+      ledger: options.ledger,
+      topK: request.l0SpanTopK ?? options.l0SpanTopK,
+      maxBytes: request.l0SpanBudgetBytes ?? options.l0SpanBudgetBytes,
+      onlyUnextracted: true,
+      locale: request.locale ?? options.locale,
+    });
+    semiStaticFacts.push({
+      key: "coverage_disclosure",
+      value: formatCoverageDisclosureForZone2(spanResult.coverage),
+    });
+    if (spanResult.spans.length > 0) {
+      semiStaticFacts.push({
+        key: "unextracted_source_spans",
+        value: formatL0SpansForTrailingTurn(spanResult.spans),
+      });
+    }
+    return spanResult;
+  }
+
   return {
     provider: options.provider,
 
@@ -630,9 +674,13 @@ export function createBuiltInAgentRuntime(
         touchedPaths: request.touchedPaths,
         producedCommits: request.producedCommits,
       });
+      const semiStaticFacts: SnapshotFact[] = [
+        ...(request.semiStaticFacts ?? []),
+      ];
+      appendL0CoverageFacts(semiStaticFacts, request);
       const { compiled } = compileTurnContext(
         boundUser.entry,
-        request.semiStaticFacts ?? [],
+        semiStaticFacts,
         request.agentContext ?? options.agentContext,
         request,
       );
@@ -684,6 +732,9 @@ export function createBuiltInAgentRuntime(
       const semiStaticFacts: SnapshotFact[] = [
         ...(request.semiStaticFacts ?? []),
       ];
+      const l0SpanResult = appendL0CoverageFacts(semiStaticFacts, request);
+      const l0FallbackSpans: readonly L0SourceSpan[] | undefined =
+        l0SpanResult?.spans;
       if (!options.provider.featureFlags.toolCalling) {
         preRetrievedCards = await retrieveLocalEvidence(
           request.question,
@@ -1001,6 +1052,7 @@ export function createBuiltInAgentRuntime(
         const fallbackAnswer = buildDegradedFallbackAnswer(
           banner,
           fallbackCards,
+          l0SpanResult?.coverage,
         );
 
         const compiledWithTelemetry = finalizeCompiledTelemetry(
@@ -1033,6 +1085,10 @@ export function createBuiltInAgentRuntime(
               ? turnSpilledBlobHashes
               : undefined,
           contextRef: compiledWithTelemetry.contextRef,
+          ...(l0SpanResult !== undefined
+            ? { coverage: l0SpanResult.coverage }
+            : {}),
+          ...(l0FallbackSpans !== undefined ? { l0FallbackSpans } : {}),
         };
       }
 
@@ -1101,6 +1157,10 @@ export function createBuiltInAgentRuntime(
         spilledBlobHashes:
           turnSpilledBlobHashes.length > 0 ? turnSpilledBlobHashes : undefined,
         contextRef: compiledWithTelemetry.contextRef,
+        ...(l0SpanResult !== undefined
+          ? { coverage: l0SpanResult.coverage }
+          : {}),
+        ...(l0FallbackSpans !== undefined ? { l0FallbackSpans } : {}),
       };
     },
 

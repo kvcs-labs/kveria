@@ -7,10 +7,17 @@ import type {
 } from "../context/three-zone.ts";
 import type { VaultBlobStore } from "../harness/blob-store.ts";
 import type { HarnessDatabase } from "../harness/harness-database.ts";
+import type { LocaleId } from "../i18n/en.ts";
+import type { KvcsVaultLedger } from "../kvcs/ledger.ts";
 import type {
   HostScopedFetchFn,
   PluginCredentialHandle,
 } from "../plugins/host/types.ts";
+import type {
+  QueryCoverageMetadata,
+  VaultCoverageReport,
+} from "../retrieval/coverage.ts";
+import type { L0SourceSpan } from "../retrieval/l0-spans.ts";
 import type {
   EvidenceCard,
   QcceCandidateRecord,
@@ -299,6 +306,12 @@ export interface AgentTurnRequest {
   readonly touchedPaths?: readonly string[];
   /** Optional KVCS commit identifiers produced during this turn. */
   readonly producedCommits?: readonly string[];
+  /** Optional per-turn Top-K override for deterministic `[unextracted-source-span]` L0 spans. */
+  readonly l0SpanTopK?: number;
+  /** Optional per-turn UTF-8 byte budget override for deterministic L0 spans. */
+  readonly l0SpanBudgetBytes?: number;
+  /** Optional locale override (`"en"` or `"zh-CN"`) for honest coverage disclosure metadata. */
+  readonly locale?: LocaleId;
 }
 
 /** Result returned by `BuiltInAgentRuntime.runTurn`. */
@@ -341,6 +354,10 @@ export interface AgentTurnResult {
   readonly spilledBlobHashes?: readonly string[];
   /** Active `<= 12 KiB` `ContextRef` pointer when head truncation occurred or is active. */
   readonly contextRef?: ContextRef;
+  /** 3-tier L0/L1 coverage metadata surfaced for honest cold-start attribution. */
+  readonly coverage?: VaultCoverageReport | QueryCoverageMetadata;
+  /** Deterministic `[unextracted-source-span]` L0 spans injected into trailing Zone 2. */
+  readonly l0FallbackSpans?: readonly L0SourceSpan[];
 }
 
 /** Construction options for `createBuiltInAgentRuntime`. */
@@ -361,6 +378,14 @@ export interface BuiltInAgentRuntimeOptions {
   readonly retrieveFallbackEvidence?: AgentFallbackEvidenceRetriever;
   /** Optional local SQLite vault database used for automatic `L0` + `FTS5` fallback. */
   readonly database?: VaultDatabase;
+  /** Optional `@kvcs/core` ledger used to track L1-extracted coverage metadata. */
+  readonly ledger?: KvcsVaultLedger;
+  /** Optional default Top-K cap for deterministic `[unextracted-source-span]` L0 spans. */
+  readonly l0SpanTopK?: number;
+  /** Optional default UTF-8 byte cap for deterministic `[unextracted-source-span]` L0 spans. */
+  readonly l0SpanBudgetBytes?: number;
+  /** Optional default locale (`"en"` or `"zh-CN"`) for honest coverage disclosure metadata. */
+  readonly locale?: LocaleId;
   /** Optional in-memory QCCE corpus used when no custom retriever or database is given. */
   readonly qcceCorpus?: readonly QcceCandidateRecord[];
   /** Optional horizon cutoff applied when running QCCE over `qcceCorpus`. */
