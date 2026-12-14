@@ -14,13 +14,18 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  resolveHarnessStoragePaths,
   resolveVaultMountsFilePath,
   resolveVaultStoragePaths,
   type EnvMap,
 } from "@kveria/core";
 import {
+  createEpisodicMemoryStore,
+  createVaultBlobStore,
+  openHarnessDatabase,
   openKvcsVaultLedger,
   openVaultDatabase,
+  promoteEpisodeToMarkdownNote,
   type SourceSpan,
 } from "@kveria/storage";
 import {
@@ -1195,5 +1200,159 @@ describe("@kveria/cli Vault & KVCS Commands", () => {
     );
     expect(doctorRes.exitCode).toBe(0);
     expect((JSON.parse(doctorRes.stdout) as { ok: boolean }).ok).toBe(true);
+  });
+
+  test("vault export --publication enforces K-9 exclusion while exporting promoted Markdown notes", async () => {
+    const { rootDir, env } = createIsolatedEnv("pub-cli");
+
+    const createRes = await runCliAsync(
+      ["vault", "create", "Pub Vault", "--id", "pub-cli", "--json"],
+      env,
+    );
+    expect(createRes.exitCode).toBe(0);
+    const created = JSON.parse(createRes.stdout) as {
+      vaultBaseDir: string;
+      notesDir: string;
+      manifest: Parameters<typeof promoteEpisodeToMarkdownNote>[0]["manifest"];
+    };
+
+    const noteRes = await runCliAsync(
+      [
+        "vault",
+        "create-note",
+        "pub-cli",
+        "manual-note.md",
+        "--content",
+        "# Manual Note\n\nPublic text.\n",
+      ],
+      env,
+    );
+    expect(noteRes.exitCode).toBe(0);
+
+    // Seed harness.sqlite, -wal, -shm, blobs/, and an unpromoted session/turn,
+    // plus one explicitly promoted Markdown note.
+    const harnessPaths = resolveHarnessStoragePaths("pub-cli", env);
+    const harnessDb = await openHarnessDatabase({
+      filename: harnessPaths.harnessDatabaseFile,
+    });
+    const blobStore = createVaultBlobStore({ blobsDir: harnessPaths.blobsDir });
+    try {
+      const store = createEpisodicMemoryStore(harnessDb);
+      const blob = await blobStore.put("Machine-private blob data");
+      harnessDb.createSession({
+        id: "s-cli-pub",
+        vaultId: "pub-cli",
+        runtimeKind: "builtin",
+      });
+      const t = store.recordTurn({
+        id: "t-cli-pub",
+        sessionId: "s-cli-pub",
+        role: "assistant",
+        contentPreview: "UNPROMOTED_CLI_TURN_SECRET",
+        contentBlobSha256: blob.sha256,
+      });
+      const d = store.recordDecision({
+        id: "d-cli-pub",
+        sessionId: "s-cli-pub",
+        turnId: t.id,
+        title: "Promoted CLI Decision",
+        rationale: "Safe to include in publication export.",
+        status: "accepted",
+      });
+
+      promoteEpisodeToMarkdownNote({
+        approved: true,
+        title: "CLI Promoted Summary",
+        sessionId: "s-cli-pub",
+        episodicStore: store,
+        decisionIds: [d.id],
+        manifest: created.manifest,
+        vaultBaseDir: created.vaultBaseDir,
+        env,
+      });
+    } finally {
+      harnessDb.close();
+    }
+
+    writeFileSync(`${harnessPaths.harnessDatabaseFile}-wal`, "wal", "utf8");
+    writeFileSync(`${harnessPaths.harnessDatabaseFile}-shm`, "shm", "utf8");
+
+    // Missing --publication fails closed.
+    const noPubRes = await runCliAsync(
+      ["vault", "export", "pub-cli", "--dry-run"],
+      env,
+    );
+    expect(noPubRes.exitCode).toBe(1);
+    expect(noPubRes.stderr).toContain("--publication");
+
+    // Dry-run reports K-9 exclusions and unpromoted episodic counts.
+    const dryRes = await runCliAsync(
+      ["vault", "export", "pub-cli", "--publication", "--dry-run", "--json"],
+      env,
+    );
+    expect(dryRes.exitCode).toBe(0);
+    const dryReport = JSON.parse(dryRes.stdout) as {
+      dryRun: boolean;
+      excludedPaths: string[];
+      includedEntries: Array<{ exportRelativePath: string }>;
+      audit: {
+        unpromotedEpisodicCounts: {
+          sessions: number;
+          turns: number;
+          decisions: number;
+          toolCalls: number;
+        };
+      };
+    };
+    expect(dryReport.dryRun).toBe(true);
+    expect(dryReport.excludedPaths).toContain("harness.sqlite");
+    expect(dryReport.excludedPaths).toContain("harness.sqlite-wal");
+    expect(dryReport.excludedPaths).toContain("harness.sqlite-shm");
+    expect(dryReport.excludedPaths).toContain("blobs/");
+    expect(dryReport.excludedPaths).toContain("episodic-logs (unpromoted)");
+    expect(dryReport.audit.unpromotedEpisodicCounts).toEqual({
+      sessions: 1,
+      turns: 1,
+      decisions: 1,
+      toolCalls: 0,
+    });
+    expect(
+      dryReport.includedEntries.map((item) => item.exportRelativePath),
+    ).toEqual([
+      "sources/notes/CLI Promoted Summary.md",
+      "sources/notes/manual-note.md",
+    ]);
+
+    // Real export writes only safe Vault files and audit report, never harness/blobs.
+    const outDir = join(rootDir, "cli-export-out");
+    const exportRes = await runCliAsync(
+      [
+        "vault",
+        "export",
+        "pub-cli",
+        "--publication",
+        "--output",
+        outDir,
+        "--audit",
+        "--json",
+      ],
+      env,
+    );
+    expect(exportRes.exitCode).toBe(0);
+    expect(existsSync(join(outDir, "sources/notes/manual-note.md"))).toBe(true);
+    expect(
+      existsSync(join(outDir, "sources/notes/CLI Promoted Summary.md")),
+    ).toBe(true);
+    expect(existsSync(join(outDir, "publication-audit.json"))).toBe(true);
+    expect(existsSync(join(outDir, "pub-cli.vault.jsonc"))).toBe(true);
+    expect(existsSync(join(outDir, "harness.sqlite"))).toBe(false);
+    expect(existsSync(join(outDir, "blobs"))).toBe(false);
+
+    const exportedNote = readFileSync(
+      join(outDir, "sources/notes/CLI Promoted Summary.md"),
+      "utf8",
+    );
+    expect(exportedNote).toContain("Promoted CLI Decision");
+    expect(exportedNote).not.toContain("UNPROMOTED_CLI_TURN_SECRET");
   });
 });
