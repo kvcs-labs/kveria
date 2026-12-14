@@ -1,9 +1,4 @@
 import { createHash } from "node:crypto";
-import type {
-  CompactionLogRecord,
-  ContextRefRecord,
-  HarnessDatabase,
-} from "../harness/harness-database.ts";
 import {
   extractAndStripThinkingBlocks,
   parseStructuredObservation,
@@ -13,6 +8,81 @@ import {
 } from "./observation-spill.ts";
 
 export * from "./observation-spill.ts";
+
+/** Structural `context_refs` row returned by `HarnessContextRefWriter`. */
+export interface HarnessContextRefRecord {
+  readonly id: string;
+  readonly sessionId: string;
+  readonly turnId: string;
+  readonly kind: string;
+  readonly refJson: string;
+  readonly byteLength: number;
+  readonly blobSha256: string | null;
+  readonly createdAt: string;
+}
+
+/** Structural `compaction_logs` row returned by `HarnessContextRefWriter`. */
+export interface HarnessCompactionLogRecord {
+  readonly id: string;
+  readonly sessionId: string;
+  readonly turnId: string;
+  readonly droppedFromTurnId: string | null;
+  readonly droppedToTurnId: string | null;
+  readonly freedBytes: number;
+  readonly summaryBlobSha256: string | null;
+  readonly zone1Bytes: number;
+  readonly zone2Bytes: number;
+  readonly zone3Bytes: number;
+  readonly cachedTokens: number | null;
+  readonly createdAt: string;
+}
+
+/** Structural writer contract satisfied by `HarnessDatabase` without importing `@kveria/storage`. */
+export interface HarnessContextRefWriter {
+  /**
+   * Resolves an existing turn record if present, or `undefined`.
+   *
+   * @param turnId Target turn identifier.
+   * @returns Existing turn record if found, otherwise `undefined`.
+   */
+  getTurn(turnId: string): unknown;
+  /**
+   * Persists a `ContextRef` pointer row and returns the stored record.
+   *
+   * @param input Context reference metadata and payload pointer fields.
+   * @returns Stored `HarnessContextRefRecord`.
+   */
+  recordContextRef(input: {
+    readonly id: string;
+    readonly sessionId: string;
+    readonly turnId: string;
+    readonly kind: string;
+    readonly refJson: string;
+    readonly byteLength?: number;
+    readonly blobSha256?: string | null;
+    readonly createdAt?: string;
+  }): HarnessContextRefRecord;
+  /**
+   * Persists a compaction log row and returns the stored record.
+   *
+   * @param input Compaction span and Three-Zone byte telemetry fields.
+   * @returns Stored `HarnessCompactionLogRecord`.
+   */
+  recordCompactionLog(input: {
+    readonly id: string;
+    readonly sessionId: string;
+    readonly turnId: string;
+    readonly droppedFromTurnId?: string | null;
+    readonly droppedToTurnId?: string | null;
+    readonly freedBytes: number;
+    readonly summaryBlobSha256?: string | null;
+    readonly zone1Bytes?: number;
+    readonly zone2Bytes?: number;
+    readonly zone3Bytes?: number;
+    readonly cachedTokens?: number | null;
+    readonly createdAt?: string;
+  }): HarnessCompactionLogRecord;
+}
 
 /** Strict 12 KiB (12,288 bytes) UTF-8 JSON ceiling for a single `ContextRef`. */
 export const MAX_CONTEXT_REF_BYTES = 12 * 1024;
@@ -140,8 +210,8 @@ export interface DialogueCompactionOptions {
 
 /** Input parameters for persisting compaction `ContextRef` and `CompactionLog` records. */
 export interface PersistCompactionStateInput {
-  /** Attached Vault-scoped `HarnessDatabase`. */
-  readonly harnessDatabase: HarnessDatabase;
+  /** Attached Vault-scoped `HarnessDatabase` or compatible structural writer. */
+  readonly harnessDatabase: HarnessContextRefWriter;
   /** Active harness session identifier. */
   readonly sessionId: string;
   /** Persisted `turns.id` anchoring the `ContextRef` and `CompactionLog` rows. */
@@ -167,9 +237,9 @@ export interface PersistCompactionStateInput {
 /** Persisted SQLite rows returned by `persistCompactionToHarness`. */
 export interface PersistedCompactionState {
   /** Persisted `context_refs` row. */
-  readonly contextRefRecord: ContextRefRecord;
+  readonly contextRefRecord: HarnessContextRefRecord;
   /** Persisted `compaction_logs` row. */
-  readonly compactionLogRecord: CompactionLogRecord;
+  readonly compactionLogRecord: HarnessCompactionLogRecord;
 }
 
 /** Per-agent identity metadata carried in the ephemeral trailing message rather than Zone 1. */

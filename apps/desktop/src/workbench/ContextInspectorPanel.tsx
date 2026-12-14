@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import type { LocaleId, VaultManifest } from "@kveria/core";
-import { utf8ByteLength } from "../editor/index.ts";
+import { utf8ByteLength } from "@kveria/editor";
 import { getWorkbenchTranslations } from "./i18n.ts";
 import { IconShield } from "./Icons.tsx";
 import type { EvidenceCard, NoteHeadingOutlineItem } from "./types.ts";

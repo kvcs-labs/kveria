@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
+import { buildSanitizedSubprocessEnv } from "@kveria/agent";
 import {
-  buildSanitizedSubprocessEnv,
   computeManifestSha256,
   evaluateCapabilityAccess,
   type CapabilityAccessRequest,

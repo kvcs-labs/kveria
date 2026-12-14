@@ -13,33 +13,35 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   checkCaseOnlyPathCollision,
-  clearVaultSourceMountOverride,
-  collectVaultSourceRelativePaths,
   DEFAULT_VAULT_INTERNAL_DIRS,
   detectCaseOnlyPathCollisions,
   type EnvMap,
-  getVaultSourceMountOverride,
-  grepVaultSources,
   isVaultRelativeRootUri,
-  mapVaultSource,
   normalizeVaultRelativePath,
+  parseVaultManifestJsonc,
+  resolveVaultMountsFilePath,
+  resolveVaultStoragePaths,
+  toVaultRelativeRootUri,
+  type VaultManifest,
+  validateVaultManifest,
+} from "@kveria/core";
+import {
+  clearVaultSourceMountOverride,
+  collectVaultSourceRelativePaths,
+  getVaultSourceMountOverride,
+  mapVaultSource,
   openKvcsVaultLedger,
   openVaultDatabase,
-  parseVaultManifestJsonc,
   readVaultMountsDocument,
   reconcileVault,
   resolveSourceRootUri,
   resolveVaultMounts,
-  resolveVaultMountsFilePath,
   resolveVaultRelativePath,
   resolveVaultSourceMount,
-  resolveVaultStoragePaths,
   setVaultSourceMountOverride,
-  toVaultRelativeRootUri,
   toVaultRelativeUriIfInside,
-  type VaultManifest,
-  validateVaultManifest,
-} from "@kveria/core";
+} from "@kveria/storage";
+import { grepVaultSources } from "@kveria/retrieval";
 
 const tempDirs: string[] = [];
 

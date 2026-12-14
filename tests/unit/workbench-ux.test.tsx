@@ -1,11 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { KveriaApp } from "../../apps/desktop/src/app.tsx";
-import {
-  verifyK5CitationSpan,
-  utf8OffsetToUtf16,
-} from "../../apps/desktop/src/editor/index.ts";
-import { DEMO_READER_ANCHORS } from "../../apps/desktop/src/reader/index.ts";
+import { verifyK5CitationSpan, utf8OffsetToUtf16 } from "@kveria/editor";
+import { DEMO_READER_ANCHORS } from "@kveria/reader";
 import { createWorkbenchStore } from "../../apps/desktop/src/store.ts";
 import { collectLeaves } from "../../packages/panel-wm/src/layout-tree.ts";
 import { applyProfileAppearanceToDocument } from "../../apps/desktop/src/theme-applier.ts";

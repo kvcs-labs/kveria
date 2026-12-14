@@ -1,11 +1,11 @@
 import { resolve } from "node:path";
+import type { EnvMap } from "@kveria/core";
 import {
   clearVaultSourceMountOverride,
-  type EnvMap,
   mapVaultSource,
   resolveVaultMounts,
   type VaultMountResolutionReport,
-} from "@kveria/core";
+} from "@kveria/storage";
 import { readFlagValue } from "./flag-utils.ts";
 import type { CliExecutionResult } from "./types.ts";
 import { loadValidatedVaultManifestWithPath } from "./vault-commands.ts";

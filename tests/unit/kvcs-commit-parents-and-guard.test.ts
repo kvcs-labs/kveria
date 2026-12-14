@@ -13,7 +13,7 @@ import {
   VAULT_SCHEMA_VERSION,
   type DocLocatorRecord,
   type KvcsWriterLease,
-} from "@kveria/core";
+} from "@kveria/storage";
 
 const tempDirs: string[] = [];
 

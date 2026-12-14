@@ -2,6 +2,12 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { type DialogueEntry } from "@kveria/core";
+import {
+  HARNESS_SCHEMA_VERSION,
+  type HarnessDatabase,
+  openHarnessDatabase,
+} from "@kveria/storage";
 import {
   type CommandDefinition,
   type CompactCommandResult,
@@ -10,19 +16,15 @@ import {
   createCommandCatalog,
   createCommandRegistry,
   createDefaultCommandCatalog,
-  type DialogueEntry,
   evaluateGoalBudget,
   type ForkCommandResult,
   formatGoalForZone2,
   type GoalCommandResult,
-  HARNESS_SCHEMA_VERSION,
-  type HarnessDatabase,
-  openHarnessDatabase,
   parseSlashCommandInput,
   type RewindCommandResult,
   type SessionCommandResult,
   tokenizeSlashCommand,
-} from "@kveria/core";
+} from "@kveria/agent";
 
 const tempDirs: string[] = [];
 

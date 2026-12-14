@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { type SourceRef, type VaultManifest } from "@kveria/core";
 import {
   classifyMediaKind,
   coalesceFilesystemEvents,
@@ -20,10 +21,8 @@ import {
   reconcileVault,
   scanVaultSourceRoot,
   type ScannedFileEntry,
-  type SourceRef,
   type SourceScanResult,
-  type VaultManifest,
-} from "@kveria/core";
+} from "@kveria/storage";
 
 const tempDirs: string[] = [];
 

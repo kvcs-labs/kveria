@@ -65,7 +65,7 @@ import {
   computeUtf8Sha256Hex,
   verifyK5CitationSpan,
   type K5CitationSpan,
-} from "./editor/index.ts";
+} from "@kveria/editor";
 import {
   DEMO_READER_ANCHORS,
   DEMO_READER_PAGES,
@@ -74,14 +74,14 @@ import {
   type ReaderVisualAnchor,
   type ReadingDirection,
   type VisualBookmark,
-} from "./reader/index.ts";
+} from "@kveria/reader";
 import {
   TERMINAL_I18N_DICTIONARY,
   getTerminalTranslations,
   type OpenPtySessionInput,
   type PtySessionRecord,
   type TerminalTranslationCatalog,
-} from "./terminal/index.ts";
+} from "@kveria/terminal";
 import {
   DEFAULT_PRIVACY_COST_SETTINGS,
   DEFAULT_WORKBENCH_DOCUMENT,

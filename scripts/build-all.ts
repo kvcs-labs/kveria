@@ -38,7 +38,7 @@ await bundleEntry(
   `${ROOT}/packages/core/src/index.ts`,
   `${ROOT}/packages/core/dist`,
   "bun",
-  ["@kvcs/core", "bun:sqlite", "node:sqlite"],
+  ["fzf"],
 );
 await bundleEntry(
   `${ROOT}/packages/panel-wm/src/index.ts`,
@@ -53,10 +53,70 @@ await bundleEntry(
   ["@kveria/core"],
 );
 await bundleEntry(
+  `${ROOT}/packages/storage/src/index.ts`,
+  `${ROOT}/packages/storage/dist`,
+  "bun",
+  ["@kveria/core", "@kvcs/core", "bun:sqlite", "node:sqlite"],
+);
+await bundleEntry(
+  `${ROOT}/packages/retrieval/src/index.ts`,
+  `${ROOT}/packages/retrieval/dist`,
+  "bun",
+  ["@kveria/core", "@kveria/storage"],
+);
+await bundleEntry(
+  `${ROOT}/packages/plugin-host/src/index.ts`,
+  `${ROOT}/packages/plugin-host/dist`,
+  "bun",
+  ["@kveria/core"],
+);
+await bundleEntry(
+  `${ROOT}/packages/agent/src/index.ts`,
+  `${ROOT}/packages/agent/dist`,
+  "bun",
+  [
+    "@kveria/core",
+    "@kveria/storage",
+    "@kveria/retrieval",
+    "@kveria/plugin-host",
+    "@agentclientprotocol/sdk",
+  ],
+);
+await bundleEntry(
+  `${ROOT}/packages/mcp/src/index.ts`,
+  `${ROOT}/packages/mcp/dist`,
+  "bun",
+  [
+    "@kveria/core",
+    "@kveria/storage",
+    "@kveria/retrieval",
+    "@modelcontextprotocol/sdk",
+    "zod",
+  ],
+);
+await bundleEntry(
+  `${ROOT}/packages/editor/src/index.ts`,
+  `${ROOT}/packages/editor/dist`,
+  "browser",
+  ["react", "react-dom", "@kveria/core"],
+);
+await bundleEntry(
+  `${ROOT}/packages/reader/src/index.ts`,
+  `${ROOT}/packages/reader/dist`,
+  "browser",
+  ["react", "react-dom", "@kveria/core"],
+);
+await bundleEntry(
+  `${ROOT}/packages/terminal/src/index.ts`,
+  `${ROOT}/packages/terminal/dist`,
+  "browser",
+  ["react", "react-dom", "@kveria/core"],
+);
+await bundleEntry(
   `${ROOT}/packages/cli/src/index.ts`,
   `${ROOT}/packages/cli/dist`,
   "bun",
-  ["bun:sqlite", "node:sqlite"],
+  ["@kvcs/core", "bun:sqlite", "node:sqlite"],
 );
 await bundleEntry(
   `${ROOT}/apps/desktop/src/main.tsx`,
@@ -124,7 +184,11 @@ writeFileSync(
   "utf8",
 );
 
-const kvcsCoreSource = `${ROOT}/packages/core/node_modules/@kvcs/core`;
+const kvcsCoreSource = existsSync(
+  `${ROOT}/packages/storage/node_modules/@kvcs/core`,
+)
+  ? `${ROOT}/packages/storage/node_modules/@kvcs/core`
+  : `${ROOT}/node_modules/@kvcs/core`;
 if (existsSync(kvcsCoreSource)) {
   const kvcsTarget = `${ROOT}/apps/desktop/dist/node_modules/@kvcs/core`;
   mkdirSync(`${ROOT}/apps/desktop/dist/node_modules/@kvcs`, {

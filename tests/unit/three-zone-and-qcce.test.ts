@@ -12,7 +12,6 @@ import {
   compileThreeZoneContext,
   computeQuoteHash,
   createTurnObservationBudget,
-  createVaultBlobStore,
   DEFAULT_OBSERVATION_SPILL_THRESHOLD_BYTES,
   extractAndStripThinkingBlocks,
   formatZone1aToolSchemas,
@@ -25,6 +24,7 @@ import {
   type DialogueEntry,
   type Zone1ToolSchemaDescriptor,
 } from "@kveria/core";
+import { createVaultBlobStore } from "@kveria/storage";
 
 const tempDirs: string[] = [];
 

@@ -32,7 +32,7 @@ import {
   type TarEntryInput,
   validateTarEntryPath,
   verifyKvpkg,
-} from "@kveria/core";
+} from "@kveria/plugin-host";
 import { validatePluginManifest } from "@kveria/plugin-sdk";
 
 const TEXT_ENCODER = new TextEncoder();
@@ -637,7 +637,7 @@ describe("@kveria/core .kvpkg archive format, security, and atomic install", () 
     const outDir = makeTempDir("kveria-kvpkg-node-");
     const entryPath = resolve(
       import.meta.dir,
-      "../../packages/core/src/plugins/kvpkg/index.ts",
+      "../../packages/plugin-host/src/kvpkg/index.ts",
     );
 
     const buildResult = await Bun.build({

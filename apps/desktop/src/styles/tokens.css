@@ -1,4 +1,7 @@
 @import "tailwindcss";
+@source "../../../packages/editor/src";
+@source "../../../packages/reader/src";
+@source "../../../packages/terminal/src";
 
 :root {
   color-scheme: light dark;

@@ -10,17 +10,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DEFAULT_KEYBINDINGS,
-  fuzzyFindVaultFiles,
   fuzzyMatchItems,
   grepInMemoryDocuments,
-  grepVaultSources,
-  MAX_GREP_FILE_BYTES,
   matchesSourceGlob,
   shouldIncludeSourceFile,
   utf8ByteLengthPure,
   validateSafeRegexPattern,
   type VaultManifest,
 } from "@kveria/core";
+import {
+  fuzzyFindVaultFiles,
+  grepVaultSources,
+  MAX_GREP_FILE_BYTES,
+} from "@kveria/retrieval";
 
 const tempDirs: string[] = [];
 

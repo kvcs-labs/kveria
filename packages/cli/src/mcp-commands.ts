@@ -1,19 +1,23 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import {
-  MAX_MCP_SPAN_BYTES,
   computeManifestSha256,
-  openKvcsVaultLedger,
-  openVaultDatabase,
   resolveVaultStoragePaths,
-  startKveriaMcpStdioServer,
   type EnvMap,
-  type KveriaMcpStdioServerHandle,
-  type KveriaMcpVaultAcl,
-  type KvcsVaultLedger,
-  type VaultDatabase,
   type VaultManifest,
 } from "@kveria/core";
+import {
+  MAX_MCP_SPAN_BYTES,
+  startKveriaMcpStdioServer,
+  type KveriaMcpStdioServerHandle,
+  type KveriaMcpVaultAcl,
+} from "@kveria/mcp";
+import {
+  openKvcsVaultLedger,
+  openVaultDatabase,
+  type KvcsVaultLedger,
+  type VaultDatabase,
+} from "@kveria/storage";
 import { readFlagValue } from "./flag-utils.ts";
 import type { CliExecutionResult } from "./types.ts";
 import {

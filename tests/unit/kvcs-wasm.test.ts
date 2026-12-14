@@ -6,15 +6,14 @@ import { join } from "node:path";
 import {
   openKvcsVaultLedger,
   openVaultDatabase,
-  runKvcsQcceQuery,
-  STRUCTURAL_HUB_PREDICATES,
   type DocLocatorRecord,
   type GraphOp,
   type KvcsVaultLedger,
   type SourceSpan,
   type TextSpan,
   type VaultDatabase,
-} from "@kveria/core";
+} from "@kveria/storage";
+import { runKvcsQcceQuery, STRUCTURAL_HUB_PREDICATES } from "@kveria/retrieval";
 
 function span(
   ledger: KvcsVaultLedger,

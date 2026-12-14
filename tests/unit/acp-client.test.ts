@@ -3,11 +3,14 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  computeManifestSha256,
+  type CapabilityAccessRequest,
+} from "@kveria/core";
+import {
   AcpClientError,
   BUILTIN_ACP_REGISTRY,
   KveriaAcpClient,
   buildKveriaLocalMcpServerConfig,
-  computeManifestSha256,
   createBuiltInAgentRuntime,
   createKveriaAcpClient,
   mergeAcpRegistries,
@@ -17,9 +20,8 @@ import {
   type AcpClientEvent,
   type AcpPermissionContext,
   type AcpRegistryEntry,
-  type CapabilityAccessRequest,
   type InteractiveAgentRuntime,
-} from "@kveria/core";
+} from "@kveria/agent";
 import {
   AGENT_METHODS,
   CLIENT_METHODS,
@@ -29,7 +31,7 @@ import {
   type AgentApp,
   type NewSessionRequest,
   type Stream,
-} from "../../packages/core/node_modules/@agentclientprotocol/sdk/dist/v1/stable/acp.js";
+} from "../../packages/agent/node_modules/@agentclientprotocol/sdk/dist/v1/stable/acp.js";
 
 const tempDirs: string[] = [];
 
@@ -1152,7 +1154,7 @@ describe("Unified InteractiveAgentRuntime & Live Subprocess Round-Trip", () => {
     const scriptPath = join(workDir, "mock-acp-agent.ts");
     const sdkEntryPath = join(
       process.cwd(),
-      "packages/core/node_modules/@agentclientprotocol/sdk/dist/v1/stable/acp.js",
+      "packages/agent/node_modules/@agentclientprotocol/sdk/dist/v1/stable/acp.js",
     );
 
     const scriptContent = `import { Readable, Writable } from "node:stream";

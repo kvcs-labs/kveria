@@ -19,10 +19,7 @@ import {
   type IpcMainLike,
   type IpcRendererLike,
 } from "../../apps/desktop/electron/index.ts";
-import {
-  StreamdownMathView,
-  renderTexToSvgDataUrl,
-} from "../../apps/desktop/src/editor/index.ts";
+import { StreamdownMathView, renderTexToSvgDataUrl } from "@kveria/editor";
 import { createWorkbenchStore } from "../../apps/desktop/src/store.ts";
 import {
   KnowledgeGraphModel,

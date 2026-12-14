@@ -14,13 +14,15 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  openKvcsVaultLedger,
-  openVaultDatabase,
   resolveVaultMountsFilePath,
   resolveVaultStoragePaths,
   type EnvMap,
-  type SourceSpan,
 } from "@kveria/core";
+import {
+  openKvcsVaultLedger,
+  openVaultDatabase,
+  type SourceSpan,
+} from "@kveria/storage";
 import {
   parseJsonc,
   resolveSourceRootUri,

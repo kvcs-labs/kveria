@@ -1,10 +1,10 @@
 import { randomUUID, X509Certificate } from "node:crypto";
 import { readFileSync } from "node:fs";
+import type { PluginCredentialHandle } from "@kveria/core";
 import {
   assertUrlAllowedByNetworkAllow,
   PluginHostError,
-  type PluginCredentialHandle,
-} from "@kveria/core";
+} from "@kveria/plugin-host";
 import {
   INTERNAL_RESOLVE_CREDENTIAL,
   type CredentialVault,

@@ -6,10 +6,18 @@
       "name": "kveria-monorepo",
       "devDependencies": {
         "@changesets/cli": "3.1.0",
+        "@kveria/agent": "workspace:*",
         "@kveria/cli": "workspace:*",
         "@kveria/core": "workspace:*",
+        "@kveria/editor": "workspace:*",
+        "@kveria/mcp": "workspace:*",
         "@kveria/panel-wm": "workspace:*",
+        "@kveria/plugin-host": "workspace:*",
         "@kveria/plugin-sdk": "workspace:*",
+        "@kveria/reader": "workspace:*",
+        "@kveria/retrieval": "workspace:*",
+        "@kveria/storage": "workspace:*",
+        "@kveria/terminal": "workspace:*",
         "@playwright/test": "1.65.2",
         "@tailwindcss/cli": "4.3.5",
         "@types/bun": "1.4.5",
@@ -26,34 +34,39 @@
       "name": "@kveria/desktop",
       "version": "0.0.1",
       "dependencies": {
-        "@codemirror/commands": "6.11.2",
-        "@codemirror/lang-markdown": "6.5.3",
-        "@codemirror/language": "6.13.1",
-        "@codemirror/search": "6.7.3",
-        "@codemirror/state": "6.7.6",
-        "@codemirror/view": "6.44.2",
+        "@kveria/agent": "workspace:*",
         "@kveria/core": "workspace:*",
+        "@kveria/editor": "workspace:*",
         "@kveria/panel-wm": "workspace:*",
+        "@kveria/plugin-host": "workspace:*",
         "@kveria/plugin-sdk": "workspace:*",
-        "@lezer/highlight": "1.2.5",
+        "@kveria/reader": "workspace:*",
+        "@kveria/retrieval": "workspace:*",
+        "@kveria/storage": "workspace:*",
+        "@kveria/terminal": "workspace:*",
         "@vectojs/graph3d": "0.6.1",
         "@vectojs/knowledge-graph": "0.4.0",
-        "@vectojs/tex": "0.1.5",
-        "@xterm/addon-fit": "0.11.0",
-        "@xterm/xterm": "6.0.0",
         "dockview-core": "8.11.1",
-        "fzf": "0.5.2",
         "lucide-react": "1.89.0",
-        "pdfjs-dist": "6.5.438",
         "react": "19.3.1",
         "react-dom": "19.3.1",
-        "streamdown": "2.8.2",
         "three": "0.185.1",
         "unicode-emoji-json": "0.9.0",
         "zustand": "5.1.0",
       },
       "devDependencies": {
         "@types/three": "0.185.3",
+      },
+    },
+    "packages/agent": {
+      "name": "@kveria/agent",
+      "version": "0.0.1",
+      "dependencies": {
+        "@agentclientprotocol/sdk": "2.13.2",
+        "@kveria/core": "workspace:*",
+        "@kveria/plugin-host": "workspace:*",
+        "@kveria/retrieval": "workspace:*",
+        "@kveria/storage": "workspace:*",
       },
     },
     "packages/cli": {
@@ -64,17 +77,44 @@
       },
       "dependencies": {
         "@kveria/core": "workspace:*",
+        "@kveria/mcp": "workspace:*",
+        "@kveria/plugin-host": "workspace:*",
         "@kveria/plugin-sdk": "workspace:*",
+        "@kveria/retrieval": "workspace:*",
+        "@kveria/storage": "workspace:*",
       },
     },
     "packages/core": {
       "name": "@kveria/core",
       "version": "0.0.1",
       "dependencies": {
-        "@agentclientprotocol/sdk": "2.13.2",
-        "@kvcs/core": "0.0.2",
-        "@modelcontextprotocol/sdk": "1.32.2",
         "fzf": "0.5.2",
+      },
+    },
+    "packages/editor": {
+      "name": "@kveria/editor",
+      "version": "0.0.1",
+      "dependencies": {
+        "@codemirror/commands": "6.11.2",
+        "@codemirror/lang-markdown": "6.5.3",
+        "@codemirror/language": "6.13.1",
+        "@codemirror/search": "6.7.3",
+        "@codemirror/state": "6.7.6",
+        "@codemirror/view": "6.44.2",
+        "@kveria/core": "workspace:*",
+        "@vectojs/tex": "0.1.5",
+        "react": "19.3.1",
+        "streamdown": "2.8.2",
+      },
+    },
+    "packages/mcp": {
+      "name": "@kveria/mcp",
+      "version": "0.0.1",
+      "dependencies": {
+        "@kveria/core": "workspace:*",
+        "@kveria/retrieval": "workspace:*",
+        "@kveria/storage": "workspace:*",
+        "@modelcontextprotocol/sdk": "1.32.2",
         "zod": "4.6.7",
       },
     },
@@ -82,11 +122,53 @@
       "name": "@kveria/panel-wm",
       "version": "0.0.1",
     },
+    "packages/plugin-host": {
+      "name": "@kveria/plugin-host",
+      "version": "0.0.1",
+      "dependencies": {
+        "@kveria/core": "workspace:*",
+      },
+    },
     "packages/plugin-sdk": {
       "name": "@kveria/plugin-sdk",
       "version": "0.0.1",
       "dependencies": {
         "@kveria/core": "workspace:*",
+      },
+    },
+    "packages/reader": {
+      "name": "@kveria/reader",
+      "version": "0.0.1",
+      "dependencies": {
+        "@kveria/core": "workspace:*",
+        "pdfjs-dist": "6.5.438",
+        "react": "19.3.1",
+      },
+    },
+    "packages/retrieval": {
+      "name": "@kveria/retrieval",
+      "version": "0.0.1",
+      "dependencies": {
+        "@kveria/core": "workspace:*",
+        "@kveria/storage": "workspace:*",
+      },
+    },
+    "packages/storage": {
+      "name": "@kveria/storage",
+      "version": "0.0.1",
+      "dependencies": {
+        "@kvcs/core": "0.0.2",
+        "@kveria/core": "workspace:*",
+      },
+    },
+    "packages/terminal": {
+      "name": "@kveria/terminal",
+      "version": "0.0.1",
+      "dependencies": {
+        "@kveria/core": "workspace:*",
+        "@xterm/addon-fit": "0.11.0",
+        "@xterm/xterm": "6.0.0",
+        "react": "19.3.1",
       },
     },
   },
@@ -170,15 +252,31 @@
 
     "@kvcs/core": ["@kvcs/core@0.0.2", "", {}, "sha512-RG/c/D1FYXRapqJ1AVUiGPP9hhOrL1wWLiAYkQ84tT7Wus6Z3nyvXVzk4nd2EeXkoLR+iGUL+NBHuyK2TrqQ1Q=="],
 
+    "@kveria/agent": ["@kveria/agent@workspace:packages/agent"],
+
     "@kveria/cli": ["@kveria/cli@workspace:packages/cli"],
 
     "@kveria/core": ["@kveria/core@workspace:packages/core"],
 
     "@kveria/desktop": ["@kveria/desktop@workspace:apps/desktop"],
 
+    "@kveria/editor": ["@kveria/editor@workspace:packages/editor"],
+
+    "@kveria/mcp": ["@kveria/mcp@workspace:packages/mcp"],
+
     "@kveria/panel-wm": ["@kveria/panel-wm@workspace:packages/panel-wm"],
 
+    "@kveria/plugin-host": ["@kveria/plugin-host@workspace:packages/plugin-host"],
+
     "@kveria/plugin-sdk": ["@kveria/plugin-sdk@workspace:packages/plugin-sdk"],
+
+    "@kveria/reader": ["@kveria/reader@workspace:packages/reader"],
+
+    "@kveria/retrieval": ["@kveria/retrieval@workspace:packages/retrieval"],
+
+    "@kveria/storage": ["@kveria/storage@workspace:packages/storage"],
+
+    "@kveria/terminal": ["@kveria/terminal@workspace:packages/terminal"],
 
     "@lezer/common": ["@lezer/common@1.5.7", "", {}, "sha512-3+3PN+M/3xSjrlQz8/wBPOl+JYGJ+G37ZszHfnhphFwj41qPUPxsz4WEic3ZyVpL23rX1qefaGqz0lA7jGUqwg=="],
 
