@@ -9,6 +9,7 @@ export * from "./kvcs/index.ts";
 export * from "./retrieval/qcce-pipeline.ts";
 export * from "./retrieval/qcce-wasm.ts";
 export * from "./storage/index.ts";
+export * from "./harness/index.ts";
 export * from "./plugins/kvpkg/index.ts";
 export * from "./plugins/host/index.ts";
 export * from "./agent/index.ts";
