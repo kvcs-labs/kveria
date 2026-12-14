@@ -9,6 +9,8 @@ import type {
   ProfileConfig,
   ProfileEditorBehaviorConfig,
   ProjectionCoverageTier,
+  SourceRef,
+  SourceRefAccessMode,
   ThemeMode,
   VaultCoverageTier,
   VaultFileGroup,
@@ -16,6 +18,7 @@ import type {
   VaultGrepMode,
   VaultItemCustomization,
   VaultManifest,
+  VaultNewFilePlacement,
   WorkspaceWmConfig,
 } from "@kveria/core";
 import type { K5CitationSpan } from "@kveria/editor";
@@ -79,6 +82,7 @@ export interface VaultExplorerNode {
   readonly kind: ExplorerNodeKind;
   readonly status: ExplorerSourceStatus;
   readonly sourceRefId: string;
+  readonly access?: SourceRefAccessMode;
   readonly previousPath?: string;
   readonly expanded?: boolean;
   readonly documentText?: string;
@@ -93,6 +97,42 @@ export interface DroppedFileEntry {
   readonly path?: string;
   readonly isDirectory?: boolean;
   readonly textContent?: string;
+}
+
+/** Explorer view context passed to Vault file/folder creation target resolution. */
+export type VaultCreationViewKindUi =
+  "tree" | "clusters" | "graph" | "file-group";
+
+/** Browser-safe union describing why `resolveVaultCreationTarget` chose the destination folder. */
+export type VaultTargetFallbackReasonUi =
+  | "none"
+  | "always-default"
+  | "virtual-view"
+  | "unselected"
+  | "read-only-context"
+  | "offline-context";
+
+/** Options controlling note/file creation behavior and File Group auto-membership. */
+export interface CreateVaultNoteOptions {
+  readonly genericFile?: boolean;
+  readonly autoRenameOnCollision?: boolean;
+  readonly placement?: VaultNewFilePlacement;
+  readonly fileGroupId?: string | null;
+}
+
+/** Options controlling folder creation behavior and collision auto-increment. */
+export interface CreateVaultFolderOptions {
+  readonly autoRenameOnCollision?: boolean;
+  readonly placement?: VaultNewFilePlacement;
+}
+
+/** Structured non-blocking notice/warning surfaced after creating or renaming a Vault item. */
+export interface CreationWarningBanner {
+  readonly reason: "glob-hidden" | "read-only-fallback";
+  readonly sourceRefId: string;
+  readonly relativePath: string;
+  readonly filePath: string;
+  readonly detail?: string;
 }
 
 /** Verification status of an `EvidenceCard`. */
@@ -568,25 +608,81 @@ export interface KveriaRendererBridge {
     readonly vaultId?: string;
     readonly parentDir?: string;
     readonly sourceRefId?: string;
+    readonly activePath?: string;
+    readonly activeSourceRefId?: string;
+    readonly viewKind?: VaultCreationViewKindUi;
+    readonly placement?: VaultNewFilePlacement;
     readonly fileName: string;
     readonly content?: string;
     readonly overwrite?: boolean;
+    readonly genericFile?: boolean;
+    readonly autoRenameOnCollision?: boolean;
   }) => Promise<{
     readonly vaultId: string;
     readonly filePath: string;
     readonly sourceRefId: string;
     readonly relativePath: string;
+    readonly hiddenByGlob?: boolean;
+    readonly globWarning?: string;
+    readonly fellBackToDefault?: boolean;
+    readonly fallbackReason?: VaultTargetFallbackReasonUi;
   }>;
   readonly createFolder?: (request: {
     readonly vaultId?: string;
     readonly parentDir?: string;
     readonly sourceRefId?: string;
+    readonly activePath?: string;
+    readonly activeSourceRefId?: string;
+    readonly viewKind?: VaultCreationViewKindUi;
+    readonly placement?: VaultNewFilePlacement;
     readonly folderName: string;
+    readonly autoRenameOnCollision?: boolean;
   }) => Promise<{
     readonly vaultId: string;
     readonly folderPath: string;
     readonly sourceRefId: string;
     readonly relativePath: string;
+    readonly hiddenByGlob?: boolean;
+    readonly globWarning?: string;
+    readonly fellBackToDefault?: boolean;
+    readonly fallbackReason?: VaultTargetFallbackReasonUi;
+  }>;
+  readonly attachVaultSource?: (request: {
+    readonly vaultId?: string;
+    readonly rootUri: string;
+    readonly label?: string;
+    readonly sourceRefId?: string;
+    readonly access: SourceRefAccessMode;
+    readonly includeGlobs?: readonly string[];
+    readonly excludeGlobs?: readonly string[];
+  }) => Promise<{
+    readonly manifest: VaultManifest;
+    readonly manifestPath: string;
+    readonly source: SourceRef;
+    readonly homeSourceCreated?: boolean;
+  }>;
+  readonly updateVaultSettings?: (request: {
+    readonly vaultId?: string;
+    readonly newFilePlacement?: VaultNewFilePlacement;
+    readonly defaultTargetSourceId?: string;
+  }) => Promise<{
+    readonly manifest: VaultManifest;
+    readonly manifestPath: string;
+  }>;
+  readonly renameVaultItem?: (request: {
+    readonly vaultId?: string;
+    readonly itemPath: string;
+    readonly newName: string;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly oldPath: string;
+    readonly newPath: string;
+    readonly sourceRefId: string;
+    readonly relativePath: string;
+    readonly isDirectory: boolean;
+    readonly rewrittenLinksCount: number;
+    readonly hiddenByGlob?: boolean;
+    readonly globWarning?: string;
   }>;
   readonly vaultGrep?: (request: {
     readonly vaultId?: string;

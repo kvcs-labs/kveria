@@ -17,13 +17,43 @@ export interface WorkbenchTranslationCatalog {
   readonly explorerExpandFolder: string;
   readonly explorerCollapseFolder: string;
   readonly explorerNewNoteButton: string;
+  readonly explorerNewFileButton: string;
   readonly explorerNewFolderButton: string;
+  readonly explorerQuickUntitledButton: string;
   readonly explorerOpenVaultButton: string;
   readonly explorerNewNoteLabel: string;
   readonly explorerNewNotePlaceholder: string;
+  readonly explorerNewFileLabel: string;
+  readonly explorerNewFilePlaceholder: string;
   readonly explorerNewFolderLabel: string;
   readonly explorerNewFolderPlaceholder: string;
   readonly explorerCreateSubmit: string;
+  readonly explorerRenameAction: string;
+  readonly explorerRenameInputLabel: string;
+  readonly explorerRenameEmptyError: string;
+  readonly explorerRenameInvalidCharsError: string;
+  readonly explorerRenameCollisionError: string;
+  readonly explorerAttachAccessLegend: string;
+  readonly explorerAttachAccessReadWrite: string;
+  readonly explorerAttachAccessReadWriteHint: string;
+  readonly explorerAttachAccessReadOnly: string;
+  readonly explorerAttachAccessReadOnlyHint: string;
+  readonly explorerAttachBrowseFolderButton: string;
+  readonly explorerReadOnlyBadge: string;
+  readonly explorerPlacementLabel: string;
+  readonly explorerPlacementActiveFolder: string;
+  readonly explorerPlacementAlwaysDefault: string;
+  readonly explorerGroupAutoAttachHint: string;
+  readonly explorerClusterNewNoteButton: string;
+  readonly explorerCreationWarningGlobHidden: string;
+  readonly explorerCreationWarningReadOnlyFallback: string;
+  readonly explorerCreationWarningLocationLabel: string;
+  readonly settingsVaultPlacementLegend: string;
+  readonly settingsVaultPlacementActiveFolder: string;
+  readonly settingsVaultPlacementActiveFolderHint: string;
+  readonly settingsVaultPlacementAlwaysDefault: string;
+  readonly settingsVaultPlacementAlwaysDefaultHint: string;
+  readonly settingsVaultDefaultSourceLabel: string;
   readonly statusSynced: string;
   readonly statusRelocated: string;
   readonly statusMissing: string;
@@ -534,13 +564,51 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     explorerExpandFolder: "Expand folder",
     explorerCollapseFolder: "Collapse folder",
     explorerNewNoteButton: "+ New Note",
+    explorerNewFileButton: "New File...",
     explorerNewFolderButton: "+ New Folder",
+    explorerQuickUntitledButton: "Quick Untitled",
     explorerOpenVaultButton: "Open Vault",
     explorerNewNoteLabel: "New note file name",
-    explorerNewNotePlaceholder: "daily-research.md",
+    explorerNewNotePlaceholder: "Untitled.md (or leave blank)",
+    explorerNewFileLabel: "New file name (any extension)",
+    explorerNewFilePlaceholder: "notes.txt, config.json, diagram.mermaid",
     explorerNewFolderLabel: "New folder name",
-    explorerNewFolderPlaceholder: "literature-notes",
+    explorerNewFolderPlaceholder: "Untitled (or folder name)",
     explorerCreateSubmit: "Create",
+    explorerRenameAction: "Rename",
+    explorerRenameInputLabel: "Rename item",
+    explorerRenameEmptyError: "Name cannot be empty.",
+    explorerRenameInvalidCharsError:
+      "Name cannot contain slashes, '..', or reserved symbols.",
+    explorerRenameCollisionError:
+      "An item with that name already exists in this folder.",
+    explorerAttachAccessLegend: "External folder access policy",
+    explorerAttachAccessReadWrite: "Read & Write",
+    explorerAttachAccessReadWriteHint:
+      "Kveria can create and edit notes directly inside this folder.",
+    explorerAttachAccessReadOnly: "Read-Only",
+    explorerAttachAccessReadOnlyHint:
+      "Never modifies or writes notes into this folder; new notes fall back to Vault Home (./notes).",
+    explorerAttachBrowseFolderButton: "Browse Folder...",
+    explorerReadOnlyBadge: "Read-Only",
+    explorerPlacementLabel: "New file placement",
+    explorerPlacementActiveFolder: "Same folder as active file",
+    explorerPlacementAlwaysDefault: "Always Vault default folder",
+    explorerGroupAutoAttachHint: "Auto-adds to group: {group}",
+    explorerClusterNewNoteButton: "+ Note",
+    explorerCreationWarningGlobHidden:
+      'Created "{path}" in source "{source}", but it is hidden from the indexed tree by includeGlobs / excludeGlobs.',
+    explorerCreationWarningReadOnlyFallback:
+      'Active folder is read-only; created "{path}" in Vault default folder "{source}".',
+    explorerCreationWarningLocationLabel: "Saved on disk at",
+    settingsVaultPlacementLegend: "Vault New File Placement",
+    settingsVaultPlacementActiveFolder: "Same folder as active file",
+    settingsVaultPlacementActiveFolderHint:
+      "Creates new notes and folders beside the currently active file or selected folder (falls back to Vault default when read-only).",
+    settingsVaultPlacementAlwaysDefault: "Always Vault default folder",
+    settingsVaultPlacementAlwaysDefaultHint:
+      "Always creates new top-level notes and folders inside the Vault's default writable folder.",
+    settingsVaultDefaultSourceLabel: "Default writable target source",
     statusSynced: "Synced",
     statusRelocated: "Relocated",
     statusMissing: "Missing",
@@ -1092,13 +1160,49 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     explorerExpandFolder: "展开文件夹",
     explorerCollapseFolder: "折叠文件夹",
     explorerNewNoteButton: "+ 新建笔记",
+    explorerNewFileButton: "新建文件...",
     explorerNewFolderButton: "+ 新建文件夹",
+    explorerQuickUntitledButton: "快速无标题",
     explorerOpenVaultButton: "打开 Vault",
     explorerNewNoteLabel: "新笔记文件名",
-    explorerNewNotePlaceholder: "daily-research.md",
+    explorerNewNotePlaceholder: "Untitled.md（留空则自动编号）",
+    explorerNewFileLabel: "新建文件名（支持任意扩展名）",
+    explorerNewFilePlaceholder: "notes.txt、config.json、diagram.mermaid",
     explorerNewFolderLabel: "新文件夹名称",
-    explorerNewFolderPlaceholder: "literature-notes",
+    explorerNewFolderPlaceholder: "Untitled（或文件夹名称）",
     explorerCreateSubmit: "创建",
+    explorerRenameAction: "重命名",
+    explorerRenameInputLabel: "重命名项目",
+    explorerRenameEmptyError: "名称不能为空。",
+    explorerRenameInvalidCharsError: '名称不能包含斜杠、".." 或系统保留字符。',
+    explorerRenameCollisionError: "当前文件夹中已存在同名项目。",
+    explorerAttachAccessLegend: "外部文件夹访问策略",
+    explorerAttachAccessReadWrite: "读写 (Read & Write)",
+    explorerAttachAccessReadWriteHint:
+      "允许 Kveria 直接在此文件夹内创建与编辑笔记。",
+    explorerAttachAccessReadOnly: "只读 (Read-Only)",
+    explorerAttachAccessReadOnlyHint:
+      "绝不修改或写入此文件夹；新建笔记将自动回退至 Vault 主目录 (./notes)。",
+    explorerAttachBrowseFolderButton: "浏览文件夹...",
+    explorerReadOnlyBadge: "只读",
+    explorerPlacementLabel: "新建文件位置",
+    explorerPlacementActiveFolder: "与当前打开文件同目录",
+    explorerPlacementAlwaysDefault: "始终保存到 Vault 默认文件夹",
+    explorerGroupAutoAttachHint: "将自动加入分组：{group}",
+    explorerClusterNewNoteButton: "+ 笔记",
+    explorerCreationWarningGlobHidden:
+      '已在源 "{source}" 中创建 "{path}"，但因 includeGlobs / excludeGlobs 过滤规则而不会显示在索引树中。',
+    explorerCreationWarningReadOnlyFallback:
+      '当前目录为只读；已将 "{path}" 创建到 Vault 默认文件夹 "{source}"。',
+    explorerCreationWarningLocationLabel: "磁盘保存路径",
+    settingsVaultPlacementLegend: "Vault 新建文件存放位置",
+    settingsVaultPlacementActiveFolder: "与当前打开文件同目录",
+    settingsVaultPlacementActiveFolderHint:
+      "在当前活动文件或选中文件夹旁创建新笔记与文件夹（只读目录会自动回退至 Vault 默认目录）。",
+    settingsVaultPlacementAlwaysDefault: "始终保存到 Vault 默认文件夹",
+    settingsVaultPlacementAlwaysDefaultHint:
+      "始终将新建顶层笔记和文件夹保存在 Vault 的默认可写目录中。",
+    settingsVaultDefaultSourceLabel: "默认可写目标源",
     statusSynced: "已同步",
     statusRelocated: "已重定位",
     statusMissing: "缺失",

@@ -52,6 +52,8 @@ import type {
   QuickstartVaultRequest,
   ReconcileVaultResult,
   RelocateVaultSourceResult,
+  VaultAttachSourceRequest,
+  VaultAttachSourceResult,
   VaultCreateFolderRequest,
   VaultCreateFolderResult,
   VaultCreateNoteRequest,
@@ -69,12 +71,16 @@ import type {
   VaultReadNoteResult,
   VaultReconcileRequest,
   VaultRelocateSourceRequest,
+  VaultRenameItemRequest,
+  VaultRenameItemResult,
   VaultSaveNoteRequest,
   VaultSaveNoteResult,
   VaultScanTreeRequest,
   VaultScanTreeResult,
   VaultSetMountOverrideRequest,
   VaultSetMountOverrideResult,
+  VaultUpdateSettingsRequest,
+  VaultUpdateSettingsResult,
   VaultWatcherStatusEvent,
   WindowControlActionResult,
   WindowDockBackPanelRequest,
@@ -125,6 +131,15 @@ export interface KveriaPreloadApi {
   setVaultMountOverride(
     request: VaultSetMountOverrideRequest,
   ): Promise<VaultSetMountOverrideResult>;
+  attachVaultSource(
+    request: VaultAttachSourceRequest,
+  ): Promise<VaultAttachSourceResult>;
+  updateVaultSettings(
+    request: VaultUpdateSettingsRequest,
+  ): Promise<VaultUpdateSettingsResult>;
+  renameVaultItem(
+    request: VaultRenameItemRequest,
+  ): Promise<VaultRenameItemResult>;
   scanVaultTree(request?: VaultScanTreeRequest): Promise<VaultScanTreeResult>;
   readNote(request: VaultReadNoteRequest): Promise<VaultReadNoteResult>;
   saveNote(request: VaultSaveNoteRequest): Promise<VaultSaveNoteResult>;
@@ -274,6 +289,21 @@ export function createKveriaPreloadApi(
     setVaultMountOverride: (request) =>
       invokeChannel<VaultSetMountOverrideResult>(
         IPC_CHANNELS.vaultSetMountOverride,
+        request,
+      ),
+    attachVaultSource: (request) =>
+      invokeChannel<VaultAttachSourceResult>(
+        IPC_CHANNELS.vaultAttachSource,
+        request,
+      ),
+    updateVaultSettings: (request) =>
+      invokeChannel<VaultUpdateSettingsResult>(
+        IPC_CHANNELS.vaultUpdateSettings,
+        request,
+      ),
+    renameVaultItem: (request) =>
+      invokeChannel<VaultRenameItemResult>(
+        IPC_CHANNELS.vaultRenameItem,
         request,
       ),
     scanVaultTree: (request) =>

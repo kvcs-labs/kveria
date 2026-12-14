@@ -508,3 +508,107 @@ export function checkCaseOnlyPathCollision(
       ) || collision.foldedPath === candidateLower,
   );
 }
+
+/** Result returned by `allocateNextAvailableSegmentName`. */
+export interface AllocatedSegmentNameResult {
+  /** Collision-free segment name in UTF-8 NFC form. */
+  readonly name: string;
+  /** `true` if `desiredName` collided with an existing sibling. */
+  readonly collided: boolean;
+  /** Cause of the collision when `collided` is `true`. */
+  readonly collisionReason?: "exact" | "case-only";
+}
+
+function splitSegmentExtension(fileName: string): {
+  readonly base: string;
+  readonly ext: string;
+} {
+  const dotIdx = fileName.lastIndexOf(".");
+  if (dotIdx <= 0 || dotIdx === fileName.length - 1) {
+    return { base: fileName, ext: "" };
+  }
+  return {
+    base: fileName.slice(0, dotIdx),
+    ext: fileName.slice(dotIdx),
+  };
+}
+
+/**
+ * Pure browser-safe allocator returning a collision-free sibling filename or
+ * folder name (`Untitled.md` -> `Untitled 1.md` -> `Untitled 2.md`, or
+ * `<base> N<ext>`) against `existingNames`, preventing both exact overwrites
+ * and cross-OS case-only collisions.
+ *
+ * Complexity: Time `O(K * N)` where `K` is collision attempts and `N` is sibling count.
+ *
+ * @param desiredName Desired filename or folder segment.
+ * @param existingNames Sibling entry names already present in the target directory.
+ * @param maxAttempts Maximum numeric suffix attempts before throwing (default `10_000`).
+ * @returns Non-colliding UTF-8 NFC name and collision telemetry.
+ * @throws {Error} If `desiredName` is invalid or `maxAttempts` is exceeded.
+ */
+export function allocateNextAvailableSegmentName(
+  desiredName: string,
+  existingNames: readonly string[],
+  maxAttempts = 10_000,
+): AllocatedSegmentNameResult {
+  const trimmed = desiredName.trim();
+  if (
+    trimmed.length === 0 ||
+    hasControlCharsOrNul(desiredName) ||
+    trimmed === "." ||
+    trimmed === ".." ||
+    trimmed.includes("/") ||
+    trimmed.includes("\\") ||
+    trimmed.includes("..") ||
+    WINDOWS_ILLEGAL_CHARS_RE.test(trimmed)
+  ) {
+    throw new Error(
+      `desiredName must be a single valid filename without slashes, '..', or reserved symbols: "${desiredName}".`,
+    );
+  }
+  const normalizedDesired = trimmed.normalize("NFC");
+  const exactSet = new Set(existingNames.map((n) => n.normalize("NFC")));
+  const foldedSet = new Set(
+    existingNames.map((n) => n.normalize("NFC").toLowerCase()),
+  );
+
+  const checkCandidate = (
+    candidate: string,
+  ): {
+    readonly collided: boolean;
+    readonly reason?: "exact" | "case-only";
+  } => {
+    if (exactSet.has(candidate)) {
+      return { collided: true, reason: "exact" };
+    }
+    if (foldedSet.has(candidate.toLowerCase())) {
+      return { collided: true, reason: "case-only" };
+    }
+    return { collided: false };
+  };
+
+  const initialCheck = checkCandidate(normalizedDesired);
+  if (!initialCheck.collided) {
+    return {
+      name: normalizedDesired,
+      collided: false,
+    };
+  }
+
+  const { base, ext } = splitSegmentExtension(normalizedDesired);
+  for (let i = 1; i <= maxAttempts; i += 1) {
+    const candidate = `${base} ${i}${ext}`.normalize("NFC");
+    if (!checkCandidate(candidate).collided) {
+      return {
+        name: candidate,
+        collided: true,
+        collisionReason: initialCheck.reason,
+      };
+    }
+  }
+
+  throw new Error(
+    `Unable to allocate a non-colliding name for "${normalizedDesired}" within ${maxAttempts} attempts.`,
+  );
+}

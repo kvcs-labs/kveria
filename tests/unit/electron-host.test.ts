@@ -276,6 +276,7 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
     // 1. Preload isolation: frozen object with strict typed IPC methods and zero Node/Electron globals.
     expect(Object.isFrozen(api)).toBe(true);
     expect(Object.keys(api).sort()).toEqual([
+      "attachVaultSource",
       "cancelAgentRun",
       "closePty",
       "closeWindow",
@@ -313,6 +314,7 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       "readNote",
       "reconcileVault",
       "relocateVaultSource",
+      "renameVaultItem",
       "resizePty",
       "resolveAgentApproval",
       "resolvePaths",
@@ -325,6 +327,7 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       "startAgentRun",
       "toggleMaximizeWindow",
       "updateProfile",
+      "updateVaultSettings",
       "vaultGrep",
       "writePty",
     ]);
@@ -1861,6 +1864,47 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       }),
       "FILE_EXISTS",
     );
+
+    // 8. Folder collision auto-increment (Untitled -> Untitled 1) + renameVaultItem + link rewrite.
+    const f0 = await api.createFolder({
+      folderName: "Untitled",
+      autoRenameOnCollision: true,
+    });
+    const f1 = await api.createFolder({
+      folderName: "Untitled",
+      autoRenameOnCollision: true,
+    });
+    expect(f0.relativePath).toBe("Untitled");
+    expect(f1.relativePath).toBe("Untitled 1");
+
+    const renamed = await api.renameVaultItem({
+      itemPath: u1.filePath,
+      newName: "Renamed Guide.md",
+    });
+    expect(renamed.relativePath).toBe("Renamed Guide.md");
+    expect(existsSync(renamed.newPath)).toBe(true);
+    expect(existsSync(u1.filePath)).toBe(false);
+
+    // 9. Attach external folder with Read-Only vs Read & Write access + updateVaultSettings persistence.
+    const extraRoDir = join(tempDir, "attached-ro-docs");
+    mkdirSync(extraRoDir, { recursive: true });
+    writeFileSync(join(extraRoDir, "spec.md"), "# Spec\n", "utf8");
+    const attached = await api.attachVaultSource({
+      rootUri: extraRoDir,
+      access: "read-only",
+      label: "Spec Library",
+    });
+    expect(attached.source.access).toBe("read-only");
+    expect(
+      attached.manifest.sources.some(
+        (s) => s.id === attached.source.id && s.access === "read-only",
+      ),
+    ).toBe(true);
+
+    const updatedSettings = await api.updateVaultSettings({
+      newFilePlacement: "always-default",
+    });
+    expect(updatedSettings.manifest.newFilePlacement).toBe("always-default");
 
     host.dispose();
   });

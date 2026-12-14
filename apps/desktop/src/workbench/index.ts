@@ -142,6 +142,9 @@ export {
 export { getKveriaBridge } from "./types.ts";
 export type {
   AgentRuntimePreference,
+  CreateVaultFolderOptions,
+  CreateVaultNoteOptions,
+  CreationWarningBanner,
   DroppedFileEntry,
   EvidenceCard,
   EvidenceFilter,
@@ -184,12 +187,14 @@ export type {
   RecoveryActionId,
   ResolvedVaultSourceMountUi,
   SettingsSectionId,
+  VaultCreationViewKindUi,
   VaultExplorerNode,
   VaultMountOriginKind,
   VaultMountState,
   VaultMountStatusReportUi,
   VaultSearchTier,
   VaultSourceMountOverrideUi,
+  VaultTargetFallbackReasonUi,
 } from "./types.ts";
 export {
   KVERIA_PANEL_DRAG_MIME,

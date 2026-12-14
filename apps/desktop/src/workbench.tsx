@@ -9,8 +9,11 @@ import {
 } from "react";
 import {
   createTranslator,
+  getSourceRefAccess,
   resolveKeybindings,
+  type SourceRefAccessMode,
   type ThemeMode,
+  type VaultManifest,
 } from "@kveria/core";
 import {
   collectLeaves,
@@ -177,6 +180,19 @@ function flattenLeafNodes(
     }
   }
   return out;
+}
+
+function buildSourceAccessById(
+  vault: VaultManifest | null,
+): Readonly<Record<string, SourceRefAccessMode>> {
+  if (vault === null) {
+    return {};
+  }
+  const map: Record<string, SourceRefAccessMode> = {};
+  for (const src of vault.sources) {
+    map[src.id] = getSourceRefAccess(src);
+  }
+  return map;
 }
 
 function countExplorerWarnings(nodes: readonly VaultExplorerNode[]): number {
@@ -542,7 +558,9 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
             if (state.activeVault === null) {
               await state.openQuickstartVaultAsync();
             }
-            await state.createNewNote(`note-${Date.now().toString(36)}.md`);
+            await state.createNewNote("Untitled.md", undefined, undefined, {
+              autoRenameOnCollision: true,
+            });
           })();
         },
       },
@@ -699,6 +717,11 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
       state.activeCitationSpan,
     );
   }, [state.activeCitationSpan, state.activeDocumentText]);
+
+  const sourceAccessById = useMemo(
+    () => buildSourceAccessById(state.activeVault),
+    [state.activeVault],
+  );
 
   const warningCount = useMemo(
     () => countExplorerWarnings(state.explorerSources),
@@ -1233,6 +1256,13 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                   viewMode={state.explorerViewMode}
                   itemCustomizations={state.itemCustomizations}
                   fileGroups={state.fileGroups}
+                  activeFileGroupId={state.activeFileGroupId}
+                  newFilePlacement={
+                    state.activeVault.newFilePlacement ?? "active-folder"
+                  }
+                  sourceAccessById={sourceAccessById}
+                  creationWarning={state.creationWarning}
+                  lastCreatedItemPath={state.lastCreatedItemPath}
                   evidenceCards={state.evidenceCards}
                   activeNotePath={state.activeNotePath}
                   activeDocumentText={state.activeDocumentText}
@@ -1249,9 +1279,34 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                     });
                   }}
                   onIngestFiles={(files) => state.ingestDroppedFiles(files)}
-                  onCreateNote={(fileName) => state.createNewNote(fileName)}
-                  onCreateFolder={(folderName) =>
-                    state.createNewFolder(folderName)
+                  onCreateNote={(fileName, options) =>
+                    state.createNewNote(fileName, undefined, undefined, options)
+                  }
+                  onCreateFile={(fileName, options) =>
+                    state.createNewFile(fileName, undefined, undefined, options)
+                  }
+                  onCreateFolder={(folderName, options) =>
+                    state.createNewFolder(
+                      folderName,
+                      undefined,
+                      undefined,
+                      options,
+                    )
+                  }
+                  onRenameItem={(oldPath, newName) =>
+                    state.renameVaultItem(oldPath, newName)
+                  }
+                  onAttachFolder={(input) => state.attachExternalFolder(input)}
+                  onChangeNewFilePlacement={(placement) => {
+                    void state.updateVaultSettings({
+                      newFilePlacement: placement,
+                    });
+                  }}
+                  onSelectFileGroup={(groupId) =>
+                    state.setActiveFileGroupId(groupId)
+                  }
+                  onDismissCreationWarning={() =>
+                    state.dismissCreationWarning()
                   }
                   onOpenVault={() => state.openVaultFromDisk()}
                   onOpenMapFolders={() => state.openMapFoldersDialog()}
@@ -1816,6 +1871,13 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                         viewMode={state.explorerViewMode}
                         itemCustomizations={state.itemCustomizations}
                         fileGroups={state.fileGroups}
+                        activeFileGroupId={state.activeFileGroupId}
+                        newFilePlacement={
+                          state.activeVault.newFilePlacement ?? "active-folder"
+                        }
+                        sourceAccessById={sourceAccessById}
+                        creationWarning={state.creationWarning}
+                        lastCreatedItemPath={state.lastCreatedItemPath}
                         onSearchChange={(query) =>
                           state.setExplorerSearchQuery(query)
                         }
@@ -1833,11 +1895,46 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                         onIngestFiles={(files) =>
                           state.ingestDroppedFiles(files)
                         }
-                        onCreateNote={(fileName) =>
-                          state.createNewNote(fileName)
+                        onCreateNote={(fileName, options) =>
+                          state.createNewNote(
+                            fileName,
+                            undefined,
+                            undefined,
+                            options,
+                          )
                         }
-                        onCreateFolder={(folderName) =>
-                          state.createNewFolder(folderName)
+                        onCreateFile={(fileName, options) =>
+                          state.createNewFile(
+                            fileName,
+                            undefined,
+                            undefined,
+                            options,
+                          )
+                        }
+                        onCreateFolder={(folderName, options) =>
+                          state.createNewFolder(
+                            folderName,
+                            undefined,
+                            undefined,
+                            options,
+                          )
+                        }
+                        onRenameItem={(oldPath, newName) =>
+                          state.renameVaultItem(oldPath, newName)
+                        }
+                        onAttachFolder={(input) =>
+                          state.attachExternalFolder(input)
+                        }
+                        onChangeNewFilePlacement={(placement) => {
+                          void state.updateVaultSettings({
+                            newFilePlacement: placement,
+                          });
+                        }}
+                        onSelectFileGroup={(groupId) =>
+                          state.setActiveFileGroupId(groupId)
+                        }
+                        onDismissCreationWarning={() =>
+                          state.dismissCreationWarning()
                         }
                         onOpenVault={() => state.openVaultFromDisk()}
                         onOpenMapFolders={() => state.openMapFoldersDialog()}
@@ -2324,6 +2421,10 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         privacyCost={state.privacyCostSettings}
         plugins={state.installedPlugins}
         activeVaultId={state.activeVault?.id ?? null}
+        newFilePlacement={
+          state.activeVault?.newFilePlacement ?? "active-folder"
+        }
+        defaultTargetSourceId={state.activeVault?.defaultTargetSourceId ?? null}
         pendingConsentPluginId={state.pendingConsentPluginId}
         pluginNotice={state.pluginNotice}
         pluginError={state.pluginError}
@@ -2334,6 +2435,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         onUpdateAppearance={(patch) => state.updateAppearance(patch)}
         onUpdateAvatar={(nextAvatar) => state.updateAvatar(nextAvatar)}
         onUpdateEditorBehavior={(patch) => state.updateEditorBehavior(patch)}
+        onUpdateVaultSettings={(patch) => state.updateVaultSettings(patch)}
         onToggleVimPreview={(enabled) => state.setVimPreviewEnabled(enabled)}
         onUpdateKeymapOverrides={(overrides) =>
           state.updateKeymapOverrides(overrides)
@@ -2705,6 +2807,13 @@ export function FloatingWindowShell({
             viewMode={state.explorerViewMode}
             itemCustomizations={state.itemCustomizations}
             fileGroups={state.fileGroups}
+            activeFileGroupId={state.activeFileGroupId}
+            newFilePlacement={
+              state.activeVault.newFilePlacement ?? "active-folder"
+            }
+            sourceAccessById={buildSourceAccessById(state.activeVault)}
+            creationWarning={state.creationWarning}
+            lastCreatedItemPath={state.lastCreatedItemPath}
             evidenceCards={state.evidenceCards}
             activeNotePath={state.activeNotePath}
             activeDocumentText={state.activeDocumentText}
@@ -2717,6 +2826,26 @@ export function FloatingWindowShell({
               });
             }}
             onIngestFiles={(files) => state.ingestDroppedFiles(files)}
+            onCreateNote={(fileName, options) =>
+              state.createNewNote(fileName, undefined, undefined, options)
+            }
+            onCreateFile={(fileName, options) =>
+              state.createNewFile(fileName, undefined, undefined, options)
+            }
+            onCreateFolder={(folderName, options) =>
+              state.createNewFolder(folderName, undefined, undefined, options)
+            }
+            onRenameItem={(oldPath, newName) =>
+              state.renameVaultItem(oldPath, newName)
+            }
+            onAttachFolder={(input) => state.attachExternalFolder(input)}
+            onChangeNewFilePlacement={(placement) => {
+              void state.updateVaultSettings({
+                newFilePlacement: placement,
+              });
+            }}
+            onSelectFileGroup={(groupId) => state.setActiveFileGroupId(groupId)}
+            onDismissCreationWarning={() => state.dismissCreationWarning()}
             onChangeViewMode={(mode) => state.setExplorerViewMode(mode)}
             onUpdateItemCustomization={(itemPath, next) =>
               state.updateItemCustomization(itemPath, next)

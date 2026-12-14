@@ -10,11 +10,14 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   statSync,
 } from "node:fs";
 import {
+  basename,
   dirname,
   extname,
+  isAbsolute,
   join,
   normalize,
   relative,
@@ -73,10 +76,13 @@ import {
   openVaultDatabase,
   projectGlobalGraph,
   projectLocalSubgraph,
+  reconcileTargetedRenameOrMove,
   reconcileVault,
+  requireWritableSourceRef,
   resolveSourceRootUri,
   resolveVaultCreationTarget,
   resolveVaultMounts,
+  rewriteVaultIncomingLinks,
   setVaultSourceMountOverride,
   SourceRefWatcherManager,
   validateSafeVaultSegmentName,
@@ -143,6 +149,9 @@ import {
   validateVaultReadNoteRequest,
   validateVaultReconcileRequest,
   validateVaultRelocateSourceRequest,
+  validateVaultAttachSourceRequest,
+  validateVaultUpdateSettingsRequest,
+  validateVaultRenameItemRequest,
   validateVaultSaveNoteRequest,
   validateVaultScanTreeRequest,
   validateVaultSetMountOverrideRequest,
@@ -181,6 +190,7 @@ import {
   type QcceQueryResponse,
   type ReconcileVaultResult,
   type RelocateVaultSourceResult,
+  type VaultAttachSourceResult,
   type VaultCreateFolderResult,
   type VaultCreateNoteResult,
   type VaultCreateResult,
@@ -190,10 +200,12 @@ import {
   type VaultMountStatusReport,
   type VaultOpenResult,
   type VaultReadNoteResult,
+  type VaultRenameItemResult,
   type VaultSaveNoteResult,
   type VaultScannedExplorerNode,
   type VaultScanTreeResult,
   type VaultSetMountOverrideResult,
+  type VaultUpdateSettingsResult,
   type VaultWatcherStatusEvent,
   type WindowControlActionResult,
   type WindowDockBackPanelResult,
@@ -2225,6 +2237,172 @@ export function createKveriaMainHost(
     };
   };
 
+  const handleVaultAttachSource = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<VaultAttachSourceResult> => {
+    const channel = IPC_CHANNELS.vaultAttachSource;
+    const req = validateVaultAttachSourceRequest(payload);
+    const { manifest } = resolveActiveVaultAndRoots(req.vaultId, channel);
+    const paths = store.resolvePaths();
+    const vaultBaseDir = resolveManifestBaseDirForVault(manifest);
+    const manifestPath =
+      activeVaultManifest !== null &&
+      activeVaultManifest.id === manifest.id &&
+      activeVaultPath !== null
+        ? activeVaultPath
+        : store.resolveVaultManifestPath(manifest.id);
+
+    const trimmedRootUri = req.rootUri.trim();
+    const resolvedDir = isAbsolute(trimmedRootUri)
+      ? resolve(trimmedRootUri)
+      : trimmedRootUri.startsWith("$") || trimmedRootUri.startsWith("file://")
+        ? resolveVaultRootUri(trimmedRootUri, env, paths)
+        : resolve(vaultBaseDir, trimmedRootUri);
+
+    if (!existsSync(resolvedDir)) {
+      throw new IpcProtocolError(
+        "SOURCE_NOT_FOUND",
+        `Folder does not exist on disk: ${trimmedRootUri}`,
+        channel,
+      );
+    }
+    const stat = lstatSync(resolvedDir);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new IpcProtocolError(
+        "VAULT_SCOPE_VIOLATION",
+        `Attached folder must be a non-symlink directory: ${trimmedRootUri}`,
+        channel,
+      );
+    }
+
+    const existingIds = new Set(manifest.sources.map((src) => src.id));
+    let sourceId = req.sourceRefId;
+    if (sourceId !== undefined) {
+      if (existingIds.has(sourceId)) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          `SourceRef "${sourceId}" already exists in Vault "${manifest.id}".`,
+          channel,
+        );
+      }
+    } else {
+      const folderBase = basename(resolvedDir) || "external";
+      const baseSlug = slugifyVaultName(folderBase) || "external";
+      sourceId = baseSlug;
+      let suffix = 2;
+      while (existingIds.has(sourceId)) {
+        sourceId = `${baseSlug}-${suffix}`;
+        suffix += 1;
+      }
+    }
+
+    const cleanLabel = req.label?.trim() || basename(resolvedDir) || sourceId;
+    const newSource: SourceRef = {
+      id: sourceId,
+      label: cleanLabel,
+      rootUri: trimmedRootUri,
+      includeGlobs: req.includeGlobs ?? ["**/*.md", "**/*.txt"],
+      excludeGlobs: req.excludeGlobs ?? ["**/.git/**", "**/node_modules/**"],
+      access: req.access,
+      respectGitignore: true,
+    };
+
+    const draftManifest: VaultManifest = {
+      ...manifest,
+      sources: [...manifest.sources, newSource],
+    };
+    const ensured = ensureManagedVaultHome({
+      manifest: draftManifest,
+      vaultBaseDir,
+      env,
+    });
+
+    const validation = validateVaultManifest(ensured.manifest);
+    if (!validation.valid) {
+      throw new IpcProtocolError(
+        "VAULT_MANIFEST_INVALID",
+        validation.errors.join("; "),
+        channel,
+      );
+    }
+
+    store.saveVaultManifest(ensured.manifest, manifestPath);
+    if (
+      activeVaultManifest !== null &&
+      ensured.manifest.id === activeVaultManifest.id
+    ) {
+      setActiveVault(ensured.manifest, manifestPath);
+    }
+    await reconcileActiveVault(ensured.manifest);
+
+    return {
+      manifest: ensured.manifest,
+      manifestPath,
+      source: newSource,
+      ...(ensured.manifestUpdated ? { homeSourceCreated: true } : {}),
+    };
+  };
+
+  const handleVaultUpdateSettings = (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): VaultUpdateSettingsResult => {
+    const channel = IPC_CHANNELS.vaultUpdateSettings;
+    const req = validateVaultUpdateSettingsRequest(payload);
+    const { manifest } = resolveActiveVaultAndRoots(req.vaultId, channel);
+    const manifestPath =
+      activeVaultManifest !== null &&
+      activeVaultManifest.id === manifest.id &&
+      activeVaultPath !== null
+        ? activeVaultPath
+        : store.resolveVaultManifestPath(manifest.id);
+
+    if (req.defaultTargetSourceId !== undefined) {
+      try {
+        requireWritableSourceRef(
+          manifest,
+          req.defaultTargetSourceId,
+          "update vault default target",
+        );
+      } catch (error: unknown) {
+        throw mapVaultTargetErrorToIpc(error, channel);
+      }
+    }
+
+    const updatedManifest: VaultManifest = {
+      ...manifest,
+      ...(req.newFilePlacement !== undefined
+        ? { newFilePlacement: req.newFilePlacement }
+        : {}),
+      ...(req.defaultTargetSourceId !== undefined
+        ? { defaultTargetSourceId: req.defaultTargetSourceId }
+        : {}),
+    };
+
+    const validation = validateVaultManifest(updatedManifest);
+    if (!validation.valid) {
+      throw new IpcProtocolError(
+        "VAULT_MANIFEST_INVALID",
+        validation.errors.join("; "),
+        channel,
+      );
+    }
+
+    store.saveVaultManifest(updatedManifest, manifestPath);
+    if (
+      activeVaultManifest !== null &&
+      updatedManifest.id === activeVaultManifest.id
+    ) {
+      setActiveVault(updatedManifest, manifestPath, false);
+    }
+
+    return {
+      manifest: updatedManifest,
+      manifestPath,
+    };
+  };
+
   const handleVaultScanTree = (
     _event: IpcMainInvokeEventLike,
     payload?: unknown,
@@ -2605,7 +2783,9 @@ export function createKveriaMainHost(
       ...(visibility.warningMessage !== undefined
         ? { globWarning: visibility.warningMessage }
         : {}),
-      ...(target.fellBackToDefault ? { fellBackToDefault: true } : {}),
+      ...(target.fellBackToDefault
+        ? { fellBackToDefault: true, fallbackReason: target.reason }
+        : {}),
     };
   };
 
@@ -2622,7 +2802,7 @@ export function createKveriaMainHost(
     const vaultBaseDir = resolveManifestBaseDir(manifest);
 
     let target;
-    let folderName: string;
+    let baseFolderName: string;
     try {
       target = resolveVaultCreationTarget({
         manifest,
@@ -2635,9 +2815,26 @@ export function createKveriaMainHost(
         viewKind: req.viewKind,
         placement: req.placement,
       });
-      folderName = validateSafeVaultSegmentName(req.folderName, "folderName");
+      baseFolderName = validateSafeVaultSegmentName(
+        req.folderName,
+        "folderName",
+      );
     } catch (error: unknown) {
       throw mapVaultTargetErrorToIpc(error, channel);
+    }
+
+    let folderName = baseFolderName;
+    if (req.autoRenameOnCollision === true) {
+      try {
+        folderName = allocateNonCollidingFileName({
+          targetDir: target.dirPath,
+          desiredName: baseFolderName,
+          relativeDir: target.relativeDir,
+          sourceRefId: target.sourceRefId,
+        }).fileName;
+      } catch (error: unknown) {
+        throw mapVaultTargetErrorToIpc(error, channel);
+      }
     }
 
     const targetFolder = join(target.dirPath, folderName);
@@ -2700,7 +2897,218 @@ export function createKveriaMainHost(
       ...(visibility.warningMessage !== undefined
         ? { globWarning: visibility.warningMessage }
         : {}),
-      ...(target.fellBackToDefault ? { fellBackToDefault: true } : {}),
+      ...(target.fellBackToDefault
+        ? { fellBackToDefault: true, fallbackReason: target.reason }
+        : {}),
+    };
+  };
+
+  const handleVaultRenameItem = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<VaultRenameItemResult> => {
+    const channel = IPC_CHANNELS.vaultRenameItem;
+    const req = validateVaultRenameItemRequest(payload);
+    const { manifest, roots } = resolveActiveVaultAndRoots(
+      req.vaultId,
+      channel,
+    );
+    const vaultBaseDir = resolveManifestBaseDir(manifest);
+
+    if (!existsSync(req.itemPath)) {
+      throw new IpcProtocolError(
+        "FILE_NOT_FOUND",
+        `Vault item does not exist: ${req.itemPath}`,
+        channel,
+      );
+    }
+    const stat = lstatSync(req.itemPath);
+    if (stat.isSymbolicLink()) {
+      throw new IpcProtocolError(
+        "VAULT_SCOPE_VIOLATION",
+        `Symbolic link items are outside Vault scope: ${req.itemPath}`,
+        channel,
+      );
+    }
+    const isDirectory = stat.isDirectory();
+    if (!isDirectory && !stat.isFile()) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Target path is neither a regular file nor a directory: ${req.itemPath}`,
+        channel,
+      );
+    }
+
+    const realOldPath = realpathSync(req.itemPath);
+    let matchedRoot: ScopedVaultRoot | undefined;
+    for (const root of roots) {
+      if (
+        isInsideCanonicalRoot(realOldPath, root.canonicalRoot, false) &&
+        !hasSymlinkBetween(root.canonicalRoot, realOldPath)
+      ) {
+        matchedRoot = root;
+        break;
+      }
+    }
+    if (matchedRoot === undefined) {
+      throw new IpcProtocolError(
+        "VAULT_SCOPE_VIOLATION",
+        `Path "${req.itemPath}" resides outside active Vault SourceRef roots (or is a root itself).`,
+        channel,
+      );
+    }
+
+    try {
+      assertSourceRefWritable(matchedRoot.sourceRef, "rename item");
+    } catch (error: unknown) {
+      throw mapVaultTargetErrorToIpc(error, channel);
+    }
+
+    let cleanNewName: string;
+    try {
+      cleanNewName = validateSafeVaultSegmentName(req.newName, "newName");
+    } catch (error: unknown) {
+      throw mapVaultTargetErrorToIpc(error, channel);
+    }
+
+    const parentDir = dirname(realOldPath);
+    const oldBaseName = basename(realOldPath);
+    const oldRelPosix = relative(matchedRoot.canonicalRoot, realOldPath)
+      .replace(/\\/g, "/")
+      .normalize("NFC");
+
+    if (cleanNewName === oldBaseName) {
+      const visibility = checkCreatedPathGlobVisibility(
+        matchedRoot.sourceRef,
+        oldRelPosix,
+        { isDirectory },
+      );
+      return {
+        vaultId: manifest.id,
+        oldPath: realOldPath,
+        newPath: realOldPath,
+        sourceRefId: matchedRoot.sourceRef.id,
+        relativePath: oldRelPosix,
+        isDirectory,
+        rewrittenLinksCount: 0,
+        hiddenByGlob: visibility.hiddenByGlob,
+        ...(visibility.warningMessage !== undefined
+          ? { globWarning: visibility.warningMessage }
+          : {}),
+      };
+    }
+
+    const targetPath = join(parentDir, cleanNewName);
+    const isCaseOnlySameItemRename =
+      cleanNewName.toLowerCase() === oldBaseName.toLowerCase();
+    if (!isCaseOnlySameItemRename && existsSync(targetPath)) {
+      throw new IpcProtocolError(
+        "FILE_EXISTS",
+        `Target item already exists: ${targetPath}`,
+        channel,
+      );
+    }
+
+    const parentRelDir = relative(matchedRoot.canonicalRoot, parentDir)
+      .replace(/\\/g, "/")
+      .normalize("NFC");
+    const newRelPosix =
+      parentRelDir.length === 0 || parentRelDir === "."
+        ? cleanNewName
+        : `${parentRelDir}/${cleanNewName}`;
+
+    if (existsSync(parentDir)) {
+      const siblingEntries = readdirSync(parentDir)
+        .filter((entry) => entry !== oldBaseName)
+        .map((entry) =>
+          parentRelDir.length === 0 || parentRelDir === "."
+            ? entry
+            : `${parentRelDir}/${entry}`,
+        );
+      const caseCollision = checkCaseOnlyPathCollision(
+        newRelPosix,
+        siblingEntries,
+        matchedRoot.sourceRef.id,
+      );
+      if (caseCollision !== undefined) {
+        throw new IpcProtocolError(
+          "FILE_EXISTS",
+          `Case-only filename collision in "${matchedRoot.sourceRef.id}": ${caseCollision.collidingPaths.join(" vs ")}`,
+          channel,
+        );
+      }
+    }
+
+    renameSync(realOldPath, targetPath);
+    const newCanonicalPath = realpathSync(targetPath);
+
+    let rewrittenLinksCount = 0;
+    if (!isDirectory) {
+      if (
+        /\.(md|markdown)$/i.test(oldRelPosix) ||
+        /\.(md|markdown)$/i.test(newRelPosix)
+      ) {
+        const rewriteRes = rewriteVaultIncomingLinks({
+          manifest,
+          moves: [
+            {
+              oldSourceRefId: matchedRoot.sourceRef.id,
+              oldRelativePath: oldRelPosix,
+              newSourceRefId: matchedRoot.sourceRef.id,
+              newRelativePath: newRelPosix,
+            },
+          ],
+          vaultBaseDir,
+          env,
+        });
+        rewrittenLinksCount = rewriteRes.totalRewritesApplied;
+      }
+
+      await withVaultResources(
+        manifest.id,
+        env,
+        nowIso,
+        ({ database, ledger }) =>
+          reconcileTargetedRenameOrMove({
+            manifest,
+            database,
+            ledger,
+            vaultBaseDir,
+            env,
+            nowIso,
+            hints: [
+              {
+                oldSourceRefId: matchedRoot.sourceRef.id,
+                oldRelativePath: oldRelPosix,
+                newSourceRefId: matchedRoot.sourceRef.id,
+                newRelativePath: newRelPosix,
+              },
+            ],
+            fallbackToFullReconcile: true,
+          }),
+      );
+    } else {
+      await reconcileActiveVault(manifest);
+    }
+
+    const visibility = checkCreatedPathGlobVisibility(
+      matchedRoot.sourceRef,
+      newRelPosix,
+      { isDirectory },
+    );
+
+    return {
+      vaultId: manifest.id,
+      oldPath: realOldPath,
+      newPath: newCanonicalPath,
+      sourceRefId: matchedRoot.sourceRef.id,
+      relativePath: newRelPosix,
+      isDirectory,
+      rewrittenLinksCount,
+      hiddenByGlob: visibility.hiddenByGlob,
+      ...(visibility.warningMessage !== undefined
+        ? { globWarning: visibility.warningMessage }
+        : {}),
     };
   };
 
@@ -3666,6 +4074,9 @@ export function createKveriaMainHost(
     [IPC_CHANNELS.vaultRelocateSource]: handleVaultRelocateSource,
     [IPC_CHANNELS.vaultGetMountStatus]: handleVaultGetMountStatus,
     [IPC_CHANNELS.vaultSetMountOverride]: handleVaultSetMountOverride,
+    [IPC_CHANNELS.vaultAttachSource]: handleVaultAttachSource,
+    [IPC_CHANNELS.vaultUpdateSettings]: handleVaultUpdateSettings,
+    [IPC_CHANNELS.vaultRenameItem]: handleVaultRenameItem,
     [IPC_CHANNELS.vaultScanTree]: handleVaultScanTree,
     [IPC_CHANNELS.vaultReadNote]: handleVaultReadNote,
     [IPC_CHANNELS.vaultSaveNote]: handleVaultSaveNote,
