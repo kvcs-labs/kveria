@@ -291,6 +291,7 @@ export interface WorkbenchTranslationCatalog {
   readonly errorCodeCapabilityDenied: string;
   readonly errorCodeRateLimited: string;
   readonly errorCodeOffline: string;
+  readonly errorCodeSaveConflict: string;
   readonly errorFallbackGeneric: string;
   readonly profileAvatarButtonLabel: string;
   readonly profileAvatarSectionLabel: string;
@@ -719,6 +720,8 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
       "Requests were paused due to rate limits. Wait briefly before retrying.",
     errorCodeOffline:
       "Network access is unavailable or blocked by Air-Gapped mode. Local Vault operations remain available.",
+    errorCodeSaveConflict:
+      "This note was modified or removed on disk by another process. Reload or resolve changes before saving.",
     errorFallbackGeneric:
       "The operation could not be completed. Review your Vault sources and try again.",
     profileAvatarButtonLabel: "Profile Avatar & Appearance",
@@ -1140,6 +1143,8 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     errorCodeRateLimited: "请求触发速率限制，请稍候后再试。",
     errorCodeOffline:
       "网络不可用或已被离线隔离模式阻断，本地 Vault 功能仍可正常使用。",
+    errorCodeSaveConflict:
+      "该笔记已在磁盘上被其他进程修改或移除，请先重新加载或核对差异后再保存。",
     errorFallbackGeneric: "无法完成该操作，请检查 Vault 源文件后重试。",
     profileAvatarButtonLabel: "个人头像与外观",
     profileAvatarSectionLabel: "个人资料头像",

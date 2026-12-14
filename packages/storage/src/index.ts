@@ -7,6 +7,7 @@ export * from "./vault/target-resolver.ts";
 export * from "./vault/annotations.ts";
 export * from "./vault/link-rewriter.ts";
 export * from "./vault/reconciler.ts";
+export * from "./vault/watcher.ts";
 export * from "./vault/publication-export.ts";
 
 /** Current `@kveria/storage` package release version. */

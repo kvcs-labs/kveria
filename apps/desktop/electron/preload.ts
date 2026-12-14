@@ -35,6 +35,7 @@ import type {
   VaultCreateNoteResult,
   VaultCreateRequest,
   VaultCreateResult,
+  VaultExternalChangeEvent,
   VaultGrepRequest,
   VaultGrepResponse,
   VaultOpenRequest,
@@ -47,6 +48,7 @@ import type {
   VaultSaveNoteResult,
   VaultScanTreeRequest,
   VaultScanTreeResult,
+  VaultWatcherStatusEvent,
   WindowControlActionResult,
   WindowDockBackPanelRequest,
   WindowDockBackPanelResult,
@@ -129,6 +131,12 @@ export interface KveriaPreloadApi {
   ): () => void;
   onWindowMaximizeChanged(
     listener: (event: WindowMaximizeChangedEvent) => void,
+  ): () => void;
+  onVaultExternalChange(
+    listener: (event: VaultExternalChangeEvent) => void,
+  ): () => void;
+  onVaultWatcherStatus(
+    listener: (event: VaultWatcherStatusEvent) => void,
   ): () => void;
 }
 
@@ -281,6 +289,16 @@ export function createKveriaPreloadApi(
     onWindowMaximizeChanged: (listener) =>
       subscribeChannel<WindowMaximizeChangedEvent>(
         IPC_EVENT_CHANNELS.windowMaximizeChanged,
+        listener,
+      ),
+    onVaultExternalChange: (listener) =>
+      subscribeChannel<VaultExternalChangeEvent>(
+        IPC_EVENT_CHANNELS.vaultExternalChange,
+        listener,
+      ),
+    onVaultWatcherStatus: (listener) =>
+      subscribeChannel<VaultWatcherStatusEvent>(
+        IPC_EVENT_CHANNELS.vaultWatcherStatus,
         listener,
       ),
   };

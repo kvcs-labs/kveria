@@ -207,17 +207,25 @@ export interface KveriaRendererBridge {
     readonly content: string;
     readonly byteSize: number;
     readonly mtimeMs: number;
+    readonly sha256?: string;
   }>;
   readonly saveNote?: (request: {
     readonly vaultId?: string;
     readonly filePath: string;
     readonly content: string;
+    readonly expectedSha256?: string;
     readonly reconcile?: boolean;
   }) => Promise<{
+    readonly ok?: boolean;
+    readonly conflict?: boolean;
+    readonly code?: "SAVE_CONFLICT";
+    readonly reason?: "hash_mismatch" | "file_missing";
     readonly vaultId: string;
     readonly filePath: string;
-    readonly byteSize: number;
-    readonly sha256: string;
+    readonly byteSize?: number;
+    readonly sha256?: string;
+    readonly currentSha256?: string | null;
+    readonly diskExists?: boolean;
     readonly reconciled: boolean;
   }>;
   readonly createNote?: (request: {
@@ -433,6 +441,37 @@ export interface KveriaRendererBridge {
   ) => () => void;
   readonly onWindowMaximizeChanged?: (
     listener: (event: { readonly maximized: boolean }) => void,
+  ) => () => void;
+  readonly onVaultExternalChange?: (
+    listener: (event: {
+      readonly vaultId: string;
+      readonly events: readonly {
+        readonly sourceRefId: string;
+        readonly canonicalPath: string;
+        readonly action: "modified" | "added" | "removed";
+        readonly osFileId: string | null;
+        readonly firstTimestampMs: number;
+        readonly lastTimestampMs: number;
+      }[];
+      readonly affectedSourceRefIds: readonly string[];
+      readonly timestamp: string;
+    }) => void,
+  ) => () => void;
+  readonly onVaultWatcherStatus?: (
+    listener: (event: {
+      readonly vaultId: string;
+      readonly statuses: readonly {
+        readonly sourceRefId: string;
+        readonly rootDir: string;
+        readonly canonicalRoot?: string;
+        readonly state: "watching" | "degraded" | "offline";
+        readonly reason?: "tree_too_large" | "watcher_error" | "source_offline";
+        readonly fileCount?: number;
+        readonly maxWatchedFiles?: number;
+        readonly errorMessage?: string;
+      }[];
+      readonly timestamp: string;
+    }) => void,
   ) => () => void;
 }
 

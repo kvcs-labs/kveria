@@ -137,6 +137,7 @@ export interface NoteBufferEntry {
   readonly text: string;
   readonly lastSavedText: string;
   readonly dirty: boolean;
+  readonly lastSavedSha256?: string;
 }
 
 /** Complete UI and workspace state managed by Zustand. */
@@ -1046,6 +1047,7 @@ export function createWorkbenchStore(
         : findFirstNoteInTree(scanned.nodes);
 
     let nextDoc: string | undefined;
+    let nextSha256: string | undefined;
     let nextPath: string | null = targetNode?.path ?? null;
     if (
       targetNode !== null &&
@@ -1058,6 +1060,7 @@ export function createWorkbenchStore(
           filePath: targetNode.path,
         });
         nextDoc = readRes.content;
+        nextSha256 = readRes.sha256;
         nextPath = readRes.filePath;
       } catch {
         nextDoc = targetNode.documentText;
@@ -1083,6 +1086,9 @@ export function createWorkbenchStore(
                       text: nextDoc,
                       lastSavedText: nextDoc,
                       dirty: false,
+                      ...(nextSha256 !== undefined
+                        ? { lastSavedSha256: nextSha256 }
+                        : {}),
                     },
                   },
                 }
@@ -2332,6 +2338,9 @@ export function createWorkbenchStore(
                   text,
                   lastSavedText: lastSaved,
                   dirty,
+                  ...(existing?.lastSavedSha256 !== undefined
+                    ? { lastSavedSha256: existing.lastSavedSha256 }
+                    : {}),
                 },
               },
               ...(isActivePath
@@ -2397,8 +2406,10 @@ export function createWorkbenchStore(
               filePath: notePath,
             });
             set((prev) => {
-              const existing = prev.noteBuffersByPath[res.filePath];
-              if (existing?.dirty === true) {
+              if (
+                prev.noteBuffersByPath[res.filePath]?.dirty === true ||
+                prev.noteBuffersByPath[notePath]?.dirty === true
+              ) {
                 return prev;
               }
               const isCurrent =
@@ -2415,11 +2426,17 @@ export function createWorkbenchStore(
                     text: res.content,
                     lastSavedText: res.content,
                     dirty: false,
+                    ...(res.sha256 !== undefined
+                      ? { lastSavedSha256: res.sha256 }
+                      : {}),
                   },
                   [res.filePath]: {
                     text: res.content,
                     lastSavedText: res.content,
                     dirty: false,
+                    ...(res.sha256 !== undefined
+                      ? { lastSavedSha256: res.sha256 }
+                      : {}),
                   },
                 },
                 ...(isCurrent
@@ -2496,12 +2513,29 @@ export function createWorkbenchStore(
           targetPath !== null
         ) {
           try {
-            await bridge.saveNote({
+            const expectedSha256 = targetEntry?.lastSavedSha256;
+            const saveRes = await bridge.saveNote({
               vaultId: state.activeVault.id,
               filePath: targetPath,
               content: contentToSave,
+              ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
               reconcile: true,
             });
+            if (saveRes?.conflict === true || saveRes?.ok === false) {
+              set({
+                savingNote: false,
+                recoveryError: sanitizeUserErrorMessage(
+                  { code: saveRes.code ?? "SAVE_CONFLICT" },
+                  state.locale,
+                ),
+              });
+              return false;
+            }
+            const nextSha256 =
+              saveRes?.sha256 ??
+              (contentToSave === targetEntry?.lastSavedText
+                ? expectedSha256
+                : undefined);
             set((prev) => ({
               savingNote: false,
               noteBuffersByPath: {
@@ -2510,6 +2544,9 @@ export function createWorkbenchStore(
                   text: contentToSave,
                   lastSavedText: contentToSave,
                   dirty: false,
+                  ...(nextSha256 !== undefined
+                    ? { lastSavedSha256: nextSha256 }
+                    : {}),
                 },
               },
               ...(prev.activeNotePath === targetPath
@@ -2835,21 +2872,28 @@ export function createWorkbenchStore(
               state.activeVault.id,
               res.filePath,
             );
-            set((prev) => ({
-              activeTabId: "notes",
-              activeNotePath: res.filePath,
-              activeDocumentText: initialContent,
-              lastSavedDocumentText: initialContent,
-              noteDirty: false,
-              noteBuffersByPath: {
-                ...prev.noteBuffersByPath,
-                [res.filePath]: {
-                  text: initialContent,
-                  lastSavedText: initialContent,
-                  dirty: false,
+            set((prev) => {
+              const existingSha256 =
+                prev.noteBuffersByPath[res.filePath]?.lastSavedSha256;
+              return {
+                activeTabId: "notes",
+                activeNotePath: res.filePath,
+                activeDocumentText: initialContent,
+                lastSavedDocumentText: initialContent,
+                noteDirty: false,
+                noteBuffersByPath: {
+                  ...prev.noteBuffersByPath,
+                  [res.filePath]: {
+                    text: initialContent,
+                    lastSavedText: initialContent,
+                    dirty: false,
+                    ...(existingSha256 !== undefined
+                      ? { lastSavedSha256: existingSha256 }
+                      : {}),
+                  },
                 },
-              },
-            }));
+              };
+            });
             return true;
           } catch (err: unknown) {
             set({
@@ -3190,6 +3234,9 @@ export function createWorkbenchStore(
                       text: nextText,
                       lastSavedText: nextLastSaved,
                       dirty: nextDirty,
+                      ...(existingBuffer?.lastSavedSha256 !== undefined
+                        ? { lastSavedSha256: existingBuffer.lastSavedSha256 }
+                        : {}),
                     },
                   },
                 }
@@ -3603,6 +3650,9 @@ export function createWorkbenchStore(
                       text: nextText,
                       lastSavedText: nextLastSaved,
                       dirty: nextDirty,
+                      ...(existingBuffer?.lastSavedSha256 !== undefined
+                        ? { lastSavedSha256: existingBuffer.lastSavedSha256 }
+                        : {}),
                     },
                   },
                 }

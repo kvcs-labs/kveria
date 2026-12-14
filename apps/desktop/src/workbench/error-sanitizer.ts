@@ -8,7 +8,8 @@ export type KnownUserErrorCode =
   | "PLUGIN_BUNDLE_INVALID"
   | "CAPABILITY_DENIED"
   | "RATE_LIMITED"
-  | "OFFLINE";
+  | "OFFLINE"
+  | "SAVE_CONFLICT";
 
 const KNOWN_ERROR_CODES: readonly KnownUserErrorCode[] = [
   "SOURCE_NOT_FOUND",
@@ -17,6 +18,7 @@ const KNOWN_ERROR_CODES: readonly KnownUserErrorCode[] = [
   "CAPABILITY_DENIED",
   "RATE_LIMITED",
   "OFFLINE",
+  "SAVE_CONFLICT",
 ] as const;
 
 const JS_STACK_FRAME_LINE_RE = /^\s*at\s+.+$/gm;
@@ -105,6 +107,8 @@ function mapKnownCodeToMessage(
       return t.errorCodeRateLimited;
     case "OFFLINE":
       return t.errorCodeOffline;
+    case "SAVE_CONFLICT":
+      return t.errorCodeSaveConflict;
   }
 }
 

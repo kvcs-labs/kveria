@@ -11,6 +11,7 @@ import {
 import { isAbsolute, join, posix, relative, sep } from "node:path";
 import {
   classifyL1Eligibility,
+  getSourceRefRespectGitignore,
   type EnvMap,
   matchesVaultGlob,
   normalizeVaultRelativePath,
@@ -32,6 +33,12 @@ import {
   type SkippedAnnotationSidecar,
 } from "./annotations.ts";
 import { resolveVaultMounts, resolveVaultSourceMount } from "./mounts.ts";
+import {
+  HEAVY_EXCLUDED_DIR_NAMES,
+  isPathIgnoredByGitignore,
+  parseGitignoreRules,
+  type GitignoreRule,
+} from "./watcher.ts";
 
 /** Stable fingerprint metadata tracked for a single document inside a Vault. */
 export interface FileFingerprint {
@@ -684,12 +691,31 @@ export function scanVaultSourceRoot(
     };
   }
 
+  const respectGitignore = getSourceRefRespectGitignore(source);
   const visitedRealDirs = new Set<string>([rootRealDir]);
   const pendingDirs: string[] = [rootDir];
+  const gitignoreRules: GitignoreRule[] = [];
   const files: ScannedFileEntry[] = [];
 
   while (pendingDirs.length > 0) {
-    const currentDir = pendingDirs.pop()!;
+    const currentDir = pendingDirs.shift()!;
+    if (respectGitignore) {
+      const relCurrentDir =
+        currentDir === rootDir
+          ? ""
+          : normalizeCanonicalPath(relative(rootDir, currentDir));
+      const gitignorePath = join(currentDir, ".gitignore");
+      try {
+        const giStat = lstatSync(gitignorePath);
+        if (!giStat.isSymbolicLink() && giStat.isFile()) {
+          const giContent = readFileSync(gitignorePath, "utf8");
+          gitignoreRules.push(...parseGitignoreRules(giContent, relCurrentDir));
+        }
+      } catch {
+        // Absent or unreadable .gitignore is skipped cleanly.
+      }
+    }
+
     let entries;
     try {
       entries = readdirSync(currentDir, { withFileTypes: true });
@@ -700,6 +726,10 @@ export function scanVaultSourceRoot(
     entries.sort((a, b) => compareStrings(a.name, b.name));
 
     for (const entry of entries) {
+      if (HEAVY_EXCLUDED_DIR_NAMES.has(entry.name)) {
+        continue;
+      }
+
       const fullPath = join(currentDir, entry.name);
       let entryStats: Stats;
       try {
@@ -708,7 +738,15 @@ export function scanVaultSourceRoot(
         continue;
       }
 
+      const relPath = normalizeCanonicalPath(relative(rootDir, fullPath));
+
       if (entryStats.isDirectory()) {
+        if (
+          respectGitignore &&
+          isPathIgnoredByGitignore(relPath, gitignoreRules, true)
+        ) {
+          continue;
+        }
         let realSubdir: string;
         try {
           realSubdir = realpathSync(fullPath);
@@ -726,7 +764,13 @@ export function scanVaultSourceRoot(
         continue;
       }
 
-      const relPath = normalizeCanonicalPath(relative(rootDir, fullPath));
+      if (
+        respectGitignore &&
+        isPathIgnoredByGitignore(relPath, gitignoreRules, false)
+      ) {
+        continue;
+      }
+
       if (
         !shouldIncludeVaultPath(
           relPath,

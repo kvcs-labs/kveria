@@ -1470,4 +1470,311 @@ describe("Workbench UX (VaultExplorer, EvidenceInspector, RecoveryBar, SettingsD
       "Edited buffer 3",
     );
   });
+
+  test("store forwards expectedSha256 from readNote and surfaces SAVE_CONFLICT without clearing noteDirty", async () => {
+    const initialHash = "1".repeat(64);
+    const saveRequests: Array<{
+      readonly filePath: string;
+      readonly expectedSha256?: string;
+    }> = [];
+
+    (globalThis as { window?: unknown }).window = {
+      kveria: {
+        getProfile: () =>
+          Promise.resolve({
+            profile: {
+              schemaVersion: 1,
+              id: "default",
+              locale: "en",
+              theme: "dark",
+              vimPreviewEnabled: false,
+              recentVaultIds: ["vault-conflict"],
+              providers: [],
+              keymapOverrides: {},
+            },
+            activeVault: {
+              manifest: {
+                schemaVersion: 1,
+                id: "vault-conflict",
+                name: "Conflict Vault",
+                createdAt: "2026-12-14T15:00:00.000Z",
+                relocationHint: "prompt",
+                sources: [
+                  {
+                    id: "notes",
+                    label: "Notes",
+                    rootUri: "./notes",
+                    includeGlobs: ["**/*.md"],
+                    excludeGlobs: [],
+                  },
+                ],
+              },
+              manifestPath: "/tmp/vault-conflict/vault.jsonc",
+            },
+            paths: { profilesDir: "/tmp/profiles" },
+            isFirstLaunch: false,
+          }),
+        scanVaultTree: () =>
+          Promise.resolve({
+            vaultId: "vault-conflict",
+            nodes: [
+              {
+                id: "node:notes:note.md",
+                parentId: null,
+                name: "note.md",
+                path: "/tmp/vault-conflict/notes/note.md",
+                kind: "note",
+                status: "synced",
+                sourceRefId: "notes",
+              },
+            ],
+          }),
+        readNote: () =>
+          Promise.resolve({
+            vaultId: "vault-conflict",
+            filePath: "/tmp/vault-conflict/notes/note.md",
+            content: "# Initial\n",
+            byteSize: 10,
+            mtimeMs: 1,
+            sha256: initialHash,
+          }),
+        saveNote: (req: {
+          readonly filePath: string;
+          readonly expectedSha256?: string;
+        }) => {
+          saveRequests.push({
+            filePath: req.filePath,
+            expectedSha256: req.expectedSha256,
+          });
+          return Promise.resolve({
+            ok: false,
+            conflict: true,
+            code: "SAVE_CONFLICT" as const,
+            reason: "hash_mismatch" as const,
+            vaultId: "vault-conflict",
+            filePath: req.filePath,
+            currentSha256: "2".repeat(64),
+            diskExists: true,
+            reconciled: false,
+          });
+        },
+      },
+    };
+
+    try {
+      const store = createWorkbenchStore({ isFirstLaunch: false });
+      await store.getState().hydrateFromBridge();
+      store.getState().setActiveDocumentText("# Local Edit\n");
+      const ok = await store.getState().saveActiveNote();
+
+      expect(ok).toBe(false);
+      expect(saveRequests).toEqual([
+        {
+          filePath: "/tmp/vault-conflict/notes/note.md",
+          expectedSha256: initialHash,
+        },
+      ]);
+      expect(store.getState().noteDirty).toBe(true);
+      expect(store.getState().savingNote).toBe(false);
+      expect(store.getState().recoveryError).toContain("modified or removed");
+    } finally {
+      delete (globalThis as { window?: unknown }).window;
+    }
+  });
+
+  test("createNewNote, selectExplorerNode, jumpToVaultGrepMatch preserve lastSavedSha256 and saveNoteForPath drops stale sha256 when response omits sha256", async () => {
+    const noteASha = "a".repeat(64);
+    const noteBSha = "b".repeat(64);
+    const newNoteSha = "c".repeat(64);
+    const saveCalls: Array<{
+      readonly filePath: string;
+      readonly expectedSha256?: string;
+    }> = [];
+
+    (globalThis as { window?: unknown }).window = {
+      kveria: {
+        getProfile: () =>
+          Promise.resolve({
+            profile: {
+              schemaVersion: 1,
+              id: "default",
+              locale: "en",
+              theme: "dark",
+              vimPreviewEnabled: false,
+              recentVaultIds: ["vault-sha"],
+              providers: [],
+              keymapOverrides: {},
+            },
+            activeVault: {
+              manifest: {
+                schemaVersion: 1,
+                id: "vault-sha",
+                name: "SHA Vault",
+                createdAt: "2026-12-14T15:00:00.000Z",
+                relocationHint: "prompt",
+                sources: [
+                  {
+                    id: "notes",
+                    label: "Notes",
+                    rootUri: "./notes",
+                    includeGlobs: ["**/*.md"],
+                    excludeGlobs: [],
+                  },
+                ],
+              },
+              manifestPath: "/tmp/vault-sha/vault.jsonc",
+            },
+            paths: { profilesDir: "/tmp/profiles" },
+            isFirstLaunch: false,
+          }),
+        scanVaultTree: () =>
+          Promise.resolve({
+            vaultId: "vault-sha",
+            nodes: [
+              {
+                id: "node:notes:a.md",
+                parentId: null,
+                name: "a.md",
+                path: "/tmp/vault-sha/notes/a.md",
+                kind: "note",
+                status: "synced",
+                sourceRefId: "notes",
+                documentText: "# A\n",
+              },
+              {
+                id: "node:notes:b.md",
+                parentId: null,
+                name: "b.md",
+                path: "/tmp/vault-sha/notes/b.md",
+                kind: "note",
+                status: "synced",
+                sourceRefId: "notes",
+                documentText: "# B\n",
+              },
+              {
+                id: "node:notes:created.md",
+                parentId: null,
+                name: "created.md",
+                path: "/tmp/vault-sha/notes/created.md",
+                kind: "note",
+                status: "synced",
+                sourceRefId: "notes",
+                documentText: "# created\n\n",
+              },
+            ],
+          }),
+        readNote: (req: { readonly filePath: string }) => {
+          const shaMap: Record<string, { content: string; sha256: string }> = {
+            "/tmp/vault-sha/notes/a.md": { content: "# A\n", sha256: noteASha },
+            "/tmp/vault-sha/notes/b.md": { content: "# B\n", sha256: noteBSha },
+            "/tmp/vault-sha/notes/created.md": {
+              content: "# created\n\n",
+              sha256: newNoteSha,
+            },
+          };
+          const found = shaMap[req.filePath] ?? {
+            content: "",
+            sha256: "0".repeat(64),
+          };
+          return Promise.resolve({
+            vaultId: "vault-sha",
+            filePath: req.filePath,
+            content: found.content,
+            byteSize: found.content.length,
+            mtimeMs: 1,
+            sha256: found.sha256,
+          });
+        },
+        createNote: () =>
+          Promise.resolve({
+            vaultId: "vault-sha",
+            filePath: "/tmp/vault-sha/notes/created.md",
+            sourceRefId: "notes",
+            relativePath: "created.md",
+          }),
+        saveNote: (req: {
+          readonly filePath: string;
+          readonly content: string;
+          readonly expectedSha256?: string;
+        }) => {
+          saveCalls.push({
+            filePath: req.filePath,
+            expectedSha256: req.expectedSha256,
+          });
+          // Simulate a bridge/mock omitting sha256 in response.
+          return Promise.resolve({
+            vaultId: "vault-sha",
+            filePath: req.filePath,
+            byteSize: req.content.length,
+            reconciled: true,
+          });
+        },
+      },
+    };
+
+    try {
+      const store = createWorkbenchStore({ isFirstLaunch: false });
+      await store.getState().hydrateFromBridge();
+      expect(
+        store.getState().noteBuffersByPath["/tmp/vault-sha/notes/a.md"]
+          ?.lastSavedSha256,
+      ).toBe(noteASha);
+
+      // 1. createNewNote preserves lastSavedSha256 populated by syncVaultTreeFromBridge/readNote.
+      const createdOk = await store.getState().createNewNote("created.md");
+      expect(createdOk).toBe(true);
+      expect(
+        store.getState().noteBuffersByPath["/tmp/vault-sha/notes/created.md"]
+          ?.lastSavedSha256,
+      ).toBe(newNoteSha);
+
+      // 2. Make note a.md dirty, switch away, then selectExplorerNode & jumpToVaultGrepMatch back.
+      store.getState().selectExplorerNode("node:notes:a.md");
+      await Promise.resolve();
+      store
+        .getState()
+        .setNoteBufferText("/tmp/vault-sha/notes/a.md", "# A dirty\n");
+      expect(
+        store.getState().noteBuffersByPath["/tmp/vault-sha/notes/a.md"]
+          ?.lastSavedSha256,
+      ).toBe(noteASha);
+
+      store.getState().selectExplorerNode("node:notes:b.md");
+      await Promise.resolve();
+      store.getState().selectExplorerNode("node:notes:a.md");
+      expect(
+        store.getState().noteBuffersByPath["/tmp/vault-sha/notes/a.md"]
+          ?.lastSavedSha256,
+      ).toBe(noteASha);
+
+      store.getState().jumpToVaultGrepMatch({
+        sourceRefId: "notes",
+        docPath: "/tmp/vault-sha/notes/a.md",
+        relativePath: "a.md",
+        line: 1,
+        column: 1,
+        utf8ByteOffset: 0,
+        matchLength: 1,
+        lineText: "# A",
+      });
+      expect(
+        store.getState().noteBuffersByPath["/tmp/vault-sha/notes/a.md"]
+          ?.lastSavedSha256,
+      ).toBe(noteASha);
+
+      // 3. saveNoteForPath sends noteASha on first save; since response omits sha256 for modified content,
+      // lastSavedSha256 is cleared instead of retaining stale noteASha.
+      const savedFirst = await store
+        .getState()
+        .saveNoteForPath("/tmp/vault-sha/notes/a.md");
+      expect(savedFirst).toBe(true);
+      expect(saveCalls[0]?.expectedSha256).toBe(noteASha);
+      expect(
+        store.getState().noteBuffersByPath["/tmp/vault-sha/notes/a.md"]
+          ?.lastSavedSha256,
+      ).toBeUndefined();
+    } finally {
+      delete (globalThis as { window?: unknown }).window;
+    }
+  });
 });

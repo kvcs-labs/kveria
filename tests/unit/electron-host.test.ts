@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   existsSync,
@@ -290,6 +291,8 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       "onPanelDockedBack",
       "onPtyData",
       "onPtyExit",
+      "onVaultExternalChange",
+      "onVaultWatcherStatus",
       "onWindowMaximizeChanged",
       "openDialogPath",
       "openPty",
@@ -522,6 +525,7 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
     );
 
     unregister();
+    host.dispose();
   });
 
   test("rejects malformed payloads, prototype pollution, vault scope violations, and corrupt bundles without staging leftovers", async () => {
@@ -743,6 +747,8 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       ipcRenderer.invoke(IPC_CHANNELS.qcceQuery, cyclicPayload),
       "INVALID_PAYLOAD",
     );
+
+    host.dispose();
   });
 
   test("launchElectronApp enforces sandbox flags, attaches CSP headers, and registers IPC via dynamic importer", async () => {
@@ -899,6 +905,8 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
     const result = await api.reconcileVault({ vaultId: customManifest.id });
     expect(result.summary.addedCount).toBe(1);
     expect(result.offlineSourceIds).toEqual(["extra-token"]);
+
+    host.dispose();
   });
 
   test("profile schema customization, normalization, and conflict-checked profile:get / profile:update", async () => {
@@ -1289,6 +1297,8 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       api.createFolder({ parentDir: tempDir, folderName: "escape-dir" }),
       "VAULT_SCOPE_VIOLATION",
     );
+
+    host.dispose();
   });
 
   test("kveria:pty:setApproval fails closed at startup and unlocks/locks pty:open interactively", async () => {
@@ -1981,5 +1991,264 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
     expect(createdOptions[1]?.frame).toBe(false);
 
     launched.unregister();
+  });
+
+  test("saveNote enforces expectedSha256 optimistic concurrency without overwriting external edits or deletes", async () => {
+    const tempDir = makeTempDir();
+    const env = makeIsolatedEnv(tempDir);
+    const host = createKveriaMainHost({
+      env,
+      nowIso: () => "2026-12-14T15:00:00.000Z",
+    });
+    const { ipcMain, ipcRenderer } = createInMemoryIpcPair();
+    registerIpcHandlers(ipcMain, host);
+    const api = createKveriaPreloadApi(ipcRenderer);
+
+    const vaultRoot = join(tempDir, "conflict-vault");
+    const created = await api.createVault({
+      name: "Conflict Guard Vault",
+      rootPath: vaultRoot,
+      initialNoteName: "shared",
+      initialNoteContent: "# Shared\nVersion 1.\n",
+      createdAt: "2026-12-14T15:00:00.000Z",
+    });
+    const notePath = created.initialNotePath;
+
+    const read1 = await api.readNote({ filePath: notePath });
+    expect(read1.sha256).toMatch(/^[0-9a-f]{64}$/);
+
+    // Invalid expectedSha256 fails schema validation cleanly.
+    await expectProtocolError(
+      api.saveNote({
+        filePath: notePath,
+        content: "bad",
+        expectedSha256: "not-a-sha256",
+      }),
+      "INVALID_PAYLOAD",
+    );
+
+    // Matching expectedSha256 succeeds and returns updated sha256.
+    const savedV2 = await api.saveNote({
+      filePath: notePath,
+      content: "# Shared\nVersion 2.\n",
+      expectedSha256: read1.sha256,
+    });
+    expect(savedV2.ok).toBe(true);
+    expect(savedV2.conflict).toBe(false);
+    expect(savedV2.reconciled).toBe(true);
+    expect(readFileSync(notePath, "utf8")).toBe("# Shared\nVersion 2.\n");
+
+    // External modification on disk causes SAVE_CONFLICT without overwriting.
+    const externalContent = "# Shared\nExternal edit on disk.\n";
+    writeFileSync(notePath, externalContent, "utf8");
+    const externalSha256 = createHash("sha256")
+      .update(externalContent, "utf8")
+      .digest("hex");
+
+    const conflictHash = await api.saveNote({
+      filePath: notePath,
+      content: "# Shared\nStale client write.\n",
+      expectedSha256: savedV2.ok ? savedV2.sha256 : "",
+    });
+    expect(conflictHash).toEqual({
+      ok: false,
+      conflict: true,
+      code: "SAVE_CONFLICT",
+      reason: "hash_mismatch",
+      vaultId: created.manifest.id,
+      filePath: notePath,
+      currentSha256: externalSha256,
+      diskExists: true,
+      reconciled: false,
+    });
+    expect(readFileSync(notePath, "utf8")).toBe(externalContent);
+
+    // External delete on disk causes SAVE_CONFLICT (file_missing) without recreating file.
+    rmSync(notePath);
+    const conflictMissing = await api.saveNote({
+      filePath: notePath,
+      content: "# Shared\nShould not resurrect deleted file.\n",
+      expectedSha256: externalSha256,
+    });
+    expect(conflictMissing).toEqual({
+      ok: false,
+      conflict: true,
+      code: "SAVE_CONFLICT",
+      reason: "file_missing",
+      vaultId: created.manifest.id,
+      filePath: notePath,
+      currentSha256: null,
+      diskExists: false,
+      reconciled: false,
+    });
+    expect(existsSync(notePath)).toBe(false);
+
+    // Omitting expectedSha256 remains backwards-compatible for unconditional writes.
+    const unconditional = await api.saveNote({
+      filePath: notePath,
+      content: "# Shared\nRecreate unconditionally.\n",
+    });
+    expect(unconditional.ok).toBe(true);
+    expect(readFileSync(notePath, "utf8")).toBe(
+      "# Shared\nRecreate unconditionally.\n",
+    );
+
+    host.dispose();
+  });
+
+  test("main host wires SourceRef watchers, suppresses saveNote echoes, pushes externalChange, and degrades on tree_too_large", async () => {
+    const tempDir = makeTempDir();
+    const env = makeIsolatedEnv(tempDir);
+
+    type WatchListener = (
+      eventType: "rename" | "change",
+      filename: string | Buffer | null,
+    ) => void;
+    const listenersByDir = new Map<string, WatchListener>();
+    const closedDirs: string[] = [];
+
+    const host = createKveriaMainHost({
+      env,
+      nowIso: () => "2026-12-14T15:30:00.000Z",
+      watcherOptions: {
+        debounceMs: 25,
+        maxBatchMs: 120,
+        maxWatchedFiles: 5,
+        fsWatchFactory(rootDir, _options, listener) {
+          listenersByDir.set(rootDir, listener);
+          return {
+            close() {
+              closedDirs.push(rootDir);
+            },
+          };
+        },
+      },
+    });
+
+    const pushedEvents: Array<{
+      readonly channel: string;
+      readonly payload: unknown;
+    }> = [];
+    const channelListeners = new Map<
+      string,
+      Set<(event: unknown, payload: unknown) => void>
+    >();
+
+    host.attachWebContents({
+      send(channel, payload) {
+        pushedEvents.push({ channel, payload });
+        const listeners = channelListeners.get(channel);
+        if (listeners !== undefined) {
+          for (const listener of listeners) {
+            listener({}, payload);
+          }
+        }
+      },
+      isDestroyed: () => false,
+    });
+
+    const { ipcMain, ipcRenderer } = createInMemoryIpcPair();
+    const ipcRendererWithEvents: IpcRendererLike = {
+      invoke: (channel, payload) => ipcRenderer.invoke(channel, payload),
+      on(channel, listener) {
+        let set = channelListeners.get(channel);
+        if (set === undefined) {
+          set = new Set();
+          channelListeners.set(channel, set);
+        }
+        set.add(listener);
+      },
+      removeListener(channel, listener) {
+        channelListeners.get(channel)?.delete(listener);
+      },
+    };
+    registerIpcHandlers(ipcMain, host);
+    const api = createKveriaPreloadApi(ipcRendererWithEvents);
+
+    const externalEvents: Array<{
+      readonly vaultId: string;
+      readonly affectedSourceRefIds: readonly string[];
+    }> = [];
+    const statusEvents: Array<{
+      readonly vaultId: string;
+      readonly statuses: readonly {
+        readonly sourceRefId: string;
+        readonly state: string;
+        readonly reason?: string;
+      }[];
+    }> = [];
+    const unsubExt = api.onVaultExternalChange((ev) => {
+      externalEvents.push(ev);
+    });
+    const unsubStatus = api.onVaultWatcherStatus((ev) => {
+      statusEvents.push(ev);
+    });
+
+    const vaultRoot = join(tempDir, "watched-vault");
+    const created = await api.createVault({
+      name: "Watched Vault",
+      rootPath: vaultRoot,
+      initialNoteName: "alpha",
+      initialNoteContent: "# Alpha\nInitial content.\n",
+      createdAt: "2026-12-14T15:30:00.000Z",
+    });
+
+    expect(statusEvents.length).toBeGreaterThanOrEqual(1);
+    expect(statusEvents[statusEvents.length - 1]?.statuses[0]?.state).toBe(
+      "watching",
+    );
+
+    const watchListener = listenersByDir.get(created.rootDir);
+    expect(watchListener).toBeDefined();
+
+    // 1. Self-write via saveNote is suppressed by (canonicalPath, sha256) echo registry.
+    await api.saveNote({
+      filePath: created.initialNotePath,
+      content: "# Alpha\nSaved by Kveria.\n",
+    });
+    watchListener?.("change", "alpha.md");
+    watchListener?.("rename", "alpha.md");
+    await new Promise((r) => setTimeout(r, 60));
+    expect(externalEvents).toHaveLength(0);
+
+    // 2. Ignored directory / .gitignore event does not trigger externalChange.
+    writeFileSync(join(created.rootDir, ".gitignore"), "ignored.md\n", "utf8");
+    writeFileSync(join(created.rootDir, "ignored.md"), "# Ignored\n", "utf8");
+    watchListener?.("rename", ".gitignore");
+    watchListener?.("rename", "ignored.md");
+    watchListener?.("rename", "node_modules/pkg/readme.md");
+    await new Promise((r) => setTimeout(r, 60));
+    expect(externalEvents).toHaveLength(0);
+
+    // 3. External edit on disk with new content triggers reconcile + vaultExternalChange push event.
+    writeFileSync(
+      created.initialNotePath,
+      "# Alpha\nModified externally by git pull.\n",
+      "utf8",
+    );
+    watchListener?.("change", "alpha.md");
+    await new Promise((r) => setTimeout(r, 70));
+    expect(externalEvents).toHaveLength(1);
+    expect(externalEvents[0]?.vaultId).toBe(created.manifest.id);
+    expect(externalEvents[0]?.affectedSourceRefIds).toEqual(["notes"]);
+
+    // 4. Heavy-tree guard: adding > maxWatchedFiles (5) and reloading degrades cleanly without attaching watcher.
+    for (let i = 0; i < 6; i += 1) {
+      writeFileSync(
+        join(created.rootDir, `bulk-${i}.md`),
+        `# Bulk ${i}\n`,
+        "utf8",
+      );
+    }
+    await api.openVault({ vaultIdOrPath: created.manifest.id });
+    const latestStatuses = host.getWatcherStatuses();
+    expect(latestStatuses).toHaveLength(1);
+    expect(latestStatuses[0]?.state).toBe("degraded");
+    expect(latestStatuses[0]?.reason).toBe("tree_too_large");
+    expect(closedDirs).toContain(created.rootDir);
+
+    unsubExt();
+    unsubStatus();
+    host.dispose();
   });
 });
