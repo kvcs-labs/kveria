@@ -69,6 +69,14 @@ export interface ProviderHealthStatus {
   readonly code: string;
 }
 
+function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === "/") {
+    end -= 1;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
+
 /**
  * Sandboxed base class for Custom LLM Provider plugins.
  * Isolates API credentials via host-mediated `ScopedFetchFn` (`fetchFor(this.creds)`)
@@ -90,7 +98,7 @@ export abstract class KveriaCustomProvider {
   constructor(context: ProviderRuntimeContext) {
     this.creds = context.creds;
     this.fetchFor = context.fetchFor;
-    this.baseUrl = context.baseUrl.replace(/\/+$/, "");
+    this.baseUrl = trimTrailingSlashes(context.baseUrl);
   }
 
   /**

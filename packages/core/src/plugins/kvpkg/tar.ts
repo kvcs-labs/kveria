@@ -287,6 +287,14 @@ function readNulTerminatedAscii(
   return TEXT_DECODER.decode(bytes.subarray(start, actualEnd));
 }
 
+function trimTrailingNul(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 0) {
+    end -= 1;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
+
 function parseOctalField(
   bytes: Uint8Array,
   start: number,
@@ -511,7 +519,7 @@ export function streamParsePosixTar(
         );
       }
       try {
-        pendingGnuLongName = TEXT_DECODER.decode(payload).replace(/\0+$/, "");
+        pendingGnuLongName = trimTrailingNul(TEXT_DECODER.decode(payload));
       } catch {
         throw new KvpkgError("INVALID_TAR", "Invalid UTF-8 in GNU LongName.");
       }

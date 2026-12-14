@@ -405,6 +405,32 @@ describe("Scoped kveria-media:// Protocol Handler", () => {
     expect(cleaned).toContain("<style>rect { fill: #2563eb; }</style>");
     expect(cleaned).toContain("<rect");
   });
+
+  test("blocks arbitrary data: URIs (data:text/javascript, data:, data:image/svg) while preserving safe raster data:image/png;base64", () => {
+    const svg = [
+      '<svg xmlns="http://www.w3.org/2000/svg">',
+      '  <a href="data:text/javascript,alert(1)">js-data</a>',
+      '  <a href="da&#x74;a:application/javascript,alert(2)">encoded-data</a>',
+      '  <a href="data:,evil">bare-data</a>',
+      '  <image href="data:image/svg;base64,PHN2Zz4=" />',
+      '  <image href="vbscript:msgbox(1)" />',
+      '  <image href="data:image/png;base64,iVBORw0KGgo=" />',
+      '  <rect style="background:url(data:text/javascript,alert(3))" />',
+      "  <rect style=\"content: 'metadata:ok'\" />",
+      "</svg>",
+    ].join("\n");
+
+    const cleaned = sanitizeSvgContent(svg);
+    const lower = cleaned.toLowerCase();
+
+    expect(lower).not.toContain("data:text/javascript");
+    expect(lower).not.toContain("data:application/javascript");
+    expect(lower).not.toContain("data:,evil");
+    expect(lower).not.toContain("data:image/svg");
+    expect(lower).not.toContain("vbscript:");
+    expect(cleaned).toContain('href="data:image/png;base64,iVBORw0KGgo="');
+    expect(cleaned).toContain("metadata:ok");
+  });
 });
 
 describe("VisualRegionAnchor Resolution (kveria:media:resolveRegion)", () => {
