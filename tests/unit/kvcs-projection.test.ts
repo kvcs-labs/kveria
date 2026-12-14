@@ -496,6 +496,13 @@ describe("KVCS Typed Semantic Projection API & Rebuildable HEAD Cache", () => {
       expect(l0View.edges.every((e) => e.layer === "L0")).toBe(true);
       expect(l0View.counts.l0DocumentNodes).toBe(2);
       expect(l0View.counts.l1EntityNodes).toBe(0);
+
+      // L1-only toggle: includeL0=false hides L0 documents while keeping L1 entities/assertions.
+      const l1View = projectGlobalGraph({ ledger, includeL0: false });
+      expect(l1View.nodes.every((n) => n.layer === "L1")).toBe(true);
+      expect(l1View.edges.every((e) => e.layer === "L1")).toBe(true);
+      expect(l1View.counts.l0DocumentNodes).toBe(0);
+      expect(l1View.counts.l1EntityNodes).toBeGreaterThan(0);
     } finally {
       ledger.close();
     }
@@ -1004,6 +1011,92 @@ describe("KVCS Typed Semantic Projection API & Rebuildable HEAD Cache", () => {
         valid: false,
         reason: "l0_digest_mismatch",
       });
+    } finally {
+      ledger.close();
+      db.close();
+    }
+  });
+
+  test("preserves SQLite HEAD cache hit and attaches live fileGroups cluster metadata", async () => {
+    const db = await openVaultDatabase({ filename: ":memory:" });
+    const ledger = await openKvcsVaultLedger({
+      repoId: "cached-groups-vault",
+      database: db,
+    });
+
+    try {
+      registerDocWithText(
+        db,
+        ledger,
+        "doc-a",
+        "notes/a.md",
+        "Alpha note linking [[b]].",
+        0,
+      );
+      registerDocWithText(
+        db,
+        ledger,
+        "doc-b",
+        "research/b.md",
+        "Beta note.",
+        0,
+      );
+
+      rebuildHeadProjectionCache(db, ledger);
+      expect(isHeadProjectionCacheValid(db, ledger)).toBe(true);
+
+      let wasmProjectCalls = 0;
+      const spiedLedger = Object.create(ledger) as KvcsVaultLedger;
+      spiedLedger.project = (opts) => {
+        wasmProjectCalls += 1;
+        return ledger.project(opts);
+      };
+
+      const fileGroups = [
+        {
+          id: "cross-study",
+          name: "Cross Study",
+          iconEmoji: "🧪",
+          colorToken: "teal" as const,
+          memberPaths: ["notes/a.md", "research/b.md"],
+        },
+      ];
+
+      const cachedGlobal = projectGlobalGraph({
+        vaultDb: db,
+        ledger: spiedLedger,
+        fileGroups,
+      });
+      expect(cachedGlobal.fromCache).toBe(true);
+      expect(cachedGlobal.cacheStatus).toBe("hit");
+      expect(wasmProjectCalls).toBe(0);
+      expect(
+        cachedGlobal.clusters.find((c) => c.clusterId === "group:cross-study"),
+      ).toMatchObject({
+        clusterId: "group:cross-study",
+        kind: "file_group",
+        label: "🧪 Cross Study",
+        colorToken: "teal",
+        memberNodeIds: ["doc:doc-a", "doc:doc-b"],
+      });
+      expect(
+        cachedGlobal.nodes.every(
+          (n) => n.kind === "document" || n.kind === "entity",
+        ),
+      ).toBe(true);
+
+      const cachedLocal = projectLocalSubgraph("doc-a", {
+        vaultDb: db,
+        ledger: spiedLedger,
+        hops: 1,
+        fileGroups,
+      });
+      expect(cachedLocal.fromCache).toBe(true);
+      expect(cachedLocal.cacheStatus).toBe("hit");
+      expect(wasmProjectCalls).toBe(0);
+      expect(
+        cachedLocal.clusters.some((c) => c.clusterId === "group:cross-study"),
+      ).toBe(true);
     } finally {
       ledger.close();
       db.close();

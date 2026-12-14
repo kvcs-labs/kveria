@@ -50,6 +50,8 @@ import {
   ensureManagedVaultHome,
   openKvcsVaultLedger,
   openVaultDatabase,
+  projectGlobalGraph,
+  projectLocalSubgraph,
   reconcileVault,
   resolveVaultCreationTarget,
   resolveVaultMounts,
@@ -87,6 +89,7 @@ import {
   validateAppGetGpuStatusRequest,
   validateDialogOpenPathRequest,
   validateDoctorRunRequest,
+  validateGraphProjectRequest,
   validateOnboardingCompleteRequest,
   validatePathsResolveRequest,
   validatePluginInstallLocalRequest,
@@ -120,6 +123,8 @@ import {
   type CompleteOnboardingDiskResult,
   type DialogOpenPathResult,
   type DoctorRunResponse,
+  type GraphLayerMode,
+  type GraphProjectResponse,
   type IpcChannelName,
   type IpcErrorCode,
   type PathsResolveResult,
@@ -2005,6 +2010,87 @@ export function createKveriaMainHost(
     };
   };
 
+  const handleGraphProject = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<GraphProjectResponse> => {
+    const channel = IPC_CHANNELS.graphProject;
+    const req = validateGraphProjectRequest(payload);
+    const { manifest } = resolveActiveVaultAndRoots(req.vaultId, channel);
+    const layerMode: GraphLayerMode = req.layerMode ?? "l0_l1";
+    const includeL0 = layerMode !== "l1_only";
+    const includeL1 = layerMode !== "l0_only";
+    const maxRevealOrdinal =
+      req.horizon !== undefined ? req.horizon : req.maxRevealOrdinal;
+    const focusNodeId =
+      typeof req.focusNodeId === "string" && req.focusNodeId.trim().length > 0
+        ? req.focusNodeId.trim()
+        : null;
+
+    return withVaultResources(
+      manifest.id,
+      env,
+      nowIso,
+      ({ database, ledger }) => {
+        const sharedOptions = {
+          ledger,
+          vaultDb: database,
+          includeL0,
+          includeL1,
+          includeInvalidated: req.includeInvalidated ?? false,
+          includeNeedsReview: req.includeNeedsReview ?? true,
+          includeIdentityLinks: req.includeIdentityLinks ?? true,
+          includeGroundingEdges: req.includeGroundingEdges ?? false,
+          ...(req.asOfCommitSeq !== undefined
+            ? { asOfCommitSeq: req.asOfCommitSeq }
+            : {}),
+          ...(req.asOfTimestamp !== undefined
+            ? { asOfTimestamp: req.asOfTimestamp }
+            : {}),
+          ...(maxRevealOrdinal !== undefined ? { maxRevealOrdinal } : {}),
+          ...(req.maxCharEnd !== undefined
+            ? { maxCharEnd: req.maxCharEnd }
+            : {}),
+          ...(req.scopeFilter !== undefined
+            ? { scopeFilter: req.scopeFilter }
+            : {}),
+          ...(req.maxNodes !== undefined ? { maxNodes: req.maxNodes } : {}),
+          ...(req.maxEdges !== undefined ? { maxEdges: req.maxEdges } : {}),
+          ...(req.fileGroups !== undefined
+            ? { fileGroups: req.fileGroups }
+            : {}),
+          autoWarmCache: req.autoWarmCache ?? true,
+        };
+
+        const projection =
+          focusNodeId !== null
+            ? projectLocalSubgraph(focusNodeId, {
+                ...sharedOptions,
+                hops: req.depth ?? 2,
+              })
+            : projectGlobalGraph(sharedOptions);
+
+        const commits = ledger
+          .listCommits()
+          .slice(-100)
+          .map((commit) => ({
+            commitSeq: commit.commitSeq,
+            commitId: commit.commitId,
+            revealOrdinal: commit.revealOrdinal,
+            stage: commit.stage,
+            createdAt: commit.createdAt,
+          }));
+
+        return {
+          vaultId: manifest.id,
+          layerMode,
+          projection,
+          commits,
+        };
+      },
+    );
+  };
+
   const handleQcceQuery = async (
     _event: IpcMainInvokeEventLike,
     payload?: unknown,
@@ -2539,6 +2625,7 @@ export function createKveriaMainHost(
     [IPC_CHANNELS.vaultCreateNote]: handleVaultCreateNote,
     [IPC_CHANNELS.vaultCreateFolder]: handleVaultCreateFolder,
     [IPC_CHANNELS.vaultGrep]: handleVaultGrep,
+    [IPC_CHANNELS.graphProject]: handleGraphProject,
     [IPC_CHANNELS.qcceQuery]: handleQcceQuery,
     [IPC_CHANNELS.doctorRun]: handleDoctorRun,
     [IPC_CHANNELS.pluginInstallLocal]: handlePluginInstallLocal,

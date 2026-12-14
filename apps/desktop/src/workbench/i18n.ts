@@ -367,6 +367,37 @@ export interface WorkbenchTranslationCatalog {
   readonly graphMenuFocusNeighbors: string;
   readonly graphMenuPinPosition: string;
   readonly graphMenuUnpinPosition: string;
+  readonly graphLayerGroupLabel: string;
+  readonly graphLayerL0: string;
+  readonly graphLayerL1: string;
+  readonly graphLayerBoth: string;
+  readonly graphScopeGlobal: string;
+  readonly graphScopeLocal: string;
+  readonly graphDepthFormat: string;
+  readonly graphShowInvalidated: string;
+  readonly graphCoverageL0Only: string;
+  readonly graphCoverageL1Partial: string;
+  readonly graphCoverageL1Complete: string;
+  readonly graphAsOfButton: string;
+  readonly graphAsOfHead: string;
+  readonly graphAsOfCommitLabel: string;
+  readonly graphAsOfTimestampLabel: string;
+  readonly graphAsOfHorizonLabel: string;
+  readonly graphAsOfReset: string;
+  readonly graphLegendHeading: string;
+  readonly graphLegendValid: string;
+  readonly graphLegendNeedsReview: string;
+  readonly graphLegendInvalidated: string;
+  readonly graphProvenanceTitle: string;
+  readonly graphProvenanceJump: string;
+  readonly graphProvenanceClose: string;
+  readonly graphProvenanceStatusValid: string;
+  readonly graphProvenanceStatusNeedsReview: string;
+  readonly graphProvenanceStatusInvalidated: string;
+  readonly graphProvenanceCommit: string;
+  readonly graphProvenanceSpan: string;
+  readonly graphProvenanceNoQuote: string;
+  readonly graphMenuJumpProvenance: string;
   readonly editorReadingModeSwitchToReading: string;
   readonly editorReadingModeEmpty: string;
   readonly editorMathRenderError: string;
@@ -802,6 +833,37 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     graphMenuFocusNeighbors: "Focus Neighbors",
     graphMenuPinPosition: "Pin position",
     graphMenuUnpinPosition: "Unpin position",
+    graphLayerGroupLabel: "Graph layers",
+    graphLayerL0: "L0 Docs ($0)",
+    graphLayerL1: "L1 Claims",
+    graphLayerBoth: "L0 + L1",
+    graphScopeGlobal: "Global",
+    graphScopeLocal: "Local",
+    graphDepthFormat: "{hops}-hop",
+    graphShowInvalidated: "Show invalidated history",
+    graphCoverageL0Only: "L0 Only · $0",
+    graphCoverageL1Partial: "L1 Partial",
+    graphCoverageL1Complete: "L1 Complete",
+    graphAsOfButton: "As-of",
+    graphAsOfHead: "HEAD",
+    graphAsOfCommitLabel: "Commit #",
+    graphAsOfTimestampLabel: "Date / Time",
+    graphAsOfHorizonLabel: "Horizon",
+    graphAsOfReset: "Reset to HEAD",
+    graphLegendHeading: "TMS & LAYER LEGEND",
+    graphLegendValid: "L0 Link / VALID (IN)",
+    graphLegendNeedsReview: "NEEDS_REVIEW",
+    graphLegendInvalidated: "INVALIDATED (OUT)",
+    graphProvenanceTitle: "Provenance & Evidence",
+    graphProvenanceJump: "Jump to Source",
+    graphProvenanceClose: "Close provenance",
+    graphProvenanceStatusValid: "VALID (IN)",
+    graphProvenanceStatusNeedsReview: "NEEDS REVIEW",
+    graphProvenanceStatusInvalidated: "INVALIDATED (OUT)",
+    graphProvenanceCommit: "Commit",
+    graphProvenanceSpan: "K-5 Span",
+    graphProvenanceNoQuote: "No inline quote recorded for this link.",
+    graphMenuJumpProvenance: "Jump to Provenance",
     editorReadingModeSwitchToReading: "Reading View",
     editorReadingModeEmpty: "This note is empty.",
     editorMathRenderError: "TeX formula fallback",
@@ -1222,6 +1284,37 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     graphMenuFocusNeighbors: "聚焦相邻节点",
     graphMenuPinPosition: "固定节点位置",
     graphMenuUnpinPosition: "取消固定位置",
+    graphLayerGroupLabel: "图谱层级",
+    graphLayerL0: "L0 文档 ($0)",
+    graphLayerL1: "L1 知识声明",
+    graphLayerBoth: "L0 + L1",
+    graphScopeGlobal: "全局",
+    graphScopeLocal: "局部",
+    graphDepthFormat: "{hops} 跳",
+    graphShowInvalidated: "显示已失效历史",
+    graphCoverageL0Only: "仅 L0 · $0",
+    graphCoverageL1Partial: "L1 部分提取",
+    graphCoverageL1Complete: "L1 完整提取",
+    graphAsOfButton: "历史回溯",
+    graphAsOfHead: "最新 HEAD",
+    graphAsOfCommitLabel: "提交序号",
+    graphAsOfTimestampLabel: "日期 / 时间",
+    graphAsOfHorizonLabel: "视野阈值",
+    graphAsOfReset: "重置为 HEAD",
+    graphLegendHeading: "TMS 与层级图例",
+    graphLegendValid: "L0 链接 / 有效 (IN)",
+    graphLegendNeedsReview: "待复核 (NEEDS_REVIEW)",
+    graphLegendInvalidated: "已失效 (OUT)",
+    graphProvenanceTitle: "溯源与证据",
+    graphProvenanceJump: "跳转至源文件",
+    graphProvenanceClose: "关闭溯源面板",
+    graphProvenanceStatusValid: "有效 (IN)",
+    graphProvenanceStatusNeedsReview: "待复核",
+    graphProvenanceStatusInvalidated: "已失效 (OUT)",
+    graphProvenanceCommit: "提交",
+    graphProvenanceSpan: "K-5 偏移",
+    graphProvenanceNoQuote: "该关系暂无内联引文摘录。",
+    graphMenuJumpProvenance: "跳转至溯源位置",
     editorReadingModeSwitchToReading: "阅读视图",
     editorReadingModeEmpty: "当前笔记为空。",
     editorMathRenderError: "TeX 公式降级显示",

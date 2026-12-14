@@ -13,6 +13,7 @@ export const IPC_CHANNELS = {
   vaultCreateNote: "kveria:vault:createNote",
   vaultCreateFolder: "kveria:vault:createFolder",
   vaultGrep: "kveria:vault:grep",
+  graphProject: "kveria:graph:project",
   qcceQuery: "kveria:qcce:query",
   doctorRun: "kveria:doctor:run",
   pluginInstallLocal: "kveria:plugin:installLocal",

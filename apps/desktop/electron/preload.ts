@@ -18,6 +18,8 @@ import type {
   DoctorRunRequest,
   DoctorRunResponse,
   GpuStatusSummary,
+  GraphProjectRequest,
+  GraphProjectResponse,
   PathsResolveResult,
   PluginInstallLocalRequest,
   PluginInstallLocalResult,
@@ -111,6 +113,7 @@ export interface KveriaPreloadApi {
     request: VaultCreateFolderRequest,
   ): Promise<VaultCreateFolderResult>;
   vaultGrep(request: VaultGrepRequest): Promise<VaultGrepResponse>;
+  projectGraph(request?: GraphProjectRequest): Promise<GraphProjectResponse>;
   queryQcce(request: QcceQueryRequest): Promise<QcceQueryResponse>;
   runDoctor(request: DoctorRunRequest): Promise<DoctorRunResponse>;
   installLocalPlugin(
@@ -254,6 +257,8 @@ export function createKveriaPreloadApi(
       ),
     vaultGrep: (request) =>
       invokeChannel<VaultGrepResponse>(IPC_CHANNELS.vaultGrep, request),
+    projectGraph: (request) =>
+      invokeChannel<GraphProjectResponse>(IPC_CHANNELS.graphProject, request),
     queryQcce: (request) =>
       invokeChannel<QcceQueryResponse>(IPC_CHANNELS.qcceQuery, request),
     runDoctor: (request) =>
