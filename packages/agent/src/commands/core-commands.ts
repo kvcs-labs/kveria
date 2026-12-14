@@ -11,6 +11,8 @@ import {
   createCommandCatalog,
 } from "./catalog.ts";
 import { createGoalCommandDefinition, formatGoalForZone2 } from "./goal.ts";
+import { createMcpCommandDefinition } from "./mcp.ts";
+import { createSkillsCommandDefinition } from "./skills.ts";
 import {
   currentTimestamp,
   getOptionalActiveSessionId,
@@ -844,21 +846,38 @@ export function createCoreCommandDefinitions(): readonly CommandDefinition<
   ];
 }
 
+/**
+ * Returns the `KVR-0043` extension command definitions (`/mcp`, `/skills`).
+ *
+ * @returns Ordered readonly array of extension `CommandDefinition` entries.
+ */
+export function createExtensionCommandDefinitions(): readonly CommandDefinition<
+  CoreCommandContext,
+  CoreCommandResult
+>[] {
+  return [createMcpCommandDefinition(), createSkillsCommandDefinition()];
+}
+
 /** Options accepted by `createDefaultCommandCatalog`. */
 export interface CreateDefaultCommandCatalogOptions<
   TContext = CoreCommandContext,
   TResult = CoreCommandResult,
 > {
-  /** Additional command definitions (for example `KVR-0043` `/mcp` and `/skills`) registered onto the catalog. */
+  /**
+   * When `true`, also registers extension commands (`/mcp`, `/skills`).
+   * Defaults to `false` so core command lists stay backward compatible.
+   */
+  readonly includeExtensions?: boolean;
+  /** Additional command definitions registered onto the catalog. */
   readonly extraCommands?: readonly CommandDefinition<TContext, TResult>[];
 }
 
 /**
  * Creates a `CommandCatalog` pre-populated with all core `v0.1.0` session and
- * goal commands (`/session`, `/fork`, `/rewind`, `/compact`, `/goal`), plus any
- * additional extension commands (such as `KVR-0043` `/mcp` and `/skills`).
+ * goal commands (`/session`, `/fork`, `/rewind`, `/compact`, `/goal`), plus
+ * optional extension commands (`includeExtensions` or `extraCommands`).
  *
- * @param options Optional extension commands to register on top of the core set.
+ * @param options Optional extension inclusion flag and extra commands.
  * @returns Schema-validated `CommandCatalog`.
  */
 export function createDefaultCommandCatalog<
@@ -871,8 +890,36 @@ export function createDefaultCommandCatalog<
   for (const def of createCoreCommandDefinitions()) {
     catalog.register(def as unknown as CommandDefinition<TContext, TResult>);
   }
+  if (options?.includeExtensions === true) {
+    for (const def of createExtensionCommandDefinitions()) {
+      catalog.register(def as unknown as CommandDefinition<TContext, TResult>);
+    }
+  }
   if (options?.extraCommands !== undefined) {
     catalog.registerMany(options.extraCommands);
   }
   return catalog;
+}
+
+/**
+ * Creates the full Built-in Agent `CommandCatalog` containing core session/goal
+ * commands (`/session`, `/fork`, `/rewind`, `/compact`, `/goal`) AND extension
+ * commands (`/mcp`, `/skills`).
+ *
+ * @param options Optional additional custom commands to register.
+ * @returns Schema-validated `CommandCatalog` with core and extension commands.
+ */
+export function createBuiltInAgentCommandCatalog<
+  TContext = CoreCommandContext,
+  TResult = CoreCommandResult,
+>(
+  options?: Pick<
+    CreateDefaultCommandCatalogOptions<TContext, TResult>,
+    "extraCommands"
+  >,
+): CommandCatalog<TContext, TResult> {
+  return createDefaultCommandCatalog<TContext, TResult>({
+    includeExtensions: true,
+    extraCommands: options?.extraCommands,
+  });
 }
