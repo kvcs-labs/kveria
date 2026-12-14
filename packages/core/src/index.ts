@@ -2,6 +2,7 @@ export * from "./paths.ts";
 export * from "./i18n/index.ts";
 export * from "./vault/manifest.ts";
 export * from "./vault/path-utils.ts";
+export * from "./vault/links.ts";
 export * from "./vault/keybindings.ts";
 export * from "./vault/visual-annotations.ts";
 export * from "./security/lattice.ts";
