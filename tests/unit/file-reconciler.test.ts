@@ -1469,6 +1469,77 @@ describe("FileReconciler O(1) Targeted Rename/Move Hints", () => {
       expect(
         db.getActiveLocatorByPath("src-main", "alpha-edited.md")?.docId,
       ).toBe(betaDocId);
+
+      // 4. Multi-hop chain B -> C -> D where D is occupied by unmoved E: iterative pruning avoids SQLITE_CONSTRAINT_UNIQUE.
+      writeFileSync(join(root, "node-b.md"), "Node B content.", "utf8");
+      writeFileSync(join(root, "node-c.md"), "Node C content.", "utf8");
+      writeFileSync(join(root, "node-d.md"), "Node D occupied.", "utf8");
+      reconcileVault({
+        manifest,
+        database: db,
+        ledger,
+        nowIso,
+        idGenerator: idGen,
+      });
+      const nodeBDocId = db.getActiveLocatorByPath(
+        "src-main",
+        "node-b.md",
+      )!.docId;
+      const nodeCDocId = db.getActiveLocatorByPath(
+        "src-main",
+        "node-c.md",
+      )!.docId;
+      const nodeDDocId = db.getActiveLocatorByPath(
+        "src-main",
+        "node-d.md",
+      )!.docId;
+
+      // Simulate disk state matching B -> C, C -> D (divergent/occupied at D).
+      writeFileSync(join(root, "node-c.md"), "Node B content.", "utf8");
+      writeFileSync(join(root, "node-d.md"), "Node C content.", "utf8");
+
+      const chainRes = reconcileTargetedRenameOrMove({
+        manifest,
+        database: db,
+        ledger,
+        hints: [
+          {
+            oldSourceRefId: "src-main",
+            oldRelativePath: "node-b.md",
+            newSourceRefId: "src-main",
+            newRelativePath: "node-c.md",
+          },
+          {
+            oldSourceRefId: "src-main",
+            oldRelativePath: "node-c.md",
+            newSourceRefId: "src-main",
+            newRelativePath: "node-d.md",
+          },
+        ],
+        nowIso,
+      });
+
+      expect(chainRes.hintsApplied).toBe(0);
+      expect(chainRes.hintsFallbackCount).toBe(2);
+      expect(chainRes.hintOutcomes[0]).toMatchObject({
+        status: "fallback",
+        docId: nodeBDocId,
+        fallbackReason: "path-conflict",
+      });
+      expect(chainRes.hintOutcomes[1]).toMatchObject({
+        status: "fallback",
+        docId: nodeCDocId,
+        fallbackReason: "path-conflict",
+      });
+      expect(db.getActiveLocatorByPath("src-main", "node-b.md")?.docId).toBe(
+        nodeBDocId,
+      );
+      expect(db.getActiveLocatorByPath("src-main", "node-c.md")?.docId).toBe(
+        nodeCDocId,
+      );
+      expect(db.getActiveLocatorByPath("src-main", "node-d.md")?.docId).toBe(
+        nodeDDocId,
+      );
     } finally {
       ledger.close();
       db.close();

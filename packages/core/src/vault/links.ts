@@ -45,13 +45,21 @@ export interface VaultLinkMove {
 
 /** Single applied link rewrite entry produced by `rewriteVaultLinks`. */
 export interface RewrittenVaultLink {
+  /** Link syntax family (`"wikilink"` or `"markdown"`). */
   readonly syntax: VaultLinkSyntax;
+  /** `true` when the matched link was an embed (`![...]` or `![[...]]`). */
   readonly isEmbed: boolean;
+  /** Complete original matched link substring before rewriting. */
   readonly originalMatch: string;
+  /** Complete link substring after replacing the target path. */
   readonly rewrittenMatch: string;
+  /** Original trimmed link target path extracted from `originalMatch`. */
   readonly oldTarget: string;
+  /** Rewritten target path written into `rewrittenMatch`. */
   readonly newTarget: string;
+  /** Inclusive UTF-16 start offset of `originalMatch` in the input text. */
   readonly start: number;
+  /** Exclusive UTF-16 end offset of `originalMatch` in the input text. */
   readonly end: number;
 }
 
@@ -355,10 +363,85 @@ function findClosingLabelBracket(
   return { closePos: -1, hitNestedOpen: false };
 }
 
+interface LineScanMemo {
+  readonly failedTickLengths: Set<number>;
+  noDoubleCloseBracket: boolean;
+  noClosingBracket: boolean;
+  noClosingAngle: boolean;
+  readonly failedTitleQuotes: Set<number>;
+  lastCloseParenChecked: boolean;
+  lastCloseParenPos: number;
+  bareParenMap: Map<number, number> | undefined;
+}
+
+function buildLineBareParenMap(
+  text: string,
+  lineStart: number,
+  lineEnd: number,
+): Map<number, number> {
+  const map = new Map<number, number>();
+  const stack: number[] = [];
+  let i = lineStart;
+
+  while (i < lineEnd) {
+    const code = text.charCodeAt(i);
+    if (code === 0x5c && i + 1 < lineEnd) {
+      i += 2;
+      continue;
+    }
+    if (isSpaceOrTab(code)) {
+      if (stack.length > 0) {
+        const top = stack.pop()!;
+        // Encode whitespace position at parenDepth === 0 as -(pos + 3).
+        map.set(top, -(i + 3));
+        while (stack.length > 0) {
+          map.set(stack.pop()!, -1);
+        }
+      }
+      i += 1;
+      continue;
+    }
+    if (code === 0x28) {
+      stack.push(i);
+      i += 1;
+      continue;
+    }
+    if (code === 0x29) {
+      if (stack.length > 0) {
+        map.set(stack.pop()!, i);
+      }
+      i += 1;
+      continue;
+    }
+    i += 1;
+  }
+
+  while (stack.length > 0) {
+    map.set(stack.pop()!, -1);
+  }
+  return map;
+}
+
+function getLineLastCloseParenPos(
+  text: string,
+  lineStart: number,
+  lineEnd: number,
+  memo: LineScanMemo,
+): number {
+  if (!memo.lastCloseParenChecked) {
+    memo.lastCloseParenChecked = true;
+    const found = lineEnd > lineStart ? text.lastIndexOf(")", lineEnd - 1) : -1;
+    memo.lastCloseParenPos = found >= lineStart ? found : -1;
+  }
+  return memo.lastCloseParenPos;
+}
+
 function parseMarkdownDestination(
   text: string,
+  lineStart: number,
   openParenPos: number,
   lineEnd: number,
+  memo: LineScanMemo,
 ): {
   readonly hrefStart: number;
   readonly hrefEnd: number;
@@ -379,53 +462,80 @@ function parseMarkdownDestination(
   let scanAfterHref = cursor;
 
   if (text.charCodeAt(cursor) === 0x3c) {
+    if (memo.noClosingAngle) {
+      return null;
+    }
     angleBracketed = true;
     hrefStart = cursor + 1;
     const closeAngle = findUnescapedChar(text, hrefStart, lineEnd, 0x3e);
     if (closeAngle === -1) {
+      memo.noClosingAngle = true;
       return null;
     }
     hrefEnd = closeAngle;
     scanAfterHref = closeAngle + 1;
   } else {
-    let parenDepth = 0;
-    let i = cursor;
-    let foundBareEnd = false;
-    while (i < lineEnd) {
-      const code = text.charCodeAt(i);
-      if (code === 0x5c && i + 1 < lineEnd) {
-        i += 2;
-        continue;
+    if (memo.bareParenMap !== undefined) {
+      const mapped = memo.bareParenMap.get(openParenPos);
+      if (mapped === -1) {
+        return null;
       }
-      if (code === 0x28) {
-        parenDepth += 1;
-        i += 1;
-        continue;
+      if (mapped !== undefined && mapped >= 0) {
+        return {
+          hrefStart,
+          hrefEnd: mapped,
+          closeParenPos: mapped,
+          angleBracketed: false,
+        };
       }
-      if (code === 0x29) {
-        if (parenDepth === 0) {
-          hrefEnd = i;
-          return {
-            hrefStart,
-            hrefEnd,
-            closeParenPos: i,
-            angleBracketed: false,
-          };
+      if (mapped !== undefined && mapped <= -3) {
+        const spacePos = -mapped - 3;
+        hrefEnd = spacePos;
+        scanAfterHref = spacePos;
+      } else {
+        return null;
+      }
+    } else {
+      let parenDepth = 0;
+      let i = cursor;
+      let foundBareEnd = false;
+      while (i < lineEnd) {
+        const code = text.charCodeAt(i);
+        if (code === 0x5c && i + 1 < lineEnd) {
+          i += 2;
+          continue;
         }
-        parenDepth -= 1;
+        if (code === 0x28) {
+          parenDepth += 1;
+          i += 1;
+          continue;
+        }
+        if (code === 0x29) {
+          if (parenDepth === 0) {
+            hrefEnd = i;
+            return {
+              hrefStart,
+              hrefEnd,
+              closeParenPos: i,
+              angleBracketed: false,
+            };
+          }
+          parenDepth -= 1;
+          i += 1;
+          continue;
+        }
+        if (isSpaceOrTab(code)) {
+          hrefEnd = i;
+          scanAfterHref = i;
+          foundBareEnd = true;
+          break;
+        }
         i += 1;
-        continue;
       }
-      if (isSpaceOrTab(code)) {
-        hrefEnd = i;
-        scanAfterHref = i;
-        foundBareEnd = true;
-        break;
+      if (!foundBareEnd) {
+        memo.bareParenMap = buildLineBareParenMap(text, lineStart, lineEnd);
+        return null;
       }
-      i += 1;
-    }
-    if (!foundBareEnd) {
-      return null;
     }
   }
 
@@ -447,9 +557,22 @@ function parseMarkdownDestination(
     };
   }
 
+  const lastCloseParen = getLineLastCloseParenPos(
+    text,
+    lineStart,
+    lineEnd,
+    memo,
+  );
+  if (lastCloseParen < scanAfterHref) {
+    return null;
+  }
+
   // Allow optional CommonMark link title ("title", 'title', or (title)) before closing ')'.
   const titleQuote = text.charCodeAt(scanAfterHref);
   if (titleQuote === 0x22 || titleQuote === 0x27 || titleQuote === 0x28) {
+    if (memo.failedTitleQuotes.has(titleQuote)) {
+      return null;
+    }
     const closeTitleCode = titleQuote === 0x28 ? 0x29 : titleQuote;
     const closeTitlePos = findUnescapedChar(
       text,
@@ -458,6 +581,7 @@ function parseMarkdownDestination(
       closeTitleCode,
     );
     if (closeTitlePos === -1) {
+      memo.failedTitleQuotes.add(titleQuote);
       return null;
     }
     let afterTitle = closeTitlePos + 1;
@@ -474,6 +598,9 @@ function parseMarkdownDestination(
     }
   }
 
+  if (memo.bareParenMap === undefined && !angleBracketed) {
+    memo.bareParenMap = buildLineBareParenMap(text, lineStart, lineEnd);
+  }
   return null;
 }
 
@@ -642,18 +769,91 @@ function safeDecodeUriComponent(raw: string): string {
   }
 }
 
-function encodeSpacesIfNeeded(
+function encodeNonAsciiIfOriginalEscaped(
+  segment: string,
+  preservePercentEncodedNonAscii: boolean,
+): string {
+  if (!preservePercentEncodedNonAscii) {
+    return segment;
+  }
+  let out = "";
+  for (let i = 0; i < segment.length; i += 1) {
+    const code = segment.charCodeAt(i);
+    if (code <= 0x7f) {
+      out += segment[i]!;
+      continue;
+    }
+    // Preserve UTF-16 surrogate pairs when percent-encoding non-ASCII characters.
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < segment.length) {
+      const next = segment.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += encodeURIComponent(segment.slice(i, i + 2));
+        i += 1;
+        continue;
+      }
+    }
+    try {
+      out += encodeURIComponent(segment[i]!);
+    } catch {
+      out += segment[i]!;
+    }
+  }
+  return out;
+}
+
+function encodeMarkdownDestinationPath(
   pathValue: string,
   angleBracketed: boolean,
-  originalHadPercent20: boolean,
+  originalRawTarget: string,
 ): string {
-  if (angleBracketed) {
-    return pathValue;
-  }
-  if (pathValue.includes(" ") || originalHadPercent20) {
-    return pathValue.replace(/ /g, "%20");
-  }
-  return pathValue;
+  const preservePercentEncodedNonAscii = /%[89A-Fa-f][0-9A-Fa-f]/.test(
+    originalRawTarget,
+  );
+  const segments = pathValue.split("/");
+  const encodedSegments = segments.map((seg) => {
+    if (seg === "." || seg === ".." || seg.length === 0) {
+      return seg;
+    }
+    // Encode ASCII reserved chars first so literal '%' becomes '%25' BEFORE percent-encoding non-ASCII UTF-8 bytes.
+    let asciiEncoded = "";
+    for (let i = 0; i < seg.length; i += 1) {
+      const ch = seg[i]!;
+      switch (ch) {
+        case "%":
+          asciiEncoded += "%25";
+          break;
+        case " ":
+          asciiEncoded += angleBracketed ? " " : "%20";
+          break;
+        case "#":
+          asciiEncoded += "%23";
+          break;
+        case "?":
+          asciiEncoded += "%3F";
+          break;
+        case "(":
+          asciiEncoded += angleBracketed ? "(" : "%28";
+          break;
+        case ")":
+          asciiEncoded += angleBracketed ? ")" : "%29";
+          break;
+        case "<":
+          asciiEncoded += angleBracketed ? "%3C" : "<";
+          break;
+        case ">":
+          asciiEncoded += angleBracketed ? "%3E" : ">";
+          break;
+        default:
+          asciiEncoded += ch;
+          break;
+      }
+    }
+    return encodeNonAsciiIfOriginalEscaped(
+      asciiEncoded,
+      preservePercentEncodedNonAscii,
+    );
+  });
+  return encodedSegments.join("/");
 }
 
 /**
@@ -714,10 +914,16 @@ export function extractVaultLinks(text: string): readonly ParsedVaultLink[] {
       continue;
     }
 
-    const failedTickLengths = new Set<number>();
-    let noDoubleCloseBracket = false;
-    let noClosingBracket = false;
-    let noClosingParen = false;
+    const memo: LineScanMemo = {
+      failedTickLengths: new Set<number>(),
+      noDoubleCloseBracket: false,
+      noClosingBracket: false,
+      noClosingAngle: false,
+      failedTitleQuotes: new Set<number>(),
+      lastCloseParenChecked: false,
+      lastCloseParenPos: -1,
+      bareParenMap: undefined,
+    };
 
     let i = lineStart;
     while (i < lineEnd) {
@@ -735,13 +941,13 @@ export function extractVaultLinks(text: string): readonly ParsedVaultLink[] {
         while (i + ticks < lineEnd && text.charCodeAt(i + ticks) === 0x60) {
           ticks += 1;
         }
-        if (!failedTickLengths.has(ticks)) {
+        if (!memo.failedTickLengths.has(ticks)) {
           const spanEnd = findMatchingBacktickSpanEnd(text, i, lineEnd, ticks);
           if (spanEnd !== -1) {
             i = spanEnd;
             continue;
           }
-          failedTickLengths.add(ticks);
+          memo.failedTickLengths.add(ticks);
         }
         i += ticks;
         continue;
@@ -756,7 +962,7 @@ export function extractVaultLinks(text: string): readonly ParsedVaultLink[] {
           text.charCodeAt(i + 2) === 0x5b);
 
       if (isWikilinkStart) {
-        if (!noDoubleCloseBracket) {
+        if (!memo.noDoubleCloseBracket) {
           const contentStart = isBang ? i + 3 : i + 2;
           const closePos = findClosingDoubleBracket(
             text,
@@ -810,7 +1016,7 @@ export function extractVaultLinks(text: string): readonly ParsedVaultLink[] {
             continue;
           }
           if (closePos === -2) {
-            noDoubleCloseBracket = true;
+            memo.noDoubleCloseBracket = true;
           }
         }
         i += isBang ? 2 : 1;
@@ -823,16 +1029,16 @@ export function extractVaultLinks(text: string): readonly ParsedVaultLink[] {
 
       if (isMarkdownLinkStart) {
         const openBracketPos = isBang ? i + 1 : i;
-        if (!noClosingBracket && !noClosingParen) {
+        if (!memo.noClosingBracket) {
           const labelScan = findClosingLabelBracket(
             text,
             openBracketPos,
             lineEnd,
-            failedTickLengths,
+            memo.failedTickLengths,
           );
           if (labelScan.closePos === -1) {
             if (!labelScan.hitNestedOpen) {
-              noClosingBracket = true;
+              memo.noClosingBracket = true;
             }
             i = openBracketPos + 1;
             continue;
@@ -845,8 +1051,10 @@ export function extractVaultLinks(text: string): readonly ParsedVaultLink[] {
           ) {
             const dest = parseMarkdownDestination(
               text,
+              lineStart,
               closeBracketPos + 1,
               lineEnd,
+              memo,
             );
             if (dest !== null) {
               const matchEnd = dest.closeParenPos + 1;
@@ -893,13 +1101,6 @@ export function extractVaultLinks(text: string): readonly ParsedVaultLink[] {
               }
               i = matchEnd;
               continue;
-            }
-            // No valid closing ')' for this '['; only set flag if no ')' exists at all on the rest of line.
-            if (
-              text.indexOf(")", closeBracketPos + 2) === -1 ||
-              text.indexOf(")", closeBracketPos + 2) >= lineEnd
-            ) {
-              noClosingParen = true;
             }
           }
         }
@@ -1282,10 +1483,10 @@ export function rewriteVaultLinks(
           formattedRef = rel;
         }
 
-        const encodedRef = encodeSpacesIfNeeded(
+        const encodedRef = encodeMarkdownDestinationPath(
           formattedRef,
           link.angleBracketed,
-          link.rawTarget.includes("%20"),
+          link.rawTarget,
         );
         if (encodedRef !== link.rawTarget) {
           nextTarget = encodedRef;

@@ -1718,28 +1718,67 @@ function planTargetedHints(options: {
     });
   }
 
-  const changes: ReconcileChangeItem[] = [];
-  const plannedMoves: TargetedPlanExecution["plannedMoves"] = [];
-  let hintsApplied = 0;
+  // Fixed-point pruning: iteratively drop any candidate whose destination is occupied by a locator
+  // that is not actually vacating in the surviving move set (e.g. multi-hop B -> C -> D where D is occupied).
+  const destLookupCache = new Map<string, DocLocatorRecord | undefined>();
+  const getExistingAtDest = (
+    sourceRefId: string,
+    canonicalPath: string,
+  ): DocLocatorRecord | undefined => {
+    const key = `${sourceRefId}\0${canonicalPath}`;
+    if (destLookupCache.has(key)) {
+      return destLookupCache.get(key);
+    }
+    const found = options.database.getActiveLocatorByPath(
+      sourceRefId,
+      canonicalPath,
+    );
+    destLookupCache.set(key, found);
+    return found;
+  };
 
-  for (const cand of candidates) {
-    if (!cand.isSamePath) {
-      const existingAtDest = options.database.getActiveLocatorByPath(
+  const vacatingDocIds = new Set<string>(
+    candidates
+      .filter((cand) => !cand.isSamePath)
+      .map((cand) => cand.oldLocator.docId),
+  );
+  const prunedCandidateIndices = new Set<number>();
+
+  let prunedAny = true;
+  while (prunedAny) {
+    prunedAny = false;
+    for (const cand of candidates) {
+      if (cand.isSamePath || prunedCandidateIndices.has(cand.index)) {
+        continue;
+      }
+      const existingAtDest = getExistingAtDest(
         cand.newSource.id,
         cand.newCanonicalPath,
       );
       if (
         existingAtDest !== undefined &&
-        !claimedOldDocIds.has(existingAtDest.docId)
+        !vacatingDocIds.has(existingAtDest.docId)
       ) {
+        prunedCandidateIndices.add(cand.index);
+        vacatingDocIds.delete(cand.oldLocator.docId);
         outcomeSlots[cand.index] = {
           hint: cand.hint,
           status: "fallback",
           docId: cand.oldLocator.docId,
           fallbackReason: "path-conflict",
         };
-        continue;
+        prunedAny = true;
       }
+    }
+  }
+
+  const changes: ReconcileChangeItem[] = [];
+  const plannedMoves: TargetedPlanExecution["plannedMoves"] = [];
+  let hintsApplied = 0;
+
+  for (const cand of candidates) {
+    if (prunedCandidateIndices.has(cand.index)) {
+      continue;
     }
 
     if (cand.isSamePath) {

@@ -271,10 +271,119 @@ describe("Dual-Syntax Link Extraction & Rewriting (@kveria/core)", () => {
     const elapsedMs = performance.now() - startMs;
     expect(links.map((l) => l.rawTarget)).toEqual(["ok"]);
     expect(elapsedMs).toBeLessThan(200);
+
+    // Unclosed Markdown paren/angle/title chains must also stay strictly O(N).
+    const unclosedParenChain = `${"[a](".repeat(20_000)}) [tail](ok.md)`;
+    const parenStartMs = performance.now();
+    const parenLinks = extractVaultLinks(unclosedParenChain);
+    expect(performance.now() - parenStartMs).toBeLessThan(200);
+    expect(parenLinks.map((l) => l.rawTarget)).toEqual(["ok.md"]);
+
+    const unclosedAngleChain = `${"[a](<".repeat(15_000)} [tail](ok.md)`;
+    const angleStartMs = performance.now();
+    const angleLinks = extractVaultLinks(unclosedAngleChain);
+    expect(performance.now() - angleStartMs).toBeLessThan(200);
+    expect(angleLinks.map((l) => l.rawTarget)).toEqual(["ok.md"]);
+  });
+
+  test("preserves percent-encoded reserved URL characters (#, ?, %, parens, spaces) in rewritten Markdown destinations", () => {
+    const source = [
+      "[Hash](dir/a%23b.md#sec)",
+      "[Query](dir/q%3F1.md#top)",
+      "[Percent](dir/100%25.md)",
+      "[Parens](dir/fn%281%29.md#s)",
+      "[Combo](dir/a%20b%23c%3Fd%25e%281%29.md#frag)",
+      "[NonAscii](dir/%E7%AC%94%E8%AE%B0%231.md#s)",
+    ].join("\n");
+
+    const rewritten = rewriteVaultLinks(source, {
+      sourcePath: "index.md",
+      moves: [
+        { oldPath: "dir/a#b.md", newPath: "new/a#b.md" },
+        { oldPath: "dir/q?1.md", newPath: "new/q?1.md" },
+        { oldPath: "dir/100%.md", newPath: "new/100%.md" },
+        { oldPath: "dir/fn(1).md", newPath: "new/fn(1).md" },
+        {
+          oldPath: "dir/a b#c?d%e(1).md",
+          newPath: "new/a b#c?d%e(1).md",
+        },
+        { oldPath: "dir/笔记#1.md", newPath: "new/笔记#1.md" },
+      ],
+    });
+
+    expect(rewritten.changed).toBe(true);
+    expect(rewritten.content).toBe(
+      [
+        "[Hash](new/a%23b.md#sec)",
+        "[Query](new/q%3F1.md#top)",
+        "[Percent](new/100%25.md)",
+        "[Parens](new/fn%281%29.md#s)",
+        "[Combo](new/a%20b%23c%3Fd%25e%281%29.md#frag)",
+        "[NonAscii](new/%E7%AC%94%E8%AE%B0%231.md#s)",
+      ].join("\n"),
+    );
   });
 });
 
 describe("Vault-Level Incoming Link Rewriter (@kveria/storage)", () => {
+  test("updates moved file outgoing relative links and root-anchored SourceRef links", () => {
+    const dir = makeTempDir();
+    const notesRoot = join(dir, "notes");
+    mkdirSync(join(notesRoot, "inbox"), { recursive: true });
+    mkdirSync(join(notesRoot, "archive", "2026"), { recursive: true });
+    mkdirSync(join(notesRoot, "refs"), { recursive: true });
+
+    // Sibling stays in inbox, moved note is already relocated on disk to archive/2026/moved.md.
+    writeFileSync(
+      join(notesRoot, "inbox", "sibling.md"),
+      "# Sibling\n",
+      "utf8",
+    );
+    const movedFilePath = join(notesRoot, "archive", "2026", "moved.md");
+    writeFileSync(
+      movedFilePath,
+      "Outgoing [Sibling](sibling.md#s1) and [Self](moved.md) and [Root](/refs/guide.md#r).\n",
+      "utf8",
+    );
+    const callerPath = join(notesRoot, "refs", "caller.md");
+    writeFileSync(
+      callerPath,
+      "Root [OldRoot](/inbox/moved.md#h) and [Rel](../inbox/moved.md#h).\n",
+      "utf8",
+    );
+
+    const manifest = makeManifest([
+      {
+        id: "src-notes",
+        label: "Notes",
+        rootUri: "./notes",
+        access: "read-write",
+        includeGlobs: ["**/*.md"],
+        excludeGlobs: [],
+      },
+    ]);
+
+    const res = rewriteVaultIncomingLinks({
+      manifest,
+      vaultBaseDir: dir,
+      moves: [
+        {
+          oldSourceRefId: "src-notes",
+          oldRelativePath: "inbox/moved.md",
+          newSourceRefId: "src-notes",
+          newRelativePath: "archive/2026/moved.md",
+        },
+      ],
+    });
+
+    expect(res.updatedFiles).toHaveLength(2);
+    expect(readFileSync(movedFilePath, "utf8")).toBe(
+      "Outgoing [Sibling](../../inbox/sibling.md#s1) and [Self](moved.md) and [Root](/refs/guide.md#r).\n",
+    );
+    expect(readFileSync(callerPath, "utf8")).toBe(
+      "Root [OldRoot](/archive/2026/moved.md#h) and [Rel](../archive/2026/moved.md#h).\n",
+    );
+  });
   test("updates read-write SourceRefs, skips read-only SourceRefs with clean reporting, and rejects symlinks", () => {
     const dir = makeTempDir();
     const rwNotesRoot = join(dir, "notes");

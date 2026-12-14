@@ -442,6 +442,7 @@ export function rewriteVaultIncomingLinks(
     readonly oldPath: string;
     readonly newPath: string;
   }> = [];
+  const moveByNewLocation = new Map<string, VaultSourceLinkMove>();
 
   for (const move of options.moves) {
     const oldRel = normalizeVaultRelativePath(move.oldRelativePath, {
@@ -450,12 +451,14 @@ export function rewriteVaultIncomingLinks(
     const newRel = normalizeVaultRelativePath(move.newRelativePath, {
       allowRootDot: false,
     });
-    normalizedMoves.push({
+    const normalizedMove: VaultSourceLinkMove = {
       oldSourceRefId: move.oldSourceRefId,
       oldRelativePath: oldRel,
       newSourceRefId: move.newSourceRefId,
       newRelativePath: newRel,
-    });
+    };
+    normalizedMoves.push(normalizedMove);
+    moveByNewLocation.set(`${move.newSourceRefId}\0${newRel}`, normalizedMove);
 
     const oldRoot = roots.get(move.oldSourceRefId);
     const newRoot = roots.get(move.newSourceRefId);
@@ -492,7 +495,11 @@ export function rewriteVaultIncomingLinks(
       continue;
     }
 
-    // 1. Wikilinks use Vault/SourceRef-relative paths and basename disambiguation.
+    const selfMove = moveByNewLocation.get(
+      `${file.sourceRefId}\0${file.relativePath}`,
+    );
+
+    // 1. Wikilinks and SourceRef-root-anchored Markdown links (`/dir/note.md`) use SourceRef-relative paths.
     // If another SourceRef moved a path that collides with an unmoved file in this file's own SourceRef, skip that move for logical wikilinks.
     const logicalMovesForFile = normalizedMoves
       .filter(
@@ -504,8 +511,13 @@ export function rewriteVaultIncomingLinks(
         oldPath: m.oldRelativePath,
         newPath: m.newRelativePath,
       }));
+    const logicalPrevSourcePath =
+      selfMove !== undefined && selfMove.oldSourceRefId === file.sourceRefId
+        ? selfMove.oldRelativePath
+        : file.relativePath;
     const logicalResult = rewriteVaultLinks(originalText, {
       sourcePath: file.relativePath,
+      previousSourcePath: logicalPrevSourcePath,
       moves: logicalMovesForFile,
       knownPaths: allKnownRelPaths,
       caseInsensitive,
@@ -513,25 +525,63 @@ export function rewriteVaultIncomingLinks(
     const wikilinkEdits = logicalResult.rewrites.filter(
       (r) => r.syntax === "wikilink",
     );
+    const sameSourceRootAnchoredIds = new Set<string>(
+      normalizedMoves
+        .filter(
+          (m) =>
+            m.oldSourceRefId === file.sourceRefId &&
+            m.newSourceRefId === file.sourceRefId,
+        )
+        .map((m) => `/${m.oldRelativePath}`),
+    );
+    const rootAnchoredMarkdownEdits = logicalResult.rewrites.filter((r) => {
+      if (r.syntax !== "markdown" || !r.oldTarget.startsWith("/")) {
+        return false;
+      }
+      let decodedTarget = r.oldTarget;
+      if (decodedTarget.includes("%")) {
+        try {
+          decodedTarget = decodeURIComponent(decodedTarget);
+        } catch {
+          // Keep raw target if percent escape is malformed.
+        }
+      }
+      return (
+        sameSourceRootAnchoredIds.has(decodedTarget) ||
+        sameSourceRootAnchoredIds.has(`${decodedTarget}.md`) ||
+        sameSourceRootAnchoredIds.has(`${decodedTarget}.markdown`)
+      );
+    });
 
-    // 2. Markdown relative links use real POSIX filesystem paths (supports both same-SourceRef and cross-SourceRef).
+    // 2. Relative Markdown links use real POSIX filesystem paths (supports same-SourceRef, cross-SourceRef, and moved-file outgoing links).
+    const selfOldRoot =
+      selfMove !== undefined ? roots.get(selfMove.oldSourceRefId) : undefined;
+    const absPrevSourcePath =
+      selfMove !== undefined && selfOldRoot !== undefined
+        ? toPosixPath(join(selfOldRoot.canonicalRoot, selfMove.oldRelativePath))
+        : toPosixPath(file.realFilePath);
     const absResult =
       absMoves.length > 0
         ? rewriteVaultLinks(originalText, {
             sourcePath: toPosixPath(file.realFilePath),
+            previousSourcePath: absPrevSourcePath,
             moves: absMoves,
             knownPaths: knownAbsPaths,
             caseInsensitive,
           })
         : undefined;
-    const markdownEdits =
+    const relativeMarkdownEdits =
       absResult !== undefined
-        ? absResult.rewrites.filter((r) => r.syntax === "markdown")
+        ? absResult.rewrites.filter(
+            (r) => r.syntax === "markdown" && !r.oldTarget.startsWith("/"),
+          )
         : [];
 
-    const combinedEdits = [...wikilinkEdits, ...markdownEdits].sort(
-      (a, b) => a.start - b.start || a.end - b.end,
-    );
+    const combinedEdits = [
+      ...wikilinkEdits,
+      ...rootAnchoredMarkdownEdits,
+      ...relativeMarkdownEdits,
+    ].sort((a, b) => a.start - b.start || a.end - b.end);
     if (combinedEdits.length === 0) {
       continue;
     }
