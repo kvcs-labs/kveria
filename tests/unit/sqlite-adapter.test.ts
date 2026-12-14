@@ -111,8 +111,10 @@ describe("SQLite Adapter & Vault Storage Ledger", () => {
       );
       expect(fkRows[0]?.foreign_keys).toBe(1);
 
-      expect(vaultDb.getAppliedMigrations()).toHaveLength(1);
-      expect(vaultDb.getAppliedMigrations()[0]?.version).toBe(
+      expect(vaultDb.getAppliedMigrations()).toHaveLength(
+        VAULT_MIGRATIONS.length,
+      );
+      expect(vaultDb.getAppliedMigrations().at(-1)?.version).toBe(
         VAULT_SCHEMA_VERSION,
       );
 
@@ -147,7 +149,7 @@ describe("SQLite Adapter & Vault Storage Ledger", () => {
         VAULT_MIGRATIONS,
         () => "2026-12-09T00:00:00.000Z",
       );
-      expect(first).toHaveLength(1);
+      expect(first).toHaveLength(VAULT_MIGRATIONS.length);
 
       const second = applyVaultMigrations(
         adapter,
@@ -160,7 +162,7 @@ describe("SQLite Adapter & Vault Storage Ledger", () => {
         applyVaultMigrations(adapter, [
           ...VAULT_MIGRATIONS,
           {
-            version: 2,
+            version: VAULT_SCHEMA_VERSION + 1,
             name: "broken_migration",
             upSql: [
               "CREATE TABLE partial_should_rollback (id INTEGER PRIMARY KEY);",
@@ -182,7 +184,9 @@ describe("SQLite Adapter & Vault Storage Ledger", () => {
           "SELECT version FROM schema_migrations ORDER BY version ASC",
         )
         .all();
-      expect(recorded).toEqual([{ version: 1 }]);
+      expect(recorded).toEqual(
+        VAULT_MIGRATIONS.map((migration) => ({ version: migration.version })),
+      );
 
       expect(() =>
         applyVaultMigrations(adapter, [

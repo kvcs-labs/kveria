@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { Database as BunSqliteDatabase } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -199,14 +200,30 @@ describe("@kvcs/core WASM Ledger & Hub-Free QCCE Pipeline", () => {
       db2.close();
     }
 
-    // Tamper with payload_sha256 in SQLite and verify openKvcsVaultLedger rejects it.
+    // Direct SQLite mutation is blocked by the single-writer guard; simulate
+    // offline file tampering via raw SQLite and verify openKvcsVaultLedger rejects it.
     const db3 = await openVaultDatabase({ filename: dbFile });
     try {
-      db3.adapter
-        .prepare(
-          "UPDATE kvcs_commits SET payload_sha256 = ? WHERE commit_seq = 1",
-        )
-        .run("f".repeat(64));
+      expect(() =>
+        db3.adapter
+          .prepare(
+            "UPDATE kvcs_commits SET payload_sha256 = ? WHERE commit_seq = 1",
+          )
+          .run("f".repeat(64)),
+      ).toThrow(/KVCS|direct SQLite mutations/i);
+
+      const rawDb = new BunSqliteDatabase(dbFile);
+      try {
+        rawDb.exec("DROP TRIGGER IF EXISTS trg_kvcs_commits_guard_update;");
+        rawDb
+          .prepare(
+            "UPDATE kvcs_commits SET payload_sha256 = ? WHERE commit_seq = 1",
+          )
+          .run("f".repeat(64));
+      } finally {
+        rawDb.close();
+      }
+
       let tamperError: unknown;
       try {
         await openKvcsVaultLedger({

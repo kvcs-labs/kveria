@@ -1,12 +1,25 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import {
+  createGuardedSqliteAdapter,
+  getKvcsWriterLeaseInfoForDatabase,
+  KvcsLedgerGuardError,
+  type KvcsLedgerGuardErrorCode,
+  type KvcsWriterLease,
+  type KvcsWriterLeaseInfo,
+  releaseKvcsWriterLeaseForDatabase,
+  verifyKvcsWriterLeaseForDatabase,
+} from "./kvcs-ledger-guard.ts";
+import {
   openSqliteAdapter,
   type SqliteAdapter,
   type SqliteDriverKind,
   type SqliteRow,
 } from "./sqlite-adapter.ts";
 import { VAULT_MIGRATIONS, type VaultMigration } from "./vault-schema.ts";
+
+export { KvcsLedgerGuardError };
+export type { KvcsLedgerGuardErrorCode, KvcsWriterLease, KvcsWriterLeaseInfo };
 
 /** Recorded schema migration entry read from `schema_migrations`. */
 export interface AppliedMigration {
@@ -67,6 +80,88 @@ export interface FtsChunkHit {
   readonly rank: number;
 }
 
+/** Directed parent edge linking a child KVCS commit to an ordered parent commit. */
+export interface KvcsCommitParentEdge {
+  readonly commitId: string;
+  readonly parentId: string;
+  readonly parentSeq: number | null;
+  readonly ordinal: number;
+}
+
+/** Persisted KVCS commit metadata and ordered parent IDs read from SQLite. */
+export interface KvcsCommitRecord {
+  readonly commitSeq: number;
+  readonly commitId: string;
+  readonly parentSeq: number | null;
+  readonly parentIds: readonly string[];
+  readonly author: string;
+  readonly payloadJson: string;
+  readonly payloadSha256: string;
+  readonly createdAt: string;
+}
+
+/** Summary of a multi-parent merge commit stored in `kvcs_commits` and `kvcs_commit_parents`. */
+export interface KvcsMergeCommitRecord {
+  readonly commitSeq: number;
+  readonly commitId: string;
+  readonly parentCount: number;
+  readonly parentIds: readonly string[];
+  readonly author: string;
+  readonly createdAt: string;
+}
+
+/** Options controlling bounded SQLite recursive CTE traversal across `kvcs_commit_parents`. */
+export interface KvcsDagTraversalOptions {
+  readonly maxDepth?: number;
+  readonly includeSelf?: boolean;
+  readonly limit?: number;
+}
+
+/** Commit node returned by bounded ancestor or descendant DAG closure queries. */
+export interface KvcsCommitClosureNode {
+  readonly commitSeq: number;
+  readonly commitId: string;
+  readonly parentSeq: number | null;
+  readonly author: string;
+  readonly createdAt: string;
+  readonly depth: number;
+}
+
+/** Options for SQL-native ancestor citation closure lookup without JSON table scans. */
+export interface KvcsCitationClosureOptions {
+  readonly commitId: string;
+  readonly maxDepth?: number;
+  readonly includeRetracted?: boolean;
+  readonly limit?: number;
+}
+
+/** Grounded chunk and document locator entry reachable in a commit's causal ancestor DAG. */
+export interface KvcsCitationClosureEntry {
+  readonly commitSeq: number;
+  readonly commitId: string;
+  readonly depth: number;
+  readonly docId: string;
+  readonly canonicalPath: string;
+  readonly docStatus: DocLocatorStatus;
+  readonly chunkId: string;
+  readonly chunkIndex: number;
+  readonly startOffset: number;
+  readonly endOffset: number;
+  readonly quoteSha256: string;
+}
+
+/** Verified commit payload persisted atomically to `kvcs_commits` and `kvcs_commit_parents`. */
+export interface PersistKvcsCommitInput {
+  readonly commitSeq: number;
+  readonly commitId: string;
+  readonly parentSeq: number | null;
+  readonly parentIds: readonly string[];
+  readonly author: string;
+  readonly payloadJson: string;
+  readonly payloadSha256: string;
+  readonly createdAt: string;
+}
+
 /** Supported SQLite WAL checkpoint modes. */
 export type WalCheckpointMode = "PASSIVE" | "FULL" | "RESTART" | "TRUNCATE";
 
@@ -85,6 +180,7 @@ export interface VaultDatabase {
   readonly adapter: SqliteAdapter;
   readonly driver: SqliteDriverKind;
   readonly filename: string;
+  readonly isReadonly: boolean;
 
   /**
    * Queries the active SQLite `journal_mode` PRAGMA value.
@@ -169,6 +265,106 @@ export interface VaultDatabase {
   searchChunksFts(query: string, limit?: number): readonly FtsChunkHit[];
 
   /**
+   * Returns metadata for the active exclusive `@kvcs/core` writer lease, if any.
+   *
+   * @returns Active writer lease metadata or `null` when no writer lease is held.
+   */
+  getKvcsWriterLease(): KvcsWriterLeaseInfo | null;
+
+  /**
+   * Atomically persists a `@kvcs/core`-validated commit into `kvcs_commits` and
+   * its ordered parent edges into `kvcs_commit_parents`. Requires an active
+   * exclusive `KvcsWriterLease` bound to this `VaultDatabase`.
+   *
+   * @param commit Verified commit record and ordered `parentIds`.
+   * @param lease Exclusive writer lease issued to `@kvcs/core` `KvcsVaultLedger`.
+   * @throws {KvcsLedgerGuardError} If the database is read-only, the lease is invalid/expired, or parent edges are invalid.
+   */
+  appendKvcsCommit(
+    commit: PersistKvcsCommitInput,
+    lease: KvcsWriterLease,
+  ): void;
+
+  /**
+   * Lists persisted KVCS commits ordered by ascending `commit_seq` with ordered
+   * `parentIds` joined from `kvcs_commit_parents`.
+   *
+   * @returns Ordered commit records.
+   */
+  listKvcsCommits(): readonly KvcsCommitRecord[];
+
+  /**
+   * Fetches a single persisted KVCS commit and its ordered parent IDs by `commitId`.
+   *
+   * @param commitId Target commit identifier.
+   * @returns Commit record or `undefined` when absent.
+   */
+  getKvcsCommitById(commitId: string): KvcsCommitRecord | undefined;
+
+  /**
+   * Returns direct parent edges for `commitId` strictly ordered by `ordinal ASC`.
+   *
+   * @param commitId Child commit identifier.
+   * @returns Ordered parent edge records.
+   */
+  getKvcsCommitParents(commitId: string): readonly KvcsCommitParentEdge[];
+
+  /**
+   * Returns direct child edges referencing `commitId` as a parent.
+   *
+   * @param commitId Parent commit identifier.
+   * @returns Child edge records ordered by child `commit_seq ASC`, `ordinal ASC`.
+   */
+  getKvcsCommitChildren(commitId: string): readonly KvcsCommitParentEdge[];
+
+  /**
+   * Lists all multi-parent merge commits (`>= 2` parents) with parent IDs ordered by `ordinal`.
+   *
+   * @returns Merge commit summaries ordered by ascending `commitSeq`.
+   */
+  listKvcsMergeCommits(): readonly KvcsMergeCommitRecord[];
+
+  /**
+   * Computes bounded causal ancestor closure for `commitId` via a SQLite
+   * `WITH RECURSIVE` query over `kvcs_commit_parents`.
+   *
+   * @param commitId Starting commit identifier.
+   * @param options Traversal bounds (`maxDepth`, `includeSelf`, `limit`).
+   * @returns Deduplicated ancestor commits ordered by shortest `depth ASC`, `commitSeq DESC`.
+   * @throws {Error} If `commitId` is blank or traversal bounds are invalid.
+   */
+  getKvcsCommitAncestors(
+    commitId: string,
+    options?: KvcsDagTraversalOptions,
+  ): readonly KvcsCommitClosureNode[];
+
+  /**
+   * Computes bounded descendant closure for `commitId` via a SQLite
+   * `WITH RECURSIVE` query over `idx_kvcs_commit_parents_parent`.
+   *
+   * @param commitId Starting commit identifier.
+   * @param options Traversal bounds (`maxDepth`, `includeSelf`, `limit`).
+   * @returns Deduplicated descendant commits ordered by shortest `depth ASC`, `commitSeq ASC`.
+   * @throws {Error} If `commitId` is blank or traversal bounds are invalid.
+   */
+  getKvcsCommitDescendants(
+    commitId: string,
+    options?: KvcsDagTraversalOptions,
+  ): readonly KvcsCommitClosureNode[];
+
+  /**
+   * Resolves grounded document chunks and locators reachable along the causal
+   * ancestor DAG of `options.commitId` using indexed SQL joins (no full-table JSON scans).
+   *
+   * @param options Target commit ID, traversal depth limit, and retraction filter.
+   * @returns Reachable chunk and document locator records ordered by `depth ASC`.
+   * @throws {Error} If `options.commitId` is blank or bounds are invalid.
+   */
+  getKvcsCitationClosure(
+    options: KvcsCitationClosureOptions,
+  ): readonly KvcsCitationClosureEntry[];
+
+  /**
    * Executes a `PRAGMA wal_checkpoint(<mode>)` against the ledger.
    *
    * @param mode Checkpoint mode (default `"TRUNCATE"`).
@@ -176,12 +372,15 @@ export interface VaultDatabase {
   checkpointWal(mode?: WalCheckpointMode): void;
 
   /**
-   * Truncates the WAL (when writable and file-backed) and closes the database.
+   * Releases any active KVCS writer lease, truncates the WAL (when writable and
+   * file-backed), and closes the database.
    */
   close(): void;
 }
 
 const DEFAULT_SEARCH_LIMIT = 20;
+const DEFAULT_DAG_MAX_DEPTH = 64;
+const DEFAULT_DAG_LIMIT = 512;
 const FTS_TOKEN_PATTERN = /[\p{L}\p{N}]+/gu;
 
 function parseStringArrayJson(rawJson: string): string[] {
@@ -247,6 +446,80 @@ function resolveWalCheckpointPragma(mode: WalCheckpointMode): string {
       return "wal_checkpoint(TRUNCATE)";
     default:
       throw new Error(`Unsupported WAL checkpoint mode: ${String(mode)}`);
+  }
+}
+
+function validateDagTraversalBounds(
+  commitId: string,
+  options?: KvcsDagTraversalOptions,
+): {
+  readonly commitId: string;
+  readonly maxDepth: number;
+  readonly includeSelf: number;
+  readonly limit: number;
+} {
+  if (commitId.trim().length === 0) {
+    throw new Error("KVCS DAG query requires a non-empty commitId.");
+  }
+  const maxDepth = options?.maxDepth ?? DEFAULT_DAG_MAX_DEPTH;
+  if (!Number.isInteger(maxDepth) || maxDepth < 0) {
+    throw new Error(
+      `KVCS DAG traversal maxDepth must be a non-negative integer; received ${String(maxDepth)}.`,
+    );
+  }
+  const limit = options?.limit ?? DEFAULT_DAG_LIMIT;
+  if (!Number.isInteger(limit) || limit <= 0) {
+    throw new Error(
+      `KVCS DAG traversal limit must be a positive integer; received ${String(limit)}.`,
+    );
+  }
+  return {
+    commitId,
+    maxDepth,
+    includeSelf: options?.includeSelf ? 1 : 0,
+    limit,
+  };
+}
+
+function validatePersistKvcsCommitInput(commit: PersistKvcsCommitInput): void {
+  if (!Number.isInteger(commit.commitSeq) || commit.commitSeq <= 0) {
+    throw new KvcsLedgerGuardError(
+      "INVALID_COMMIT_PARENT",
+      `KVCS commitSeq must be a positive integer; received ${String(commit.commitSeq)}.`,
+    );
+  }
+  if (
+    commit.commitId.trim().length === 0 ||
+    commit.author.trim().length === 0 ||
+    commit.payloadSha256.trim().length === 0 ||
+    commit.createdAt.trim().length === 0
+  ) {
+    throw new KvcsLedgerGuardError(
+      "INVALID_COMMIT_PARENT",
+      "KVCS commit requires non-empty commitId, author, payloadSha256, and createdAt.",
+    );
+  }
+  const seenParents = new Set<string>();
+  for (const parentId of commit.parentIds) {
+    if (parentId.trim().length === 0) {
+      throw new KvcsLedgerGuardError(
+        "INVALID_COMMIT_PARENT",
+        `KVCS commit "${commit.commitId}" contains an empty parentId.`,
+      );
+    }
+    if (parentId === commit.commitId) {
+      throw new KvcsLedgerGuardError(
+        "INVALID_COMMIT_PARENT",
+        `KVCS commit "${commit.commitId}" cannot list itself as a parent.`,
+      );
+    }
+    if (seenParents.has(parentId)) {
+      throw new KvcsLedgerGuardError(
+        "INVALID_COMMIT_PARENT",
+        `KVCS commit "${commit.commitId}" contains duplicate parentId "${parentId}".`,
+      );
+    }
+    seenParents.add(parentId);
   }
 }
 
@@ -358,6 +631,7 @@ export async function openVaultDatabase(
     readonly: isReadonly,
     busyTimeoutMs: options.busyTimeoutMs,
   });
+  const guardedAdapter = createGuardedSqliteAdapter(adapter);
 
   let closed = false;
 
@@ -375,10 +649,11 @@ export async function openVaultDatabase(
       adapter.pragma(resolveWalCheckpointPragma(mode));
     };
 
-    return {
-      adapter,
+    const vaultDb: VaultDatabase = {
+      adapter: guardedAdapter,
       driver: adapter.driver,
       filename: adapter.filename,
+      isReadonly,
 
       getJournalMode(): string {
         const rows = adapter.pragma<{ journal_mode: string }>("journal_mode");
@@ -629,6 +904,512 @@ export async function openVaultDatabase(
         }));
       },
 
+      getKvcsWriterLease(): KvcsWriterLeaseInfo | null {
+        return getKvcsWriterLeaseInfoForDatabase(vaultDb, adapter.filename);
+      },
+
+      appendKvcsCommit(
+        commit: PersistKvcsCommitInput,
+        lease: KvcsWriterLease,
+      ): void {
+        if (isReadonly) {
+          throw new KvcsLedgerGuardError(
+            "READONLY_LEDGER",
+            "Cannot appendKvcsCommit on a read-only VaultDatabase.",
+          );
+        }
+        validatePersistKvcsCommitInput(commit);
+        const runtimeToken = verifyKvcsWriterLeaseForDatabase(vaultDb, lease);
+
+        adapter.transaction(() => {
+          adapter
+            .prepare(
+              "UPDATE kvcs_ledger_guard SET writer_token = ? WHERE guard_id = 1",
+            )
+            .run(runtimeToken);
+          try {
+            adapter
+              .prepare(
+                `INSERT INTO kvcs_commits (
+                   commit_seq,
+                   commit_id,
+                   parent_seq,
+                   author,
+                   payload_json,
+                   payload_sha256,
+                   created_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+              )
+              .run(
+                commit.commitSeq,
+                commit.commitId,
+                commit.parentSeq,
+                commit.author,
+                commit.payloadJson,
+                commit.payloadSha256,
+                commit.createdAt,
+              );
+
+            if (commit.parentIds.length > 0) {
+              const insertParentStmt = adapter.prepare(
+                `INSERT INTO kvcs_commit_parents (
+                   commit_id,
+                   parent_id,
+                   ordinal
+                 ) VALUES (?, ?, ?)`,
+              );
+              for (
+                let ordinal = 0;
+                ordinal < commit.parentIds.length;
+                ordinal += 1
+              ) {
+                insertParentStmt.run(
+                  commit.commitId,
+                  commit.parentIds[ordinal]!,
+                  ordinal,
+                );
+              }
+            }
+          } finally {
+            adapter
+              .prepare(
+                "UPDATE kvcs_ledger_guard SET writer_token = NULL WHERE guard_id = 1",
+              )
+              .run();
+          }
+        });
+      },
+
+      listKvcsCommits(): readonly KvcsCommitRecord[] {
+        const commitRows = adapter
+          .prepare<{
+            commit_seq: number;
+            commit_id: string;
+            parent_seq: number | null;
+            author: string;
+            payload_json: string;
+            payload_sha256: string;
+            created_at: string;
+          }>(
+            `SELECT
+               commit_seq,
+               commit_id,
+               parent_seq,
+               author,
+               payload_json,
+               payload_sha256,
+               created_at
+             FROM kvcs_commits
+             ORDER BY commit_seq ASC`,
+          )
+          .all();
+
+        const parentRows = adapter
+          .prepare<{
+            commit_id: string;
+            parent_id: string;
+            ordinal: number;
+          }>(
+            `SELECT commit_id, parent_id, ordinal
+             FROM kvcs_commit_parents
+             ORDER BY commit_id ASC, ordinal ASC`,
+          )
+          .all();
+
+        const parentsByCommitId = new Map<string, string[]>();
+        for (const row of parentRows) {
+          const cid = String(row.commit_id);
+          let list = parentsByCommitId.get(cid);
+          if (list === undefined) {
+            list = [];
+            parentsByCommitId.set(cid, list);
+          }
+          list.push(String(row.parent_id));
+        }
+
+        return commitRows.map((row) => {
+          const commitId = String(row.commit_id);
+          return {
+            commitSeq: Number(row.commit_seq),
+            commitId,
+            parentSeq: row.parent_seq === null ? null : Number(row.parent_seq),
+            parentIds: parentsByCommitId.get(commitId) ?? [],
+            author: String(row.author),
+            payloadJson: String(row.payload_json),
+            payloadSha256: String(row.payload_sha256),
+            createdAt: String(row.created_at),
+          };
+        });
+      },
+
+      getKvcsCommitById(commitId: string): KvcsCommitRecord | undefined {
+        const row = adapter
+          .prepare<{
+            commit_seq: number;
+            commit_id: string;
+            parent_seq: number | null;
+            author: string;
+            payload_json: string;
+            payload_sha256: string;
+            created_at: string;
+          }>(
+            `SELECT
+               commit_seq,
+               commit_id,
+               parent_seq,
+               author,
+               payload_json,
+               payload_sha256,
+               created_at
+             FROM kvcs_commits
+             WHERE commit_id = ?`,
+          )
+          .get(commitId);
+        if (row === undefined) {
+          return undefined;
+        }
+        const parentRows = adapter
+          .prepare<{ parent_id: string }>(
+            `SELECT parent_id
+             FROM kvcs_commit_parents
+             WHERE commit_id = ?
+             ORDER BY ordinal ASC`,
+          )
+          .all(commitId);
+        return {
+          commitSeq: Number(row.commit_seq),
+          commitId: String(row.commit_id),
+          parentSeq: row.parent_seq === null ? null : Number(row.parent_seq),
+          parentIds: parentRows.map((p) => String(p.parent_id)),
+          author: String(row.author),
+          payloadJson: String(row.payload_json),
+          payloadSha256: String(row.payload_sha256),
+          createdAt: String(row.created_at),
+        };
+      },
+
+      getKvcsCommitParents(commitId: string): readonly KvcsCommitParentEdge[] {
+        const rows = adapter
+          .prepare<{
+            commit_id: string;
+            parent_id: string;
+            parent_seq: number | null;
+            ordinal: number;
+          }>(
+            `SELECT
+               p.commit_id,
+               p.parent_id,
+               pc.commit_seq AS parent_seq,
+               p.ordinal
+             FROM kvcs_commit_parents AS p
+             JOIN kvcs_commits AS pc ON pc.commit_id = p.parent_id
+             WHERE p.commit_id = ?
+             ORDER BY p.ordinal ASC`,
+          )
+          .all(commitId);
+        return rows.map((row) => ({
+          commitId: String(row.commit_id),
+          parentId: String(row.parent_id),
+          parentSeq: row.parent_seq === null ? null : Number(row.parent_seq),
+          ordinal: Number(row.ordinal),
+        }));
+      },
+
+      getKvcsCommitChildren(commitId: string): readonly KvcsCommitParentEdge[] {
+        const rows = adapter
+          .prepare<{
+            commit_id: string;
+            parent_id: string;
+            parent_seq: number | null;
+            ordinal: number;
+          }>(
+            `SELECT
+               p.commit_id,
+               p.parent_id,
+               pc.commit_seq AS parent_seq,
+               p.ordinal
+             FROM kvcs_commit_parents AS p
+             JOIN kvcs_commits AS cc ON cc.commit_id = p.commit_id
+             LEFT JOIN kvcs_commits AS pc ON pc.commit_id = p.parent_id
+             WHERE p.parent_id = ?
+             ORDER BY cc.commit_seq ASC, p.ordinal ASC`,
+          )
+          .all(commitId);
+        return rows.map((row) => ({
+          commitId: String(row.commit_id),
+          parentId: String(row.parent_id),
+          parentSeq: row.parent_seq === null ? null : Number(row.parent_seq),
+          ordinal: Number(row.ordinal),
+        }));
+      },
+
+      listKvcsMergeCommits(): readonly KvcsMergeCommitRecord[] {
+        const rows = adapter
+          .prepare<{
+            commit_seq: number;
+            commit_id: string;
+            author: string;
+            created_at: string;
+            parent_id: string;
+            ordinal: number;
+          }>(
+            `SELECT
+               c.commit_seq,
+               c.commit_id,
+               c.author,
+               c.created_at,
+               p.parent_id,
+               p.ordinal
+             FROM kvcs_commits AS c
+             JOIN kvcs_commit_parents AS p ON p.commit_id = c.commit_id
+             WHERE c.commit_id IN (
+               SELECT commit_id
+               FROM kvcs_commit_parents
+               GROUP BY commit_id
+               HAVING COUNT(*) >= 2
+             )
+             ORDER BY c.commit_seq ASC, p.ordinal ASC`,
+          )
+          .all();
+
+        const grouped = new Map<
+          string,
+          {
+            readonly commitSeq: number;
+            readonly commitId: string;
+            readonly author: string;
+            readonly createdAt: string;
+            readonly parentIds: string[];
+          }
+        >();
+
+        for (const row of rows) {
+          const cid = String(row.commit_id);
+          let entry = grouped.get(cid);
+          if (entry === undefined) {
+            entry = {
+              commitSeq: Number(row.commit_seq),
+              commitId: cid,
+              author: String(row.author),
+              createdAt: String(row.created_at),
+              parentIds: [],
+            };
+            grouped.set(cid, entry);
+          }
+          entry.parentIds.push(String(row.parent_id));
+        }
+
+        return [...grouped.values()].map((entry) => ({
+          commitSeq: entry.commitSeq,
+          commitId: entry.commitId,
+          parentCount: entry.parentIds.length,
+          parentIds: entry.parentIds,
+          author: entry.author,
+          createdAt: entry.createdAt,
+        }));
+      },
+
+      getKvcsCommitAncestors(
+        commitId: string,
+        traversalOptions?: KvcsDagTraversalOptions,
+      ): readonly KvcsCommitClosureNode[] {
+        const bounds = validateDagTraversalBounds(commitId, traversalOptions);
+        const rows = adapter
+          .prepare<{
+            commit_seq: number;
+            commit_id: string;
+            parent_seq: number | null;
+            author: string;
+            created_at: string;
+            depth: number;
+          }>(
+            `WITH RECURSIVE ancestors(commit_id, depth, path) AS (
+               SELECT c.commit_id, 0, char(31) || c.commit_id || char(31)
+               FROM kvcs_commits AS c
+               WHERE c.commit_id = ?
+               UNION ALL
+               SELECT p.parent_id, a.depth + 1, a.path || p.parent_id || char(31)
+               FROM kvcs_commit_parents AS p
+               JOIN ancestors AS a ON a.commit_id = p.commit_id
+               WHERE a.depth < ?
+                 AND instr(a.path, char(31) || p.parent_id || char(31)) = 0
+             ),
+             dedup_ancestors AS (
+               SELECT commit_id, MIN(depth) AS depth
+               FROM ancestors
+               WHERE (? = 1 OR depth > 0)
+               GROUP BY commit_id
+             )
+             SELECT
+               c.commit_seq,
+               c.commit_id,
+               c.parent_seq,
+               c.author,
+               c.created_at,
+               da.depth
+             FROM dedup_ancestors AS da
+             JOIN kvcs_commits AS c ON c.commit_id = da.commit_id
+             ORDER BY da.depth ASC, c.commit_seq DESC
+             LIMIT ?`,
+          )
+          .all(
+            bounds.commitId,
+            bounds.maxDepth,
+            bounds.includeSelf,
+            bounds.limit,
+          );
+
+        return rows.map((row) => ({
+          commitSeq: Number(row.commit_seq),
+          commitId: String(row.commit_id),
+          parentSeq: row.parent_seq === null ? null : Number(row.parent_seq),
+          author: String(row.author),
+          createdAt: String(row.created_at),
+          depth: Number(row.depth),
+        }));
+      },
+
+      getKvcsCommitDescendants(
+        commitId: string,
+        traversalOptions?: KvcsDagTraversalOptions,
+      ): readonly KvcsCommitClosureNode[] {
+        const bounds = validateDagTraversalBounds(commitId, traversalOptions);
+        const rows = adapter
+          .prepare<{
+            commit_seq: number;
+            commit_id: string;
+            parent_seq: number | null;
+            author: string;
+            created_at: string;
+            depth: number;
+          }>(
+            `WITH RECURSIVE descendants(commit_id, depth, path) AS (
+               SELECT c.commit_id, 0, char(31) || c.commit_id || char(31)
+               FROM kvcs_commits AS c
+               WHERE c.commit_id = ?
+               UNION ALL
+               SELECT p.commit_id, d.depth + 1, d.path || p.commit_id || char(31)
+               FROM kvcs_commit_parents AS p
+               JOIN descendants AS d ON d.commit_id = p.parent_id
+               WHERE d.depth < ?
+                 AND instr(d.path, char(31) || p.commit_id || char(31)) = 0
+             ),
+             dedup_descendants AS (
+               SELECT commit_id, MIN(depth) AS depth
+               FROM descendants
+               WHERE (? = 1 OR depth > 0)
+               GROUP BY commit_id
+             )
+             SELECT
+               c.commit_seq,
+               c.commit_id,
+               c.parent_seq,
+               c.author,
+               c.created_at,
+               dd.depth
+             FROM dedup_descendants AS dd
+             JOIN kvcs_commits AS c ON c.commit_id = dd.commit_id
+             ORDER BY dd.depth ASC, c.commit_seq ASC
+             LIMIT ?`,
+          )
+          .all(
+            bounds.commitId,
+            bounds.maxDepth,
+            bounds.includeSelf,
+            bounds.limit,
+          );
+
+        return rows.map((row) => ({
+          commitSeq: Number(row.commit_seq),
+          commitId: String(row.commit_id),
+          parentSeq: row.parent_seq === null ? null : Number(row.parent_seq),
+          author: String(row.author),
+          createdAt: String(row.created_at),
+          depth: Number(row.depth),
+        }));
+      },
+
+      getKvcsCitationClosure(
+        citationOptions: KvcsCitationClosureOptions,
+      ): readonly KvcsCitationClosureEntry[] {
+        const bounds = validateDagTraversalBounds(citationOptions.commitId, {
+          maxDepth: citationOptions.maxDepth,
+          limit: citationOptions.limit,
+        });
+        const includeRetracted = citationOptions.includeRetracted ? 1 : 0;
+
+        const rows = adapter
+          .prepare<{
+            commit_seq: number;
+            commit_id: string;
+            depth: number;
+            doc_id: string;
+            canonical_path: string;
+            doc_status: string;
+            chunk_id: string;
+            chunk_index: number;
+            start_offset: number;
+            end_offset: number;
+            quote_sha256: string;
+          }>(
+            `WITH RECURSIVE ancestor_closure(commit_id, depth, path) AS (
+               SELECT c.commit_id, 0, char(31) || c.commit_id || char(31)
+               FROM kvcs_commits AS c
+               WHERE c.commit_id = ?
+               UNION ALL
+               SELECT p.parent_id, ac.depth + 1, ac.path || p.parent_id || char(31)
+               FROM kvcs_commit_parents AS p
+               JOIN ancestor_closure AS ac ON ac.commit_id = p.commit_id
+               WHERE ac.depth < ?
+                 AND instr(ac.path, char(31) || p.parent_id || char(31)) = 0
+             ),
+             dedup_closure AS (
+               SELECT commit_id, MIN(depth) AS depth
+               FROM ancestor_closure
+               GROUP BY commit_id
+             )
+             SELECT
+               c.commit_seq,
+               c.commit_id,
+               dc.depth,
+               dl.doc_id,
+               dl.canonical_path,
+               dl.status AS doc_status,
+               sc.chunk_id,
+               sc.chunk_index,
+               sc.start_offset,
+               sc.end_offset,
+               sc.quote_sha256
+             FROM dedup_closure AS dc
+             JOIN kvcs_commits AS c ON c.commit_id = dc.commit_id
+             JOIN source_chunks AS sc ON sc.commit_seq = c.commit_seq
+             JOIN doc_locators AS dl ON dl.doc_id = sc.doc_id
+             WHERE (? = 1 OR dl.status <> 'retracted')
+             ORDER BY dc.depth ASC, c.commit_seq DESC, dl.canonical_path ASC, sc.chunk_index ASC
+             LIMIT ?`,
+          )
+          .all(
+            bounds.commitId,
+            bounds.maxDepth,
+            includeRetracted,
+            bounds.limit,
+          );
+
+        return rows.map((row) => ({
+          commitSeq: Number(row.commit_seq),
+          commitId: String(row.commit_id),
+          depth: Number(row.depth),
+          docId: String(row.doc_id),
+          canonicalPath: String(row.canonical_path),
+          docStatus: String(row.doc_status) as DocLocatorStatus,
+          chunkId: String(row.chunk_id),
+          chunkIndex: Number(row.chunk_index),
+          startOffset: Number(row.start_offset),
+          endOffset: Number(row.end_offset),
+          quoteSha256: String(row.quote_sha256),
+        }));
+      },
+
       checkpointWal,
 
       close(): void {
@@ -636,6 +1417,7 @@ export async function openVaultDatabase(
           return;
         }
         closed = true;
+        releaseKvcsWriterLeaseForDatabase(vaultDb);
         if (!isReadonly && filename !== ":memory:") {
           try {
             checkpointWal("TRUNCATE");
@@ -646,6 +1428,8 @@ export async function openVaultDatabase(
         adapter.close();
       },
     };
+
+    return vaultDb;
   } catch (error: unknown) {
     try {
       adapter.close();
