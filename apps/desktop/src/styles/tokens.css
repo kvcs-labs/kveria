@@ -387,10 +387,26 @@ button:disabled {
 }
 
 .kveria-settings-nav-btn[aria-current="location"],
+.kveria-settings-nav-btn[aria-selected="true"],
 .kveria-settings-nav-btn[data-active="true"] {
   background-color: var(--md-secondary-container);
   color: var(--md-on-secondary-container);
   font-weight: 600;
+}
+
+.kveria-settings-nav-btn[aria-selected="true"]::after,
+.kveria-emoji-category-tab[aria-selected="true"]::after {
+  content: none;
+}
+
+.kveria-color-input {
+  width: 1.75rem;
+  height: 1.75rem;
+  padding: 0.1rem;
+  border-radius: var(--kveria-radius-pill);
+  border: 1px solid var(--md-outline-variant);
+  background-color: var(--md-surface-container-lowest);
+  cursor: pointer;
 }
 
 .kveria-accent-swatch {
@@ -652,6 +668,13 @@ dialog[open]::backdrop {
   dialog[open]::backdrop {
     background-color: oklch(15% 0.01 255 / 0);
   }
+}
+
+dialog.kveria-onboarding-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--kveria-radius-lg);
+  box-shadow: var(--md-shadow-2);
 }
 
 dialog.kveria-settings-dialog,

@@ -24,11 +24,23 @@ export {
 } from "./error-sanitizer.ts";
 export {
   ACCENT_SEED_LIST,
+  AccentColorPalette,
+  EMOJI_GROUP_LIST,
   EmojiAvatarPicker,
+  MAX_AVATAR_DIMENSION_PX,
+  MAX_AVATAR_OUTPUT_BYTES,
+  MAX_AVATAR_UPLOAD_BYTES,
   ProfileAvatarBadge,
+  compressRasterImageFile,
+  estimateDataUrlDecodedBytes,
   searchOfflineEmojis,
+  type AccentColorPaletteProps,
   type EmojiAvatarPickerProps,
+  type ImageCompressionDeps,
+  type ImageCompressionResult,
+  type LoadedImageDimensions,
   type OfflineEmojiEntry,
+  type OffscreenCanvasLike,
   type ProfileAvatarBadgeProps,
 } from "./EmojiAvatarPicker.tsx";
 export {

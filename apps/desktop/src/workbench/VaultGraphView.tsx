@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import {
   KnowledgeGraphModel,
   MemoryDataSource,
@@ -9,11 +15,12 @@ import {
 } from "@vectojs/knowledge-graph/model";
 
 export { KnowledgeGraphModel, MemoryDataSource };
-import type {
-  AccentSeedId,
-  LocaleId,
-  VaultFileGroup,
-  VaultItemCustomization,
+import {
+  isValidHexColor,
+  type AccentSeedId,
+  type LocaleId,
+  type VaultFileGroup,
+  type VaultItemCustomization,
 } from "@kveria/core";
 import { getWorkbenchTranslations } from "./i18n.ts";
 import { IconNetwork } from "./Icons.tsx";
@@ -787,6 +794,13 @@ export function VaultGraphView({
                     disabled={!isActionable}
                     data-testid={`kveria-graph-node-btn-${String(node.entity.id)}`}
                     data-kveria-tint={node.tint}
+                    style={
+                      isValidHexColor(node.tint)
+                        ? ({
+                            "--kveria-tint-color": node.tint,
+                          } as CSSProperties)
+                        : undefined
+                    }
                     onClick={() => activateGraphNode(node)}
                     className="kveria-pill-chip px-2 py-0.5 text-[11px] font-medium disabled:opacity-75"
                     data-active={isActive ? "true" : "false"}

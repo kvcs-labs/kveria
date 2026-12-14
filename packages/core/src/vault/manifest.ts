@@ -3,9 +3,25 @@ import { SUPPORTED_LOCALES, type LocaleId } from "../i18n/index.ts";
 /** Supported appearance modes in user profiles. */
 export type ThemeMode = "system" | "light" | "dark";
 
-/** Supported Material 3 accent color seeds for desktop theming. */
-export type AccentSeedId =
+/** Built-in Material 3 preset accent color seeds for desktop theming. */
+export type PresetAccentSeedId =
   "indigo" | "blue" | "teal" | "emerald" | "rose" | "amber" | "slate";
+
+/** Supported Material 3 accent color seeds (preset token or `#rrggbb` hex). */
+export type AccentSeedId = PresetAccentSeedId | `#${string}`;
+
+/** Canonical `#rrggbb` hex equivalents for each built-in Material 3 preset seed. */
+export const PRESET_ACCENT_HEX_MAP: Readonly<
+  Record<PresetAccentSeedId, `#${string}`>
+> = {
+  indigo: "#5b5bd6",
+  blue: "#3b6cf5",
+  teal: "#0e8d8d",
+  emerald: "#149065",
+  rose: "#d63858",
+  amber: "#c48216",
+  slate: "#646978",
+};
 
 /** Supported workbench interface layout density modes. */
 export type InterfaceDensity = "comfortable" | "compact";
@@ -195,6 +211,8 @@ export interface CreateDefaultProfileOptions {
   readonly avatar?: ProfileAvatarConfig;
 }
 
+const HEX_COLOR_6_RE = /^#[0-9a-fA-F]{6}$/;
+const HEX_COLOR_3_RE = /^#[0-9a-fA-F]{3}$/;
 const VALID_ACCENT_SEEDS: ReadonlySet<string> = new Set([
   "indigo",
   "blue",
@@ -291,13 +309,71 @@ export function isSafeRasterImageDataUrl(value: unknown): value is string {
 }
 
 /**
- * Checks whether `value` is a valid Material 3 accent seed identifier.
+ * Normalizes a 3-digit (`#rgb`) or 6-digit (`#rrggbb`) hex color string to
+ * canonical lowercase `#rrggbb`, returning `null` for any invalid input.
+ *
+ * @param value Candidate hex color string.
+ * @returns Normalized lowercase `#rrggbb` hex string, or `null` if invalid.
+ */
+export function normalizeHexColor(value: unknown): `#${string}` | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (HEX_COLOR_6_RE.test(trimmed)) {
+    return trimmed.toLowerCase() as `#${string}`;
+  }
+  if (HEX_COLOR_3_RE.test(trimmed)) {
+    const r = trimmed.charAt(1);
+    const g = trimmed.charAt(2);
+    const b = trimmed.charAt(3);
+    return `#${r}${r}${g}${g}${b}${b}`.toLowerCase() as `#${string}`;
+  }
+  return null;
+}
+
+/**
+ * Checks whether `value` is a canonical 6-digit `#rrggbb` hex color string.
+ *
+ * @param value Candidate hex color value.
+ * @returns `true` if `value` matches `#rrggbb`.
+ */
+export function isValidHexColor(value: unknown): value is `#${string}` {
+  return typeof value === "string" && HEX_COLOR_6_RE.test(value);
+}
+
+/**
+ * Checks whether `value` is a valid Material 3 accent seed identifier
+ * (either a built-in preset seed or a canonical `#rrggbb` hex color).
  *
  * @param value Candidate accent seed string.
  * @returns `true` when `value` belongs to `AccentSeedId`.
  */
 export function isValidAccentSeed(value: unknown): value is AccentSeedId {
-  return typeof value === "string" && VALID_ACCENT_SEEDS.has(value);
+  return (
+    typeof value === "string" &&
+    (VALID_ACCENT_SEEDS.has(value) || HEX_COLOR_6_RE.test(value))
+  );
+}
+
+/**
+ * Normalizes a preset seed or `#rgb`/`#rrggbb` hex color to a canonical `AccentSeedId`.
+ *
+ * @param value Candidate accent seed or hex string.
+ * @param fallback Fallback seed when `value` is invalid (defaults to `"indigo"`).
+ * @returns Canonical `AccentSeedId`.
+ */
+export function normalizeAccentSeed(
+  value: unknown,
+  fallback: AccentSeedId = "indigo",
+): AccentSeedId {
+  if (typeof value !== "string") {
+    return fallback;
+  }
+  if (VALID_ACCENT_SEEDS.has(value)) {
+    return value as PresetAccentSeedId;
+  }
+  return normalizeHexColor(value) ?? fallback;
 }
 
 function normalizeSafeEmojiOrInitials(
@@ -325,9 +401,10 @@ function normalizeProfileAvatarConfig(raw: unknown): ProfileAvatarConfig {
     return { ...DEFAULT_PROFILE_AVATAR };
   }
   const kind = raw.kind;
-  const accentSeed: AccentSeedId = isValidAccentSeed(raw.accentSeed)
-    ? raw.accentSeed
-    : (DEFAULT_PROFILE_AVATAR.accentSeed ?? "indigo");
+  const accentSeed: AccentSeedId = normalizeAccentSeed(
+    raw.accentSeed,
+    DEFAULT_PROFILE_AVATAR.accentSeed ?? "indigo",
+  );
 
   if (kind === "image") {
     if (isSafeRasterImageDataUrl(raw.value)) {
@@ -383,9 +460,13 @@ function normalizeItemCustomizations(
       }
     }
     const colorToken: AccentSeedId | "default" | undefined =
-      entry.colorToken === "default" || isValidAccentSeed(entry.colorToken)
-        ? entry.colorToken
-        : undefined;
+      entry.colorToken === "default"
+        ? "default"
+        : typeof entry.colorToken === "string" &&
+            (VALID_ACCENT_SEEDS.has(entry.colorToken) ||
+              normalizeHexColor(entry.colorToken) !== null)
+          ? normalizeAccentSeed(entry.colorToken)
+          : undefined;
 
     if (
       (iconKind !== undefined && iconValue !== undefined) ||
@@ -420,9 +501,10 @@ function normalizeVaultFileGroups(raw: unknown): readonly VaultFileGroup[] {
     if (name.length === 0) {
       continue;
     }
-    const colorToken: AccentSeedId = isValidAccentSeed(entry.colorToken)
-      ? entry.colorToken
-      : "indigo";
+    const colorToken: AccentSeedId = normalizeAccentSeed(
+      entry.colorToken,
+      "indigo",
+    );
     const iconEmoji =
       typeof entry.iconEmoji === "string"
         ? normalizeSafeEmojiOrInitials(entry.iconEmoji, 32, "")
@@ -502,11 +584,10 @@ function normalizeAppearanceConfig(raw: unknown): ProfileAppearanceConfig {
       : (DEFAULT_PROFILE_APPEARANCE.motionSpeed ?? "standard");
 
   return {
-    accentSeed:
-      typeof rec.accentSeed === "string" &&
-      VALID_ACCENT_SEEDS.has(rec.accentSeed)
-        ? (rec.accentSeed as AccentSeedId)
-        : DEFAULT_PROFILE_APPEARANCE.accentSeed,
+    accentSeed: normalizeAccentSeed(
+      rec.accentSeed,
+      DEFAULT_PROFILE_APPEARANCE.accentSeed,
+    ),
     uiFontFamily: pickNonEmptyString(
       rec.uiFontFamily,
       DEFAULT_PROFILE_APPEARANCE.uiFontFamily,

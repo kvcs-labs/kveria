@@ -53,27 +53,27 @@ export const EN_CATALOG: TranslationCatalog = {
   onboardingDialogLabel: "Kveria First-Launch Setup",
   onboardingStepLanguageTitle: "Choose your interface language",
   onboardingStepLanguageBody:
-    "Kveria launches with zero pre-created profile files. Select your preferred language to translate the setup guide and workbench.",
+    "Pick a language to get started. You can always switch it later in Settings.",
   onboardingLanguageEnLabel: "English (en)",
   onboardingLanguageZhCnLabel: "Simplified Chinese (zh-CN)",
   onboardingStepThemeTitle: "Select your visual theme",
   onboardingStepThemeBody:
-    "Your theme preference applies immediately and is saved into your default profile once setup completes.",
+    "Pick a look that feels comfortable on your eyes, and customize your avatar if you'd like.",
   onboardingThemeSystem: "Follow System",
   onboardingThemeLight: "Light Paper",
   onboardingThemeDark: "Dark Graphite",
-  onboardingStepVaultTourTitle: "Meet Kveria Vaults & Evidence-First AI",
+  onboardingStepVaultTourTitle: "How Your Vault Works",
   onboardingStepVaultTourBody:
-    "A Vault unifies scattered source folders through a single manifest without duplicating your files on disk.",
+    "A Vault brings folders from anywhere on your computer into one workspace—without moving or copying your files.",
   onboardingVaultBulletCentralized:
-    "Multi-directory references keep project folders untouched while organizing knowledge in one place.",
+    "Keep your existing folders untouched while viewing and organizing all your notes in one place.",
   onboardingVaultBulletEvidence:
-    "KVCS & QCCE verify every claim with immutable source spans, quote hashes, and commit horizons.",
+    "Every AI answer links straight back to the exact quote and page in your notes, making every detail easy to check.",
   onboardingVaultBulletSandbox:
-    "All plugins, custom providers, and agent terminals run inside a 6-layer capability lattice.",
-  onboardingStepFinishTitle: "Initialize Default Profile",
+    "Your notes stay private on your device, with clear permission controls for add-ons and tools.",
+  onboardingStepFinishTitle: "You're Ready to Go",
   onboardingStepFinishBody:
-    "You will start in a clean empty workspace so nothing clutters your disk. You can open an existing Vault or generate a Quickstart Vault now.",
+    "Start with a clean blank workspace, pick a local folder, or open a Quickstart Vault with sample notes.",
   onboardingCreateQuickstartVault: "Create Quickstart Vault",
   onboardingStartEmpty: "Enter Empty Workspace",
   onboardingNextButton: "Continue",

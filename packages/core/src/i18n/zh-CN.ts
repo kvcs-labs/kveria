@@ -6,27 +6,27 @@ export const ZH_CN_CATALOG: TranslationCatalog = {
   onboardingDialogLabel: "Kveria 首次启动向导",
   onboardingStepLanguageTitle: "选择界面语言",
   onboardingStepLanguageBody:
-    "Kveria 采用零预置配置启动，磁盘上尚未创建任何配置目录。选择语言后，后续向导与工作台将立即切换为所选语言。",
+    "选择你习惯的界面语言即可开始，之后随时都能在设置中切换。",
   onboardingLanguageEnLabel: "English (en)",
   onboardingLanguageZhCnLabel: "简体中文 (zh-CN)",
   onboardingStepThemeTitle: "选择视觉主题",
   onboardingStepThemeBody:
-    "主题会实时生效，并在完成向导后写入您的 Default Profile。",
+    "挑选一个看着舒服的界面主题，还可以顺便设置你的个人头像。",
   onboardingThemeSystem: "跟随系统",
   onboardingThemeLight: "浅色纸张",
   onboardingThemeDark: "深色石墨",
-  onboardingStepVaultTourTitle: "了解 Vault 与证据优先 AI",
+  onboardingStepVaultTourTitle: "认识你的 Vault 知识库",
   onboardingStepVaultTourBody:
-    "Vault 通过统一清单聚合分散在多个目录中的源文件，无需在磁盘上复制文件。",
+    "Vault 可以把电脑里不同文件夹的笔记和资料汇总到一起，无需移动或复制原文件。",
   onboardingVaultBulletCentralized:
-    "跨目录引用保持原始项目结构不变，同时在一个 Vault 中完成集中管理。",
+    "直接关联现有文件夹，原有目录结构保持原样，不打乱你的文件存放习惯。",
   onboardingVaultBulletEvidence:
-    "KVCS 与 QCCE 为每条检索结论绑定不可变原文跨度、引用哈希与提交边界。",
+    "AI 回答会直接附带原文出处与页码定位，方便你随时点击核对原始资料。",
   onboardingVaultBulletSandbox:
-    "所有插件、自定义模型提供方与 Agent 终端均受六层能力权限格约束。",
-  onboardingStepFinishTitle: "创建 Default Profile",
+    "你的笔记与资料默认保存在本地设备，所有扩展插件与工具都受明确的权限保护。",
+  onboardingStepFinishTitle: "一切准备就绪",
   onboardingStepFinishBody:
-    "首次进入将保持空白工作区，不会强行生成冗余目录。您可以立即创建 Quickstart Vault，或稍后手动打开现有 Vault。",
+    "你可以从一个清爽的空白工作区开始，选择本地文件夹，或创建一个包含示例笔记的快速体验 Vault。",
   onboardingCreateQuickstartVault: "创建 Quickstart Vault",
   onboardingStartEmpty: "进入空白工作区",
   onboardingNextButton: "继续",

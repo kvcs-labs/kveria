@@ -3,6 +3,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type DragEvent,
   type FormEvent,
   type KeyboardEvent,
@@ -10,6 +11,7 @@ import {
 } from "react";
 import {
   isSafeRasterImageDataUrl,
+  isValidHexColor,
   type AccentSeedId,
   type ExplorerViewMode,
   type LocaleId,
@@ -619,6 +621,9 @@ export function VaultExplorer({
           className="kveria-explorer-row flex flex-wrap items-center justify-between gap-1 rounded-lg px-1.5 py-1 transition-colors"
           style={{
             paddingLeft: `${indentPx + 6}px`,
+            ...(customTint !== undefined && isValidHexColor(customTint)
+              ? ({ "--kveria-tint-color": customTint } as CSSProperties)
+              : {}),
             backgroundColor: isSelected
               ? "var(--md-primary-container)"
               : undefined,
@@ -682,6 +687,11 @@ export function VaultExplorer({
               <span
                 className="kveria-swatch-dot"
                 data-swatch={customTint}
+                style={
+                  isValidHexColor(customTint)
+                    ? { backgroundColor: customTint }
+                    : undefined
+                }
                 aria-hidden="true"
               />
             )}
