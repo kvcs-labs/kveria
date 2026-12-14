@@ -544,7 +544,7 @@ export function grepVaultSources(
  * `fzf` extended matching over source-relative POSIX paths.
  *
  * @param options Vault manifest, query string, optional `sourceId` / ACL filter, and `maxResults`.
- * @returns Ranked fuzzy file matches with codepoint highlight positions.
+ * @returns Ranked fuzzy file matches with UTF-16 character highlight positions.
  * @throws {Error} If `maxResults` is not a positive integer.
  */
 export function fuzzyFindVaultFiles(

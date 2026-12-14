@@ -926,6 +926,8 @@ export function createWorkbenchStore(
   const activeDocumentText =
     initial.activeDocumentText ?? DEFAULT_WORKBENCH_DOCUMENT;
   const initialEvidenceCards = initial.evidenceCards ?? [];
+  let nextJumpSeq = 0;
+  let latestVaultGrepReqSeq = 0;
 
   const syncVaultTreeFromBridge = async (
     bridge: KveriaRendererBridge,
@@ -2159,7 +2161,7 @@ export function createWorkbenchStore(
                       pendingJumpLocation: {
                         ...prev.pendingJumpLocation,
                         notePath: res.filePath,
-                        seq: prev.pendingJumpLocation.seq + 1,
+                        seq: ++nextJumpSeq,
                       },
                     }
                   : {}),
@@ -2731,6 +2733,7 @@ export function createWorkbenchStore(
       },
 
       runVaultGrep: async (overrides) => {
+        const reqSeq = ++latestVaultGrepReqSeq;
         const state = get();
         const pattern = overrides?.pattern ?? state.vaultGrepQuery;
         const mode = overrides?.mode ?? state.vaultGrepMode;
@@ -2789,6 +2792,9 @@ export function createWorkbenchStore(
                 : {}),
               maxMatches: overrides?.maxMatches ?? 200,
             });
+            if (reqSeq !== latestVaultGrepReqSeq) {
+              return null;
+            }
             const result: VaultGrepResult = {
               matches: response.matches,
               totalMatches: response.totalMatches,
@@ -2820,6 +2826,9 @@ export function createWorkbenchStore(
               : {}),
             maxMatches: overrides?.maxMatches ?? 200,
           });
+          if (reqSeq !== latestVaultGrepReqSeq) {
+            return null;
+          }
           set({
             vaultGrepLoading: false,
             vaultGrepError: null,
@@ -2827,6 +2836,9 @@ export function createWorkbenchStore(
           });
           return result;
         } catch (error: unknown) {
+          if (reqSeq !== latestVaultGrepReqSeq) {
+            return null;
+          }
           set({
             vaultGrepLoading: false,
             vaultGrepError: sanitizeUserErrorMessage(error, get().locale),
@@ -2875,7 +2887,7 @@ export function createWorkbenchStore(
           const nextLastSaved =
             existingBuffer?.lastSavedText ?? matchingNode?.documentText;
           const nextDirty = existingBuffer?.dirty ?? false;
-          const nextSeq = (prev.pendingJumpLocation?.seq ?? 0) + 1;
+          const nextSeq = ++nextJumpSeq;
 
           return {
             vaultGrepOpen: false,

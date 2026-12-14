@@ -918,6 +918,7 @@ describe("Workbench UX (VaultExplorer, EvidenceInspector, RecoveryBar, SettingsD
     expect(store.getState().activeTabId).toBe("notes");
     expect(store.getState().activeNotePath).toBe(ingestedNode!.path);
     expect(store.getState().cursorUtf8Offset).toBe(expectedUtf8Offset);
+    expect(store.getState().pendingJumpLocation?.seq).toBe(1);
     expect(store.getState().pendingJumpLocation?.line).toBe(2);
     expect(store.getState().pendingJumpLocation?.utf8ByteOffset).toBe(
       expectedUtf8Offset,
@@ -929,11 +930,31 @@ describe("Workbench UX (VaultExplorer, EvidenceInspector, RecoveryBar, SettingsD
       ),
     ).toBe(store.getState().activeDocumentText.indexOf("TARGET_OFFSET_MARKER"));
 
+    // Editing text clears pendingJumpLocation, and a subsequent jump produces strictly monotonic seq (2)
+    store
+      .getState()
+      .setNoteBufferText(
+        ingestedNode!.path,
+        "# K-5 Spec\n中文前缀 TARGET_OFFSET_MARKER edited.\n",
+      );
+    expect(store.getState().pendingJumpLocation).toBeNull();
+    store.getState().jumpToVaultGrepMatch(hit);
+    expect(store.getState().pendingJumpLocation?.seq).toBe(2);
+
     // 4. Electron preload bridge vaultGrep IPC path takes precedence when window.kveria is present
+    // and rejects stale out-of-order responses
     let ipcCalledWith: unknown = null;
+    let resolveSlowQuery: ((value: unknown) => void) | undefined;
+    let callCount = 0;
     (globalThis as { window?: unknown }).window = {
       kveria: {
         vaultGrep: (req: unknown) => {
+          callCount += 1;
+          if (callCount === 1) {
+            return new Promise((resolve) => {
+              resolveSlowQuery = resolve;
+            });
+          }
           ipcCalledWith = req;
           return Promise.resolve({
             vaultId: store.getState().activeVault!.id,
@@ -961,11 +982,40 @@ describe("Workbench UX (VaultExplorer, EvidenceInspector, RecoveryBar, SettingsD
         },
       },
     };
+    const slowPromise = store.getState().runVaultGrep({
+      pattern: "stale-needle",
+      mode: "literal",
+      caseSensitive: false,
+    });
     const ipcGrep = await store.getState().runVaultGrep({
       pattern: "bridge-needle",
       mode: "literal",
       caseSensitive: false,
     });
+    resolveSlowQuery?.({
+      vaultId: store.getState().activeVault!.id,
+      pattern: "stale-needle",
+      mode: "literal",
+      caseSensitive: false,
+      matches: [
+        {
+          sourceRefId: "primary",
+          docPath: "/vault/notes/stale.md",
+          relativePath: "stale.md",
+          line: 1,
+          column: 1,
+          utf8ByteOffset: 0,
+          matchLength: 12,
+          lineText: "stale-needle",
+        },
+      ],
+      totalMatches: 1,
+      truncated: false,
+      searchedFiles: 1,
+      skippedBinaryFiles: 0,
+      skippedOversizeFiles: 0,
+    });
+    expect(await slowPromise).toBeNull();
     expect(ipcCalledWith).toEqual({
       vaultId: store.getState().activeVault!.id,
       pattern: "bridge-needle",
@@ -974,5 +1024,8 @@ describe("Workbench UX (VaultExplorer, EvidenceInspector, RecoveryBar, SettingsD
       maxMatches: 200,
     });
     expect(ipcGrep?.matches[0]?.relativePath).toBe("bridge.md");
+    expect(store.getState().vaultGrepResult?.matches[0]?.relativePath).toBe(
+      "bridge.md",
+    );
   });
 });

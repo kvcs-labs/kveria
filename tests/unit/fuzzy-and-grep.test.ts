@@ -89,6 +89,8 @@ describe("fzf Fuzzy Ranking, Browser In-Memory Grep & Confined Disk Vault Grep",
     expect(() => validateSafeRegexPattern("((a+))*")).toThrow();
     expect(() => validateSafeRegexPattern("(a|b)+")).toThrow();
     expect(() => validateSafeRegexPattern("((a|aa))+")).toThrow();
+    expect(() => validateSafeRegexPattern("[^](a+)+]")).toThrow();
+    expect(() => validateSafeRegexPattern("[](a+)+]")).toThrow();
     expect(() => validateSafeRegexPattern("a**")).toThrow();
     expect(() => validateSafeRegexPattern("(foo)\\1")).toThrow();
     expect(() => validateSafeRegexPattern("(?<g>foo)\\k<g>")).toThrow();

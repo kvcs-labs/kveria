@@ -234,9 +234,6 @@ export function validateSafeRegexPattern(pattern: string): void {
       if (pattern[i] === "^") {
         i += 1;
       }
-      if (pattern[i] === "]") {
-        i += 1;
-      }
       continue;
     }
 
@@ -639,12 +636,12 @@ export function grepInMemoryDocuments(
 
 /**
  * Ranks and filters arbitrary items using `fzf` (`extendedMatch` by default),
- * returning deterministic scores and sorted Unicode codepoint highlight positions.
+ * returning deterministic scores and sorted UTF-16 character highlight positions.
  *
  * @param items Candidate items to rank.
  * @param query Fuzzy or extended-search query string.
  * @param options Selector callback, optional `limit`, `extended` toggle, and `casing`.
- * @returns Ranked matches with sorted codepoint `positions`.
+ * @returns Ranked matches with sorted UTF-16 character `positions`.
  */
 export function fuzzyMatchItems<T>(
   items: readonly T[],
