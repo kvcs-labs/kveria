@@ -23,6 +23,12 @@ import type {
   SourceChunkInput,
   VaultDatabase,
 } from "../storage/vault-database.ts";
+import {
+  discoverAnnotationSidecars,
+  type DiscoverAnnotationSidecarsResult,
+  resolveVaultAnnotationsDir,
+  type SkippedAnnotationSidecar,
+} from "./annotations.ts";
 import { resolveVaultMounts } from "./mounts.ts";
 
 /** Stable fingerprint metadata tracked for a single document inside a Vault. */
@@ -128,6 +134,7 @@ export interface ReconcileVaultOptions {
   readonly ledger?: KvcsVaultLedger;
   readonly rootResolver?: (rootUri: string) => string;
   readonly vaultBaseDir?: string;
+  readonly annotationsDir?: string;
   readonly env?: EnvMap;
   readonly mountsFilePath?: string;
   readonly scannedSources?: Readonly<Record<string, SourceScanResult>>;
@@ -139,6 +146,14 @@ export interface ReconcileVaultOptions {
   readonly idGenerator?: () => string;
 }
 
+/** Summary of portable JSONC visual annotation sidecar indexing during reconciliation. */
+export interface ReconcileAnnotationsReport {
+  readonly annotationsDir: string;
+  readonly sidecarsDiscovered: number;
+  readonly anchorsIndexed: number;
+  readonly skippedFiles: readonly SkippedAnnotationSidecar[];
+}
+
 /** Complete deterministic report returned by `reconcileVault`. */
 export interface ReconcileVaultResult {
   readonly vaultId: string;
@@ -146,6 +161,7 @@ export interface ReconcileVaultResult {
   readonly offlineSourceIds: readonly string[];
   readonly changes: readonly ReconcileChangeItem[];
   readonly summary: ReconcileSummary;
+  readonly annotations?: ReconcileAnnotationsReport;
 }
 
 const DEFAULT_CHUNK_MAX_CHARS = 1000;
@@ -1949,8 +1965,39 @@ export function reconcileVault(
 
   let kvcsCommitsAppended = 0;
 
+  let resolvedAnnotationsDir: string | undefined;
+  if (options.annotationsDir !== undefined) {
+    resolvedAnnotationsDir = resolveVaultAnnotationsDir({
+      vaultId: options.manifest.id,
+      annotationsDir: options.annotationsDir,
+      env: options.env,
+    });
+  } else if (options.vaultBaseDir !== undefined) {
+    resolvedAnnotationsDir = resolveVaultAnnotationsDir({
+      vaultId: options.manifest.id,
+      vaultBaseDir: options.vaultBaseDir,
+      env: options.env,
+    });
+  } else {
+    try {
+      resolvedAnnotationsDir = resolveVaultAnnotationsDir({
+        vaultId: options.manifest.id,
+        env: options.env,
+      });
+    } catch {
+      resolvedAnnotationsDir = undefined;
+    }
+  }
+
+  const discoveredAnnotations: DiscoverAnnotationSidecarsResult | undefined =
+    resolvedAnnotationsDir !== undefined
+      ? discoverAnnotationSidecars(resolvedAnnotationsDir)
+      : undefined;
+  let annotationsReport: ReconcileAnnotationsReport | undefined;
+
   if (!dryRun) {
     let committedId: string | undefined;
+    let anchorsIndexed = 0;
 
     options.database.adapter.transaction(() => {
       // Apply retractions first to release active canonical_path slots.
@@ -1994,6 +2041,43 @@ export function reconcileVault(
         }
       }
 
+      if (discoveredAnnotations !== undefined && discoveredAnnotations.exists) {
+        const nonRetractedDocIds = new Set<string>(
+          options.database
+            .listAllLocators()
+            .filter((loc) => loc.status !== "retracted")
+            .map((loc) => loc.docId),
+        );
+        const existingAnchorDocIds = new Set<string>(
+          options.database.adapter
+            .prepare<{ doc_id: string }>(
+              "SELECT DISTINCT doc_id FROM visual_anchors",
+            )
+            .all()
+            .map((row) => String(row.doc_id)),
+        );
+        const sidecarDocIds = new Set<string>();
+
+        for (const sidecar of discoveredAnnotations.sidecars) {
+          sidecarDocIds.add(sidecar.docId);
+          if (nonRetractedDocIds.has(sidecar.docId)) {
+            options.database.replaceDocVisualAnchors(
+              sidecar.docId,
+              sidecar.annotations,
+            );
+            anchorsIndexed += sidecar.annotations.length;
+          } else if (existingAnchorDocIds.has(sidecar.docId)) {
+            options.database.deleteDocVisualAnchors(sidecar.docId);
+          }
+        }
+
+        for (const existingDocId of existingAnchorDocIds) {
+          if (!sidecarDocIds.has(existingDocId)) {
+            options.database.deleteDocVisualAnchors(existingDocId);
+          }
+        }
+      }
+
       if (options.ledger !== undefined && kvcsOps.length > 0) {
         const envelope = options.ledger.appendCommit({
           createdAt: now,
@@ -2003,6 +2087,18 @@ export function reconcileVault(
         kvcsCommitsAppended = 1;
       }
     });
+
+    if (
+      discoveredAnnotations !== undefined &&
+      (discoveredAnnotations.exists || options.annotationsDir !== undefined)
+    ) {
+      annotationsReport = {
+        annotationsDir: discoveredAnnotations.annotationsDir,
+        sidecarsDiscovered: discoveredAnnotations.sidecars.length,
+        anchorsIndexed,
+        skippedFiles: discoveredAnnotations.skippedFiles,
+      };
+    }
 
     if (committedId !== undefined) {
       for (const item of [...plannedUpdates, ...plannedRetractions]) {
@@ -2015,6 +2111,38 @@ export function reconcileVault(
         }
       }
     }
+  } else if (
+    discoveredAnnotations !== undefined &&
+    (discoveredAnnotations.exists || options.annotationsDir !== undefined)
+  ) {
+    const prospectiveNonRetracted = new Set<string>(
+      options.database
+        .listAllLocators()
+        .filter((loc) => loc.status !== "retracted")
+        .map((loc) => loc.docId),
+    );
+    for (const item of plannedRetractions) {
+      prospectiveNonRetracted.delete(item.record.docId);
+    }
+    for (const item of plannedUpdates) {
+      if (item.record.status === "retracted") {
+        prospectiveNonRetracted.delete(item.record.docId);
+      } else {
+        prospectiveNonRetracted.add(item.record.docId);
+      }
+    }
+    let prospectiveAnchorsIndexed = 0;
+    for (const sidecar of discoveredAnnotations.sidecars) {
+      if (prospectiveNonRetracted.has(sidecar.docId)) {
+        prospectiveAnchorsIndexed += sidecar.annotations.length;
+      }
+    }
+    annotationsReport = {
+      annotationsDir: discoveredAnnotations.annotationsDir,
+      sidecarsDiscovered: discoveredAnnotations.sidecars.length,
+      anchorsIndexed: prospectiveAnchorsIndexed,
+      skippedFiles: discoveredAnnotations.skippedFiles,
+    };
   }
 
   let unchangedCount = 0;
@@ -2082,5 +2210,8 @@ export function reconcileVault(
       kvcsCommitsAppended,
       llmCallsSavedByRelocation,
     },
+    ...(annotationsReport !== undefined
+      ? { annotations: annotationsReport }
+      : {}),
   };
 }

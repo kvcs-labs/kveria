@@ -694,6 +694,7 @@ describe("Vault Harness SQLite & Content-Addressed Blob Store", () => {
       entrypoints: [harnessEntry],
       outdir: bundleDir,
       target: "node",
+      conditions: ["bun", "node", "default"],
       format: "esm",
       minify: false,
       external: ["bun:sqlite", "node:sqlite"],

@@ -1,6 +1,13 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import type { DocLocatorStatus, DocMediaKind } from "@kveria/core";
+import {
+  type DocLocatorStatus,
+  type DocMediaKind,
+  normalizeVisualAnnotationEntry,
+  type VisualAnnotationBbox,
+  type VisualAnnotationInput,
+  type VisualAnnotationOcrProvenance,
+} from "@kveria/core";
 import {
   createGuardedSqliteAdapter,
   getKvcsWriterLeaseInfoForDatabase,
@@ -26,6 +33,9 @@ export type {
   KvcsLedgerGuardErrorCode,
   KvcsWriterLease,
   KvcsWriterLeaseInfo,
+  VisualAnnotationBbox,
+  VisualAnnotationInput,
+  VisualAnnotationOcrProvenance,
 };
 
 /** Recorded schema migration entry read from `schema_migrations`. */
@@ -91,6 +101,36 @@ export interface FtsChunkHit {
   readonly chunkIndex: number;
   readonly content: string;
   readonly tags: readonly string[];
+  readonly rank: number;
+}
+
+/** Persisted visual anchor record returned from `visual_anchors`. */
+export interface VisualAnchorRecord {
+  readonly anchorId: string;
+  readonly docId: string;
+  readonly pageOrEntry: string;
+  readonly normalizedBbox: VisualAnnotationBbox;
+  readonly pageSha256: string | null;
+  readonly cropSha256: string | null;
+  readonly color: string | null;
+  readonly marginNote: string;
+  readonly machineOcrText: string;
+  readonly userCorrectedText: string;
+  readonly ocrProvenance: VisualAnnotationOcrProvenance;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/** Full-text search match returned by `VaultDatabase.searchVisualAnchorsFts`. */
+export interface FtsVisualAnchorHit {
+  readonly anchorId: string;
+  readonly docId: string;
+  readonly pageOrEntry: string;
+  readonly normalizedBbox: VisualAnnotationBbox;
+  readonly marginNote: string;
+  readonly machineOcrText: string;
+  readonly userCorrectedText: string;
+  readonly ocrProvenance: VisualAnnotationOcrProvenance;
   readonly rank: number;
 }
 
@@ -309,6 +349,59 @@ export interface VaultDatabase {
   searchChunksFts(query: string, limit?: number): readonly FtsChunkHit[];
 
   /**
+   * Atomically replaces all indexed visual anchors for `docId` and synchronizes
+   * `visual_anchors_fts`.
+   *
+   * @param docId Owning document identifier.
+   * @param anchors Replacement visual annotation entries.
+   * @throws {Error} If `docId` is blank or any anchor violates validation invariants.
+   */
+  replaceDocVisualAnchors(
+    docId: string,
+    anchors: readonly VisualAnnotationInput[],
+  ): void;
+
+  /**
+   * Deletes all indexed visual anchors for `docId` from `visual_anchors` and
+   * `visual_anchors_fts`.
+   *
+   * @param docId Owning document identifier.
+   * @throws {Error} If `docId` is blank.
+   */
+  deleteDocVisualAnchors(docId: string): void;
+
+  /**
+   * Lists persisted visual anchors for `docId` ordered by `page_or_entry ASC,
+   * bbox_y ASC, bbox_x ASC, anchor_id ASC`.
+   *
+   * @param docId Owning document identifier.
+   * @returns Ordered visual anchor records for `docId`.
+   */
+  listDocVisualAnchors(docId: string): readonly VisualAnchorRecord[];
+
+  /**
+   * Lists all persisted visual anchors across the Vault ordered by
+   * `doc_id ASC, page_or_entry ASC, bbox_y ASC, bbox_x ASC, anchor_id ASC`.
+   *
+   * @returns Ordered visual anchor records across the Vault.
+   */
+  listAllVisualAnchors(): readonly VisualAnchorRecord[];
+
+  /**
+   * Searches indexed visual anchor margin notes and layered OCR texts using
+   * sanitized FTS5 prefix terms ranked by `bm25`.
+   *
+   * @param query Raw user search input.
+   * @param limit Maximum number of hits to return (default `20`).
+   * @returns Ranked FTS5 visual anchor matches; returns `[]` when `query` has no searchable tokens.
+   * @throws {Error} If `limit` is not a positive integer.
+   */
+  searchVisualAnchorsFts(
+    query: string,
+    limit?: number,
+  ): readonly FtsVisualAnchorHit[];
+
+  /**
    * Returns metadata for the active exclusive `@kvcs/core` writer lease, if any.
    *
    * @returns Active writer lease metadata or `null` when no writer lease is held.
@@ -469,6 +562,51 @@ function mapSourceChunkRow(row: SqliteRow): SourceChunkRecord {
     tags: parseStringArrayJson(String(row.tags_json ?? "[]")),
     createdAt: String(row.created_at),
   };
+}
+
+function mapVisualAnchorRow(row: SqliteRow): VisualAnchorRecord {
+  const pageOrEntry =
+    typeof row.page_or_entry === "string" && row.page_or_entry.length > 0
+      ? row.page_or_entry
+      : String(row.page_index ?? 0);
+  const createdAt = String(row.created_at);
+  const updatedAt =
+    typeof row.updated_at === "string" && row.updated_at.length > 0
+      ? row.updated_at
+      : createdAt;
+  return {
+    anchorId: String(row.anchor_id),
+    docId: String(row.doc_id),
+    pageOrEntry,
+    normalizedBbox: {
+      x: Number(row.bbox_x ?? row.x ?? 0),
+      y: Number(row.bbox_y ?? row.y ?? 0),
+      width: Number(row.bbox_w ?? row.width ?? 0),
+      height: Number(row.bbox_h ?? row.height ?? 0),
+    },
+    pageSha256:
+      row.page_sha256 === null || row.page_sha256 === undefined
+        ? null
+        : String(row.page_sha256),
+    cropSha256:
+      row.crop_sha256 === null || row.crop_sha256 === undefined
+        ? null
+        : String(row.crop_sha256),
+    color:
+      row.color === null || row.color === undefined ? null : String(row.color),
+    marginNote: String(row.margin_note ?? row.note ?? ""),
+    machineOcrText: String(row.machine_ocr_text ?? ""),
+    userCorrectedText: String(row.user_corrected_text ?? ""),
+    ocrProvenance: String(
+      row.ocr_provenance ?? "none",
+    ) as VisualAnnotationOcrProvenance,
+    createdAt,
+    updatedAt,
+  };
+}
+
+function parseNonNegativePageIndex(pageOrEntry: string): number {
+  return /^(?:0|[1-9]\d*)$/.test(pageOrEntry) ? Number(pageOrEntry) : 0;
 }
 
 function validateMigrations(migrations: readonly VaultMigration[]): void {
@@ -1006,6 +1144,255 @@ export async function openVaultDatabase(
           chunkIndex: Number(row.chunk_index),
           content: String(row.content),
           tags: parseStringArrayJson(String(row.tags_json ?? "[]")),
+          rank: Number(row.rank),
+        }));
+      },
+
+      replaceDocVisualAnchors(
+        docId: string,
+        anchors: readonly VisualAnnotationInput[],
+      ): void {
+        if (docId.trim().length === 0) {
+          throw new Error(
+            "docId must be non-empty when replacing visual anchors.",
+          );
+        }
+        if (isReadonly) {
+          throw new KvcsLedgerGuardError(
+            "READONLY_LEDGER",
+            "Cannot replaceDocVisualAnchors on a read-only VaultDatabase.",
+          );
+        }
+        const fallbackIso = nowIso();
+        const normalized = anchors.map((anchor) =>
+          normalizeVisualAnnotationEntry(anchor, fallbackIso),
+        );
+        const seenAnchorIds = new Set<string>();
+        for (const item of normalized) {
+          if (seenAnchorIds.has(item.anchorId)) {
+            throw new Error(
+              `Duplicate visual anchorId "${item.anchorId}" for docId "${docId}".`,
+            );
+          }
+          seenAnchorIds.add(item.anchorId);
+        }
+
+        adapter.transaction(() => {
+          adapter
+            .prepare("DELETE FROM visual_anchors WHERE doc_id = ?")
+            .run(docId);
+          if (normalized.length === 0) {
+            return;
+          }
+          const insertStmt = adapter.prepare(
+            `INSERT INTO visual_anchors (
+               anchor_id,
+               doc_id,
+               page_index,
+               x,
+               y,
+               width,
+               height,
+               label,
+               note,
+               quote_sha256,
+               created_at,
+               page_or_entry,
+               bbox_x,
+               bbox_y,
+               bbox_w,
+               bbox_h,
+               page_sha256,
+               crop_sha256,
+               color,
+               margin_note,
+               machine_ocr_text,
+               user_corrected_text,
+               ocr_provenance,
+               updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          );
+          for (const entry of normalized) {
+            const pageIndex = parseNonNegativePageIndex(entry.pageOrEntry);
+            insertStmt.run(
+              entry.anchorId,
+              docId,
+              pageIndex,
+              entry.normalizedBbox.x,
+              entry.normalizedBbox.y,
+              entry.normalizedBbox.width,
+              entry.normalizedBbox.height,
+              entry.pageOrEntry,
+              entry.marginNote,
+              entry.cropSha256 ?? entry.pageSha256 ?? null,
+              entry.createdAt,
+              entry.pageOrEntry,
+              entry.normalizedBbox.x,
+              entry.normalizedBbox.y,
+              entry.normalizedBbox.width,
+              entry.normalizedBbox.height,
+              entry.pageSha256 ?? null,
+              entry.cropSha256 ?? null,
+              entry.color ?? null,
+              entry.marginNote,
+              entry.machineOcrText,
+              entry.userCorrectedText,
+              entry.ocrProvenance,
+              entry.updatedAt,
+            );
+          }
+        });
+      },
+
+      deleteDocVisualAnchors(docId: string): void {
+        if (docId.trim().length === 0) {
+          throw new Error(
+            "docId must be non-empty when deleting visual anchors.",
+          );
+        }
+        if (isReadonly) {
+          throw new KvcsLedgerGuardError(
+            "READONLY_LEDGER",
+            "Cannot deleteDocVisualAnchors on a read-only VaultDatabase.",
+          );
+        }
+        adapter
+          .prepare("DELETE FROM visual_anchors WHERE doc_id = ?")
+          .run(docId);
+      },
+
+      listDocVisualAnchors(docId: string): readonly VisualAnchorRecord[] {
+        const rows = adapter
+          .prepare<SqliteRow>(
+            `SELECT
+               anchor_id,
+               doc_id,
+               page_index,
+               x,
+               y,
+               width,
+               height,
+               note,
+               created_at,
+               page_or_entry,
+               bbox_x,
+               bbox_y,
+               bbox_w,
+               bbox_h,
+               page_sha256,
+               crop_sha256,
+               color,
+               margin_note,
+               machine_ocr_text,
+               user_corrected_text,
+               ocr_provenance,
+               updated_at
+             FROM visual_anchors
+             WHERE doc_id = ?
+             ORDER BY page_or_entry ASC, bbox_y ASC, bbox_x ASC, anchor_id ASC`,
+          )
+          .all(docId);
+        return rows.map(mapVisualAnchorRow);
+      },
+
+      listAllVisualAnchors(): readonly VisualAnchorRecord[] {
+        const rows = adapter
+          .prepare<SqliteRow>(
+            `SELECT
+               anchor_id,
+               doc_id,
+               page_index,
+               x,
+               y,
+               width,
+               height,
+               note,
+               created_at,
+               page_or_entry,
+               bbox_x,
+               bbox_y,
+               bbox_w,
+               bbox_h,
+               page_sha256,
+               crop_sha256,
+               color,
+               margin_note,
+               machine_ocr_text,
+               user_corrected_text,
+               ocr_provenance,
+               updated_at
+             FROM visual_anchors
+             ORDER BY doc_id ASC, page_or_entry ASC, bbox_y ASC, bbox_x ASC, anchor_id ASC`,
+          )
+          .all();
+        return rows.map(mapVisualAnchorRow);
+      },
+
+      searchVisualAnchorsFts(
+        query: string,
+        limit: number = DEFAULT_SEARCH_LIMIT,
+      ): readonly FtsVisualAnchorHit[] {
+        if (!Number.isInteger(limit) || limit <= 0) {
+          throw new Error(
+            `Search limit must be a positive integer; received ${String(limit)}.`,
+          );
+        }
+        const safeQuery = buildSafeFtsQuery(query);
+        if (safeQuery.length === 0) {
+          return [];
+        }
+        const rows = adapter
+          .prepare<{
+            anchor_id: string;
+            doc_id: string;
+            page_or_entry: string;
+            bbox_x: number;
+            bbox_y: number;
+            bbox_w: number;
+            bbox_h: number;
+            margin_note: string;
+            machine_ocr_text: string;
+            user_corrected_text: string;
+            ocr_provenance: string;
+            rank: number;
+          }>(
+            `SELECT
+               va.anchor_id,
+               va.doc_id,
+               va.page_or_entry,
+               va.bbox_x,
+               va.bbox_y,
+               va.bbox_w,
+               va.bbox_h,
+               va.margin_note,
+               va.machine_ocr_text,
+               va.user_corrected_text,
+               va.ocr_provenance,
+               bm25(visual_anchors_fts) AS rank
+             FROM visual_anchors_fts
+             JOIN visual_anchors AS va ON va.rowid = visual_anchors_fts.rowid
+             WHERE visual_anchors_fts MATCH ?
+             ORDER BY rank ASC, va.doc_id ASC, va.page_or_entry ASC, va.anchor_id ASC
+             LIMIT ?`,
+          )
+          .all(safeQuery, limit);
+
+        return rows.map((row) => ({
+          anchorId: String(row.anchor_id),
+          docId: String(row.doc_id),
+          pageOrEntry: String(row.page_or_entry),
+          normalizedBbox: {
+            x: Number(row.bbox_x),
+            y: Number(row.bbox_y),
+            width: Number(row.bbox_w),
+            height: Number(row.bbox_h),
+          },
+          marginNote: String(row.margin_note),
+          machineOcrText: String(row.machine_ocr_text),
+          userCorrectedText: String(row.user_corrected_text),
+          ocrProvenance: String(
+            row.ocr_provenance,
+          ) as VisualAnnotationOcrProvenance,
           rank: Number(row.rank),
         }));
       },

@@ -542,6 +542,7 @@ describe("SQLite Adapter & Vault Storage Ledger", () => {
       entrypoints: [storageEntry],
       outdir: bundleDir,
       target: "node",
+      conditions: ["bun", "node", "default"],
       format: "esm",
       minify: false,
       external: ["bun:sqlite", "node:sqlite"],

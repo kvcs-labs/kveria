@@ -6,7 +6,7 @@ export interface VaultMigration {
 }
 
 /** Current target schema version for Vault SQLite ledgers. */
-export const VAULT_SCHEMA_VERSION = 3;
+export const VAULT_SCHEMA_VERSION = 4;
 
 /** Ordered list of forward-only migrations applied to Vault SQLite ledgers. */
 export const VAULT_MIGRATIONS: readonly VaultMigration[] = [
@@ -308,6 +308,136 @@ export const VAULT_MIGRATIONS: readonly VaultMigration[] = [
         ON kvcs_head_edges(target_id, layer, tms_status);`,
       `CREATE INDEX IF NOT EXISTS idx_head_projection_edges_layer_status
         ON kvcs_head_edges(layer, tms_status, edge_id);`,
+    ],
+  },
+  {
+    version: 4,
+    name: "visual_anchors_ocr_provenance_and_fts5",
+    upSql: [
+      `ALTER TABLE visual_anchors ADD COLUMN page_or_entry TEXT NOT NULL DEFAULT '0';`,
+      `ALTER TABLE visual_anchors ADD COLUMN bbox_x REAL NOT NULL DEFAULT 0;`,
+      `ALTER TABLE visual_anchors ADD COLUMN bbox_y REAL NOT NULL DEFAULT 0;`,
+      `ALTER TABLE visual_anchors ADD COLUMN bbox_w REAL NOT NULL DEFAULT 0;`,
+      `ALTER TABLE visual_anchors ADD COLUMN bbox_h REAL NOT NULL DEFAULT 0;`,
+      `ALTER TABLE visual_anchors ADD COLUMN page_sha256 TEXT;`,
+      `ALTER TABLE visual_anchors ADD COLUMN crop_sha256 TEXT;`,
+      `ALTER TABLE visual_anchors ADD COLUMN color TEXT;`,
+      `ALTER TABLE visual_anchors ADD COLUMN margin_note TEXT NOT NULL DEFAULT '';`,
+      `ALTER TABLE visual_anchors ADD COLUMN machine_ocr_text TEXT NOT NULL DEFAULT '';`,
+      `ALTER TABLE visual_anchors ADD COLUMN user_corrected_text TEXT NOT NULL DEFAULT '';`,
+      `ALTER TABLE visual_anchors ADD COLUMN ocr_provenance TEXT NOT NULL DEFAULT 'none' CHECK (ocr_provenance IN ('machine-ocr', 'user-verified-ocr', 'none'));`,
+      `ALTER TABLE visual_anchors ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';`,
+      `UPDATE visual_anchors
+       SET
+         page_or_entry = CASE
+           WHEN page_or_entry = '' OR page_or_entry = '0' THEN CAST(page_index AS TEXT)
+           ELSE page_or_entry
+         END,
+         bbox_x = x,
+         bbox_y = y,
+         bbox_w = width,
+         bbox_h = height,
+         margin_note = note,
+         updated_at = created_at
+       WHERE updated_at = '';`,
+      `CREATE INDEX IF NOT EXISTS idx_visual_anchors_doc_entry
+        ON visual_anchors(doc_id, page_or_entry, bbox_y, bbox_x);`,
+      `CREATE VIRTUAL TABLE IF NOT EXISTS visual_anchors_fts USING fts5(
+        margin_note,
+        machine_ocr_text,
+        user_corrected_text,
+        page_or_entry,
+        doc_id UNINDEXED,
+        anchor_id UNINDEXED,
+        content='visual_anchors',
+        content_rowid='rowid',
+        tokenize='unicode61'
+      );`,
+      `CREATE TRIGGER IF NOT EXISTS visual_anchors_ai
+        AFTER INSERT ON visual_anchors
+      BEGIN
+        INSERT INTO visual_anchors_fts(
+          rowid,
+          margin_note,
+          machine_ocr_text,
+          user_corrected_text,
+          page_or_entry,
+          doc_id,
+          anchor_id
+        ) VALUES (
+          new.rowid,
+          new.margin_note,
+          new.machine_ocr_text,
+          new.user_corrected_text,
+          new.page_or_entry,
+          new.doc_id,
+          new.anchor_id
+        );
+      END;`,
+      `CREATE TRIGGER IF NOT EXISTS visual_anchors_ad
+        AFTER DELETE ON visual_anchors
+      BEGIN
+        INSERT INTO visual_anchors_fts(
+          visual_anchors_fts,
+          rowid,
+          margin_note,
+          machine_ocr_text,
+          user_corrected_text,
+          page_or_entry,
+          doc_id,
+          anchor_id
+        ) VALUES (
+          'delete',
+          old.rowid,
+          old.margin_note,
+          old.machine_ocr_text,
+          old.user_corrected_text,
+          old.page_or_entry,
+          old.doc_id,
+          old.anchor_id
+        );
+      END;`,
+      `CREATE TRIGGER IF NOT EXISTS visual_anchors_au
+        AFTER UPDATE ON visual_anchors
+      BEGIN
+        INSERT INTO visual_anchors_fts(
+          visual_anchors_fts,
+          rowid,
+          margin_note,
+          machine_ocr_text,
+          user_corrected_text,
+          page_or_entry,
+          doc_id,
+          anchor_id
+        ) VALUES (
+          'delete',
+          old.rowid,
+          old.margin_note,
+          old.machine_ocr_text,
+          old.user_corrected_text,
+          old.page_or_entry,
+          old.doc_id,
+          old.anchor_id
+        );
+        INSERT INTO visual_anchors_fts(
+          rowid,
+          margin_note,
+          machine_ocr_text,
+          user_corrected_text,
+          page_or_entry,
+          doc_id,
+          anchor_id
+        ) VALUES (
+          new.rowid,
+          new.margin_note,
+          new.machine_ocr_text,
+          new.user_corrected_text,
+          new.page_or_entry,
+          new.doc_id,
+          new.anchor_id
+        );
+      END;`,
+      `INSERT INTO visual_anchors_fts(visual_anchors_fts) VALUES ('rebuild');`,
     ],
   },
 ];
