@@ -1393,4 +1393,91 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });
+
+  test("7. KVR-0054: Ctrl+K Ask Vault QCCE Evidence Search, L0 banner, Option 4A filter popover, K-5 jump, and AI handoff", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page);
+    await completeOnboardingToQuickstart(page);
+
+    // Open Unified Search in QCCE (Ask Vault) mode via Ctrl+K and verify QCCE input focus.
+    await page.keyboard.press("Control+k");
+    const searchDialog = page.getByTestId("kveria-vault-grep-dialog");
+    await expect(searchDialog).toBeVisible();
+    await expect(searchDialog).toHaveAttribute("data-search-tier", "qcce");
+    await expect(
+      searchDialog.getByTestId("kveria-qcce-query-input"),
+    ).toBeFocused();
+
+    // Verify $0 Local Query badge and default collapsed Option 4A filter popover.
+    await expect(
+      searchDialog.getByTestId("kveria-qcce-local-cost-badge"),
+    ).toContainText("$0 · Local Query");
+    const filterToggle = searchDialog.getByTestId("kveria-qcce-filter-toggle");
+    await expect(filterToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(
+      searchDialog.getByTestId("kveria-qcce-filter-popover"),
+    ).toHaveCount(0);
+
+    // Open progressive-disclosure filter popover, verify Escape closes popover without closing outer dialog.
+    await filterToggle.click();
+    await expect(filterToggle).toHaveAttribute("aria-expanded", "true");
+    const filterPopover = searchDialog.getByTestId(
+      "kveria-qcce-filter-popover",
+    );
+    await expect(filterPopover).toBeVisible();
+    await expect(filterPopover).toContainText("Point in time (As-of)");
+    await expect(filterPopover).toContainText("Max results");
+    await expect(
+      filterPopover.getByTestId("kveria-qcce-max-cards-input"),
+    ).toHaveValue("20");
+    await filterPopover.getByTestId("kveria-qcce-as-of-input").focus();
+    await page.keyboard.press("Escape");
+    await expect(filterToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(searchDialog).toBeVisible();
+
+    // Re-open filter popover and click Apply.
+    await filterToggle.click();
+    await expect(filterPopover).toBeVisible();
+    await filterPopover.getByTestId("kveria-qcce-filter-apply").click();
+    await expect(filterToggle).toHaveAttribute("aria-expanded", "false");
+
+    // Run local QCCE query and verify honest L0 fallback banner + ranked K-5 card.
+    await searchDialog
+      .getByTestId("kveria-qcce-query-input")
+      .fill("exact UTF-8 offsets");
+    await searchDialog.getByTestId("kveria-qcce-query-submit").click();
+    await expect(
+      searchDialog.getByTestId("kveria-qcce-l0-banner"),
+    ).toContainText("Keyword match only (semantic graph not extracted yet)");
+
+    // Click-to-jump onto exact K-5 span inside the editor.
+    await searchDialog
+      .getByRole("button", { name: /Jump to Source:/ })
+      .first()
+      .click();
+    await expect(searchDialog).not.toBeVisible();
+    await expect(
+      page.locator(".kveria-editor-viewport .cm-kv-k5-highlight"),
+    ).toHaveCount(1);
+
+    // Re-open via Evidence tab and verify Synthesize with AI hands off to Agents without auto-calling LLM.
+    await page.getByTestId("kveria-header-qcce-badge").click();
+    const inspector = page.getByTestId("kveria-evidence-inspector");
+    await expect(inspector).toBeVisible();
+    await inspector.getByTestId("kveria-qcce-synthesize-button").click();
+
+    const synthesisQueue = page.getByTestId("kveria-agents-synthesis-queue");
+    await expect(synthesisQueue).toBeVisible();
+    await expect(synthesisQueue).toContainText(
+      "Prepared Evidence Synthesis Prompt",
+    );
+    await expect(synthesisQueue).toContainText(
+      "No model was called automatically",
+    );
+
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
 });

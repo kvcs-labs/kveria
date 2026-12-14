@@ -10,6 +10,7 @@ import type {
   ProfileEditorBehaviorConfig,
   ProjectionCoverageTier,
   ThemeMode,
+  VaultCoverageTier,
   VaultFileGroup,
   VaultGrepMatch,
   VaultGrepMode,
@@ -59,6 +60,12 @@ export type EvidenceFilter = "all" | EvidenceStatus;
 /** Modality of the evidence citation target. */
 export type EvidenceTargetKind = "note" | "visual";
 
+/** Active search tier inside the unified search dialog (`Mod+Shift+F` vs `Ctrl+K`). */
+export type VaultSearchTier = "grep" | "qcce";
+
+/** Origin layer that produced an `EvidenceCard`. */
+export type EvidenceOriginTier = "qcce-l1" | "l0-fts5";
+
 /** Grounded, relocated, or stale QCCE/K-5 evidence card rendered in `EvidenceInspector`. */
 export interface EvidenceCard {
   readonly id: string;
@@ -66,15 +73,49 @@ export interface EvidenceCard {
   readonly targetKind: EvidenceTargetKind;
   readonly status: EvidenceStatus;
   readonly sourceId: string;
+  readonly sourceRefId?: string;
   readonly sourcePath: string;
   readonly previousPath?: string;
   readonly quote: string;
   readonly quoteSha256: string;
   readonly k5Span?: K5CitationSpan;
   readonly visualAnchorId?: string;
+  readonly visualAnchorUri?: string;
   readonly pageIndex?: number;
   readonly docTitle?: string;
   readonly verificationReason?: string;
+  readonly origin?: EvidenceOriginTier;
+  readonly hopDistance?: number;
+  readonly revealOrdinal?: number;
+  readonly commitId?: string;
+}
+
+/** Normalized QCCE evidence search summary stored in renderer state. */
+export interface QcceQueryResultSummary {
+  readonly question: string;
+  readonly cards: readonly EvidenceCard[];
+  readonly coverageTier: VaultCoverageTier;
+  readonly degradedToL0KeywordOnly: boolean;
+  readonly l0FallbackNotice: string | null;
+  readonly localQueryCostUsd: number;
+  readonly asOfCommitSeq: number;
+  readonly headCommitSeq: number;
+  readonly horizon: string | number | null;
+}
+
+/** Grounded evidence synthesis prompt queued for explicit user confirmation (never auto-sent). */
+export interface PendingSynthesisContext {
+  readonly id: string;
+  readonly query: string;
+  readonly createdAt: string;
+  readonly cards: readonly EvidenceCard[];
+  readonly coverageTier: VaultCoverageTier;
+  readonly degradedToL0KeywordOnly: boolean;
+  readonly asOfCommitSeq: number;
+  readonly estimatedTokens: number;
+  readonly estimatedCostUsd: number;
+  readonly isLocalProvider: boolean;
+  readonly promptPreview: string;
 }
 
 /** Supported one-click recovery actions exposed by `RecoveryBar`. */
@@ -523,6 +564,66 @@ export interface KveriaRendererBridge {
   readonly projectGraph?: (
     request?: GraphProjectRequest,
   ) => Promise<GraphProjectResponse>;
+  readonly queryQcce?: (request: {
+    readonly vaultId: string;
+    readonly question: string;
+    readonly maxRevealOrdinal?: number | null;
+    readonly asOf?: string | null;
+    readonly maxCards?: number;
+    readonly maxContextBytes?: number;
+    readonly hops?: number;
+    readonly scopeFilter?: string | null;
+    readonly includeStructuralHubs?: boolean;
+    readonly includeReviewFlagged?: boolean;
+    readonly ftsLimit?: number;
+    readonly locale?: LocaleId;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly qcce?: {
+      readonly stateHash?: string;
+      readonly cards?: readonly {
+        readonly assertionId: string;
+        readonly predicate: string;
+        readonly subjectId: string;
+        readonly objectRef: string;
+        readonly subjectLabel: string | null;
+        readonly objectLabel: string | null;
+        readonly commitId: string;
+        readonly revealOrdinal: number;
+        readonly docId: string;
+        readonly blockId: string | null;
+        readonly charStart: number;
+        readonly charEnd: number;
+        readonly quote: string;
+        readonly quoteSha256: string;
+        readonly hopDistance: number;
+        readonly needsReview: boolean;
+        readonly reviewReasons: readonly string[];
+      }[];
+      readonly ftsMatchedDocIds?: readonly string[];
+      readonly coverage?: {
+        readonly tier: VaultCoverageTier;
+        readonly includesUnextractedHits?: boolean;
+        readonly disclosure?: { readonly message?: string };
+      };
+    };
+    readonly ftsHits?: readonly {
+      readonly chunkId: string;
+      readonly docId: string;
+      readonly chunkIndex: number;
+      readonly content: string;
+      readonly tags: readonly string[];
+      readonly rank: number;
+    }[];
+    readonly evidenceCards?: readonly EvidenceCard[];
+    readonly coverageTier?: VaultCoverageTier;
+    readonly degradedToL0KeywordOnly?: boolean;
+    readonly l0FallbackNotice?: string | null;
+    readonly localQueryCostUsd?: number;
+    readonly asOfCommitSeq?: number;
+    readonly headCommitSeq?: number;
+    readonly horizon?: string | number | null;
+  }>;
   readonly openDialogPath?: (request: {
     readonly mode: "open-folder" | "open-files" | "open-vault" | "open-kvpkg";
     readonly title?: string;

@@ -8,13 +8,19 @@ import {
 } from "react";
 import type {
   LocaleId,
+  ProfileConfig,
+  VaultCoverageTier,
   VaultGrepMatch,
   VaultGrepMode,
   VaultGrepResult,
 } from "@kveria/core";
+import { EvidenceCardListItem } from "./EvidenceInspector.tsx";
 import { renderGrepLineHighlight } from "./fuzzy-highlight.tsx";
 import { getWorkbenchTranslations } from "./i18n.ts";
-import { IconSearch } from "./Icons.tsx";
+import { IconSearch, IconSparkles } from "./Icons.tsx";
+import { QcceEvidenceControls } from "./QcceEvidenceControls.tsx";
+import { DEFAULT_QCCE_MAX_CARDS } from "./qcce-helpers.ts";
+import type { EvidenceCard, VaultSearchTier } from "./types.ts";
 
 /** Props accepted by `VaultGrepDialog`. */
 export interface VaultGrepDialogProps {
@@ -39,6 +45,33 @@ export interface VaultGrepDialogProps {
     match: VaultGrepMatch,
     openInNewTab?: boolean,
   ) => void;
+  readonly searchTier?: VaultSearchTier;
+  readonly onSearchTierChange?: (tier: VaultSearchTier) => void;
+  readonly onOpenQuickOpen?: () => void;
+  readonly qcceQuery?: string;
+  readonly qcceAsOfInput?: string;
+  readonly qcceMaxCards?: number;
+  readonly qcceLoading?: boolean;
+  readonly qcceError?: string | null;
+  readonly qcceLastQuery?: string | null;
+  readonly qcceCoverageTier?: VaultCoverageTier | null;
+  readonly qcceDegradedToL0KeywordOnly?: boolean;
+  readonly qcceL0FallbackNotice?: string | null;
+  readonly qcceLocalQueryCostUsd?: number;
+  readonly qcceAsOfCommitSeq?: number | null;
+  readonly qcceCards?: readonly EvidenceCard[];
+  readonly profile?: ProfileConfig | null;
+  readonly airGapped?: boolean;
+  readonly onQcceQueryChange?: (query: string) => void;
+  readonly onQcceAsOfInputChange?: (asOf: string) => void;
+  readonly onQcceMaxCardsChange?: (maxCards: number) => void;
+  readonly onRunQcceQuery?: (overrides?: {
+    readonly question?: string;
+    readonly asOfInput?: string;
+    readonly maxCards?: number;
+  }) => Promise<unknown> | void;
+  readonly onJumpToEvidenceCard?: (cardId: string) => void;
+  readonly onSynthesizeWithAi?: () => void;
 }
 
 function formatTemplate(
@@ -53,12 +86,14 @@ function formatTemplate(
 }
 
 /**
- * Native modal `<dialog>` for global Vault lexical/regex grep (`Mod+Shift+F`),
- * supporting literal/regex mode toggles, case-sensitivity toggle, bounded match
- * diagnostics, and click/keyboard jump-to-location (document + line + UTF-8 offset).
+ * Native modal `<dialog>` for the unified Vault Search surface (`Mod+Shift+F`
+ * Exact Text Grep + `Ctrl+K` Ask Vault QCCE Evidence Search + Quick Open switch),
+ * supporting literal/regex grep, case-sensitivity, bounded match diagnostics,
+ * local `$0` QCCE retrieval, L0 fallback disclosure, Option 4A filters, AI
+ * synthesis handoff, and click/keyboard jump-to-location.
  *
- * @param props Visibility, search state, diagnostics, and handlers.
- * @returns Native `<dialog>` Vault Grep overlay.
+ * @param props Visibility, active tier, grep/QCCE state, and jump/synthesis handlers.
+ * @returns Native `<dialog>` unified Vault Search overlay.
  */
 export function VaultGrepDialog({
   open,
@@ -75,13 +110,38 @@ export function VaultGrepDialog({
   onCaseSensitiveChange,
   onSearch,
   onSelectMatch,
+  searchTier = "grep",
+  onSearchTierChange,
+  onOpenQuickOpen,
+  qcceQuery = "",
+  qcceAsOfInput = "",
+  qcceMaxCards = DEFAULT_QCCE_MAX_CARDS,
+  qcceLoading = false,
+  qcceError = null,
+  qcceLastQuery = null,
+  qcceCoverageTier = null,
+  qcceDegradedToL0KeywordOnly = false,
+  qcceL0FallbackNotice = null,
+  qcceLocalQueryCostUsd = 0,
+  qcceAsOfCommitSeq = null,
+  qcceCards = [],
+  profile = null,
+  airGapped = false,
+  onQcceQueryChange,
+  onQcceAsOfInputChange,
+  onQcceMaxCardsChange,
+  onRunQcceQuery,
+  onJumpToEvidenceCard,
+  onSynthesizeWithAi,
 }: VaultGrepDialogProps) {
   const t = getWorkbenchTranslations(locale);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const qcceInputRef = useRef<HTMLInputElement | null>(null);
   const titleId = useId();
   const inputId = useId();
   const [activeIndex, setActiveIndex] = useState(0);
+  const [qcceFilterOpen, setQcceFilterOpen] = useState(false);
 
   useEffect(() => {
     const el = dialogRef.current;
@@ -90,6 +150,7 @@ export function VaultGrepDialog({
     }
     if (open) {
       setActiveIndex(0);
+      setQcceFilterOpen(false);
       if (
         el.open &&
         typeof el.matches === "function" &&
@@ -104,15 +165,22 @@ export function VaultGrepDialog({
           el.setAttribute("open", "");
         }
       }
-      inputRef.current?.focus();
-    } else if (el.open) {
-      if (typeof el.close === "function") {
-        el.close();
+      if (searchTier === "qcce") {
+        qcceInputRef.current?.focus();
       } else {
-        el.removeAttribute("open");
+        inputRef.current?.focus();
+      }
+    } else {
+      setQcceFilterOpen(false);
+      if (el.open) {
+        if (typeof el.close === "function") {
+          el.close();
+        } else {
+          el.removeAttribute("open");
+        }
       }
     }
-  }, [open]);
+  }, [open, searchTier]);
 
   const matches = result?.matches ?? [];
   const clampedIndex =
@@ -148,6 +216,9 @@ export function VaultGrepDialog({
   const ssrOpenProp =
     typeof window === "undefined" && open ? { open: true } : {};
 
+  const showTierSwitcher =
+    onSearchTierChange !== undefined || onOpenQuickOpen !== undefined;
+
   return (
     <dialog
       ref={dialogRef}
@@ -155,16 +226,28 @@ export function VaultGrepDialog({
       {...({ closedby: "any" } as Record<string, string>)}
       aria-labelledby={titleId}
       data-testid="kveria-vault-grep-dialog"
+      data-search-tier={searchTier}
       onCancel={(event) => {
         event.preventDefault();
+        if (qcceFilterOpen) {
+          setQcceFilterOpen(false);
+          return;
+        }
         onClose();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && qcceFilterOpen) {
+          event.preventDefault();
+          event.stopPropagation();
+          setQcceFilterOpen(false);
+        }
       }}
       onClose={() => {
         if (open) {
           onClose();
         }
       }}
-      className="kveria-palette-dialog mx-auto mt-12 max-h-[78vh] w-full max-w-2xl overflow-hidden border p-0"
+      className="kveria-palette-dialog mx-auto mt-12 max-h-[80vh] w-full max-w-2xl overflow-hidden border p-0"
       style={{
         backgroundColor: "var(--surface-elevated)",
         borderColor: "var(--border-subtle)",
@@ -172,262 +255,410 @@ export function VaultGrepDialog({
       }}
     >
       <header
-        className="flex items-center justify-between border-b px-4 py-3"
+        className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3"
         style={{ borderColor: "var(--border-subtle)" }}
       >
         <h1
           id={titleId}
           className="flex items-center gap-2 text-sm font-semibold"
         >
-          <IconSearch size={15} />
-          <span>{t.vaultGrepTitle}</span>
+          {searchTier === "qcce" ? (
+            <IconSparkles size={15} />
+          ) : (
+            <IconSearch size={15} />
+          )}
+          <span>
+            {searchTier === "qcce" ? t.searchTierAskVault : t.vaultGrepTitle}
+          </span>
         </h1>
-        <button
-          type="button"
-          onClick={onClose}
-          className="kveria-btn px-2.5 py-1 text-xs font-medium"
-        >
-          {t.settingsCloseButton}
-        </button>
-      </header>
 
-      <form
-        onSubmit={handleSubmit}
-        className="space-y-2 border-b px-4 py-2.5"
-        style={{ borderColor: "var(--border-subtle)" }}
-      >
-        <label htmlFor={inputId} className="sr-only">
-          {t.vaultGrepSearchLabel}
-        </label>
         <div className="flex flex-wrap items-center gap-2">
-          <IconSearch size={15} />
-          <input
-            ref={inputRef}
-            id={inputId}
-            type="search"
-            autoFocus
-            data-testid="kveria-vault-grep-input"
-            value={query}
-            onChange={(event) => {
-              const nextQuery = event.target.value;
-              onQueryChange(nextQuery);
-              setActiveIndex(0);
-              void onSearch({ pattern: nextQuery, mode, caseSensitive });
-            }}
-            onKeyDown={handleInputKeyDown}
-            placeholder={t.vaultGrepSearchPlaceholder}
-            className="min-h-8 min-w-48 flex-1 rounded-lg border px-3 py-1.5 text-xs"
-            style={{
-              backgroundColor: "var(--surface-canvas)",
-              borderColor: "var(--border-subtle)",
-              color: "var(--text-primary)",
-            }}
-          />
+          {showTierSwitcher && (
+            <div
+              role="group"
+              aria-label={t.searchTierGroupLabel}
+              data-testid="kveria-search-tier-switcher"
+              className="flex items-center gap-1 rounded-full border p-0.5"
+              style={{
+                backgroundColor: "var(--surface-panel)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              {onOpenQuickOpen !== undefined && (
+                <button
+                  type="button"
+                  data-testid="kveria-search-tier-quick-open"
+                  onClick={() => {
+                    onClose();
+                    onOpenQuickOpen();
+                  }}
+                  className="kveria-pill-chip border-transparent px-2.5 py-0.5 text-[11px] font-medium"
+                >
+                  {t.searchTierQuickOpen}
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="kveria-search-tier-grep"
+                aria-pressed={searchTier === "grep"}
+                data-active={searchTier === "grep" ? "true" : "false"}
+                onClick={() => onSearchTierChange?.("grep")}
+                className="kveria-pill-chip px-2.5 py-0.5 text-[11px] font-medium"
+              >
+                {t.searchTierExactText}
+              </button>
+              <button
+                type="button"
+                data-testid="kveria-search-tier-qcce"
+                aria-pressed={searchTier === "qcce"}
+                data-active={searchTier === "qcce" ? "true" : "false"}
+                onClick={() => onSearchTierChange?.("qcce")}
+                className="kveria-pill-chip px-2.5 py-0.5 text-[11px] font-medium"
+              >
+                {t.searchTierAskVault}
+              </button>
+            </div>
+          )}
+
           <button
-            type="submit"
-            data-testid="kveria-vault-grep-submit"
-            disabled={loading}
-            className="kveria-btn kveria-btn-primary min-h-8 px-3 py-1 text-xs font-semibold"
+            type="button"
+            onClick={onClose}
+            className="kveria-btn px-2.5 py-1 text-xs font-medium"
           >
-            {loading ? t.vaultGrepSearching : t.vaultGrepSearchButton}
+            {t.settingsCloseButton}
           </button>
         </div>
+      </header>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              data-testid="kveria-vault-grep-mode-literal"
-              aria-pressed={mode === "literal"}
-              onClick={() => {
-                onModeChange("literal");
-                if (query.length > 0) {
-                  void onSearch({
-                    pattern: query,
-                    mode: "literal",
-                    caseSensitive,
-                  });
-                }
-              }}
-              className="kveria-pill-chip text-[11px] font-medium"
-              data-active={mode === "literal" ? "true" : "false"}
-            >
-              {t.vaultGrepModeLiteral}
-            </button>
-            <button
-              type="button"
-              data-testid="kveria-vault-grep-mode-regex"
-              aria-pressed={mode === "regex"}
-              onClick={() => {
-                onModeChange("regex");
-                if (query.length > 0) {
-                  void onSearch({
-                    pattern: query,
-                    mode: "regex",
-                    caseSensitive,
-                  });
-                }
-              }}
-              className="kveria-pill-chip text-[11px] font-medium"
-              data-active={mode === "regex" ? "true" : "false"}
-            >
-              {t.vaultGrepModeRegex}
-            </button>
-            <button
-              type="button"
-              data-testid="kveria-vault-grep-case-toggle"
-              aria-pressed={caseSensitive}
-              onClick={() => {
-                const nextCase = !caseSensitive;
-                onCaseSensitiveChange(nextCase);
-                if (query.length > 0) {
-                  void onSearch({
-                    pattern: query,
-                    mode,
-                    caseSensitive: nextCase,
-                  });
-                }
-              }}
-              className="kveria-pill-chip text-[11px] font-medium"
-              data-active={caseSensitive ? "true" : "false"}
-            >
-              {t.vaultGrepCaseSensitive}
-            </button>
+      {searchTier === "qcce" ? (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div
+            className="border-b px-4 py-3"
+            style={{ borderColor: "var(--border-subtle)" }}
+          >
+            <QcceEvidenceControls
+              locale={locale}
+              query={qcceQuery}
+              asOfInput={qcceAsOfInput}
+              maxCards={qcceMaxCards}
+              loading={qcceLoading}
+              error={qcceError}
+              lastQuery={qcceLastQuery}
+              coverageTier={qcceCoverageTier}
+              degradedToL0KeywordOnly={qcceDegradedToL0KeywordOnly}
+              l0FallbackNotice={qcceL0FallbackNotice}
+              localQueryCostUsd={qcceLocalQueryCostUsd}
+              asOfCommitSeq={qcceAsOfCommitSeq}
+              cards={qcceCards}
+              profile={profile}
+              airGapped={airGapped}
+              autoFocusInput
+              inputRef={qcceInputRef}
+              filterOpen={qcceFilterOpen}
+              onFilterOpenChange={setQcceFilterOpen}
+              onQueryChange={onQcceQueryChange ?? (() => undefined)}
+              onAsOfInputChange={onQcceAsOfInputChange ?? (() => undefined)}
+              onMaxCardsChange={onQcceMaxCardsChange ?? (() => undefined)}
+              onSearch={onRunQcceQuery ?? (() => undefined)}
+              onSynthesizeWithAi={onSynthesizeWithAi}
+            />
           </div>
 
-          {result !== null && (
-            <span
-              data-testid="kveria-vault-grep-summary"
-              className="text-[11px]"
-              style={{ color: "var(--text-muted)" }}
-            >
-              {formatTemplate(t.vaultGrepSummaryFormat, {
-                shown: result.matches.length,
-                files: result.searchedFiles,
-              })}
-              {result.truncated
-                ? ` · ${formatTemplate(t.vaultGrepTruncatedNote, {
-                    shown: result.matches.length,
-                    total: result.totalMatches,
-                  })}`
-                : ""}
-              {result.skippedBinaryFiles > 0 || result.skippedOversizeFiles > 0
-                ? ` · ${formatTemplate(t.vaultGrepSkippedFormat, {
-                    binary: result.skippedBinaryFiles,
-                    oversize: result.skippedOversizeFiles,
-                  })}`
-                : ""}
-            </span>
-          )}
-        </div>
-      </form>
-
-      {error !== null && (
-        <div
-          role="alert"
-          data-testid="kveria-vault-grep-error"
-          className="border-b px-4 py-2 text-xs font-medium"
-          style={{
-            borderColor: "var(--border-subtle)",
-            color: "var(--status-danger)",
-          }}
-        >
-          {error}
-        </div>
-      )}
-
-      <ul
-        role="listbox"
-        aria-label={t.vaultGrepTitle}
-        className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2 text-xs"
-      >
-        {query.length === 0 && result === null ? (
-          <li
-            className="px-3 py-6 text-center"
-            style={{ color: "var(--text-muted)" }}
+          <div
+            data-testid="kveria-qcce-dialog-results"
+            className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3 text-xs"
           >
-            {t.vaultGrepEmptyPrompt}
-          </li>
-        ) : matches.length === 0 ? (
-          <li
-            data-testid="kveria-vault-grep-empty"
-            className="px-3 py-6 text-center"
-            style={{ color: "var(--text-muted)" }}
-          >
-            {t.vaultGrepNoMatches}
-          </li>
-        ) : (
-          matches.map((match, idx) => {
-            const isActive = idx === clampedIndex;
-            const matchKey = `${match.sourceRefId}:${match.relativePath}:${match.line}:${match.column}:${match.utf8ByteOffset}`;
-            return (
-              <li
-                key={matchKey}
-                className="flex items-stretch gap-1 rounded-lg"
-                style={{
-                  backgroundColor: isActive
-                    ? "var(--md-primary-container)"
-                    : "transparent",
-                  color: isActive
-                    ? "var(--md-on-primary-container)"
-                    : "var(--text-primary)",
-                }}
+            {qcceLastQuery === null && qcceCards.length === 0 ? (
+              <p
+                className="px-3 py-6 text-center"
+                style={{ color: "var(--text-muted)" }}
               >
+                {t.qcceQueryPlaceholder}
+              </p>
+            ) : qcceCards.length === 0 ? (
+              <div
+                role="status"
+                data-testid="kveria-qcce-empty"
+                className="space-y-1 px-3 py-6 text-center"
+                style={{ color: "var(--text-muted)" }}
+              >
+                <p className="font-medium">
+                  {qcceLastQuery !== null
+                    ? t.qcceEmptyQueryResult.replace("{query}", qcceLastQuery)
+                    : t.evidenceEmptyFilter}
+                </p>
+                <p className="text-[11px]">{t.qcceEmptyQueryHint}</p>
+              </div>
+            ) : (
+              qcceCards.map((card) => (
+                <EvidenceCardListItem
+                  key={card.id}
+                  locale={locale}
+                  card={card}
+                  onJumpToCard={(cardId) => onJumpToEvidenceCard?.(cardId)}
+                />
+              ))
+            )}
+          </div>
+        </div>
+      ) : (
+        <>
+          <form
+            onSubmit={handleSubmit}
+            className="space-y-2 border-b px-4 py-2.5"
+            style={{ borderColor: "var(--border-subtle)" }}
+          >
+            <label htmlFor={inputId} className="sr-only">
+              {t.vaultGrepSearchLabel}
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <IconSearch size={15} />
+              <input
+                ref={inputRef}
+                id={inputId}
+                type="search"
+                autoFocus
+                data-testid="kveria-vault-grep-input"
+                value={query}
+                onChange={(event) => {
+                  const nextQuery = event.target.value;
+                  onQueryChange(nextQuery);
+                  setActiveIndex(0);
+                  void onSearch({ pattern: nextQuery, mode, caseSensitive });
+                }}
+                onKeyDown={handleInputKeyDown}
+                placeholder={t.vaultGrepSearchPlaceholder}
+                className="min-h-8 min-w-48 flex-1 rounded-lg border px-3 py-1.5 text-xs"
+                style={{
+                  backgroundColor: "var(--surface-canvas)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-primary)",
+                }}
+              />
+              <button
+                type="submit"
+                data-testid="kveria-vault-grep-submit"
+                disabled={loading}
+                className="kveria-btn kveria-btn-primary min-h-8 px-3 py-1 text-xs font-semibold"
+              >
+                {loading ? t.vaultGrepSearching : t.vaultGrepSearchButton}
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  role="option"
-                  aria-selected={isActive}
-                  data-testid={`kveria-vault-grep-match-${idx}`}
-                  onMouseEnter={() => setActiveIndex(idx)}
-                  onClick={() => onSelectMatch(match, false)}
-                  className="flex min-w-0 flex-1 flex-col gap-1 rounded-lg px-3 py-2 text-left"
+                  data-testid="kveria-vault-grep-mode-literal"
+                  aria-pressed={mode === "literal"}
+                  onClick={() => {
+                    onModeChange("literal");
+                    if (query.length > 0) {
+                      void onSearch({
+                        pattern: query,
+                        mode: "literal",
+                        caseSensitive,
+                      });
+                    }
+                  }}
+                  className="kveria-pill-chip text-[11px] font-medium"
+                  data-active={mode === "literal" ? "true" : "false"}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="truncate font-semibold">
-                      {match.sourceRefId}:{match.relativePath}
-                    </span>
-                    <span
-                      className="font-mono text-[10px]"
-                      style={{
-                        color: isActive
-                          ? "var(--md-on-primary-container)"
-                          : "var(--text-muted)",
+                  {t.vaultGrepModeLiteral}
+                </button>
+                <button
+                  type="button"
+                  data-testid="kveria-vault-grep-mode-regex"
+                  aria-pressed={mode === "regex"}
+                  onClick={() => {
+                    onModeChange("regex");
+                    if (query.length > 0) {
+                      void onSearch({
+                        pattern: query,
+                        mode: "regex",
+                        caseSensitive,
+                      });
+                    }
+                  }}
+                  className="kveria-pill-chip text-[11px] font-medium"
+                  data-active={mode === "regex" ? "true" : "false"}
+                >
+                  {t.vaultGrepModeRegex}
+                </button>
+                <button
+                  type="button"
+                  data-testid="kveria-vault-grep-case-toggle"
+                  aria-pressed={caseSensitive}
+                  onClick={() => {
+                    const nextCase = !caseSensitive;
+                    onCaseSensitiveChange(nextCase);
+                    if (query.length > 0) {
+                      void onSearch({
+                        pattern: query,
+                        mode,
+                        caseSensitive: nextCase,
+                      });
+                    }
+                  }}
+                  className="kveria-pill-chip text-[11px] font-medium"
+                  data-active={caseSensitive ? "true" : "false"}
+                >
+                  {t.vaultGrepCaseSensitive}
+                </button>
+              </div>
+
+              {result !== null && (
+                <span
+                  data-testid="kveria-vault-grep-summary"
+                  className="text-[11px]"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  {formatTemplate(t.vaultGrepSummaryFormat, {
+                    shown: result.matches.length,
+                    files: result.searchedFiles,
+                  })}
+                  {result.truncated
+                    ? ` · ${formatTemplate(t.vaultGrepTruncatedNote, {
+                        shown: result.matches.length,
+                        total: result.totalMatches,
+                      })}`
+                    : ""}
+                  {result.skippedBinaryFiles > 0 ||
+                  result.skippedOversizeFiles > 0
+                    ? ` · ${formatTemplate(t.vaultGrepSkippedFormat, {
+                        binary: result.skippedBinaryFiles,
+                        oversize: result.skippedOversizeFiles,
+                      })}`
+                    : ""}
+                </span>
+              )}
+            </div>
+          </form>
+
+          {error !== null && (
+            <div
+              role="alert"
+              data-testid="kveria-vault-grep-error"
+              className="border-b px-4 py-2 text-xs font-medium"
+              style={{
+                borderColor: "var(--border-subtle)",
+                color: "var(--status-danger)",
+              }}
+            >
+              {error}
+            </div>
+          )}
+
+          <ul
+            role="listbox"
+            aria-label={t.vaultGrepTitle}
+            className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2 text-xs"
+          >
+            {query.length === 0 && result === null ? (
+              <li
+                className="px-3 py-6 text-center"
+                style={{ color: "var(--text-muted)" }}
+              >
+                {t.vaultGrepEmptyPrompt}
+              </li>
+            ) : matches.length === 0 ? (
+              <li
+                data-testid="kveria-vault-grep-empty"
+                className="space-y-3 px-3 py-6 text-center"
+                style={{ color: "var(--text-muted)" }}
+              >
+                <div>{t.vaultGrepNoMatches}</div>
+                {onSearchTierChange !== undefined &&
+                  query.trim().length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="kveria-vault-grep-ask-instead"
+                      onClick={() => {
+                        onSearchTierChange("qcce");
+                        onQcceQueryChange?.(query);
+                        void onRunQcceQuery?.({ question: query });
                       }}
+                      className="kveria-btn kveria-btn-tonal inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold"
                     >
-                      {formatTemplate(t.vaultGrepLocationLabel, {
-                        line: match.line,
-                        col: match.column,
-                        byte: match.utf8ByteOffset,
-                      })}
-                    </span>
-                  </div>
-                  <code
-                    className="block truncate rounded px-1.5 py-0.5 font-mono text-[11px]"
+                      <IconSparkles size={13} />
+                      <span>{t.searchAskInsteadButton}</span>
+                    </button>
+                  )}
+              </li>
+            ) : (
+              matches.map((match, idx) => {
+                const isActive = idx === clampedIndex;
+                const matchKey = `${match.sourceRefId}:${match.relativePath}:${match.line}:${match.column}:${match.utf8ByteOffset}`;
+                return (
+                  <li
+                    key={matchKey}
+                    className="flex items-stretch gap-1 rounded-lg"
                     style={{
-                      backgroundColor: "var(--surface-panel)",
-                      color: "var(--text-primary)",
+                      backgroundColor: isActive
+                        ? "var(--md-primary-container)"
+                        : "transparent",
+                      color: isActive
+                        ? "var(--md-on-primary-container)"
+                        : "var(--text-primary)",
                     }}
                   >
-                    {renderGrepLineHighlight(
-                      match.lineText,
-                      match.column,
-                      match.matchLength,
-                    )}
-                  </code>
-                </button>
-                <button
-                  type="button"
-                  data-testid={`kveria-vault-grep-new-tab-${idx}`}
-                  onClick={() => onSelectMatch(match, true)}
-                  className="kveria-btn my-1.5 mr-1.5 shrink-0 px-2 py-1 text-[10px] font-medium"
-                >
-                  {t.vaultGrepOpenNewTab}
-                </button>
-              </li>
-            );
-          })
-        )}
-      </ul>
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={isActive}
+                      data-testid={`kveria-vault-grep-match-${idx}`}
+                      onMouseEnter={() => setActiveIndex(idx)}
+                      onClick={() => onSelectMatch(match, false)}
+                      className="flex min-w-0 flex-1 flex-col gap-1 rounded-lg px-3 py-2 text-left"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="truncate font-semibold">
+                          {match.sourceRefId}:{match.relativePath}
+                        </span>
+                        <span
+                          className="font-mono text-[10px]"
+                          style={{
+                            color: isActive
+                              ? "var(--md-on-primary-container)"
+                              : "var(--text-muted)",
+                          }}
+                        >
+                          {formatTemplate(t.vaultGrepLocationLabel, {
+                            line: match.line,
+                            col: match.column,
+                            byte: match.utf8ByteOffset,
+                          })}
+                        </span>
+                      </div>
+                      <code
+                        className="block truncate rounded px-1.5 py-0.5 font-mono text-[11px]"
+                        style={{
+                          backgroundColor: "var(--surface-panel)",
+                          color: "var(--text-primary)",
+                        }}
+                      >
+                        {renderGrepLineHighlight(
+                          match.lineText,
+                          match.column,
+                          match.matchLength,
+                        )}
+                      </code>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`kveria-vault-grep-new-tab-${idx}`}
+                      onClick={() => onSelectMatch(match, true)}
+                      className="kveria-btn my-1.5 mr-1.5 shrink-0 px-2 py-1 text-[10px] font-medium"
+                    >
+                      {t.vaultGrepOpenNewTab}
+                    </button>
+                  </li>
+                );
+              })
+            )}
+          </ul>
+        </>
+      )}
     </dialog>
   );
 }

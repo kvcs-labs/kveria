@@ -44,7 +44,7 @@ import type {
   PluginRuntimeHealth,
   PluginRuntimeKind,
 } from "@kveria/plugin-host";
-import type { KvcsQcceQueryResult } from "@kveria/retrieval";
+import type { KvcsQcceQueryResult, VaultCoverageTier } from "@kveria/retrieval";
 import type {
   CoalescedFilesystemEvent,
   DecisionRecord,
@@ -483,11 +483,46 @@ export interface VaultRelocateSourceRequest {
   readonly nextRootUri: string;
 }
 
+/** K-5 citation span descriptor serialized over `kveria:qcce:query`. */
+export interface QcceK5SpanDto {
+  readonly charStart: number;
+  readonly charEnd: number;
+  readonly quote: string;
+  readonly quoteSha256: string;
+  readonly docId: string;
+  readonly blockId: string | null;
+}
+
+/** Ranked evidence card DTO serialized over `kveria:qcce:query`. */
+export interface QcceEvidenceCardDto {
+  readonly id: string;
+  readonly title: string;
+  readonly targetKind: "note" | "visual";
+  readonly status: "grounded" | "relocated" | "stale";
+  readonly sourceId: string;
+  readonly sourceRefId?: string;
+  readonly sourcePath: string;
+  readonly previousPath?: string;
+  readonly quote: string;
+  readonly quoteSha256: string;
+  readonly k5Span?: QcceK5SpanDto;
+  readonly visualAnchorId?: string;
+  readonly visualAnchorUri?: string;
+  readonly pageIndex?: number;
+  readonly docTitle?: string;
+  readonly verificationReason?: string;
+  readonly origin?: "qcce-l1" | "l0-fts5";
+  readonly hopDistance?: number;
+  readonly revealOrdinal?: number;
+  readonly commitId?: string;
+}
+
 /** Request payload accepted by `kveria:qcce:query`. */
 export interface QcceQueryRequest {
   readonly vaultId: string;
   readonly question: string;
   readonly maxRevealOrdinal?: number | null;
+  readonly asOf?: string | null;
   readonly maxCards?: number;
   readonly maxContextBytes?: number;
   readonly hops?: number;
@@ -495,6 +530,7 @@ export interface QcceQueryRequest {
   readonly includeStructuralHubs?: boolean;
   readonly includeReviewFlagged?: boolean;
   readonly ftsLimit?: number;
+  readonly locale?: LocaleId;
 }
 
 /** Response returned by `kveria:qcce:query`. */
@@ -502,6 +538,14 @@ export interface QcceQueryResponse {
   readonly vaultId: string;
   readonly qcce: KvcsQcceQueryResult;
   readonly ftsHits: readonly FtsChunkHit[];
+  readonly evidenceCards: readonly QcceEvidenceCardDto[];
+  readonly coverageTier: VaultCoverageTier;
+  readonly degradedToL0KeywordOnly: boolean;
+  readonly l0FallbackNotice: string | null;
+  readonly localQueryCostUsd: number;
+  readonly asOfCommitSeq: number;
+  readonly headCommitSeq: number;
+  readonly horizon: string | number | null;
 }
 
 /** Request payload accepted by `kveria:doctor:run`. */
@@ -1281,6 +1325,38 @@ export function validateQcceQueryRequest(payload: unknown): QcceQueryRequest {
     }
   }
 
+  let asOf: string | null | undefined;
+  if (record.asOf !== undefined) {
+    if (record.asOf === null) {
+      asOf = null;
+    } else {
+      const parsedAsOf = requireNonEmptyString(record, "asOf", channel);
+      if (parsedAsOf.length > 128) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          "asOf must be 128 characters or fewer.",
+          channel,
+        );
+      }
+      asOf = parsedAsOf;
+    }
+  }
+
+  let locale: LocaleId | undefined;
+  if (record.locale !== undefined) {
+    if (
+      typeof record.locale !== "string" ||
+      !SUPPORTED_LOCALES.includes(record.locale as LocaleId)
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "locale must be a supported locale identifier.",
+        channel,
+      );
+    }
+    locale = record.locale as LocaleId;
+  }
+
   const includeStructuralHubs = optionalBoolean(
     record,
     "includeStructuralHubs",
@@ -1296,6 +1372,7 @@ export function validateQcceQueryRequest(payload: unknown): QcceQueryRequest {
     vaultId,
     question,
     ...(maxRevealOrdinal !== undefined ? { maxRevealOrdinal } : {}),
+    ...(asOf !== undefined ? { asOf } : {}),
     ...(maxCards !== undefined ? { maxCards } : {}),
     ...(maxContextBytes !== undefined ? { maxContextBytes } : {}),
     ...(hops !== undefined ? { hops } : {}),
@@ -1303,6 +1380,7 @@ export function validateQcceQueryRequest(payload: unknown): QcceQueryRequest {
     ...(includeStructuralHubs !== undefined ? { includeStructuralHubs } : {}),
     ...(includeReviewFlagged !== undefined ? { includeReviewFlagged } : {}),
     ...(ftsLimit !== undefined ? { ftsLimit } : {}),
+    ...(locale !== undefined ? { locale } : {}),
   };
 }
 

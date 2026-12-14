@@ -23,6 +23,7 @@ import {
 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  buildKveriaAnchorUri,
   createDefaultManagedVaultHomeSource,
   createDefaultProfile,
   createQuickstartVaultManifest,
@@ -30,6 +31,7 @@ import {
   detectKeybindingConflicts,
   getSourceRefAccess,
   normalizeProfileConfig,
+  parseKveriaAnchorUri,
   resolveKeybindings,
   resolveVaultStoragePaths,
   validateVaultManifest,
@@ -55,7 +57,11 @@ import {
   type VaultPluginPolicyConfig,
 } from "@kveria/plugin-host";
 import { validatePluginManifest } from "@kveria/plugin-sdk";
-import { grepVaultSources, runKvcsQcceQuery } from "@kveria/retrieval";
+import {
+  grepVaultSources,
+  runKvcsQcceQuery,
+  type KvcsQcceQueryResult,
+} from "@kveria/retrieval";
 import {
   allocateNonCollidingFileName,
   assertSourceRefWritable,
@@ -72,11 +78,15 @@ import {
   SourceRefWatcherManager,
   validateSafeVaultSegmentName,
   VaultTargetError,
+  type DocLocatorRecord,
   type FsWatchFactory,
+  type FtsChunkHit,
   type KvcsVaultLedger,
+  type SourceChunkRecord,
   type SourceRefWatcherStatus,
   type VaultDatabase,
   type VaultTargetErrorCode,
+  type VisualAnchorRecord,
 } from "@kveria/storage";
 import {
   createAgentSessionRunner,
@@ -162,6 +172,7 @@ import {
   type PtyCloseResult,
   type PtyOpenResult,
   type PtySetApprovalResult,
+  type QcceEvidenceCardDto,
   type QcceQueryResponse,
   type ReconcileVaultResult,
   type RelocateVaultSourceResult,
@@ -520,6 +531,271 @@ async function withVaultResources<T>(
       database?.close();
     }
   }
+}
+
+function parsePageIndexFromPageOrEntry(pageOrEntry: string): number {
+  const numeric = /^\d+$/.exec(pageOrEntry.trim());
+  if (numeric !== null) {
+    return Math.max(0, Number.parseInt(pageOrEntry.trim(), 10) - 1);
+  }
+  const trailingDigits = /(\d+)(?:\.[^.]+)?$/.exec(pageOrEntry.trim());
+  if (trailingDigits?.[1] !== undefined) {
+    return Math.max(0, Number.parseInt(trailingDigits[1], 10) - 1);
+  }
+  return 0;
+}
+
+function resolveQcceAsOfCommitSeq(input: {
+  readonly ledger: KvcsVaultLedger;
+  readonly qcce: KvcsQcceQueryResult;
+  readonly maxRevealOrdinal: number | null | undefined;
+  readonly asOf: string | null | undefined;
+}): number {
+  const headCommitSeq = input.ledger.getHeadCommitSeq();
+  if (input.maxRevealOrdinal !== undefined && input.maxRevealOrdinal !== null) {
+    return Math.min(input.maxRevealOrdinal, headCommitSeq);
+  }
+  if (input.asOf !== undefined && input.asOf !== null) {
+    const trimmed = input.asOf.trim();
+    const cutoffCandidate =
+      trimmed.length === 10 && /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+        ? `${trimmed}T23:59:59.999Z`
+        : trimmed;
+    const cutoffMs = Date.parse(cutoffCandidate);
+    let seqByTimestamp = 0;
+    if (!Number.isNaN(cutoffMs)) {
+      for (const commit of input.ledger.listCommits()) {
+        const createdMs = Date.parse(commit.createdAt);
+        if (!Number.isNaN(createdMs) && createdMs <= cutoffMs) {
+          seqByTimestamp = Math.max(seqByTimestamp, commit.commitSeq);
+        }
+      }
+    }
+    let maxCardOrdinal = 0;
+    for (const card of input.qcce.cards) {
+      if (card.revealOrdinal > maxCardOrdinal) {
+        maxCardOrdinal = card.revealOrdinal;
+      }
+    }
+    return Math.min(headCommitSeq, Math.max(seqByTimestamp, maxCardOrdinal));
+  }
+  return headCommitSeq;
+}
+
+function buildQcceRendererEvidenceCards(input: {
+  readonly qcce: KvcsQcceQueryResult;
+  readonly ftsHits: readonly FtsChunkHit[];
+  readonly database: VaultDatabase;
+  readonly sha256Hex: (text: string) => string;
+  readonly maxCards: number;
+}): readonly QcceEvidenceCardDto[] {
+  const locators = input.database.listAllLocators();
+  const locatorByDocId = new Map<string, DocLocatorRecord>();
+  for (const loc of locators) {
+    locatorByDocId.set(loc.docId, loc);
+  }
+
+  const anchorsCache = new Map<string, readonly VisualAnchorRecord[]>();
+  const getDocAnchors = (docId: string): readonly VisualAnchorRecord[] => {
+    const cached = anchorsCache.get(docId);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const loaded = input.database.listDocVisualAnchors(docId);
+    anchorsCache.set(docId, loaded);
+    return loaded;
+  };
+
+  const resolveVisualTarget = (
+    docId: string,
+    blockId: string | null,
+    quote: string,
+    locator: DocLocatorRecord | undefined,
+  ): {
+    readonly visualAnchorId?: string;
+    readonly visualAnchorUri?: string;
+    readonly pageIndex?: number;
+  } | null => {
+    if (blockId !== null && blockId.startsWith("kveria://anchor/")) {
+      try {
+        const parsed = parseKveriaAnchorUri(blockId);
+        return {
+          visualAnchorUri: blockId,
+          ...(parsed.anchorId !== undefined
+            ? { visualAnchorId: parsed.anchorId }
+            : {}),
+          pageIndex: parsePageIndexFromPageOrEntry(parsed.pageOrEntry),
+        };
+      } catch {
+        // Fall through to database anchor resolution if blockId URI is malformed.
+      }
+    }
+
+    const isVisualMedia =
+      locator?.mediaKind === "pdf" ||
+      locator?.mediaKind === "comic" ||
+      locator?.mediaKind === "image";
+    const anchors = getDocAnchors(docId);
+    if (anchors.length === 0 && !isVisualMedia) {
+      return null;
+    }
+
+    const matched =
+      anchors.find((a) => blockId !== null && a.anchorId === blockId) ??
+      anchors.find(
+        (a) =>
+          a.userCorrectedText === quote ||
+          a.machineOcrText === quote ||
+          a.marginNote === quote,
+      ) ??
+      anchors[0];
+
+    if (matched === undefined) {
+      return isVisualMedia ? { pageIndex: 0 } : null;
+    }
+
+    let anchorUri: string | undefined;
+    try {
+      anchorUri = buildKveriaAnchorUri({
+        docId,
+        pageOrEntry: matched.pageOrEntry,
+        normalizedBbox: matched.normalizedBbox,
+        anchorId: matched.anchorId,
+      });
+    } catch {
+      anchorUri = undefined;
+    }
+
+    return {
+      visualAnchorId: matched.anchorId,
+      ...(anchorUri !== undefined ? { visualAnchorUri: anchorUri } : {}),
+      pageIndex: parsePageIndexFromPageOrEntry(matched.pageOrEntry),
+    };
+  };
+
+  const formatCardLocation = (
+    docId: string,
+    locator: DocLocatorRecord | undefined,
+  ): { readonly sourcePath: string; readonly docTitle: string } => {
+    const sourcePath = locator?.canonicalPath ?? locator?.relativePath ?? docId;
+    const docTitle =
+      (locator?.relativePath ?? sourcePath).split(/[\\/]/).pop() ?? docId;
+    return { sourcePath, docTitle };
+  };
+
+  const toCardStatus = (
+    needsReview: boolean,
+    locator: DocLocatorRecord | undefined,
+  ): "grounded" | "relocated" | "stale" => {
+    if (needsReview) {
+      return "stale";
+    }
+    if (
+      locator?.status === "missing-pending" ||
+      locator?.status === "offline"
+    ) {
+      return "relocated";
+    }
+    return "grounded";
+  };
+
+  if (input.qcce.cards.length > 0) {
+    return input.qcce.cards.slice(0, input.maxCards).map((card) => {
+      const locator = locatorByDocId.get(card.docId);
+      const { sourcePath, docTitle } = formatCardLocation(card.docId, locator);
+      const visual = resolveVisualTarget(
+        card.docId,
+        card.blockId,
+        card.quote,
+        locator,
+      );
+      const subjectText = card.subjectLabel ?? card.subjectId;
+      const objectText = card.objectLabel ?? card.objectRef;
+      const title =
+        subjectText.length > 0 && objectText.length > 0
+          ? `${subjectText} · ${card.predicate} · ${objectText}`
+          : docTitle;
+
+      return {
+        id: card.assertionId,
+        title,
+        targetKind: visual !== null ? "visual" : "note",
+        status: toCardStatus(card.needsReview, locator),
+        sourceId: card.docId,
+        ...(locator?.sourceRefId !== undefined
+          ? { sourceRefId: locator.sourceRefId }
+          : {}),
+        sourcePath,
+        quote: card.quote,
+        quoteSha256: card.quoteSha256,
+        ...(visual !== null
+          ? visual
+          : {
+              k5Span: {
+                charStart: card.charStart,
+                charEnd: card.charEnd,
+                quote: card.quote,
+                quoteSha256: card.quoteSha256,
+                docId: card.docId,
+                blockId: card.blockId,
+              },
+            }),
+        docTitle,
+        ...(card.needsReview && card.reviewReasons.length > 0
+          ? { verificationReason: card.reviewReasons.join(", ") }
+          : {}),
+        origin: "qcce-l1" as const,
+        hopDistance: card.hopDistance,
+        revealOrdinal: card.revealOrdinal,
+        commitId: card.commitId,
+      };
+    });
+  }
+
+  return input.ftsHits.slice(0, input.maxCards).map((hit) => {
+    const locator = locatorByDocId.get(hit.docId);
+    const { sourcePath, docTitle } = formatCardLocation(hit.docId, locator);
+    const chunks = input.database.listDocChunks(hit.docId);
+    const chunk = chunks.find((c) => c.chunkId === hit.chunkId);
+    const quote = chunk?.content ?? hit.content;
+    const quoteSha256 = chunk?.quoteSha256 ?? input.sha256Hex(quote);
+    const visual = resolveVisualTarget(
+      hit.docId,
+      chunk?.chunkId ?? null,
+      quote,
+      locator,
+    );
+
+    return {
+      id: `l0-${hit.chunkId}`,
+      title: docTitle,
+      targetKind: visual !== null ? "visual" : "note",
+      status: toCardStatus(false, locator),
+      sourceId: hit.docId,
+      ...(locator?.sourceRefId !== undefined
+        ? { sourceRefId: locator.sourceRefId }
+        : {}),
+      sourcePath,
+      quote,
+      quoteSha256,
+      ...(visual !== null
+        ? visual
+        : chunk !== undefined && chunk.endOffset > chunk.startOffset
+          ? {
+              k5Span: {
+                charStart: chunk.startOffset,
+                charEnd: chunk.endOffset,
+                quote,
+                quoteSha256,
+                docId: hit.docId,
+                blockId: chunk.chunkId,
+              },
+            }
+          : {}),
+      docTitle,
+      origin: "l0-fts5" as const,
+    };
+  });
 }
 
 function seedQuickstartNotesIfEmpty(rootDir: string): boolean {
@@ -2397,26 +2673,92 @@ export function createKveriaMainHost(
       env,
       nowIso,
       ({ database, ledger }) => {
+        const maxCards = req.maxCards ?? 20;
         const qcce = runKvcsQcceQuery({
           ledger,
           database,
           question: req.question,
           maxRevealOrdinal: req.maxRevealOrdinal,
-          maxCards: req.maxCards,
+          asOf: req.asOf,
+          maxCards,
           maxContextBytes: req.maxContextBytes,
           hops: req.hops,
           scopeFilter: req.scopeFilter,
           includeStructuralHubs: req.includeStructuralHubs,
           includeReviewFlagged: req.includeReviewFlagged,
+          locale: req.locale,
         });
-        const ftsHits = database.searchChunksFts(
+        const hasHorizonCap =
+          (req.maxRevealOrdinal !== undefined &&
+            req.maxRevealOrdinal !== null) ||
+          (req.asOf !== undefined && req.asOf !== null);
+        const requestedFtsLimit = req.ftsLimit ?? Math.max(20, maxCards);
+        const rawFtsHits = database.searchChunksFts(
           req.question,
-          req.ftsLimit ?? 20,
+          hasHorizonCap
+            ? Math.min(200, Math.max(50, requestedFtsLimit * 3))
+            : requestedFtsLimit,
         );
+        const headCommitSeq = ledger.getHeadCommitSeq();
+        const asOfCommitSeq = resolveQcceAsOfCommitSeq({
+          ledger,
+          qcce,
+          maxRevealOrdinal: req.maxRevealOrdinal,
+          asOf: req.asOf,
+        });
+        const chunksCache = new Map<string, readonly SourceChunkRecord[]>();
+        const ftsHits = hasHorizonCap
+          ? rawFtsHits
+              .filter((hit) => {
+                let chunks = chunksCache.get(hit.docId);
+                if (chunks === undefined) {
+                  chunks = database.listDocChunks(hit.docId);
+                  chunksCache.set(hit.docId, chunks);
+                }
+                const matchedChunk = chunks.find(
+                  (c) => c.chunkId === hit.chunkId,
+                );
+                return matchedChunk === undefined
+                  ? false
+                  : matchedChunk.commitSeq <= asOfCommitSeq;
+              })
+              .slice(0, requestedFtsLimit)
+          : rawFtsHits;
+        const horizon =
+          req.asOf ??
+          (req.maxRevealOrdinal !== undefined && req.maxRevealOrdinal !== null
+            ? req.maxRevealOrdinal
+            : null);
+
+        const evidenceCards = buildQcceRendererEvidenceCards({
+          qcce,
+          ftsHits,
+          database,
+          sha256Hex: (input) => ledger.core.sha256Hex(input),
+          maxCards,
+        });
+
+        const coverageTier = qcce.coverage.tier;
+        const degradedToL0KeywordOnly =
+          coverageTier === "L0_INDEXED" ||
+          (qcce.cards.length === 0 && ftsHits.length > 0);
+        const l0FallbackNotice =
+          degradedToL0KeywordOnly || qcce.coverage.includesUnextractedHits
+            ? qcce.coverage.disclosure.message
+            : null;
+
         return {
           vaultId: req.vaultId,
           qcce,
           ftsHits,
+          evidenceCards,
+          coverageTier,
+          degradedToL0KeywordOnly,
+          l0FallbackNotice,
+          localQueryCostUsd: 0,
+          asOfCommitSeq,
+          headCommitSeq,
+          horizon,
         };
       },
     );
