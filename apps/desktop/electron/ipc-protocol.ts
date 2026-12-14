@@ -1,4 +1,5 @@
 import { isAbsolute } from "node:path";
+import type { AgentApprovalDecision, AgentStreamEvent } from "@kveria/agent";
 import {
   isSafeRasterImageDataUrl,
   isValidAccentSeed,
@@ -7,6 +8,8 @@ import {
   SUPPORTED_LOCALES,
   validateSafeRegexPattern,
   type AccentSeedId,
+  type AgentProviderConfig,
+  type AgentProviderKind,
   type CornerStyle,
   type EditorDefaultViewMode,
   type ExplorerViewMode,
@@ -15,10 +18,13 @@ import {
   type LineWidthMode,
   type LocaleId,
   type MotionSpeedMode,
+  type PluginCredentialHandle,
   type ProfileAppearanceConfig,
   type ProfileAvatarConfig,
   type ProfileConfig,
   type ProfileEditorBehaviorConfig,
+  type ProviderFeatureFlags,
+  type ProviderPricingConfig,
   type SourceRefAccessMode,
   type ThemeMode,
   type VaultFileGroup,
@@ -33,11 +39,16 @@ import type { KvpkgLockRecord } from "@kveria/plugin-host";
 import type { KvcsQcceQueryResult } from "@kveria/retrieval";
 import type {
   CoalescedFilesystemEvent,
+  DecisionRecord,
   DoctorReport,
+  EpisodicTimelineEntry,
   FtsChunkHit,
+  HarnessSessionRecord,
+  HarnessTurnRecord,
   ReconcileVaultResult,
   SourceRefWatcherStatus,
   SqliteIntegrityReport,
+  ToolCallRecord,
   VaultCreationViewKind,
 } from "@kveria/storage";
 import {
@@ -83,6 +94,12 @@ export type IpcErrorCode =
   | "PTY_SESSION_NOT_FOUND"
   | "PTY_UNAVAILABLE"
   | "PTY_LIMIT_EXCEEDED"
+  | "AGENT_RUN_NOT_FOUND"
+  | "AGENT_APPROVAL_NOT_FOUND"
+  | "AGENT_CAPABILITY_DENIED"
+  | "AGENT_APPROVAL_REQUIRED"
+  | "AGENT_CONFLICT"
+  | "AIR_GAP_BLOCKED"
   | "INTERNAL_ERROR";
 
 /** Typed error thrown when IPC payload validation or host execution fails. */
@@ -2899,5 +2916,611 @@ export function validateVaultGrepRequest(payload: unknown): VaultGrepRequest {
     ...(caseSensitive !== undefined ? { caseSensitive } : {}),
     ...(sourceId !== undefined ? { sourceId } : {}),
     ...(maxMatches !== undefined ? { maxMatches } : {}),
+  };
+}
+
+/** Request payload accepted by `kveria:agent:startRun`. */
+export interface AgentStartRunRequest {
+  readonly vaultId?: string;
+  readonly sessionId?: string;
+  readonly title?: string;
+  readonly question: string;
+  readonly provider?: AgentProviderConfig;
+  readonly maxOutputTokens?: number;
+  readonly temperature?: number;
+  readonly allowDegradedFallback?: boolean;
+  readonly enableBuiltInTools?: boolean;
+  readonly stream?: boolean;
+  readonly l0SpanTopK?: number;
+  readonly l0SpanBudgetBytes?: number;
+  readonly locale?: LocaleId;
+  readonly activeSkillNames?: readonly string[];
+  readonly autoMatchSkills?: boolean;
+}
+
+/** Response returned by `kveria:agent:startRun`. */
+export interface AgentStartRunResult {
+  readonly runId: string;
+  readonly sessionId: string;
+  readonly vaultId: string;
+  readonly status: "running";
+  readonly startedAt: string;
+}
+
+/** Request payload accepted by `kveria:agent:cancelRun`. */
+export interface AgentCancelRunRequest {
+  readonly runId: string;
+}
+
+/** Response returned by `kveria:agent:cancelRun`. */
+export interface AgentCancelRunResult {
+  readonly runId: string;
+  readonly cancelled: boolean;
+}
+
+/** Request payload accepted by `kveria:agent:resolveApproval`. */
+export interface AgentResolveApprovalRequest {
+  readonly runId: string;
+  readonly approvalId: string;
+  readonly decision: AgentApprovalDecision;
+}
+
+/** Response returned by `kveria:agent:resolveApproval`. */
+export interface AgentResolveApprovalResult {
+  readonly runId: string;
+  readonly approvalId: string;
+  readonly decision: AgentApprovalDecision;
+  readonly resolved: boolean;
+}
+
+/** Request payload accepted by `kveria:agent:listSessions`. */
+export interface AgentListSessionsRequest {
+  readonly vaultId?: string;
+}
+
+/** Summary entry returned inside `AgentListSessionsResult`. */
+export interface AgentSessionSummary {
+  readonly id: string;
+  readonly vaultId: string;
+  readonly title: string;
+  readonly runtimeKind: string;
+  readonly headTurnId: string | null;
+  readonly pinnedPromptRevisionSha256: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly activeRunId?: string;
+  readonly activeRunStatus?: "running" | "awaiting_approval";
+}
+
+/** Response returned by `kveria:agent:listSessions`. */
+export interface AgentListSessionsResult {
+  readonly vaultId: string;
+  readonly sessions: readonly AgentSessionSummary[];
+}
+
+/** Request payload accepted by `kveria:agent:getSessionHistory`. */
+export interface AgentGetSessionHistoryRequest {
+  readonly vaultId?: string;
+  readonly sessionId: string;
+  readonly limit?: number;
+}
+
+/** Response returned by `kveria:agent:getSessionHistory`. */
+export interface AgentGetSessionHistoryResult {
+  readonly vaultId: string;
+  readonly session: HarnessSessionRecord;
+  readonly turns: readonly HarnessTurnRecord[];
+  readonly decisions: readonly DecisionRecord[];
+  readonly toolCalls: readonly ToolCallRecord[];
+  readonly entries: readonly EpisodicTimelineEntry[];
+  readonly activeRun?: {
+    readonly runId: string;
+    readonly status: "running" | "awaiting_approval";
+    readonly pendingApprovalIds: readonly string[];
+  };
+}
+
+/** K-10 redacted agent stream event pushed over `kveria:agent:event`. */
+export type AgentRunnerStreamEvent = AgentStreamEvent & {
+  readonly runId: string;
+  readonly vaultId: string;
+  readonly sessionId: string;
+};
+
+const AGENT_SESSION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
+const AGENT_RUN_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
+const AGENT_APPROVAL_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
+const AGENT_PROVIDER_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
+const MAX_AGENT_QUESTION_BYTES = 512 * 1024;
+const VALID_AGENT_APPROVAL_DECISIONS: ReadonlySet<string> = new Set([
+  "approve_once",
+  "allow_session",
+  "deny",
+]);
+const VALID_AGENT_PROVIDER_KINDS: ReadonlySet<string> = new Set([
+  "cloud",
+  "intranet",
+  "local",
+]);
+const FORBIDDEN_CREDENTIAL_SECRET_KEYS: ReadonlySet<string> = new Set([
+  "apiKey",
+  "api_key",
+  "secret",
+  "token",
+  "password",
+  "accessToken",
+  "authorization",
+]);
+
+function requireScopedIdentifier(
+  record: Record<string, unknown>,
+  field: string,
+  pattern: RegExp,
+  channel: string,
+): string {
+  const value = requireNonEmptyString(record, field, channel);
+  if (!pattern.test(value)) {
+    throw new IpcProtocolError(
+      "INVALID_IDENTIFIER",
+      `Invalid ${field}: "${value}".`,
+      channel,
+    );
+  }
+  return value;
+}
+
+function validateAgentPricing(
+  rawPricing: unknown,
+  channel: string,
+): ProviderPricingConfig {
+  const rec = assertPlainObject(rawPricing, channel);
+  const checkUsd = (field: string, required: boolean): number | undefined => {
+    const val = rec[field];
+    if (val === undefined) {
+      if (required) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          `provider.pricing.${field} must be a finite non-negative number.`,
+          channel,
+        );
+      }
+      return undefined;
+    }
+    if (typeof val !== "number" || !Number.isFinite(val) || val < 0) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `provider.pricing.${field} must be a finite non-negative number.`,
+        channel,
+      );
+    }
+    return val;
+  };
+  const inputUsdPerMillion = checkUsd("inputUsdPerMillion", true)!;
+  const outputUsdPerMillion = checkUsd("outputUsdPerMillion", true)!;
+  const cachedInputUsdPerMillion = checkUsd("cachedInputUsdPerMillion", false);
+  const cacheWriteInputUsdPerMillion = checkUsd(
+    "cacheWriteInputUsdPerMillion",
+    false,
+  );
+  return {
+    inputUsdPerMillion,
+    outputUsdPerMillion,
+    ...(cachedInputUsdPerMillion !== undefined
+      ? { cachedInputUsdPerMillion }
+      : {}),
+    ...(cacheWriteInputUsdPerMillion !== undefined
+      ? { cacheWriteInputUsdPerMillion }
+      : {}),
+  };
+}
+
+function validateAgentCredentialHandle(
+  rawCreds: unknown,
+  channel: string,
+): PluginCredentialHandle {
+  const rec = assertPlainObject(rawCreds, channel);
+  for (const key of Object.keys(rec)) {
+    if (FORBIDDEN_CREDENTIAL_SECRET_KEYS.has(key)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `provider.credentials must not contain raw secret field "${key}".`,
+        channel,
+      );
+    }
+  }
+  const keyRef = requireNonEmptyString(rec, "keyRef", channel);
+  const profileId = requireNonEmptyString(rec, "profileId", channel);
+  const headerName = optionalNonEmptyString(rec, "headerName", channel);
+  return {
+    keyRef,
+    profileId,
+    ...(headerName !== undefined ? { headerName } : {}),
+  };
+}
+
+function validateAgentProviderConfig(
+  rawProvider: unknown,
+  channel: string,
+): AgentProviderConfig {
+  const rec = assertPlainObject(rawProvider, channel);
+  for (const key of Object.keys(rec)) {
+    if (FORBIDDEN_CREDENTIAL_SECRET_KEYS.has(key)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `provider must not contain raw secret field "${key}".`,
+        channel,
+      );
+    }
+  }
+  const id = requireScopedIdentifier(rec, "id", AGENT_PROVIDER_ID_RE, channel);
+  const kind = requireNonEmptyString(rec, "kind", channel);
+  if (!VALID_AGENT_PROVIDER_KINDS.has(kind)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Unsupported provider.kind: "${kind}".`,
+      channel,
+    );
+  }
+  const baseUrl = requireNonEmptyString(rec, "baseUrl", channel);
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(baseUrl);
+  } catch {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "provider.baseUrl must be a valid HTTP(S) URL.",
+      channel,
+    );
+  }
+  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "provider.baseUrl must use http: or https: scheme.",
+      channel,
+    );
+  }
+  if (parsedUrl.username.length > 0 || parsedUrl.password.length > 0) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "provider.baseUrl must not contain embedded userinfo credentials.",
+      channel,
+    );
+  }
+  const model = requireNonEmptyString(rec, "model", channel);
+  const flagsRec = assertPlainObject(rec.featureFlags, channel);
+  const readBoolFlag = (field: string): boolean => {
+    const val = flagsRec[field];
+    if (typeof val !== "boolean") {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `provider.featureFlags.${field} must be a boolean.`,
+        channel,
+      );
+    }
+    return val;
+  };
+  const featureFlags: ProviderFeatureFlags = {
+    toolCalling: readBoolFlag("toolCalling"),
+    structuredJson: readBoolFlag("structuredJson"),
+    vision: readBoolFlag("vision"),
+    prefixCacheHint: readBoolFlag("prefixCacheHint"),
+  };
+  const pricing =
+    rec.pricing !== undefined
+      ? validateAgentPricing(rec.pricing, channel)
+      : undefined;
+  const credentialKeyRef = optionalNonEmptyString(
+    rec,
+    "credentialKeyRef",
+    channel,
+  );
+  const credentials =
+    rec.credentials !== undefined
+      ? validateAgentCredentialHandle(rec.credentials, channel)
+      : undefined;
+  const apiKeyHeader = optionalNonEmptyString(rec, "apiKeyHeader", channel);
+  const timeoutMs = optionalBoundedInt(rec, "timeoutMs", 100, 600_000, channel);
+
+  return {
+    id,
+    kind: kind as AgentProviderKind,
+    baseUrl,
+    model,
+    featureFlags,
+    ...(pricing !== undefined ? { pricing } : {}),
+    ...(credentialKeyRef !== undefined ? { credentialKeyRef } : {}),
+    ...(credentials !== undefined ? { credentials } : {}),
+    ...(apiKeyHeader !== undefined ? { apiKeyHeader } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:agent:startRun`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `AgentStartRunRequest`.
+ * @throws {IpcProtocolError} If `question`, `sessionId`, `vaultId`, or `provider` is invalid or polluted.
+ */
+export function validateAgentStartRunRequest(
+  payload: unknown,
+): AgentStartRunRequest {
+  const channel = IPC_CHANNELS.agentStartRun;
+  const record = assertPlainObject(payload, channel);
+
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const sessionId =
+    record.sessionId !== undefined
+      ? requireScopedIdentifier(
+          record,
+          "sessionId",
+          AGENT_SESSION_ID_RE,
+          channel,
+        )
+      : undefined;
+  const title = optionalNonEmptyString(record, "title", channel);
+  if (title !== undefined && title.length > 200) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "title must not exceed 200 characters.",
+      channel,
+    );
+  }
+
+  const rawQuestion = record.question;
+  if (typeof rawQuestion !== "string") {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "question must be a string.",
+      channel,
+    );
+  }
+  assertNoControlOrNul(rawQuestion, "question", channel, "multiline");
+  const trimmedQuestion = rawQuestion.trim();
+  if (trimmedQuestion.length === 0) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "question must be a non-empty string.",
+      channel,
+    );
+  }
+  if (Buffer.byteLength(rawQuestion, "utf8") > MAX_AGENT_QUESTION_BYTES) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `question exceeds ${MAX_AGENT_QUESTION_BYTES} bytes.`,
+      channel,
+    );
+  }
+
+  const provider =
+    record.provider !== undefined
+      ? validateAgentProviderConfig(record.provider, channel)
+      : undefined;
+  const maxOutputTokens = optionalBoundedInt(
+    record,
+    "maxOutputTokens",
+    1,
+    128_000,
+    channel,
+  );
+
+  let temperature: number | undefined;
+  if (record.temperature !== undefined) {
+    if (
+      typeof record.temperature !== "number" ||
+      !Number.isFinite(record.temperature) ||
+      record.temperature < 0 ||
+      record.temperature > 2
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "temperature must be a finite number between 0 and 2.",
+        channel,
+      );
+    }
+    temperature = record.temperature;
+  }
+
+  const allowDegradedFallback = optionalBoolean(
+    record,
+    "allowDegradedFallback",
+    channel,
+  );
+  const enableBuiltInTools = optionalBoolean(
+    record,
+    "enableBuiltInTools",
+    channel,
+  );
+  const stream = optionalBoolean(record, "stream", channel);
+  const l0SpanTopK = optionalBoundedInt(record, "l0SpanTopK", 1, 64, channel);
+  const l0SpanBudgetBytes = optionalBoundedInt(
+    record,
+    "l0SpanBudgetBytes",
+    256,
+    65_536,
+    channel,
+  );
+
+  let locale: LocaleId | undefined;
+  if (record.locale !== undefined) {
+    const rawLocale = requireNonEmptyString(record, "locale", channel);
+    if (!SUPPORTED_LOCALES.includes(rawLocale as LocaleId)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Unsupported locale: "${rawLocale}".`,
+        channel,
+      );
+    }
+    locale = rawLocale as LocaleId;
+  }
+
+  let activeSkillNames: readonly string[] | undefined;
+  if (record.activeSkillNames !== undefined) {
+    if (!Array.isArray(record.activeSkillNames)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "activeSkillNames must be an array of strings.",
+        channel,
+      );
+    }
+    if (record.activeSkillNames.length > 32) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "activeSkillNames must not exceed 32 entries.",
+        channel,
+      );
+    }
+    const rawSkills: readonly unknown[] = record.activeSkillNames;
+    const parsedSkills: string[] = [];
+    for (let i = 0; i < rawSkills.length; i += 1) {
+      const item = rawSkills[i];
+      if (typeof item !== "string" || item.trim().length === 0) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          `activeSkillNames[${i}] must be a non-empty string.`,
+          channel,
+        );
+      }
+      assertNoControlOrNul(item, `activeSkillNames[${i}]`, channel);
+      parsedSkills.push(item.trim());
+    }
+    activeSkillNames = parsedSkills;
+  }
+
+  const autoMatchSkills = optionalBoolean(record, "autoMatchSkills", channel);
+
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(title !== undefined ? { title } : {}),
+    question: rawQuestion,
+    ...(provider !== undefined ? { provider } : {}),
+    ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+    ...(temperature !== undefined ? { temperature } : {}),
+    ...(allowDegradedFallback !== undefined ? { allowDegradedFallback } : {}),
+    ...(enableBuiltInTools !== undefined ? { enableBuiltInTools } : {}),
+    ...(stream !== undefined ? { stream } : {}),
+    ...(l0SpanTopK !== undefined ? { l0SpanTopK } : {}),
+    ...(l0SpanBudgetBytes !== undefined ? { l0SpanBudgetBytes } : {}),
+    ...(locale !== undefined ? { locale } : {}),
+    ...(activeSkillNames !== undefined ? { activeSkillNames } : {}),
+    ...(autoMatchSkills !== undefined ? { autoMatchSkills } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:agent:cancelRun`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `AgentCancelRunRequest`.
+ * @throws {IpcProtocolError} If `runId` is invalid or payload is polluted.
+ */
+export function validateAgentCancelRunRequest(
+  payload: unknown,
+): AgentCancelRunRequest {
+  const channel = IPC_CHANNELS.agentCancelRun;
+  const record = assertPlainObject(payload, channel);
+  const runId = requireScopedIdentifier(
+    record,
+    "runId",
+    AGENT_RUN_ID_RE,
+    channel,
+  );
+  return { runId };
+}
+
+/**
+ * Validates payload for `kveria:agent:resolveApproval`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `AgentResolveApprovalRequest`.
+ * @throws {IpcProtocolError} If `runId`, `approvalId`, or `decision` is invalid.
+ */
+export function validateAgentResolveApprovalRequest(
+  payload: unknown,
+): AgentResolveApprovalRequest {
+  const channel = IPC_CHANNELS.agentResolveApproval;
+  const record = assertPlainObject(payload, channel);
+  const runId = requireScopedIdentifier(
+    record,
+    "runId",
+    AGENT_RUN_ID_RE,
+    channel,
+  );
+  const approvalId = requireScopedIdentifier(
+    record,
+    "approvalId",
+    AGENT_APPROVAL_ID_RE,
+    channel,
+  );
+  const decision = requireNonEmptyString(record, "decision", channel);
+  if (!VALID_AGENT_APPROVAL_DECISIONS.has(decision)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Unsupported agent approval decision: "${decision}".`,
+      channel,
+    );
+  }
+  return {
+    runId,
+    approvalId,
+    decision: decision as AgentApprovalDecision,
+  };
+}
+
+/**
+ * Validates payload for `kveria:agent:listSessions`. Accepts `undefined` or `{ vaultId? }`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `AgentListSessionsRequest`.
+ * @throws {IpcProtocolError} If `vaultId` is invalid or payload is polluted.
+ */
+export function validateAgentListSessionsRequest(
+  payload: unknown,
+): AgentListSessionsRequest {
+  const channel = IPC_CHANNELS.agentListSessions;
+  if (payload === undefined) {
+    return {};
+  }
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:agent:getSessionHistory`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `AgentGetSessionHistoryRequest`.
+ * @throws {IpcProtocolError} If `sessionId`, `vaultId`, or `limit` is invalid.
+ */
+export function validateAgentGetSessionHistoryRequest(
+  payload: unknown,
+): AgentGetSessionHistoryRequest {
+  const channel = IPC_CHANNELS.agentGetSessionHistory;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const sessionId = requireScopedIdentifier(
+    record,
+    "sessionId",
+    AGENT_SESSION_ID_RE,
+    channel,
+  );
+  const limit = optionalBoundedInt(record, "limit", 1, 1000, channel);
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    sessionId,
+    ...(limit !== undefined ? { limit } : {}),
   };
 }

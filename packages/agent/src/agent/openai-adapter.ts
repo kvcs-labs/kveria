@@ -69,6 +69,12 @@ export interface OpenAiChatCompletionInput {
   readonly signal?: AbortSignal;
   /** Optional HTTP timeout override in milliseconds. */
   readonly timeoutMs?: number;
+  /** Requests SSE streaming (`stream: true`) when supported by the provider. */
+  readonly stream?: boolean;
+  /** Optional incremental callback receiving clean assistant text deltas during SSE streaming. */
+  readonly onTextDelta?: (delta: string) => void | Promise<void>;
+  /** Optional incremental callback receiving ephemeral reasoning deltas during SSE streaming. */
+  readonly onThinkingDelta?: (delta: string) => void | Promise<void>;
   /** Injectable fetch transport (standard `fetch` or `HostScopedFetchFn`). */
   readonly fetchFn?: AgentFetchFn;
   /** Optional explicit host-scoped fetch broker when `provider.credentials` is configured. */
@@ -87,6 +93,8 @@ export interface OpenAiChatCompletionOutput {
   readonly finishReason: string;
   /** Provider-reported token usage when returned by `/chat/completions`. */
   readonly usage?: AgentTurnUsage;
+  /** Indicates whether SSE delta callbacks were already invoked incrementally. */
+  readonly streamedDeltas?: boolean;
 }
 
 function resolveChatCompletionsEndpoint(provider: AgentProviderConfig): string {
@@ -284,6 +292,361 @@ async function readJsonWithSignal(
   }
 }
 
+interface ThinkStreamFilter {
+  push(chunk: string): { readonly text: string; readonly thinking: string };
+  flush(): { readonly text: string; readonly thinking: string };
+}
+
+function createThinkStreamFilter(): ThinkStreamFilter {
+  const openTags = ["<think>", "<thinking>"] as const;
+  const closeTags = ["</think>", "</thinking>"] as const;
+  let buffer = "";
+  let inThinking = false;
+  let activeCloseTag: "</think>" | "</thinking>" = "</think>";
+
+  const trailingPartialPrefixLength = (
+    text: string,
+    candidates: readonly string[],
+  ): number => {
+    const lower = text.toLowerCase();
+    let maxPrefix = 0;
+    for (const tag of candidates) {
+      const upper = Math.min(tag.length - 1, lower.length);
+      for (let len = upper; len >= 1; len -= 1) {
+        if (lower.endsWith(tag.slice(0, len))) {
+          if (len > maxPrefix) {
+            maxPrefix = len;
+          }
+          break;
+        }
+      }
+    }
+    return maxPrefix;
+  };
+
+  const drain = (
+    isFinal: boolean,
+  ): { readonly text: string; readonly thinking: string } => {
+    const textParts: string[] = [];
+    const thinkingParts: string[] = [];
+
+    while (buffer.length > 0) {
+      const lower = buffer.toLowerCase();
+      if (!inThinking) {
+        let foundIdx = -1;
+        let matchedLen = 0;
+        let closeTag: "</think>" | "</thinking>" = "</think>";
+        for (const tag of openTags) {
+          const idx = lower.indexOf(tag);
+          if (idx !== -1 && (foundIdx === -1 || idx < foundIdx)) {
+            foundIdx = idx;
+            matchedLen = tag.length;
+            closeTag = tag === "<think>" ? "</think>" : "</thinking>";
+          }
+        }
+        if (foundIdx === -1) {
+          const hold = isFinal
+            ? 0
+            : trailingPartialPrefixLength(buffer, openTags);
+          const emitLen = buffer.length - hold;
+          if (emitLen > 0) {
+            textParts.push(buffer.slice(0, emitLen));
+            buffer = buffer.slice(emitLen);
+          }
+          break;
+        }
+        if (foundIdx > 0) {
+          textParts.push(buffer.slice(0, foundIdx));
+        }
+        buffer = buffer.slice(foundIdx + matchedLen);
+        inThinking = true;
+        activeCloseTag = closeTag;
+      } else {
+        const closeIdx = lower.indexOf(activeCloseTag);
+        if (closeIdx === -1) {
+          const hold = isFinal
+            ? 0
+            : trailingPartialPrefixLength(buffer, closeTags);
+          const emitLen = buffer.length - hold;
+          if (emitLen > 0) {
+            thinkingParts.push(buffer.slice(0, emitLen));
+            buffer = buffer.slice(emitLen);
+          }
+          break;
+        }
+        if (closeIdx > 0) {
+          thinkingParts.push(buffer.slice(0, closeIdx));
+        }
+        buffer = buffer.slice(closeIdx + activeCloseTag.length);
+        inThinking = false;
+      }
+    }
+
+    return {
+      text: textParts.join(""),
+      thinking: thinkingParts.join(""),
+    };
+  };
+
+  return {
+    push(chunk: string) {
+      if (chunk.length === 0) {
+        return { text: "", thinking: "" };
+      }
+      buffer += chunk;
+      return drain(false);
+    },
+    flush() {
+      return drain(true);
+    },
+  };
+}
+
+async function readSseCompletionWithSignal(
+  provider: AgentProviderConfig,
+  response: Response,
+  signal: AbortSignal,
+  onTextDelta?: (delta: string) => void | Promise<void>,
+  onThinkingDelta?: (delta: string) => void | Promise<void>,
+): Promise<OpenAiChatCompletionOutput> {
+  if (signal.aborted) {
+    throw createSanitizedAbortError();
+  }
+  const body = response.body;
+  if (body === null) {
+    throw new AgentRuntimeError(
+      "INVALID_PROVIDER_RESPONSE",
+      `Provider "${provider.id}" returned an empty SSE stream.`,
+      { fallbackReason: "provider-error", retryable: false },
+    );
+  }
+
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  const thinkFilter = createThinkStreamFilter();
+  const cleanTextParts: string[] = [];
+  const toolCallAccumulators = new Map<
+    number,
+    { id: string; name: string; argumentsParts: string[] }
+  >();
+  let finishReason = "stop";
+  let usage: AgentTurnUsage | undefined;
+  let lineBuffer = "";
+  let sawAnyData = false;
+
+  const onAbort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
+
+  const processDataLine = async (rawData: string): Promise<void> => {
+    const trimmed = rawData.trim();
+    if (trimmed.length === 0 || trimmed === "[DONE]") {
+      return;
+    }
+    let chunkObj: unknown;
+    try {
+      chunkObj = JSON.parse(trimmed);
+    } catch {
+      throw new AgentRuntimeError(
+        "INVALID_PROVIDER_RESPONSE",
+        `Provider "${provider.id}" returned malformed SSE JSON chunk.`,
+        { fallbackReason: "provider-error", retryable: false },
+      );
+    }
+    if (typeof chunkObj !== "object" || chunkObj === null) {
+      return;
+    }
+    sawAnyData = true;
+    const parsedChunk = chunkObj as {
+      readonly choices?: ReadonlyArray<{
+        readonly finish_reason?: unknown;
+        readonly delta?: {
+          readonly content?: unknown;
+          readonly reasoning_content?: unknown;
+          readonly reasoning?: unknown;
+          readonly tool_calls?: unknown;
+        };
+      }>;
+      readonly usage?: unknown;
+    };
+
+    const chunkUsage = extractUsage(parsedChunk.usage);
+    if (chunkUsage !== undefined) {
+      usage = chunkUsage;
+    }
+
+    const firstChoice = parsedChunk.choices?.[0];
+    if (firstChoice === undefined) {
+      return;
+    }
+    if (typeof firstChoice.finish_reason === "string") {
+      finishReason = firstChoice.finish_reason;
+    }
+
+    const delta = firstChoice.delta;
+    if (delta === undefined) {
+      return;
+    }
+
+    const reasoningChunk =
+      typeof delta.reasoning_content === "string"
+        ? delta.reasoning_content
+        : typeof delta.reasoning === "string"
+          ? delta.reasoning
+          : "";
+    if (reasoningChunk.length > 0 && onThinkingDelta !== undefined) {
+      await onThinkingDelta(reasoningChunk);
+    }
+
+    const rawContentChunk = extractContentText(delta.content);
+    if (rawContentChunk.length > 0) {
+      const filtered = thinkFilter.push(rawContentChunk);
+      if (filtered.thinking.length > 0 && onThinkingDelta !== undefined) {
+        await onThinkingDelta(filtered.thinking);
+      }
+      if (filtered.text.length > 0) {
+        cleanTextParts.push(filtered.text);
+        if (onTextDelta !== undefined) {
+          await onTextDelta(filtered.text);
+        }
+      }
+    }
+
+    if (provider.featureFlags.toolCalling && Array.isArray(delta.tool_calls)) {
+      for (const rawTc of delta.tool_calls) {
+        if (typeof rawTc !== "object" || rawTc === null) {
+          continue;
+        }
+        const tc = rawTc as {
+          readonly index?: unknown;
+          readonly id?: unknown;
+          readonly function?: {
+            readonly name?: unknown;
+            readonly arguments?: unknown;
+          };
+        };
+        const index =
+          typeof tc.index === "number" &&
+          Number.isInteger(tc.index) &&
+          tc.index >= 0
+            ? tc.index
+            : 0;
+        let acc = toolCallAccumulators.get(index);
+        if (acc === undefined) {
+          acc = {
+            id:
+              typeof tc.id === "string" && tc.id.length > 0
+                ? tc.id
+                : `call_${index + 1}`,
+            name: "",
+            argumentsParts: [],
+          };
+          toolCallAccumulators.set(index, acc);
+        } else if (typeof tc.id === "string" && tc.id.length > 0) {
+          acc.id = tc.id;
+        }
+        if (typeof tc.function?.name === "string") {
+          acc.name += tc.function.name;
+        }
+        if (typeof tc.function?.arguments === "string") {
+          acc.argumentsParts.push(tc.function.arguments);
+        }
+      }
+    }
+  };
+
+  try {
+    while (true) {
+      if (signal.aborted) {
+        throw createSanitizedAbortError();
+      }
+      const { value, done } = await reader.read();
+      if (done) {
+        break;
+      }
+      lineBuffer += decoder.decode(value, { stream: true });
+      let newlineIdx = lineBuffer.indexOf("\n");
+      while (newlineIdx !== -1) {
+        const line = lineBuffer.slice(0, newlineIdx).replace(/\r$/, "");
+        lineBuffer = lineBuffer.slice(newlineIdx + 1);
+        if (line.startsWith("data:")) {
+          await processDataLine(line.slice(5));
+        }
+        newlineIdx = lineBuffer.indexOf("\n");
+      }
+    }
+
+    const tail = lineBuffer + decoder.decode();
+    for (const rawLine of tail.split(/\r?\n/)) {
+      if (rawLine.startsWith("data:")) {
+        await processDataLine(rawLine.slice(5));
+      }
+    }
+
+    const flushed = thinkFilter.flush();
+    if (flushed.thinking.length > 0 && onThinkingDelta !== undefined) {
+      await onThinkingDelta(flushed.thinking);
+    }
+    if (flushed.text.length > 0) {
+      cleanTextParts.push(flushed.text);
+      if (onTextDelta !== undefined) {
+        await onTextDelta(flushed.text);
+      }
+    }
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore lock release errors.
+    }
+  }
+
+  if (
+    !sawAnyData &&
+    cleanTextParts.length === 0 &&
+    toolCallAccumulators.size === 0
+  ) {
+    throw new AgentRuntimeError(
+      "INVALID_PROVIDER_RESPONSE",
+      `Provider "${provider.id}" SSE stream yielded no completion chunks.`,
+      { fallbackReason: "provider-error", retryable: false },
+    );
+  }
+
+  const toolCalls: AgentToolCall[] = [];
+  const rawToolCalls: OpenAiWireToolCall[] = [];
+  const sortedIndices = [...toolCallAccumulators.keys()].sort((a, b) => a - b);
+  for (const idx of sortedIndices) {
+    const acc = toolCallAccumulators.get(idx);
+    if (acc === undefined || acc.name.length === 0) {
+      continue;
+    }
+    const argumentsJson = acc.argumentsParts.join("") || "{}";
+    rawToolCalls.push({
+      id: acc.id,
+      type: "function",
+      function: { name: acc.name, arguments: argumentsJson },
+    });
+    toolCalls.push({
+      id: acc.id,
+      name: acc.name,
+      argumentsJson,
+      parsedArguments: parseToolArguments(argumentsJson),
+    });
+  }
+
+  return {
+    content: cleanTextParts.join(""),
+    toolCalls,
+    rawToolCalls,
+    finishReason,
+    usage,
+    streamedDeltas: true,
+  };
+}
+
 function extractContentText(rawContent: unknown): string {
   if (typeof rawContent === "string") {
     return rawContent;
@@ -477,6 +840,9 @@ export async function invokeOpenAiCompatibleChat(
     model: input.provider.model,
     messages: input.messages,
   };
+  if (input.stream === true) {
+    requestBody.stream = true;
+  }
   if (input.maxOutputTokens !== undefined) {
     requestBody.max_tokens = Math.floor(input.maxOutputTokens);
   }
@@ -518,6 +884,7 @@ export async function invokeOpenAiCompatibleChat(
   input.signal?.addEventListener("abort", onCallerAbort, { once: true });
 
   let payload: unknown;
+  let sseOutput: OpenAiChatCompletionOutput | undefined;
   try {
     const response = await executeTransport(
       input.provider,
@@ -526,7 +893,10 @@ export async function invokeOpenAiCompatibleChat(
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Accept: "application/json",
+          Accept:
+            input.stream === true
+              ? "text/event-stream, application/json"
+              : "application/json",
         },
         body: JSON.stringify(requestBody),
         signal: controller.signal,
@@ -566,11 +936,25 @@ export async function invokeOpenAiCompatibleChat(
       );
     }
 
-    payload = await readJsonWithSignal(
-      input.provider.id,
-      response,
-      controller.signal,
-    );
+    const contentType =
+      typeof response.headers?.get === "function"
+        ? (response.headers.get("content-type")?.toLowerCase() ?? "")
+        : "";
+    if (contentType.includes("text/event-stream") && response.body !== null) {
+      sseOutput = await readSseCompletionWithSignal(
+        input.provider,
+        response,
+        controller.signal,
+        input.onTextDelta,
+        input.onThinkingDelta,
+      );
+    } else {
+      payload = await readJsonWithSignal(
+        input.provider.id,
+        response,
+        controller.signal,
+      );
+    }
   } catch (error) {
     if (input.signal?.aborted) {
       throw new AgentRuntimeError(
@@ -611,6 +995,10 @@ export async function invokeOpenAiCompatibleChat(
   } finally {
     clearTimeout(timeoutHandle);
     input.signal?.removeEventListener("abort", onCallerAbort);
+  }
+
+  if (sseOutput !== undefined) {
+    return sseOutput;
   }
 
   if (typeof payload !== "object" || payload === null) {

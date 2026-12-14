@@ -1,6 +1,7 @@
 import type {
   AgentBudgetPolicy,
   AgentCostConfirmationHandler,
+  AgentErrorCode,
   AgentFallbackEvidenceRetriever,
   AgentFallbackReason,
   AgentProviderConfig,
@@ -10,6 +11,7 @@ import type {
   AgentTurnUsage,
   CompiledThreeZoneContext,
   ContextRef,
+  DialogueEntry,
   EvidenceCard,
   LocaleId,
   ObservationSpillCallback,
@@ -36,6 +38,154 @@ import type { PromptRevisionManager } from "./prompt-revisions.ts";
 
 /** Fetch transport accepted by the OpenAI adapter (standard or host-scoped). */
 export type AgentFetchFn = StandardFetchFn | HostScopedFetchFn;
+
+/** User resolution decision returned for a pending `approval_required` gate. */
+export type AgentApprovalDecision = "approve_once" | "allow_session" | "deny";
+
+/** Option 3A gated operation kinds that require explicit approval before executing. */
+export type AgentApprovalOperationKind =
+  "vault_write" | "prompt_proposal" | "process_spawn" | "external_network";
+
+/** Structured approval request payload emitted via `approval_required` and `onApprovalRequest`. */
+export interface AgentApprovalRequest {
+  /** Unique approval gate identifier for this pending operation. */
+  readonly approvalId: string;
+  /** Active session identifier, if bound. */
+  readonly sessionId?: string;
+  /** 1-based turn index within the runtime session. */
+  readonly turnId: number;
+  /** Gated operation classification. */
+  readonly operationKind: AgentApprovalOperationKind;
+  /** Capability lattice identifier (for example `"vault:write"`). */
+  readonly capability: string;
+  /** Originating tool call identifier when triggered by a tool call. */
+  readonly toolCallId?: string;
+  /** Originating tool name when triggered by a tool call. */
+  readonly toolName?: string;
+  /** Concise human-readable description of the requested action. */
+  readonly summary: string;
+  /** Optional Vault-relative path, command, or redacted host target. */
+  readonly target?: string;
+  /** Optional bounded arguments preview for UI inspection. */
+  readonly argumentsPreview?: Readonly<Record<string, unknown>>;
+}
+
+/** Asynchronous approval callback resolving a gated operation or cancelling on abort. */
+export type AgentApprovalRequestHandler = (
+  request: AgentApprovalRequest,
+  signal?: AbortSignal,
+) => Promise<AgentApprovalDecision> | AgentApprovalDecision;
+
+/** Discriminated union of all 11 structured lifecycle events streamed by `BuiltInAgentRuntime`. */
+export type AgentStreamEvent =
+  | {
+      readonly type: "turn_start";
+      readonly turnId: number;
+      readonly sessionId?: string;
+      readonly questionPreview: string;
+      readonly providerId: string;
+      readonly model: string;
+      readonly timestamp: string;
+    }
+  | {
+      readonly type: "cost_estimate";
+      readonly turnId: number;
+      readonly sessionId?: string;
+      readonly costEstimate: StratifiedCostEstimate;
+      readonly timestamp: string;
+    }
+  | {
+      readonly type: "text_delta";
+      readonly turnId: number;
+      readonly sessionId?: string;
+      readonly delta: string;
+      readonly timestamp: string;
+    }
+  | {
+      readonly type: "thinking_delta";
+      readonly turnId: number;
+      readonly sessionId?: string;
+      readonly delta: string;
+      readonly ephemeral: true;
+      readonly timestamp: string;
+    }
+  | {
+      readonly type: "tool_call";
+      readonly turnId: number;
+      readonly sessionId?: string;
+      readonly toolCall: AgentToolCall;
+      readonly step: number;
+      readonly timestamp: string;
+    }
+  | {
+      readonly type: "approval_required";
+      readonly turnId: number;
+      readonly sessionId?: string;
+      readonly approval: AgentApprovalRequest;
+      readonly timestamp: string;
+    }
+  | {
+      readonly type: "tool_result";
+      readonly turnId: number;
+      readonly sessionId?: string;
+      readonly toolCallId: string;
+      readonly toolName: string;
+      readonly status: "ok" | "error" | "denied";
+      readonly outputPreview: string;
+      readonly durationMs: number;
+      readonly blobSha256?: string;
+      readonly timestamp: string;
+    }
+  | {
+      readonly type: "citations";
+      readonly turnId: number;
+      readonly sessionId?: string;
+      readonly evidenceCards: readonly EvidenceCard[];
+      readonly l0Spans?: readonly L0SourceSpan[];
+      readonly timestamp: string;
+    }
+  | {
+      readonly type: "usage_actual";
+      readonly turnId: number;
+      readonly sessionId?: string;
+      readonly usage?: AgentTurnUsage;
+      readonly estimatedActualUsd: number;
+      readonly cumulativeSessionUsd: number;
+      readonly cachedTokens?: number;
+      readonly cacheReadRatio?: number;
+      readonly timestamp: string;
+    }
+  | {
+      readonly type: "turn_end";
+      readonly turnId: number;
+      readonly sessionId?: string;
+      readonly answer: string;
+      readonly degradedToL0Fts5: boolean;
+      readonly fallbackReason?: AgentFallbackReason;
+      readonly statusBanner?: string;
+      readonly toolLoopSteps: number;
+      readonly zone1Sha256: string;
+      readonly zone1CacheHit: boolean;
+      readonly timestamp: string;
+    }
+  | {
+      readonly type: "error";
+      readonly turnId: number;
+      readonly sessionId?: string;
+      readonly code: AgentErrorCode | "INTERNAL_ERROR";
+      readonly message: string;
+      readonly retryable: boolean;
+      readonly aborted: boolean;
+      readonly timestamp: string;
+    };
+
+/** Union of all 11 `AgentStreamEvent` discriminator strings. */
+export type AgentStreamEventKind = AgentStreamEvent["type"];
+
+/** Callback invoked for each structured `AgentStreamEvent` emitted during a turn. */
+export type AgentStreamEventListener = (
+  event: AgentStreamEvent,
+) => void | Promise<void>;
 
 /** Input request passed to `BuiltInAgentRuntime.runTurn` or `estimateTurnCost`. */
 export interface AgentTurnRequest {
@@ -65,6 +215,14 @@ export interface AgentTurnRequest {
   readonly retrieveFallbackEvidence?: AgentFallbackEvidenceRetriever;
   /** Optional live UI callback receiving stripped thinking/reasoning traces without persistence. */
   readonly onThinkingDelta?: (thinkingText: string) => void;
+  /** Optional structured lifecycle event listener covering all 11 `AgentStreamEvent` kinds. */
+  readonly onEvent?: AgentStreamEventListener;
+  /** Optional asynchronous Option 3A approval gate for write, prompt-proposal, spawn, and external-network ops. */
+  readonly onApprovalRequest?: AgentApprovalRequestHandler;
+  /** When `true`, requests `external_network` approval before calling `kind: "cloud"` providers. */
+  readonly requireApprovalForExternalNetwork?: boolean;
+  /** Requests upstream SSE `stream: true` when supported by the OpenAI-compatible provider. */
+  readonly stream?: boolean;
   /** Optional Vault-relative or source paths touched during this turn. */
   readonly touchedPaths?: readonly string[];
   /** Optional KVCS commit identifiers produced during this turn. */
@@ -194,4 +352,23 @@ export interface BuiltInAgentRuntimeOptions {
   readonly skillMaxBytes?: number;
   /** Optional maximum number of skills injected per trailing turn. */
   readonly skillMaxCount?: number;
+  /** Optional default structured lifecycle event listener applied across turns. */
+  readonly onEvent?: AgentStreamEventListener;
+  /** Optional default asynchronous Option 3A approval handler applied across turns. */
+  readonly onApprovalRequest?: AgentApprovalRequestHandler;
+  /** When `true`, gates `kind: "cloud"` outbound provider calls behind `external_network` approval. */
+  readonly requireApprovalForExternalNetwork?: boolean;
+  /** Optional ISO-8601 timestamp generator used for stream events and persistence. */
+  readonly nowIso?: () => string;
+  /** Optional pre-hydrated Zone 3 dialogue entries when resuming an existing session. */
+  readonly initialDialogue?: readonly DialogueEntry[];
+  /** Optional starting turn counter when resuming an existing session from `harness.sqlite`. */
+  readonly initialTurnCounter?: number;
+  /** Optional pre-approved session capabilities (`"vault:write"`, `"network:outbound"`, etc.). */
+  readonly initialApprovedCapabilities?: readonly string[];
+  /** Optional K-10 redaction transform applied before persisting text previews to `harness.sqlite`. */
+  readonly redactPersistedText?: (text: string) => string;
 }
+
+/** Alias of `BuiltInAgentRuntimeOptions` for callers referencing `AgentRuntimeOptions`. */
+export type AgentRuntimeOptions = BuiltInAgentRuntimeOptions;

@@ -28,6 +28,9 @@ import { type HostScopedFetchFn } from "@kveria/plugin-host";
 import {
   createBuiltInAgentRuntime,
   invokeOpenAiCompatibleChat,
+  type AgentApprovalDecision,
+  type AgentApprovalRequest,
+  type AgentStreamEvent,
 } from "@kveria/agent";
 
 const activeServers: Array<{ stop(closeActiveConnections?: boolean): void }> =
@@ -1444,5 +1447,394 @@ describe("Built-in Agent Runtime & Cost Governance", () => {
     } finally {
       harnessDb.close();
     }
+  });
+
+  test("streams structured AgentStreamEvents across SSE, keeps thinking_delta ephemeral, and emits citations/usage_actual/turn_end", async () => {
+    const dataDir = makeTempDir();
+    const harnessPaths = resolveHarnessStoragePaths("vault-stream-1", {
+      KVERIA_DATA_PATH: dataDir,
+    });
+    const harnessDb = await openHarnessDatabase({
+      filename: harnessPaths.harnessDatabaseFile,
+    });
+    const vaultDb = await openVaultDatabase({
+      filename: join(dataDir, "vault.sqlite"),
+    });
+    vaultDb.upsertLocator({
+      docId: "doc-stream",
+      sourceRefId: "notes",
+      relativePath: "notes/stream.md",
+      canonicalPath: join(dataDir, "notes", "stream.md"),
+      contentSha256: computeQuoteHash("Kveria streaming architecture note."),
+      byteSize: 35,
+      mtimeMs: 1000,
+      osFileId: null,
+      chunkHashes: [computeQuoteHash("Kveria streaming architecture note.")],
+      status: "active",
+      mediaKind: "text",
+      updatedAt: "2026-12-14T15:00:00.000Z",
+    });
+    vaultDb.replaceDocChunks("doc-stream", [
+      {
+        chunkId: "chunk-stream-1",
+        chunkIndex: 0,
+        startOffset: 0,
+        endOffset: 35,
+        content: "Kveria streaming architecture note.",
+        quoteSha256: computeQuoteHash("Kveria streaming architecture note."),
+      },
+    ]);
+
+    try {
+      let step = 0;
+      const baseUrl = startMockOpenAiServer((_req, bodyText) => {
+        const parsed = JSON.parse(bodyText) as { readonly stream?: boolean };
+        expect(parsed.stream).toBe(true);
+        step += 1;
+
+        const encoder = new TextEncoder();
+        if (step === 1) {
+          const sseBody = [
+            `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: "SSE_REASONING_PART" } }] })}\n\n`,
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    content: "<thi",
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call_write_1",
+                        type: "function",
+                        function: { name: "write_", arguments: '{"path":' },
+                      },
+                    ],
+                  },
+                },
+              ],
+            })}\n\n`,
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  finish_reason: "tool_calls",
+                  delta: {
+                    content: "nk>HIDDEN_THINK_BLOCK</think>Calling write tool.",
+                    tool_calls: [
+                      {
+                        index: 0,
+                        function: {
+                          name: "note",
+                          arguments: '"notes/out.md"}',
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            })}\n\n`,
+            "data: [DONE]\n\n",
+          ].join("");
+          return new Response(encoder.encode(sseBody), {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          });
+        }
+
+        const finalSse = [
+          `data: ${JSON.stringify({
+            choices: [{ delta: { content: "Final " } }],
+          })}\n\n`,
+          `data: ${JSON.stringify({
+            choices: [
+              { finish_reason: "stop", delta: { content: "streamed answer." } },
+            ],
+            usage: {
+              prompt_tokens: 120,
+              completion_tokens: 16,
+              total_tokens: 136,
+            },
+          })}\n\n`,
+          "data: [DONE]\n\n",
+        ].join("");
+        return new Response(encoder.encode(finalSse), {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      });
+
+      const events: AgentStreamEvent[] = [];
+      let executedWriteCount = 0;
+
+      const runtime = createBuiltInAgentRuntime({
+        provider: makeCloudProvider(baseUrl),
+        budgetPolicy: makeBudgetPolicy(),
+        frozenSystemRules: ["You are Kveria."],
+        database: vaultDb,
+        harnessDatabase: harnessDb,
+        sessionId: "sess-stream-1",
+        vaultId: "vault-stream-1",
+        nowIso: () => "2026-12-14T15:10:00.000Z",
+      });
+
+      const result = await runtime.runTurn({
+        question: "streaming architecture",
+        stream: true,
+        onEvent: (event) => {
+          events.push(event);
+        },
+        onApprovalRequest: () => "approve_once",
+        tools: [
+          {
+            name: "write_note",
+            description: "Write a vault note",
+            operationKind: "vault_write",
+            capability: "vault:write",
+            requiresApproval: true,
+            parametersSchema: {
+              type: "object",
+              properties: { path: { type: "string" } },
+            },
+            execute: () => {
+              executedWriteCount += 1;
+              return '<think>TOOL_INLINE_THINK</think>{"ok":true}';
+            },
+          },
+        ],
+      });
+
+      expect(executedWriteCount).toBe(1);
+      expect(result.answer).toBe("Final streamed answer.");
+
+      const eventTypes = events.map((e) => e.type);
+      expect(eventTypes[0]).toBe("turn_start");
+      expect(eventTypes[1]).toBe("cost_estimate");
+      expect(eventTypes).toContain("thinking_delta");
+      expect(eventTypes).toContain("text_delta");
+      expect(eventTypes).toContain("tool_call");
+      expect(eventTypes).toContain("approval_required");
+      expect(eventTypes).toContain("tool_result");
+      expect(eventTypes).toContain("citations");
+      expect(eventTypes).toContain("usage_actual");
+      expect(eventTypes.at(-1)).toBe("turn_end");
+
+      // Ordering invariants: tool_call -> approval_required -> tool_result -> citations -> usage_actual -> turn_end.
+      expect(eventTypes.indexOf("tool_call")).toBeLessThan(
+        eventTypes.indexOf("approval_required"),
+      );
+      expect(eventTypes.indexOf("approval_required")).toBeLessThan(
+        eventTypes.indexOf("tool_result"),
+      );
+      expect(eventTypes.indexOf("citations")).toBeLessThan(
+        eventTypes.indexOf("usage_actual"),
+      );
+      expect(eventTypes.indexOf("usage_actual")).toBeLessThan(
+        eventTypes.indexOf("turn_end"),
+      );
+
+      const thinkingText = events
+        .filter(
+          (e): e is Extract<AgentStreamEvent, { type: "thinking_delta" }> =>
+            e.type === "thinking_delta",
+        )
+        .map((e) => e.delta)
+        .join("|");
+      expect(thinkingText).toContain("SSE_REASONING_PART");
+      expect(thinkingText).toContain("HIDDEN_THINK_BLOCK");
+      expect(thinkingText).toContain("TOOL_INLINE_THINK");
+
+      // Ephemeral thinking_delta must NEVER be persisted into harness.sqlite.
+      const lineage = harnessDb.getSessionLineage("sess-stream-1");
+      const serializedLineage = JSON.stringify(lineage);
+      expect(serializedLineage).not.toContain("SSE_REASONING_PART");
+      expect(serializedLineage).not.toContain("HIDDEN_THINK_BLOCK");
+      expect(serializedLineage).not.toContain("TOOL_INLINE_THINK");
+      expect(harnessDb.searchTurnsFts("HIDDEN_THINK_BLOCK")).toHaveLength(0);
+    } finally {
+      vaultDb.close();
+      harnessDb.close();
+    }
+  });
+
+  test("pauses on approval_required and honors approve_once, allow_session, deny, and cancelRun", async () => {
+    let callPhase = 0;
+    const baseUrl = startMockOpenAiServer((_req, bodyText) => {
+      const parsed = JSON.parse(bodyText) as {
+        readonly messages: ReadonlyArray<{
+          readonly role: string;
+          readonly content: string | null;
+        }>;
+      };
+      callPhase += 1;
+      // Odd phases request tool calls; even phases return final answer echoing tool observation.
+      if (callPhase % 2 === 1) {
+        return Response.json({
+          choices: [
+            {
+              finish_reason: "tool_calls",
+              message: {
+                content: null,
+                tool_calls: [
+                  {
+                    id: `call_${callPhase}`,
+                    type: "function",
+                    function: {
+                      name: "gated_write",
+                      arguments: JSON.stringify({
+                        filePath: `notes/doc-${callPhase}.md`,
+                      }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        });
+      }
+      const lastToolMsg = parsed.messages
+        .filter((m) => m.role === "tool")
+        .at(-1);
+      return Response.json({
+        choices: [
+          {
+            finish_reason: "stop",
+            message: { content: `Observed: ${lastToolMsg?.content ?? "none"}` },
+          },
+        ],
+      });
+    });
+
+    const seenApprovals: AgentApprovalRequest[] = [];
+    const pendingResolvers: Array<(decision: AgentApprovalDecision) => void> =
+      [];
+    const nextResolver = async (): Promise<
+      (decision: AgentApprovalDecision) => void
+    > => {
+      while (pendingResolvers.length === 0) {
+        await Bun.sleep(2);
+      }
+      return pendingResolvers.shift()!;
+    };
+    let execCount = 0;
+
+    const runtime = createBuiltInAgentRuntime({
+      provider: makeCloudProvider(baseUrl),
+      budgetPolicy: makeBudgetPolicy(),
+      frozenSystemRules: ["You are Kveria."],
+    });
+
+    const gatedTools = [
+      {
+        name: "gated_write",
+        description: "Write gated note",
+        operationKind: "vault_write" as const,
+        capability: "vault:write",
+        requiresApproval: true,
+        parametersSchema: {
+          type: "object",
+          properties: { filePath: { type: "string" } },
+        },
+        execute: () => {
+          execCount += 1;
+          return { written: true, execCount };
+        },
+      },
+    ];
+
+    // 1. approve_once executes once and prompts again on the next turn.
+    const events1: AgentStreamEvent[] = [];
+    const turn1Promise = runtime.runTurn({
+      question: "Write 1",
+      tools: gatedTools,
+      onEvent: (e) => {
+        events1.push(e);
+      },
+      onApprovalRequest: (req) => {
+        seenApprovals.push(req);
+        return new Promise<AgentApprovalDecision>((resolve) => {
+          pendingResolvers.push(resolve);
+        });
+      },
+    });
+    const r1 = await nextResolver();
+    expect(events1.some((e) => e.type === "approval_required")).toBe(true);
+    r1("approve_once");
+    const res1 = await turn1Promise;
+    expect(execCount).toBe(1);
+    expect(res1.answer).toContain('"written":true');
+
+    // 2. allow_session approves once and skips prompting on turn 3.
+    const turn2Promise = runtime.runTurn({
+      question: "Write 2",
+      tools: gatedTools,
+      onApprovalRequest: (req) => {
+        seenApprovals.push(req);
+        return new Promise<AgentApprovalDecision>((resolve) => {
+          pendingResolvers.push(resolve);
+        });
+      },
+    });
+    const r2 = await nextResolver();
+    r2("allow_session");
+    await turn2Promise;
+    expect(execCount).toBe(2);
+    expect(seenApprovals).toHaveLength(2);
+
+    await runtime.runTurn({
+      question: "Write 3 (session granted)",
+      tools: gatedTools,
+      onApprovalRequest: (req) => {
+        seenApprovals.push(req);
+        return "deny";
+      },
+    });
+    expect(execCount).toBe(3);
+    expect(seenApprovals).toHaveLength(2); // No new prompt emitted.
+
+    // 3. resetSession clears session grants; deny blocks execution cleanly and emits status:"denied".
+    runtime.resetSession();
+    const denyEvents: AgentStreamEvent[] = [];
+    const resDeny = await runtime.runTurn({
+      question: "Write 4 (denied)",
+      tools: gatedTools,
+      onEvent: (e) => {
+        denyEvents.push(e);
+      },
+      onApprovalRequest: () => "deny",
+    });
+    expect(execCount).toBe(3); // Still 3: tool was NOT executed.
+    const deniedToolEvt = denyEvents.find(
+      (e): e is Extract<AgentStreamEvent, { type: "tool_result" }> =>
+        e.type === "tool_result",
+    );
+    expect(deniedToolEvt?.status).toBe("denied");
+    expect(resDeny.answer).toContain("APPROVAL_DENIED");
+
+    // 4. runtime.cancelRun() aborts cleanly while paused on approval_required and emits error event.
+    const cancelEvents: AgentStreamEvent[] = [];
+    let waitingOnApproval = false;
+    const cancelPromise = runtime.runTurn({
+      question: "Write 5 (cancel mid-approval)",
+      tools: gatedTools,
+      onEvent: (e) => {
+        cancelEvents.push(e);
+      },
+      onApprovalRequest: () => {
+        waitingOnApproval = true;
+        return new Promise<AgentApprovalDecision>(() => {
+          // Intentionally unresolved; cancelRun() must unblock immediately.
+        });
+      },
+    });
+    while (!waitingOnApproval) {
+      await Bun.sleep(2);
+    }
+    expect(runtime.cancelRun()).toBe(true);
+    await expectAgentErrorCode(cancelPromise, "ABORTED");
+    const errEvt = cancelEvents.find(
+      (e): e is Extract<AgentStreamEvent, { type: "error" }> =>
+        e.type === "error",
+    );
+    expect(errEvt?.aborted).toBe(true);
+    expect(errEvt?.code).toBe("ABORTED");
   });
 });
