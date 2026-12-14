@@ -35,6 +35,15 @@ export interface ParsedVaultLink {
   readonly angleBracketed: boolean;
 }
 
+/** Options accepted by `extractVaultLinks`. */
+export interface ExtractVaultLinksOptions {
+  /**
+   * When `true`, preserves `kveria-media://` portable attachment links instead
+   * of skipping them as external URI schemes (default `false`).
+   */
+  readonly includeKveriaMedia?: boolean;
+}
+
 /** Rename or move mapping passed to `rewriteVaultLinks`. */
 export interface VaultLinkMove {
   /** Original POSIX path of the moved or renamed target file. */
@@ -243,13 +252,22 @@ function isFenceClosing(
   return true;
 }
 
-function isSkippableTarget(rawTarget: string): boolean {
+function isSkippableTarget(
+  rawTarget: string,
+  includeKveriaMedia = false,
+): boolean {
   const trimmed = rawTarget.trim();
   if (trimmed.length === 0) {
     return true;
   }
   if (trimmed.startsWith("#") || trimmed.startsWith("//")) {
     return true;
+  }
+  if (
+    includeKveriaMedia &&
+    trimmed.toLowerCase().startsWith("kveria-media://")
+  ) {
+    return false;
   }
   const colonIdx = trimmed.indexOf(":");
   if (colonIdx > 0) {
@@ -867,9 +885,14 @@ function encodeMarkdownDestinationPath(
  * Complexity: Time `O(N)` in character length, Space `O(K)` in matched links.
  *
  * @param text Raw Markdown document content.
+ * @param options Optional extraction flags (e.g. `includeKveriaMedia`).
  * @returns Ordered array of `ParsedVaultLink` descriptors with exact UTF-16 spans.
  */
-export function extractVaultLinks(text: string): readonly ParsedVaultLink[] {
+export function extractVaultLinks(
+  text: string,
+  options: ExtractVaultLinksOptions = {},
+): readonly ParsedVaultLink[] {
+  const includeKveriaMedia = options.includeKveriaMedia === true;
   const links: ParsedVaultLink[] = [];
   let activeFenceChar = 0;
   let activeFenceLength = 0;
@@ -991,7 +1014,10 @@ export function extractVaultLinks(text: string): readonly ParsedVaultLink[] {
               trimmedTarget.end,
             );
 
-            if (rawTarget.length > 0 && !isSkippableTarget(rawTarget)) {
+            if (
+              rawTarget.length > 0 &&
+              !isSkippableTarget(rawTarget, includeKveriaMedia)
+            ) {
               const anchor = hasAnchor
                 ? text.slice(hashPos, targetSectionEnd).trim()
                 : null;
@@ -1074,7 +1100,7 @@ export function extractVaultLinks(text: string): readonly ParsedVaultLink[] {
                 trimmedTarget.end,
               );
 
-              if (!isSkippableTarget(rawTarget)) {
+              if (!isSkippableTarget(rawTarget, includeKveriaMedia)) {
                 const query =
                   queryRelIdx === -1
                     ? null

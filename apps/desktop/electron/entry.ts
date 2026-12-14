@@ -6,10 +6,23 @@ import {
   resolveGpuAccelerationConfig,
 } from "./gpu-config.ts";
 import { launchElectronApp, type ElectronModuleLike } from "./main.ts";
+import { KVERIA_MEDIA_SCHEME } from "./protocols/media-protocol.ts";
 import { createXdgPersistenceStore } from "./xdg-store.ts";
 
 const require = createRequire(import.meta.url);
 const electronMod = require("electron") as ElectronModuleLike;
+electronMod.protocol?.registerSchemesAsPrivileged?.([
+  {
+    scheme: KVERIA_MEDIA_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: false,
+      stream: true,
+    },
+  },
+]);
 const store = createXdgPersistenceStore(process.env);
 
 let persistedHardwareAcceleration: boolean | undefined;

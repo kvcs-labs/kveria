@@ -3,15 +3,18 @@ import type {
   DocLocatorStatus,
   DocMediaKind,
   ExplorerViewMode,
+  FindUnusedVaultAttachmentsResult,
   LocaleId,
   ProfileAppearanceConfig,
   ProfileAvatarConfig,
   ProfileConfig,
   ProfileEditorBehaviorConfig,
   ProjectionCoverageTier,
+  SafeAttachmentMimeType,
   SourceRef,
   SourceRefAccessMode,
   ThemeMode,
+  VaultAttachmentStorageMode,
   VaultCoverageTier,
   VaultFileGroup,
   VaultGrepMatch,
@@ -683,6 +686,46 @@ export interface KveriaRendererBridge {
     readonly rewrittenLinksCount: number;
     readonly hiddenByGlob?: boolean;
     readonly globWarning?: string;
+  }>;
+  readonly saveAttachment?: (request: {
+    readonly vaultId?: string;
+    readonly activeNotePath?: string;
+    readonly activeSourceRefId?: string;
+    readonly fileName?: string;
+    readonly mimeType?: string;
+    readonly dataBase64: string;
+    readonly isClipboardPaste?: boolean;
+    readonly altText?: string;
+    readonly storageMode?: VaultAttachmentStorageMode;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly sourceRefId: string;
+    readonly relativePath: string;
+    readonly filePath: string;
+    readonly fileName: string;
+    readonly sha256: string;
+    readonly byteSize: number;
+    readonly mimeType: SafeAttachmentMimeType;
+    readonly linkTarget: string;
+    readonly markdown: string;
+    readonly mediaUrl: string;
+    readonly deduplicated: boolean;
+    readonly fellBackToManagedHome: boolean;
+    readonly manifestUpdated: boolean;
+    readonly manifest?: VaultManifest;
+    readonly docId?: string;
+    readonly registeredL0: boolean;
+  }>;
+  readonly findUnusedAttachments?: (request?: {
+    readonly vaultId?: string;
+  }) => Promise<FindUnusedVaultAttachmentsResult>;
+  readonly updateVaultAttachmentSettings?: (request: {
+    readonly vaultId?: string;
+    readonly attachmentStorageMode?: VaultAttachmentStorageMode;
+    readonly compressOversizedImages?: boolean;
+  }) => Promise<{
+    readonly manifest: VaultManifest;
+    readonly manifestPath: string;
   }>;
   readonly vaultGrep?: (request: {
     readonly vaultId?: string;

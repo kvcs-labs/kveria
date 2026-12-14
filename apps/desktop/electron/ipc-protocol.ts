@@ -3,8 +3,10 @@ import type { AgentApprovalDecision, AgentStreamEvent } from "@kveria/agent";
 import {
   isSafeRasterImageDataUrl,
   isValidAccentSeed,
+  MAX_ATTACHMENT_BINARY_BYTES,
   normalizeAccentSeed,
   normalizeChord,
+  resolveSafeAttachmentType,
   SUPPORTED_LOCALES,
   validateSafeRegexPattern,
   type AccentSeedId,
@@ -13,6 +15,7 @@ import {
   type CornerStyle,
   type EditorDefaultViewMode,
   type ExplorerViewMode,
+  type FindUnusedVaultAttachmentsResult,
   type InterfaceDensity,
   type KveriaPaths,
   type LineWidthMode,
@@ -25,9 +28,12 @@ import {
   type ProfileEditorBehaviorConfig,
   type ProviderFeatureFlags,
   type ProviderPricingConfig,
+  type SafeAttachmentMimeType,
   type SourceRef,
   type SourceRefAccessMode,
   type ThemeMode,
+  type UnusedVaultAttachmentItem,
+  type VaultAttachmentStorageMode,
   type VaultFileGroup,
   type VaultGrepMatch,
   type VaultGrepMode,
@@ -461,6 +467,63 @@ export interface VaultRenameItemResult {
   readonly rewrittenLinksCount: number;
   readonly hiddenByGlob?: boolean;
   readonly globWarning?: string;
+}
+
+/** Request payload accepted by `kveria:vault:saveAttachment`. */
+export interface VaultSaveAttachmentRequest {
+  readonly vaultId?: string;
+  readonly activeNotePath?: string;
+  readonly activeSourceRefId?: string;
+  readonly fileName?: string;
+  readonly mimeType?: string;
+  readonly dataBase64: string;
+  readonly isClipboardPaste?: boolean;
+  readonly altText?: string;
+  readonly storageMode?: VaultAttachmentStorageMode;
+}
+
+/** Response returned by `kveria:vault:saveAttachment`. */
+export interface VaultSaveAttachmentResult {
+  readonly vaultId: string;
+  readonly sourceRefId: string;
+  readonly relativePath: string;
+  readonly filePath: string;
+  readonly fileName: string;
+  readonly sha256: string;
+  readonly byteSize: number;
+  readonly mimeType: SafeAttachmentMimeType;
+  readonly linkTarget: string;
+  readonly markdown: string;
+  readonly mediaUrl: string;
+  readonly deduplicated: boolean;
+  readonly fellBackToManagedHome: boolean;
+  readonly manifestUpdated: boolean;
+  readonly manifest?: VaultManifest;
+  readonly docId?: string;
+  readonly registeredL0: boolean;
+}
+
+/** Request payload accepted by `kveria:vault:findUnusedAttachments`. */
+export interface VaultFindUnusedAttachmentsRequest {
+  readonly vaultId?: string;
+}
+
+/** Non-destructive response returned by `kveria:vault:findUnusedAttachments`. */
+export type VaultFindUnusedAttachmentsResult = FindUnusedVaultAttachmentsResult;
+
+export type { UnusedVaultAttachmentItem };
+
+/** Request payload accepted by `kveria:vault:updateAttachmentSettings`. */
+export interface VaultUpdateAttachmentSettingsRequest {
+  readonly vaultId?: string;
+  readonly attachmentStorageMode?: VaultAttachmentStorageMode;
+  readonly compressOversizedImages?: boolean;
+}
+
+/** Response returned by `kveria:vault:updateAttachmentSettings`. */
+export interface VaultUpdateAttachmentSettingsResult {
+  readonly manifest: VaultManifest;
+  readonly manifestPath: string;
 }
 
 /** Request payload accepted by `kveria:pty:setApproval`. */
@@ -931,6 +994,15 @@ const VALID_NEW_FILE_PLACEMENTS: ReadonlySet<string> = new Set([
   "active-folder",
   "always-default",
 ]);
+const VALID_ATTACHMENT_STORAGE_MODES: ReadonlySet<string> = new Set([
+  "relative-assets",
+  "same-folder",
+  "vault-assets",
+]);
+const MAX_ATTACHMENT_BASE64_LENGTH =
+  Math.ceil(MAX_ATTACHMENT_BINARY_BYTES / 3) * 4 + 4;
+const STRICT_BASE64_RE =
+  /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const WINDOWS_ILLEGAL_SEGMENT_CHARS_RE = /[<>:"|?*]/;
 const MAX_NOTE_CONTENT_BYTES = 16 * 1024 * 1024;
 const FORBIDDEN_PROTO_KEYS: ReadonlySet<string> = new Set([
@@ -4587,6 +4659,135 @@ export function validateVaultGetMountStatusRequest(
 }
 
 /**
+ * Validates payload for `kveria:vault:saveAttachment`, enforcing identifier
+ * confinement, traversal-free absolute `activeNotePath`, single-segment
+ * `fileName`, safe attachment MIME allowlist, strict base64 encoding, and
+ * bounded binary size (`MAX_ATTACHMENT_BINARY_BYTES`).
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultSaveAttachmentRequest`.
+ * @throws {IpcProtocolError} On malformed base64, oversize binary, unsupported MIME, or traversal.
+ */
+export function validateVaultSaveAttachmentRequest(
+  payload: unknown,
+): VaultSaveAttachmentRequest {
+  const channel = IPC_CHANNELS.vaultSaveAttachment;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const activeNotePath = optionalConfinedAbsolutePath(
+    record,
+    "activeNotePath",
+    channel,
+  );
+  const activeSourceRefId =
+    record.activeSourceRefId !== undefined
+      ? requireSourceRefId(record, "activeSourceRefId", channel)
+      : undefined;
+  const fileNameRaw = optionalNonEmptyString(record, "fileName", channel);
+  const fileName =
+    fileNameRaw !== undefined
+      ? validateSafeSingleSegmentName(fileNameRaw, "fileName", channel)
+      : undefined;
+  const mimeType = optionalNonEmptyString(record, "mimeType", channel);
+  const resolvedType = resolveSafeAttachmentType(mimeType, fileName);
+  if (resolvedType === null) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Unsupported or mismatched attachment type (${mimeType ?? "unknown"} / ${fileName ?? "unnamed"}).`,
+      channel,
+    );
+  }
+
+  const rawDataBase64 = requireNonEmptyString(record, "dataBase64", channel);
+  const compactBase64 = rawDataBase64.replace(/\s+/g, "");
+  if (
+    compactBase64.length === 0 ||
+    compactBase64.length > MAX_ATTACHMENT_BASE64_LENGTH ||
+    compactBase64.length % 4 !== 0 ||
+    !STRICT_BASE64_RE.test(compactBase64)
+  ) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "dataBase64 must be a valid bounded base64-encoded binary payload.",
+      channel,
+    );
+  }
+  const decodedBytes = Buffer.from(compactBase64, "base64");
+  if (
+    decodedBytes.byteLength === 0 ||
+    decodedBytes.byteLength > MAX_ATTACHMENT_BINARY_BYTES
+  ) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Attachment payload exceeds ${MAX_ATTACHMENT_BINARY_BYTES} bytes or is empty.`,
+      channel,
+    );
+  }
+
+  const isClipboardPaste = optionalBoolean(record, "isClipboardPaste", channel);
+  const altText = optionalNonEmptyString(record, "altText", channel);
+  if (altText !== undefined && altText.length > 512) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "altText exceeds maximum length (512 characters).",
+      channel,
+    );
+  }
+
+  let storageMode: VaultAttachmentStorageMode | undefined;
+  if (record.storageMode !== undefined) {
+    const rawMode = requireNonEmptyString(record, "storageMode", channel);
+    if (!VALID_ATTACHMENT_STORAGE_MODES.has(rawMode)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Unsupported storageMode: "${rawMode}".`,
+        channel,
+      );
+    }
+    storageMode = rawMode as VaultAttachmentStorageMode;
+  }
+
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    ...(activeNotePath !== undefined ? { activeNotePath } : {}),
+    ...(activeSourceRefId !== undefined ? { activeSourceRefId } : {}),
+    ...(fileName !== undefined ? { fileName } : {}),
+    mimeType: resolvedType.mimeType,
+    dataBase64: compactBase64,
+    ...(isClipboardPaste !== undefined ? { isClipboardPaste } : {}),
+    ...(altText !== undefined ? { altText } : {}),
+    ...(storageMode !== undefined ? { storageMode } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:findUnusedAttachments`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultFindUnusedAttachmentsRequest`.
+ * @throws {IpcProtocolError} On invalid `vaultId` or non-plain object payload.
+ */
+export function validateVaultFindUnusedAttachmentsRequest(
+  payload: unknown,
+): VaultFindUnusedAttachmentsRequest {
+  const channel = IPC_CHANNELS.vaultFindUnusedAttachments;
+  if (payload === undefined) {
+    return {};
+  }
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+  };
+}
+
+/**
  * Validates payload for `kveria:vault:setMountOverride`.
  *
  * @param payload Raw IPC request payload.
@@ -4672,5 +4873,51 @@ export function validateVaultSetMountOverrideRequest(
     sourceRefId,
     ...(localRootUriOrPath !== undefined ? { localRootUriOrPath } : {}),
     ...(offlineOnDevice !== undefined ? { offlineOnDevice } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:updateAttachmentSettings`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultUpdateAttachmentSettingsRequest`.
+ * @throws {IpcProtocolError} On invalid `vaultId`, `attachmentStorageMode`, or `compressOversizedImages`.
+ */
+export function validateVaultUpdateAttachmentSettingsRequest(
+  payload: unknown,
+): VaultUpdateAttachmentSettingsRequest {
+  const channel = IPC_CHANNELS.vaultUpdateAttachmentSettings;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  let attachmentStorageMode: VaultAttachmentStorageMode | undefined;
+  if (record.attachmentStorageMode !== undefined) {
+    const rawMode = requireNonEmptyString(
+      record,
+      "attachmentStorageMode",
+      channel,
+    );
+    if (!VALID_ATTACHMENT_STORAGE_MODES.has(rawMode)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Unsupported attachmentStorageMode: "${rawMode}".`,
+        channel,
+      );
+    }
+    attachmentStorageMode = rawMode as VaultAttachmentStorageMode;
+  }
+  const compressOversizedImages = optionalBoolean(
+    record,
+    "compressOversizedImages",
+    channel,
+  );
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    ...(attachmentStorageMode !== undefined ? { attachmentStorageMode } : {}),
+    ...(compressOversizedImages !== undefined
+      ? { compressOversizedImages }
+      : {}),
   };
 }

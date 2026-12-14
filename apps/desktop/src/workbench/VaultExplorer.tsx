@@ -252,6 +252,7 @@ export interface VaultExplorerProps {
   ) => void;
   readonly onDeleteFileGroup?: (groupId: string) => void;
   readonly onSelectEvidenceCard?: (cardId: string) => void;
+  readonly onFindUnusedAttachments?: () => void;
 }
 
 function getStatusBadgeLabel(
@@ -318,6 +319,7 @@ export function VaultExplorer({
   onToggleFileGroupCollapsed,
   onToggleGroupMembership,
   onDeleteFileGroup,
+  onFindUnusedAttachments,
 }: VaultExplorerProps) {
   const t = getWorkbenchTranslations(locale);
   const searchInputId = useId();
@@ -2119,7 +2121,7 @@ export function VaultExplorer({
           </span>
           <span className="truncate font-semibold">{vaultName}</span>
         </div>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 flex-wrap items-center gap-1">
           {onOpenMapFolders !== undefined && (
             <button
               type="button"
@@ -2130,6 +2132,17 @@ export function VaultExplorer({
               className="kveria-btn shrink-0 px-2 py-0.5 text-[11px] font-medium"
             >
               {t.mapFoldersManageButton}
+            </button>
+          )}
+          {onFindUnusedAttachments !== undefined && (
+            <button
+              type="button"
+              data-testid="kveria-explorer-unused-attachments"
+              title={t.settingsFindUnusedAttachmentsButton}
+              onClick={onFindUnusedAttachments}
+              className="kveria-btn shrink-0 px-2 py-0.5 text-[11px] font-medium"
+            >
+              {t.explorerUnusedAttachmentsButton}
             </button>
           )}
           {onOpenVault !== undefined && (

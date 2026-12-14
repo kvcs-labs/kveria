@@ -10,6 +10,12 @@ import { search, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers } from "@codemirror/view";
 import type { LocaleId } from "@kveria/core";
+import {
+  extractAttachmentFilesFromDataTransfer,
+  processEditorAttachmentTransfer,
+  type EditorImageUrlResolver,
+  type EditorPasteOrDropAttachmentHandler,
+} from "./attachments.ts";
 import { getEditorTranslations } from "./i18n.ts";
 import { utf16OffsetToUtf8, type K5CitationSpan } from "./k5-offsets.ts";
 import {
@@ -55,12 +61,16 @@ export interface MarkdownEditorProps {
     readonly seq: number;
   } | null;
   readonly activeCitation?: K5CitationSpan | null;
+  readonly compressOversizedImages?: boolean;
+  readonly imageCompressionThresholdBytes?: number;
   readonly onChange?: (nextValue: string) => void;
   readonly onToggleLivePreview?: (nextEnabled: boolean) => void;
   readonly onToggleVim?: (nextEnabled: boolean) => void;
   readonly onCursorUtf8OffsetChange?: (byteOffset: number) => void;
   readonly onVimStatusChange?: (status: VimPreviewState) => void;
   readonly onViewReady?: (view: EditorView | null) => void;
+  readonly onPasteOrDropAttachment?: EditorPasteOrDropAttachmentHandler;
+  readonly resolveImageUrl?: EditorImageUrlResolver;
 }
 
 const AUTO_PAIR_MAP: Readonly<Record<string, string>> = {
@@ -174,6 +184,29 @@ const KVERIA_CODEMIRROR_THEME = EditorView.theme({
     backgroundColor: "var(--surface-k5-highlight)",
     borderBottom: "2px solid var(--border-k5-highlight)",
     borderRadius: "0.2rem",
+  },
+  ".cm-kv-image-preview": {
+    display: "inline-block",
+    marginBlock: "0.35rem",
+    maxWidth: "100%",
+    borderRadius: "0.5rem",
+    overflow: "hidden",
+    border: "1px solid var(--border-subtle)",
+    backgroundColor: "var(--surface-panel)",
+  },
+  ".cm-kv-image-el": {
+    display: "block",
+    maxWidth: "100%",
+    maxHeight: "24rem",
+    objectFit: "contain",
+  },
+  ".cm-kv-image-blocked": {
+    display: "inline-block",
+    padding: "0.15rem 0.45rem",
+    borderRadius: "0.25rem",
+    fontSize: "0.85em",
+    color: "var(--text-muted)",
+    border: "1px dashed var(--border-subtle)",
   },
 });
 
@@ -428,12 +461,16 @@ export function MarkdownEditor({
   noteTitle,
   jumpToRequest = null,
   activeCitation = null,
+  compressOversizedImages = false,
+  imageCompressionThresholdBytes,
   onChange,
   onToggleLivePreview,
   onToggleVim,
   onCursorUtf8OffsetChange,
   onVimStatusChange,
   onViewReady,
+  onPasteOrDropAttachment,
+  resolveImageUrl,
 }: MarkdownEditorProps) {
   const t = getEditorTranslations(locale);
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -451,6 +488,10 @@ export function MarkdownEditor({
     onCursorUtf8OffsetChange,
     onVimStatusChange,
     onViewReady,
+    onPasteOrDropAttachment,
+    resolveImageUrl,
+    compressOversizedImages,
+    imageCompressionThresholdBytes,
   });
   callbacksRef.current = {
     onChange,
@@ -458,6 +499,10 @@ export function MarkdownEditor({
     onCursorUtf8OffsetChange,
     onVimStatusChange,
     onViewReady,
+    onPasteOrDropAttachment,
+    resolveImageUrl,
+    compressOversizedImages,
+    imageCompressionThresholdBytes,
   };
 
   const [localLivePreview, setLocalLivePreview] = useState(livePreviewEnabled);
@@ -530,9 +575,78 @@ export function MarkdownEditor({
             }
             return false;
           },
+          paste: (event, view) => {
+            const handler = callbacksRef.current.onPasteOrDropAttachment;
+            if (handler === undefined) {
+              return false;
+            }
+            const files = extractAttachmentFilesFromDataTransfer(
+              event.clipboardData,
+            );
+            if (files.length === 0) {
+              return false;
+            }
+            event.preventDefault();
+            void processEditorAttachmentTransfer({
+              view,
+              dataTransfer: event.clipboardData,
+              isClipboardPaste: true,
+              compressOversizedImages:
+                callbacksRef.current.compressOversizedImages,
+              compressionThresholdBytes:
+                callbacksRef.current.imageCompressionThresholdBytes,
+              onSaveAttachment: handler,
+            });
+            return true;
+          },
+          dragover: (event) => {
+            if (callbacksRef.current.onPasteOrDropAttachment === undefined) {
+              return false;
+            }
+            const types = event.dataTransfer?.types;
+            if (types !== undefined && Array.from(types).includes("Files")) {
+              event.preventDefault();
+              return true;
+            }
+            return false;
+          },
+          drop: (event, view) => {
+            const handler = callbacksRef.current.onPasteOrDropAttachment;
+            if (handler === undefined) {
+              return false;
+            }
+            const files = extractAttachmentFilesFromDataTransfer(
+              event.dataTransfer,
+            );
+            if (files.length === 0) {
+              return false;
+            }
+            event.preventDefault();
+            const dropPos =
+              view.posAtCoords({ x: event.clientX, y: event.clientY }) ??
+              undefined;
+            void processEditorAttachmentTransfer({
+              view,
+              dataTransfer: event.dataTransfer,
+              isClipboardPaste: false,
+              targetPos: dropPos,
+              compressOversizedImages:
+                callbacksRef.current.compressOversizedImages,
+              compressionThresholdBytes:
+                callbacksRef.current.imageCompressionThresholdBytes,
+              onSaveAttachment: handler,
+            });
+            return true;
+          },
         }),
         livePreviewCompartment.of(
-          markdownLivePreviewExtension(initialConfig.livePreview),
+          markdownLivePreviewExtension({
+            enabled: initialConfig.livePreview,
+            resolveImageUrl: (rawSrc) =>
+              callbacksRef.current.resolveImageUrl !== undefined
+                ? callbacksRef.current.resolveImageUrl(rawSrc)
+                : rawSrc,
+          }),
         ),
         k5CitationHighlightExtension,
         vimCompartment.of(
@@ -609,10 +723,16 @@ export function MarkdownEditor({
     }
     view.dispatch({
       effects: livePreviewCompartmentRef.current.reconfigure(
-        markdownLivePreviewExtension(effectiveLivePreview),
+        markdownLivePreviewExtension({
+          enabled: effectiveLivePreview,
+          resolveImageUrl: (rawSrc) =>
+            callbacksRef.current.resolveImageUrl !== undefined
+              ? callbacksRef.current.resolveImageUrl(rawSrc)
+              : rawSrc,
+        }),
       ),
     });
-  }, [effectiveLivePreview]);
+  }, [effectiveLivePreview, resolveImageUrl]);
 
   useEffect(() => {
     const view = viewRef.current;

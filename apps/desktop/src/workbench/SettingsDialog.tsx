@@ -15,6 +15,7 @@ import {
   resolveKeybindings,
   type CornerStyle,
   type EditorDefaultViewMode,
+  type FindUnusedVaultAttachmentsResult,
   type InterfaceDensity,
   type LineWidthMode,
   type LocaleId,
@@ -25,6 +26,7 @@ import {
   type ProfileEditorBehaviorConfig,
   type ProfileWorkspaceModKey,
   type ThemeMode,
+  type VaultAttachmentStorageMode,
   type VaultNewFilePlacement,
   type WorkspaceWmConfig,
 } from "@kveria/core";
@@ -117,6 +119,16 @@ export interface SettingsDialogProps {
   readonly onCancelPluginConsent?: (pluginId: string) => void;
   readonly onImportKvpkg: (bundlePathOrName: string) => void;
   readonly onDismissPluginBanner: () => void;
+  readonly attachmentStorageMode?: VaultAttachmentStorageMode;
+  readonly compressOversizedImages?: boolean;
+  readonly unusedAttachmentsReport?: FindUnusedVaultAttachmentsResult | null;
+  readonly unusedAttachmentsScanning?: boolean;
+  readonly unusedAttachmentsError?: string | null;
+  readonly onUpdateAttachmentSettings?: (patch: {
+    readonly attachmentStorageMode?: VaultAttachmentStorageMode;
+    readonly compressOversizedImages?: boolean;
+  }) => Promise<boolean> | void;
+  readonly onFindUnusedAttachments?: () => Promise<FindUnusedVaultAttachmentsResult | null> | void;
 }
 
 const UI_FONT_PRESETS: readonly {
@@ -292,6 +304,13 @@ export function SettingsDialog({
   onCancelPluginConsent,
   onImportKvpkg,
   onDismissPluginBanner,
+  attachmentStorageMode = "relative-assets",
+  compressOversizedImages = false,
+  unusedAttachmentsReport = null,
+  unusedAttachmentsScanning = false,
+  unusedAttachmentsError = null,
+  onUpdateAttachmentSettings,
+  onFindUnusedAttachments,
 }: SettingsDialogProps) {
   const t = getWorkbenchTranslations(locale);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
@@ -325,6 +344,8 @@ export function SettingsDialog({
   const autoPairSwitchId = useId();
   const spellcheckSwitchId = useId();
   const vimSwitchId = useId();
+  const attachmentModeSelectId = useId();
+  const compressImagesSwitchId = useId();
   const airGapLabelId = useId();
   const airGapSwitchId = useId();
   const confirmUsdId = useId();
@@ -1337,6 +1358,171 @@ export function SettingsDialog({
                       )}
                     </fieldset>
                   )}
+
+                <div
+                  className="space-y-3 rounded-lg border p-3"
+                  style={{
+                    backgroundColor: "var(--surface-panel)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <h3 className="text-xs font-semibold">
+                    {t.settingsAttachmentsHeading}
+                  </h3>
+
+                  <div>
+                    <label
+                      htmlFor={attachmentModeSelectId}
+                      className="mb-1 block font-medium"
+                    >
+                      {t.settingsAttachmentStorageModeLabel}
+                    </label>
+                    <select
+                      id={attachmentModeSelectId}
+                      data-testid="kveria-attachment-storage-mode-select"
+                      value={attachmentStorageMode}
+                      onChange={(event) => {
+                        void onUpdateAttachmentSettings?.({
+                          attachmentStorageMode: event.target
+                            .value as VaultAttachmentStorageMode,
+                        });
+                      }}
+                      className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
+                      style={{
+                        backgroundColor: "var(--surface-canvas)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    >
+                      <option value="relative-assets">
+                        {t.settingsAttachmentModeRelativeAssets}
+                      </option>
+                      <option value="same-folder">
+                        {t.settingsAttachmentModeSameFolder}
+                      </option>
+                      <option value="vault-assets">
+                        {t.settingsAttachmentModeVaultAssets}
+                      </option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    {renderBooleanSwitch(
+                      compressImagesSwitchId,
+                      t.settingsCompressOversizedImagesLabel,
+                      compressOversizedImages,
+                      (next) => {
+                        void onUpdateAttachmentSettings?.({
+                          compressOversizedImages: next,
+                        });
+                      },
+                      "kveria-switch-compress-oversized-images",
+                    )}
+                    <p
+                      className="text-[11px]"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      {t.settingsCompressOversizedImagesHint}
+                    </p>
+                  </div>
+
+                  {onFindUnusedAttachments !== undefined && (
+                    <div className="space-y-2 pt-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span
+                          className="text-[11px]"
+                          style={{ color: "var(--text-muted)" }}
+                        >
+                          {t.settingsUnusedAttachmentsReadOnlyNotice}
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="kveria-find-unused-attachments-button"
+                          disabled={unusedAttachmentsScanning}
+                          onClick={() => {
+                            void onFindUnusedAttachments();
+                          }}
+                          className="kveria-btn kveria-btn-tonal px-3 py-1 text-xs font-semibold"
+                        >
+                          {unusedAttachmentsScanning
+                            ? t.settingsFindUnusedAttachmentsScanning
+                            : t.settingsFindUnusedAttachmentsButton}
+                        </button>
+                      </div>
+
+                      {unusedAttachmentsError !== null && (
+                        <p
+                          role="alert"
+                          className="rounded border px-2.5 py-1.5 text-xs"
+                          style={{
+                            borderColor: "var(--border-k5-highlight)",
+                            color: "var(--text-primary)",
+                          }}
+                        >
+                          {unusedAttachmentsError}
+                        </p>
+                      )}
+
+                      {unusedAttachmentsReport !== null && (
+                        <div
+                          data-testid="kveria-unused-attachments-report"
+                          className="space-y-1.5 rounded-lg border p-2.5 text-xs"
+                          style={{
+                            backgroundColor: "var(--surface-canvas)",
+                            borderColor: "var(--border-subtle)",
+                          }}
+                        >
+                          <p className="font-semibold">
+                            {t.settingsUnusedAttachmentsSummaryFormat
+                              .replace(
+                                "{unused}",
+                                String(
+                                  unusedAttachmentsReport.unusedAttachments
+                                    .length,
+                                ),
+                              )
+                              .replace(
+                                "{scanned}",
+                                String(
+                                  unusedAttachmentsReport.scannedAttachmentCount,
+                                ),
+                              )
+                              .replace(
+                                "{bytes}",
+                                `${unusedAttachmentsReport.totalReclaimableBytes} B`,
+                              )}
+                          </p>
+                          {unusedAttachmentsReport.unusedAttachments.length ===
+                          0 ? (
+                            <p style={{ color: "var(--text-muted)" }}>
+                              {t.settingsUnusedAttachmentsEmpty}
+                            </p>
+                          ) : (
+                            <ul className="max-h-36 space-y-1 overflow-y-auto font-mono text-[11px]">
+                              {unusedAttachmentsReport.unusedAttachments.map(
+                                (att) => (
+                                  <li
+                                    key={`${att.sourceRefId}:${att.relativePath}`}
+                                    className="flex items-center justify-between gap-2"
+                                  >
+                                    <span className="truncate">
+                                      {att.sourceRefId}/{att.relativePath}
+                                    </span>
+                                    <span
+                                      className="shrink-0"
+                                      style={{ color: "var(--text-muted)" }}
+                                    >
+                                      {att.byteSize} B
+                                    </span>
+                                  </li>
+                                ),
+                              )}
+                            </ul>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
               </section>
             )}
 

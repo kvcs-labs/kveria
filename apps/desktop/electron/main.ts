@@ -72,6 +72,7 @@ import {
   checkCreatedPathGlobVisibility,
   clearVaultSourceMountOverride,
   ensureManagedVaultHome,
+  findUnusedVaultAttachments,
   openKvcsVaultLedger,
   openVaultDatabase,
   projectGlobalGraph,
@@ -83,6 +84,7 @@ import {
   resolveVaultCreationTarget,
   resolveVaultMounts,
   rewriteVaultIncomingLinks,
+  saveVaultAttachment,
   setVaultSourceMountOverride,
   SourceRefWatcherManager,
   validateSafeVaultSegmentName,
@@ -143,6 +145,7 @@ import {
   validateVaultCreateFolderRequest,
   validateVaultCreateNoteRequest,
   validateVaultCreateRequest,
+  validateVaultFindUnusedAttachmentsRequest,
   validateVaultGetMountStatusRequest,
   validateVaultGrepRequest,
   validateVaultOpenRequest,
@@ -152,9 +155,11 @@ import {
   validateVaultAttachSourceRequest,
   validateVaultUpdateSettingsRequest,
   validateVaultRenameItemRequest,
+  validateVaultSaveAttachmentRequest,
   validateVaultSaveNoteRequest,
   validateVaultScanTreeRequest,
   validateVaultSetMountOverrideRequest,
+  validateVaultUpdateAttachmentSettingsRequest,
   validateWindowDockBackPanelRequest,
   validateWindowPopoutPanelRequest,
   validateEmptyWindowControlPayload,
@@ -195,16 +200,19 @@ import {
   type VaultCreateNoteResult,
   type VaultCreateResult,
   type VaultExternalChangeEvent,
+  type VaultFindUnusedAttachmentsResult,
   type VaultGetMountStatusResult,
   type VaultGrepResponse,
   type VaultMountStatusReport,
   type VaultOpenResult,
   type VaultReadNoteResult,
   type VaultRenameItemResult,
+  type VaultSaveAttachmentResult,
   type VaultSaveNoteResult,
   type VaultScannedExplorerNode,
   type VaultScanTreeResult,
   type VaultSetMountOverrideResult,
+  type VaultUpdateAttachmentSettingsResult,
   type VaultUpdateSettingsResult,
   type VaultWatcherStatusEvent,
   type WindowControlActionResult,
@@ -213,6 +221,10 @@ import {
   type WindowPopoutPanelResult,
   type WindowStateResult,
 } from "./ipc-protocol.ts";
+import {
+  registerMediaProtocol,
+  type ElectronProtocolLike,
+} from "./protocols/media-protocol.ts";
 import {
   createPtySessionManager,
   type PtyManagerOptions,
@@ -352,6 +364,7 @@ export interface ElectronModuleLike {
   readonly ipcMain: IpcMainLike;
   readonly Menu?: ElectronMenuLike;
   readonly dialog?: ElectronDialogLike;
+  readonly protocol?: ElectronProtocolLike;
   readonly session?: {
     readonly defaultSession?: {
       readonly webRequest?: {
@@ -3112,6 +3125,140 @@ export function createKveriaMainHost(
     };
   };
 
+  const handleVaultSaveAttachment = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<VaultSaveAttachmentResult> => {
+    const channel = IPC_CHANNELS.vaultSaveAttachment;
+    const req = validateVaultSaveAttachmentRequest(payload);
+    const { manifest } = resolveActiveVaultAndRoots(req.vaultId, channel);
+    const vaultBaseDir = resolveManifestBaseDir(manifest);
+    const bytes = new Uint8Array(Buffer.from(req.dataBase64, "base64"));
+
+    let saved;
+    try {
+      saved = await withVaultResources(
+        manifest.id,
+        env,
+        nowIso,
+        ({ database }) =>
+          saveVaultAttachment({
+            manifest,
+            vaultBaseDir,
+            bytes,
+            mimeType: req.mimeType,
+            fileName: req.fileName,
+            isClipboardPaste: req.isClipboardPaste,
+            altText: req.altText,
+            activeNotePath: req.activeNotePath,
+            activeSourceRefId: req.activeSourceRefId,
+            storageMode: req.storageMode,
+            env,
+            database,
+            nowIso,
+          }),
+      );
+    } catch (error: unknown) {
+      throw mapVaultTargetErrorToIpc(error, channel);
+    }
+
+    watcherManager.recordSelfWrite(saved.filePath, saved.sha256);
+
+    if (saved.manifestUpdated) {
+      const targetManifestPath =
+        activeVaultManifest !== null &&
+        activeVaultManifest.id === saved.manifest.id &&
+        activeVaultPath !== null
+          ? activeVaultPath
+          : store.resolveVaultManifestPath(saved.manifest.id);
+      store.saveVaultManifest(saved.manifest, targetManifestPath);
+      if (
+        activeVaultManifest !== null &&
+        activeVaultManifest.id === saved.manifest.id
+      ) {
+        setActiveVault(saved.manifest, targetManifestPath, true);
+      }
+    }
+
+    return {
+      vaultId: saved.vaultId,
+      sourceRefId: saved.sourceRefId,
+      relativePath: saved.relativePath,
+      filePath: saved.filePath,
+      fileName: saved.fileName,
+      sha256: saved.sha256,
+      byteSize: saved.byteSize,
+      mimeType: saved.mimeType,
+      linkTarget: saved.linkTarget,
+      markdown: saved.markdown,
+      mediaUrl: saved.mediaUrl,
+      deduplicated: saved.deduplicated,
+      fellBackToManagedHome: saved.fellBackToManagedHome,
+      manifestUpdated: saved.manifestUpdated,
+      ...(saved.manifestUpdated ? { manifest: saved.manifest } : {}),
+      ...(saved.docId !== undefined ? { docId: saved.docId } : {}),
+      registeredL0: saved.registeredL0,
+    };
+  };
+
+  const handleVaultFindUnusedAttachments = (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): VaultFindUnusedAttachmentsResult => {
+    const channel = IPC_CHANNELS.vaultFindUnusedAttachments;
+    const req = validateVaultFindUnusedAttachmentsRequest(payload);
+    const { manifest } = resolveActiveVaultAndRoots(req.vaultId, channel);
+    const vaultBaseDir = resolveManifestBaseDir(manifest);
+    return findUnusedVaultAttachments({
+      manifest,
+      vaultBaseDir,
+      env,
+    });
+  };
+
+  const handleVaultUpdateAttachmentSettings = (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): VaultUpdateAttachmentSettingsResult => {
+    const channel = IPC_CHANNELS.vaultUpdateAttachmentSettings;
+    const req = validateVaultUpdateAttachmentSettingsRequest(payload);
+    const { manifest } = resolveActiveVaultAndRoots(req.vaultId, channel);
+    const nextManifest: VaultManifest = {
+      ...manifest,
+      ...(req.attachmentStorageMode !== undefined
+        ? { attachmentStorageMode: req.attachmentStorageMode }
+        : {}),
+      ...(req.compressOversizedImages !== undefined
+        ? { compressOversizedImages: req.compressOversizedImages }
+        : {}),
+    };
+    const validation = validateVaultManifest(nextManifest);
+    if (!validation.valid) {
+      throw new IpcProtocolError(
+        "VAULT_MANIFEST_INVALID",
+        validation.errors.join("; "),
+        channel,
+      );
+    }
+    const targetManifestPath =
+      activeVaultManifest !== null &&
+      activeVaultManifest.id === nextManifest.id &&
+      activeVaultPath !== null
+        ? activeVaultPath
+        : store.resolveVaultManifestPath(nextManifest.id);
+    const savedPath = store.saveVaultManifest(nextManifest, targetManifestPath);
+    if (
+      activeVaultManifest !== null &&
+      activeVaultManifest.id === nextManifest.id
+    ) {
+      setActiveVault(nextManifest, savedPath, false);
+    }
+    return {
+      manifest: nextManifest,
+      manifestPath: savedPath,
+    };
+  };
+
   const handleVaultGrep = (
     _event: IpcMainInvokeEventLike,
     payload?: unknown,
@@ -4082,6 +4229,10 @@ export function createKveriaMainHost(
     [IPC_CHANNELS.vaultSaveNote]: handleVaultSaveNote,
     [IPC_CHANNELS.vaultCreateNote]: handleVaultCreateNote,
     [IPC_CHANNELS.vaultCreateFolder]: handleVaultCreateFolder,
+    [IPC_CHANNELS.vaultSaveAttachment]: handleVaultSaveAttachment,
+    [IPC_CHANNELS.vaultFindUnusedAttachments]: handleVaultFindUnusedAttachments,
+    [IPC_CHANNELS.vaultUpdateAttachmentSettings]:
+      handleVaultUpdateAttachmentSettings,
     [IPC_CHANNELS.vaultGrep]: handleVaultGrep,
     [IPC_CHANNELS.graphProject]: handleGraphProject,
     [IPC_CHANNELS.qcceQuery]: handleQcceQuery,
@@ -4274,6 +4425,27 @@ export async function launchElectronApp(
   });
 
   const rawUnregister = registerIpcHandlers(electron.ipcMain, host);
+  const unregisterMediaProtocol =
+    electron.protocol !== undefined
+      ? registerMediaProtocol(electron.protocol, {
+          getActiveVault: () => host.activeVaultManifest,
+          resolveVaultBaseDir: (vaultId) => {
+            if (
+              host.activeVaultManifest !== null &&
+              host.activeVaultManifest.id === vaultId &&
+              host.activeVaultPath !== null
+            ) {
+              return dirname(host.activeVaultPath);
+            }
+            try {
+              return dirname(host.store.resolveVaultManifestPath(vaultId));
+            } catch {
+              return null;
+            }
+          },
+          env,
+        })
+      : undefined;
   let unregistered = false;
   const unregister = (): void => {
     if (unregistered) {
@@ -4281,9 +4453,13 @@ export async function launchElectronApp(
     }
     unregistered = true;
     try {
-      rawUnregister();
+      unregisterMediaProtocol?.();
     } finally {
-      host.dispose();
+      try {
+        rawUnregister();
+      } finally {
+        host.dispose();
+      }
     }
   };
 

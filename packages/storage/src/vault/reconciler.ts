@@ -2915,11 +2915,102 @@ export function reconcileVault(
   }
 
   // Case 5: Unmatched non-retracted locators in ONLINE roots -> missing-pending / retracted.
+  // First preserve tracked non-text attachments (e.g. ./assets/img-*.png) that
+  // still exist on disk when excluded solely by text-focused includeGlobs.
+  const scanBySourceId = new Map<string, SourceScanResult>(
+    scanResults.map((s) => [s.sourceRefId, s] as const),
+  );
+  const sourceById = new Map<string, SourceRef>(
+    options.manifest.sources.map((src) => [src.id, src] as const),
+  );
   const remainingLocatorIndices = [...unmatchedLocatorIndices].sort(
     (a, b) => a - b,
   );
   for (const locIdx of remainingLocatorIndices) {
     const loc = onlineLocators[locIdx]!;
+    if (options.scannedSources === undefined && loc.mediaKind !== "text") {
+      const scanInfo = scanBySourceId.get(loc.sourceRefId);
+      const sourceDecl = sourceById.get(loc.sourceRefId);
+      if (
+        scanInfo !== undefined &&
+        scanInfo.online &&
+        scanInfo.rootDir.length > 0 &&
+        sourceDecl !== undefined &&
+        shouldIncludeVaultPath(loc.canonicalPath, [], sourceDecl.excludeGlobs)
+      ) {
+        const diskPath = join(scanInfo.rootDir, loc.canonicalPath);
+        try {
+          const rootReal = realpathSync(scanInfo.rootDir);
+          const lstat = lstatSync(diskPath);
+          if (!lstat.isSymbolicLink() && lstat.isFile()) {
+            const fileReal = realpathSync(diskPath);
+            if (isPathInsideRealRoot(rootReal, fileReal)) {
+              const rawBuf = readFileSync(fileReal);
+              const diskSha = sha256HexBuffer(rawBuf);
+              const osFileId = buildOsFileId(lstat);
+              const mediaKind = classifyMediaKind(loc.canonicalPath);
+              const changeIndex = changes.length;
+              if (diskSha === loc.contentSha256) {
+                changes.push({
+                  action: "unchanged",
+                  docId: loc.docId,
+                  sourceRefId: loc.sourceRefId,
+                  relativePath: loc.relativePath,
+                  skippedChunkCount: 0,
+                  llmExtractionNeeded: false,
+                });
+                if (
+                  loc.status !== "active" ||
+                  loc.byteSize !== lstat.size ||
+                  loc.mtimeMs !== lstat.mtimeMs ||
+                  loc.osFileId !== osFileId
+                ) {
+                  plannedUpdates.push({
+                    record: {
+                      ...loc,
+                      byteSize: lstat.size,
+                      mtimeMs: lstat.mtimeMs,
+                      osFileId,
+                      mediaKind,
+                      status: "active",
+                      updatedAt: now,
+                    },
+                    changeIndex,
+                    emitsKvcsOps: false,
+                  });
+                }
+              } else {
+                changes.push({
+                  action: "edited",
+                  docId: loc.docId,
+                  sourceRefId: loc.sourceRefId,
+                  relativePath: loc.relativePath,
+                  skippedChunkCount: 0,
+                  llmExtractionNeeded: false,
+                });
+                plannedUpdates.push({
+                  record: {
+                    ...loc,
+                    contentSha256: diskSha,
+                    byteSize: lstat.size,
+                    mtimeMs: lstat.mtimeMs,
+                    osFileId,
+                    mediaKind,
+                    status: "active",
+                    updatedAt: now,
+                  },
+                  changeIndex,
+                  emitsKvcsOps: false,
+                });
+              }
+              continue;
+            }
+          }
+        } catch {
+          // Missing or inaccessible file falls through to missing-pending / retracted.
+        }
+      }
+    }
     const shouldRetract = loc.status === "missing-pending" || confirmMissing;
     const changeIndex = changes.length;
 

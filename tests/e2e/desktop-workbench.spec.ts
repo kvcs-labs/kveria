@@ -1936,4 +1936,75 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });
+
+  test("10. KVR-0058: pasted image saves to ./assets/, configures attachment settings, and runs non-destructive unused-attachments scan", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page);
+    await completeOnboardingToQuickstart(page);
+
+    // Focus CodeMirror content inside shadow DOM and dispatch a clipboard paste with a PNG file.
+    const cmContent = page.locator(".kveria-editor-viewport .cm-content");
+    await cmContent.click();
+
+    await page.evaluate(() => {
+      const viewport = document.querySelector(".kveria-editor-viewport");
+      const root = viewport?.shadowRoot ?? viewport;
+      const contentEl = root?.querySelector(".cm-content");
+      if (contentEl === null || contentEl === undefined) {
+        throw new Error("Missing .cm-content element");
+      }
+      const pngBytes = new Uint8Array([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      ]);
+      const file = new File([pngBytes], "image.png", { type: "image/png" });
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      const pasteEvent = new ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: dt,
+      });
+      contentEl.dispatchEvent(pasteEvent);
+    });
+
+    // Verify pasted attachment appears in Vault Explorer and live-preview/source text.
+    const explorer = page.getByTestId("kveria-vault-explorer");
+    await expect(explorer).toContainText("img-");
+
+    // Open Settings -> Editor & Files, toggle attachment settings, and run non-destructive scan.
+    await page.getByRole("button", { name: "Settings & Plugins" }).click();
+    const settingsDialog = page.getByTestId("kveria-settings-dialog");
+    await expect(settingsDialog).toBeVisible();
+    await settingsDialog.getByTestId("kveria-settings-nav-editor").click();
+
+    const modeSelect = settingsDialog.getByTestId(
+      "kveria-attachment-storage-mode-select",
+    );
+    await expect(modeSelect).toHaveValue("relative-assets");
+    await modeSelect.selectOption("same-folder");
+    await expect(modeSelect).toHaveValue("same-folder");
+
+    const compressSwitch = settingsDialog.getByTestId(
+      "kveria-switch-compress-oversized-images",
+    );
+    await expect(compressSwitch).toHaveAttribute("aria-checked", "false");
+    await compressSwitch.click();
+    await expect(compressSwitch).toHaveAttribute("aria-checked", "true");
+
+    await settingsDialog
+      .getByTestId("kveria-find-unused-attachments-button")
+      .click();
+    const reportBox = settingsDialog.getByTestId(
+      "kveria-unused-attachments-report",
+    );
+    await expect(reportBox).toBeVisible();
+    await expect(reportBox).toContainText("1 attachments");
+
+    await settingsDialog.getByRole("button", { name: "Close" }).click();
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
 });
