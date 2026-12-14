@@ -17,6 +17,7 @@ import {
   runVaultCreateCommand,
   runVaultCreateNoteCommand,
   runVaultDoctorCommand,
+  runVaultExportCommand,
   runVaultGrepCommand,
   runVaultReconcileCommand,
 } from "./vault-commands.ts";
@@ -50,6 +51,7 @@ export {
   runVaultCreateCommand,
   runVaultCreateNoteCommand,
   runVaultDoctorCommand,
+  runVaultExportCommand,
   runVaultGrepCommand,
   runVaultReconcileCommand,
   type LoadedVaultManifestContext,
@@ -71,6 +73,8 @@ const HELP_TEXT = [
   "                                 Create a Vault with Managed Vault Home ./notes defaultTarget",
   "  kveria vault create-note <vault> <fileName> [--source-id <id>] [--parent-dir <dir>] [--content <text>] [--generic] [--auto-rename] [--json]",
   "                                 Create a note or generic file using Vault target & access policy",
+  "  kveria vault export <vault> --publication [--output <dir>] [--source-id <id>] [--dry-run] [--overwrite] [--no-manifest] [--audit] [--json]",
+  "                                 Export Vault sources with strict K-9 machine-private exclusion",
   "  kveria vault reconcile <vault> [--dry-run] [--confirm-missing] [--json]",
   "                                 Reconcile Vault sources against SQLite & KVCS ledger",
   '  kveria vault grep <vault> "<pattern>" [--regex] [--case-sensitive] [--source-id <id>] [--max <n>] [--json]',
@@ -244,6 +248,9 @@ export async function runCliAsync(
     if (subcommand === "create-note") {
       return runVaultCreateNoteCommand(argv.slice(2), env);
     }
+    if (subcommand === "export") {
+      return runVaultExportCommand(argv.slice(2), env, cwd);
+    }
     if (subcommand === "reconcile") {
       return runVaultReconcileCommand(argv.slice(2), env);
     }
@@ -260,6 +267,7 @@ export async function runCliAsync(
         `Unknown vault subcommand: ${subcommand ?? "(missing)"}`,
         "Usage: kveria vault create <name> [--id <vaultId>] [--placement <active-folder|always-default>] [--json]",
         "       kveria vault create-note <vault> <fileName> [--source-id <id>] [--parent-dir <dir>] [--content <text>] [--generic] [--auto-rename] [--json]",
+        "       kveria vault export <vault> --publication [--output <dir>] [--source-id <id>] [--dry-run] [--overwrite] [--no-manifest] [--audit] [--json]",
         "       kveria vault reconcile <vault> [--dry-run] [--confirm-missing] [--json]",
         '       kveria vault grep <vault> "<pattern>" [--regex] [--case-sensitive] [--source-id <id>] [--max <n>] [--json]',
         "       kveria vault mounts <vault> [--json]",

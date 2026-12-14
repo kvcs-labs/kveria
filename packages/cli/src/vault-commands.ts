@@ -14,6 +14,7 @@ import {
   createDefaultManagedVaultHomeSource,
   parseValidatedVaultManifestRecord,
   parseVaultManifestJsonc,
+  resolveHarnessStoragePaths,
   resolveKveriaPaths,
   resolveVaultStoragePaths,
   validateVaultManifest,
@@ -32,10 +33,13 @@ import {
 import {
   allocateNonCollidingFileName,
   assertSourceRefWritable,
+  buildPublicationExportManifest,
   checkCreatedPathGlobVisibility,
   collectVaultSourceRelativePaths,
   detectCaseOnlyPathCollisions,
   ensureManagedVaultHome,
+  exportVaultForPublication,
+  openHarnessDatabase,
   openKvcsVaultLedger,
   openVaultDatabase,
   reconcileVault,
@@ -46,7 +50,9 @@ import {
   VaultTargetError,
   type DoctorReport,
   type FtsChunkHit,
+  type HarnessDatabase,
   type KvcsVaultLedger,
+  type PublicationExportManifest,
   type ReconcileVaultResult,
   type SqliteIntegrityReport,
   type VaultDatabase,
@@ -64,6 +70,8 @@ const VAULT_CREATE_USAGE =
   "Usage: kveria vault create <name> [--id <vaultId>] [--placement <active-folder|always-default>] [--json]";
 const VAULT_CREATE_NOTE_USAGE =
   "Usage: kveria vault create-note <vault> <fileName> [--source-id <id>] [--parent-dir <dir>] [--content <text>] [--generic] [--auto-rename] [--json]";
+const VAULT_EXPORT_USAGE =
+  "Usage: kveria vault export <vault> --publication [--output <dir>] [--source-id <id>] [--dry-run] [--overwrite] [--no-manifest] [--audit] [--json]";
 const RECONCILE_USAGE =
   "Usage: kveria vault reconcile <vault> [--dry-run] [--confirm-missing] [--json]";
 const VAULT_GREP_USAGE =
@@ -1508,5 +1516,198 @@ export async function runVaultCreateNoteCommand(
     }
     const message = error instanceof Error ? error.message : String(error);
     return formatErrorResult(`Vault create-note failed: ${message}`);
+  }
+}
+
+function formatVaultExportHumanReport(
+  report: PublicationExportManifest & {
+    readonly dryRun: boolean;
+    readonly outputDir: string | null;
+    readonly writtenFiles: readonly string[];
+  },
+): string {
+  const { audit } = report;
+  const lines: string[] = [
+    `Vault Publication Export (${audit.boundaryPolicy}): ${report.vaultId}${report.dryRun ? " (dry-run)" : ""}`,
+    `  Output: ${report.outputDir ?? "(dry-run, no disk output)"}`,
+    `  Included Files: ${audit.includedFileCount} (${audit.includedByteCount} bytes) | Offline Sources: ${audit.offlineSourceIds.join(", ") || "none"}`,
+    `  Excluded Machine-Private Boundaries/Paths: ${audit.excludedPathCount} (${audit.excludedPaths.join(", ")})`,
+    `  Excluded Unpromoted Episodic Records: sessions=${audit.unpromotedEpisodicCounts.sessions}, turns=${audit.unpromotedEpisodicCounts.turns}, decisions=${audit.unpromotedEpisodicCounts.decisions}, toolCalls=${audit.unpromotedEpisodicCounts.toolCalls}`,
+  ];
+  if (report.writtenFiles.length > 0) {
+    lines.push("Written Files:");
+    for (const rel of report.writtenFiles) {
+      lines.push(`  - ${rel}`);
+    }
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+/**
+ * Executes `kveria vault export <vault> --publication [--output <dir>] [--source-id <id>] [--dry-run] [--overwrite] [--no-manifest] [--audit] [--json]`.
+ * Enforces the KVCS K-9 machine-private export boundary, strictly excluding
+ * `harness.sqlite`, `harness.sqlite-wal`, `harness.sqlite-shm`, `blobs/`,
+ * `vault.sqlite*`, `vault-mounts.json`, and unpromoted episodic session/turn logs
+ * while exporting explicitly promoted Markdown notes and Vault sources.
+ *
+ * @param args CLI arguments following `vault export`.
+ * @param env Environment variable overrides (defaults to `process.env`).
+ * @param cwd Working directory used to resolve relative `--output` paths (defaults to `process.cwd()`).
+ * @returns Exit code `0` on success or `1` on invalid arguments/manifest/export failure.
+ */
+export async function runVaultExportCommand(
+  args: readonly string[],
+  env: EnvMap = process.env,
+  cwd: string = process.cwd(),
+): Promise<CliExecutionResult> {
+  let vaultArg: string | undefined;
+  let publication = false;
+  let outputArg: string | undefined;
+  const sourceIds: string[] = [];
+  let dryRun = false;
+  let overwrite = false;
+  let includeManifest = true;
+  let writeAuditReport = false;
+  let asJson = false;
+
+  try {
+    for (let i = 0; i < args.length; i += 1) {
+      const arg = args[i]!;
+      if (arg === "--help" || arg === "-h") {
+        return {
+          exitCode: 0,
+          stdout: `${VAULT_EXPORT_USAGE}\n`,
+          stderr: "",
+        };
+      }
+      if (arg === "--publication") {
+        publication = true;
+      } else if (arg === "--dry-run") {
+        dryRun = true;
+      } else if (arg === "--overwrite") {
+        overwrite = true;
+      } else if (arg === "--no-manifest") {
+        includeManifest = false;
+      } else if (arg === "--audit") {
+        writeAuditReport = true;
+      } else if (arg === "--json") {
+        asJson = true;
+      } else if (
+        arg === "--output" ||
+        arg === "-o" ||
+        arg.startsWith("--output=")
+      ) {
+        const flagName = arg.startsWith("-o") ? "-o" : "--output";
+        const parsed = readFlagValue(args, i, flagName);
+        i = parsed.nextIndex;
+        const trimmed = parsed.value.trim();
+        if (trimmed.length === 0) {
+          return formatErrorResult(
+            "Flag --output requires a non-empty directory path.",
+            VAULT_EXPORT_USAGE,
+          );
+        }
+        outputArg = trimmed;
+      } else if (arg === "--source-id" || arg.startsWith("--source-id=")) {
+        const parsed = readFlagValue(args, i, "--source-id");
+        i = parsed.nextIndex;
+        const trimmed = parsed.value.trim();
+        if (trimmed.length === 0) {
+          return formatErrorResult(
+            "Flag --source-id requires a non-empty SourceRef ID.",
+            VAULT_EXPORT_USAGE,
+          );
+        }
+        sourceIds.push(trimmed);
+      } else if (arg.startsWith("-")) {
+        return formatErrorResult(`Unknown option: ${arg}`, VAULT_EXPORT_USAGE);
+      } else if (vaultArg === undefined) {
+        vaultArg = arg;
+      } else {
+        return formatErrorResult(
+          `Unexpected argument: ${arg}`,
+          VAULT_EXPORT_USAGE,
+        );
+      }
+    }
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    return formatErrorResult(message, VAULT_EXPORT_USAGE);
+  }
+
+  if (vaultArg === undefined || vaultArg.trim().length === 0) {
+    return formatErrorResult(
+      "Missing required <vault> argument.",
+      VAULT_EXPORT_USAGE,
+    );
+  }
+  if (!publication) {
+    return formatErrorResult(
+      "Missing required --publication flag to enforce K-9 export boundary.",
+      VAULT_EXPORT_USAGE,
+    );
+  }
+  if (!dryRun && outputArg === undefined) {
+    return formatErrorResult(
+      "Missing required --output <dir> flag (or pass --dry-run).",
+      VAULT_EXPORT_USAGE,
+    );
+  }
+
+  let loaded: LoadedVaultManifestContext;
+  try {
+    loaded = loadValidatedVaultManifestWithPath(vaultArg, env);
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    return formatErrorResult(message);
+  }
+
+  const harnessPaths = resolveHarnessStoragePaths(loaded.manifest.id, env);
+  let harnessDb: HarnessDatabase | undefined;
+  try {
+    if (existsSync(harnessPaths.harnessDatabaseFile)) {
+      const stat = lstatSync(harnessPaths.harnessDatabaseFile);
+      if (!stat.isSymbolicLink() && stat.isFile()) {
+        harnessDb = await openHarnessDatabase({
+          filename: harnessPaths.harnessDatabaseFile,
+          readonly: true,
+        });
+      }
+    }
+
+    const commonOptions = {
+      manifest: loaded.manifest,
+      vaultBaseDir: loaded.vaultBaseDir,
+      env,
+      sourceIds: sourceIds.length > 0 ? sourceIds : undefined,
+      harnessDb,
+    };
+
+    const result =
+      dryRun && outputArg === undefined
+        ? {
+            ...buildPublicationExportManifest(commonOptions),
+            dryRun: true as const,
+            outputDir: null,
+            writtenFiles: [] as readonly string[],
+          }
+        : exportVaultForPublication({
+            ...commonOptions,
+            outputDir: resolve(cwd, outputArg!),
+            dryRun,
+            overwrite,
+            includeManifest,
+            writeAuditReport,
+          });
+
+    const stdout = asJson
+      ? `${JSON.stringify(result, null, 2)}\n`
+      : formatVaultExportHumanReport(result);
+    return { exitCode: 0, stdout, stderr: "" };
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    return formatErrorResult(`Vault export failed: ${message}`);
+  } finally {
+    harnessDb?.close();
   }
 }
