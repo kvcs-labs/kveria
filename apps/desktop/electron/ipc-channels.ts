@@ -31,6 +31,11 @@ export const IPC_CHANNELS = {
   windowToggleMaximize: "kveria:window:toggleMaximize",
   windowClose: "kveria:window:close",
   windowGetState: "kveria:window:getState",
+  agentStartRun: "kveria:agent:startRun",
+  agentCancelRun: "kveria:agent:cancelRun",
+  agentResolveApproval: "kveria:agent:resolveApproval",
+  agentListSessions: "kveria:agent:listSessions",
+  agentGetSessionHistory: "kveria:agent:getSessionHistory",
 } as const;
 
 /** Union of all valid Kveria IPC channel strings. */
@@ -44,6 +49,7 @@ export const IPC_EVENT_CHANNELS = {
   windowMaximizeChanged: "kveria:window:maximizeChanged",
   vaultExternalChange: "kveria:vault:externalChange",
   vaultWatcherStatus: "kveria:vault:watcherStatus",
+  agentEvent: "kveria:agent:event",
 } as const;
 
 /** Union of all valid Kveria IPC push event channel strings. */

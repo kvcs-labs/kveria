@@ -63,6 +63,11 @@ import {
   type VaultTargetErrorCode,
 } from "@kveria/storage";
 import {
+  createAgentSessionRunner,
+  type AgentSessionRunner,
+  type AgentSessionRunnerOptions,
+} from "./agent-session-runner.ts";
+import {
   applyElectronHardwareAccelerationSwitches,
   collectGpuStatusSummary,
   resolveGpuAccelerationConfig,
@@ -74,6 +79,11 @@ import {
   IPC_CHANNELS,
   IPC_EVENT_CHANNELS,
   IpcProtocolError,
+  validateAgentCancelRunRequest,
+  validateAgentGetSessionHistoryRequest,
+  validateAgentListSessionsRequest,
+  validateAgentResolveApprovalRequest,
+  validateAgentStartRunRequest,
   validateAppGetGpuStatusRequest,
   validateDialogOpenPathRequest,
   validateDoctorRunRequest,
@@ -102,6 +112,11 @@ import {
   validateWindowDockBackPanelRequest,
   validateWindowPopoutPanelRequest,
   validateEmptyWindowControlPayload,
+  type AgentCancelRunResult,
+  type AgentGetSessionHistoryResult,
+  type AgentListSessionsResult,
+  type AgentResolveApprovalResult,
+  type AgentStartRunResult,
   type CompleteOnboardingDiskResult,
   type DialogOpenPathResult,
   type DoctorRunResponse,
@@ -324,6 +339,8 @@ export interface KveriaMainHostOptions {
   readonly nowIso?: () => string;
   readonly ptyManager?: PtySessionManager;
   readonly ptyOptions?: PtyManagerOptions;
+  readonly agentRunner?: AgentSessionRunner;
+  readonly agentRunnerOptions?: AgentSessionRunnerOptions;
   readonly dialog?: ElectronDialogLike;
   readonly gpuStatusProvider?: () => GpuStatusSummary;
   readonly floatingWindowFactory?: FloatingWindowFactory;
@@ -343,6 +360,7 @@ export interface KveriaMainHost {
   readonly store: XdgPersistenceStore;
   readonly ptyManager: PtySessionManager;
   readonly watcherManager: SourceRefWatcherManager;
+  readonly agentRunner: AgentSessionRunner;
   readonly handlers: Readonly<Record<IpcChannelName, IpcMainInvokeHandler>>;
   invoke(channel: IpcChannelName, payload?: unknown): Promise<unknown>;
   setActiveVault(
@@ -705,6 +723,21 @@ export function createKveriaMainHost(
   let hostDisposed = false;
   const watcherEnabled = options.watcherOptions?.enabled !== false;
 
+  const agentRunner =
+    options.agentRunner ??
+    createAgentSessionRunner({
+      env,
+      store,
+      nowIso,
+      ptyManager,
+      getActiveVault: () =>
+        activeVaultManifest !== null
+          ? { manifest: activeVaultManifest, manifestPath: activeVaultPath }
+          : null,
+      getActiveProfile: () => store.readProfile("default"),
+      ...options.agentRunnerOptions,
+    });
+
   const pushToWebContents = (channel: string, payload: unknown): void => {
     if (
       attachedWebContents === null ||
@@ -806,6 +839,10 @@ export function createKveriaMainHost(
     },
   });
 
+  const unsubscribeAgent = agentRunner.subscribe((event) => {
+    pushToWebContents(IPC_EVENT_CHANNELS.agentEvent, event);
+  });
+
   const attachWebContents = (
     webContents: ElectronWebContentsLike | null,
   ): void => {
@@ -838,6 +875,8 @@ export function createKveriaMainHost(
     hostDisposed = true;
     attachedWebContents = null;
     watcherManager.close();
+    unsubscribeAgent();
+    void agentRunner.disposeAll().catch(() => {});
     unsubscribePty();
     ptyManager.disposeAll();
   };
@@ -847,6 +886,12 @@ export function createKveriaMainHost(
     manifestPath: string | null = null,
     syncWatchers = true,
   ): void => {
+    if (
+      activeVaultManifest !== null &&
+      activeVaultManifest.id !== manifest?.id
+    ) {
+      void agentRunner.disposeVault(activeVaultManifest.id).catch(() => {});
+    }
     activeVaultManifest = manifest;
     activeVaultPath = manifestPath;
     if (syncWatchers) {
@@ -2440,6 +2485,46 @@ export function createKveriaMainHost(
     };
   };
 
+  const handleAgentStartRun = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<AgentStartRunResult> => {
+    const req = validateAgentStartRunRequest(payload);
+    return await agentRunner.startRun(req);
+  };
+
+  const handleAgentCancelRun = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<AgentCancelRunResult> => {
+    const req = validateAgentCancelRunRequest(payload);
+    return await agentRunner.cancelRun(req);
+  };
+
+  const handleAgentResolveApproval = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<AgentResolveApprovalResult> => {
+    const req = validateAgentResolveApprovalRequest(payload);
+    return await agentRunner.resolveApproval(req);
+  };
+
+  const handleAgentListSessions = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<AgentListSessionsResult> => {
+    const req = validateAgentListSessionsRequest(payload);
+    return await agentRunner.listSessions(req);
+  };
+
+  const handleAgentGetSessionHistory = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<AgentGetSessionHistoryResult> => {
+    const req = validateAgentGetSessionHistoryRequest(payload);
+    return await agentRunner.getSessionHistory(req);
+  };
+
   const handlers: Readonly<Record<IpcChannelName, IpcMainInvokeHandler>> = {
     [IPC_CHANNELS.pathsResolve]: handlePathsResolve,
     [IPC_CHANNELS.onboardingComplete]: handleOnboardingComplete,
@@ -2472,6 +2557,11 @@ export function createKveriaMainHost(
     [IPC_CHANNELS.windowToggleMaximize]: handleWindowToggleMaximize,
     [IPC_CHANNELS.windowClose]: handleWindowClose,
     [IPC_CHANNELS.windowGetState]: handleWindowGetState,
+    [IPC_CHANNELS.agentStartRun]: handleAgentStartRun,
+    [IPC_CHANNELS.agentCancelRun]: handleAgentCancelRun,
+    [IPC_CHANNELS.agentResolveApproval]: handleAgentResolveApproval,
+    [IPC_CHANNELS.agentListSessions]: handleAgentListSessions,
+    [IPC_CHANNELS.agentGetSessionHistory]: handleAgentGetSessionHistory,
   };
 
   return {
@@ -2487,6 +2577,7 @@ export function createKveriaMainHost(
     store,
     ptyManager,
     watcherManager,
+    agentRunner,
     handlers,
     async invoke(channel: IpcChannelName, payload?: unknown): Promise<unknown> {
       const handler = handlers[channel];

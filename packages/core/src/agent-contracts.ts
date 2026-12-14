@@ -117,6 +117,14 @@ export interface StratifiedCostEstimate {
   readonly cacheEstimateSource?: "measured" | "heuristic";
 }
 
+/** Operation classification used for Option 3A capability gating on agent tools. */
+export type AgentToolOperationKind =
+  | "vault_read"
+  | "vault_write"
+  | "prompt_proposal"
+  | "process_spawn"
+  | "external_network";
+
 /** Tool definition exposed to tool-capable OpenAI-compatible models. */
 export interface AgentToolDefinition {
   /** Unique tool function identifier. */
@@ -125,6 +133,12 @@ export interface AgentToolDefinition {
   readonly description: string;
   /** JSON Schema describing accepted parameters. */
   readonly parametersSchema: Record<string, unknown>;
+  /** Optional Option 3A operation classification controlling capability gating. */
+  readonly operationKind?: AgentToolOperationKind;
+  /** Optional capability lattice identifier (e.g. `"vault:read"`, `"vault:write"`). */
+  readonly capability?: string;
+  /** Optional explicit flag forcing approval request before execution. */
+  readonly requiresApproval?: boolean;
   /** Local executor invoked by the bounded agent tool loop. */
   readonly execute: (
     args: Record<string, unknown>,
@@ -156,6 +170,7 @@ export type AgentErrorCode =
   | "INVALID_CONFIG"
   | "BUDGET_CAP_EXCEEDED"
   | "COST_CONFIRMATION_DECLINED"
+  | "APPROVAL_DENIED"
   | "ABORTED"
   | "TOOL_LOOP_EXCEEDED"
   | "PROVIDER_RATE_LIMITED"

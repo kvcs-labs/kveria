@@ -275,6 +275,7 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
     // 1. Preload isolation: frozen object with strict typed IPC methods and zero Node/Electron globals.
     expect(Object.isFrozen(api)).toBe(true);
     expect(Object.keys(api).sort()).toEqual([
+      "cancelAgentRun",
       "closePty",
       "closeWindow",
       "completeOnboarding",
@@ -283,11 +284,14 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       "createQuickstartVault",
       "createVault",
       "dockBackPanel",
+      "getAgentSessionHistory",
       "getGpuStatus",
       "getProfile",
       "getWindowState",
       "installLocalPlugin",
+      "listAgentSessions",
       "minimizeWindow",
+      "onAgentEvent",
       "onPanelDockedBack",
       "onPtyData",
       "onPtyExit",
@@ -303,11 +307,13 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       "reconcileVault",
       "relocateVaultSource",
       "resizePty",
+      "resolveAgentApproval",
       "resolvePaths",
       "runDoctor",
       "saveNote",
       "scanVaultTree",
       "setPtyApproval",
+      "startAgentRun",
       "toggleMaximizeWindow",
       "updateProfile",
       "vaultGrep",
@@ -2250,5 +2256,228 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
     unsubExt();
     unsubStatus();
     host.dispose();
+  });
+
+  test("validates kveria:agent:* IPC schemas, prototype pollution, secret rejection, and frozen preload round-trips", async () => {
+    const tempDir = makeTempDir();
+    const env = makeIsolatedEnv(tempDir);
+    const { ipcMain, ipcRenderer } = createInMemoryIpcPair();
+    const pushedEvents: Array<{
+      readonly channel: string;
+      readonly payload: unknown;
+    }> = [];
+
+    const host = createKveriaMainHost({
+      env,
+      nowIso: () => "2026-12-14T15:00:00.000Z",
+      agentRunnerOptions: {
+        fetchFn: () =>
+          Promise.resolve(
+            Response.json({
+              choices: [
+                {
+                  finish_reason: "stop",
+                  message: { content: "Grounded answer from IPC host." },
+                },
+              ],
+              usage: {
+                prompt_tokens: 12,
+                completion_tokens: 6,
+                total_tokens: 18,
+              },
+            }),
+          ),
+      },
+    });
+
+    const unregister = registerIpcHandlers(ipcMain, host);
+    const listeners = new Map<
+      string,
+      Set<(event: unknown, payload: unknown) => void>
+    >();
+    const streamingRenderer: IpcRendererLike = {
+      invoke: (channel, payload) => ipcRenderer.invoke(channel, payload),
+      on(channel, listener) {
+        let set = listeners.get(channel);
+        if (set === undefined) {
+          set = new Set();
+          listeners.set(channel, set);
+        }
+        set.add(listener);
+      },
+      removeListener(channel, listener) {
+        listeners.get(channel)?.delete(listener);
+      },
+    };
+    host.attachWebContents({
+      send(channel, payload) {
+        pushedEvents.push({ channel, payload });
+        for (const fn of listeners.get(channel) ?? []) {
+          fn({}, payload);
+        }
+      },
+      isDestroyed: () => false,
+    });
+
+    const api = createKveriaPreloadApi(streamingRenderer);
+
+    try {
+      // Fail closed when no Vault is open.
+      await expectProtocolError(
+        api.startAgentRun({
+          question: "Hello",
+          provider: {
+            id: "local-test",
+            kind: "local",
+            baseUrl: "http://127.0.0.1:11434/v1",
+            model: "qwen2.5",
+            featureFlags: {
+              toolCalling: true,
+              structuredJson: false,
+              vision: false,
+              prefixCacheHint: true,
+            },
+          },
+        }),
+        "VAULT_SCOPE_VIOLATION",
+      );
+
+      // Prototype-pollution & schema guards on all kveria:agent:* channels.
+      const polluted = JSON.parse(
+        '{"question":"Hi","__proto__":{"polluted":true}}',
+      ) as unknown;
+      await expectProtocolError(
+        host.invoke(IPC_CHANNELS.agentStartRun, polluted),
+        "PROTOTYPE_POLLUTION_REJECTED",
+      );
+      await expectProtocolError(
+        host.invoke(IPC_CHANNELS.agentStartRun, {
+          question: "Test raw key rejection",
+          provider: {
+            id: "bad-prov",
+            kind: "cloud",
+            baseUrl: "https://api.example.test/v1",
+            model: "gpt-test",
+            apiKey: "sk-secret-raw-forbidden",
+            featureFlags: {
+              toolCalling: false,
+              structuredJson: false,
+              vision: false,
+              prefixCacheHint: false,
+            },
+          },
+        }),
+        "INVALID_PAYLOAD",
+      );
+      for (const secretField of ["api-key", "access_token", "clientSecret"]) {
+        await expectProtocolError(
+          host.invoke(IPC_CHANNELS.agentStartRun, {
+            question: "Test case-insensitive raw key rejection",
+            provider: {
+              id: "bad-prov-2",
+              kind: "cloud",
+              baseUrl: "https://api.example.test/v1",
+              model: "gpt-test",
+              [secretField]: "raw-forbidden-value",
+              featureFlags: {
+                toolCalling: false,
+                structuredJson: false,
+                vision: false,
+                prefixCacheHint: false,
+              },
+            },
+          }),
+          "INVALID_PAYLOAD",
+        );
+      }
+      await expectProtocolError(
+        host.invoke(IPC_CHANNELS.agentStartRun, {
+          question: "Test userinfo URL rejection",
+          provider: {
+            id: "bad-url",
+            kind: "cloud",
+            baseUrl: "https://user:pass@api.example.test/v1",
+            model: "gpt-test",
+            featureFlags: {
+              toolCalling: false,
+              structuredJson: false,
+              vision: false,
+              prefixCacheHint: false,
+            },
+          },
+        }),
+        "INVALID_PAYLOAD",
+      );
+      await expectProtocolError(
+        host.invoke(IPC_CHANNELS.agentResolveApproval, {
+          runId: "run-1",
+          approvalId: "apr-1",
+          decision: "allow_forever",
+        }),
+        "INVALID_PAYLOAD",
+      );
+      await expectProtocolError(
+        host.invoke(IPC_CHANNELS.agentCancelRun, { runId: "../bad" }),
+        "INVALID_IDENTIFIER",
+      );
+      await expectProtocolError(
+        host.invoke(IPC_CHANNELS.agentGetSessionHistory, {
+          sessionId: "sess/bad",
+        }),
+        "INVALID_IDENTIFIER",
+      );
+
+      // Open a Quickstart vault and round-trip agent run + streaming + session listing + history.
+      await api.createQuickstartVault({ name: "Agent IPC Vault" });
+      const receivedEvents: string[] = [];
+      const unsubscribe = api.onAgentEvent((evt) => {
+        receivedEvents.push(evt.type);
+      });
+
+      const started = await api.startAgentRun({
+        sessionId: "sess-ipc-1",
+        question: "Summarize quickstart vault",
+        provider: {
+          id: "local-test",
+          kind: "local",
+          baseUrl: "http://127.0.0.1:11434/v1",
+          model: "qwen2.5",
+          featureFlags: {
+            toolCalling: true,
+            structuredJson: false,
+            vision: false,
+            prefixCacheHint: true,
+          },
+        },
+      });
+      expect(started.status).toBe("running");
+      expect(started.sessionId).toBe("sess-ipc-1");
+
+      await host.agentRunner.waitForRun(started.runId);
+      unsubscribe();
+
+      expect(receivedEvents).toContain("turn_start");
+      expect(receivedEvents).toContain("cost_estimate");
+      expect(receivedEvents).toContain("text_delta");
+      expect(receivedEvents).toContain("usage_actual");
+      expect(receivedEvents).toContain("turn_end");
+
+      const sessions = await api.listAgentSessions();
+      expect(sessions.sessions.some((s) => s.id === "sess-ipc-1")).toBe(true);
+
+      const history = await api.getAgentSessionHistory({
+        sessionId: "sess-ipc-1",
+      });
+      expect(history.turns.length).toBeGreaterThanOrEqual(2);
+
+      const cancelResult = await api.cancelAgentRun({ runId: started.runId });
+      expect(cancelResult).toEqual({
+        runId: started.runId,
+        cancelled: false,
+      });
+    } finally {
+      unregister();
+      host.dispose();
+    }
   });
 });

@@ -1,5 +1,16 @@
 import { IPC_CHANNELS, IPC_EVENT_CHANNELS } from "./ipc-channels.ts";
 import type {
+  AgentCancelRunRequest,
+  AgentCancelRunResult,
+  AgentGetSessionHistoryRequest,
+  AgentGetSessionHistoryResult,
+  AgentListSessionsRequest,
+  AgentListSessionsResult,
+  AgentResolveApprovalRequest,
+  AgentResolveApprovalResult,
+  AgentRunnerStreamEvent,
+  AgentStartRunRequest,
+  AgentStartRunResult,
   CompleteOnboardingDiskInput,
   CompleteOnboardingDiskResult,
   DialogOpenPathRequest,
@@ -124,6 +135,17 @@ export interface KveriaPreloadApi {
   toggleMaximizeWindow(): Promise<WindowControlActionResult>;
   closeWindow(): Promise<WindowControlActionResult>;
   getWindowState(): Promise<WindowStateResult>;
+  startAgentRun(request: AgentStartRunRequest): Promise<AgentStartRunResult>;
+  cancelAgentRun(request: AgentCancelRunRequest): Promise<AgentCancelRunResult>;
+  resolveAgentApproval(
+    request: AgentResolveApprovalRequest,
+  ): Promise<AgentResolveApprovalResult>;
+  listAgentSessions(
+    request?: AgentListSessionsRequest,
+  ): Promise<AgentListSessionsResult>;
+  getAgentSessionHistory(
+    request: AgentGetSessionHistoryRequest,
+  ): Promise<AgentGetSessionHistoryResult>;
   onPtyData(listener: (event: PtyDataEvent) => void): () => void;
   onPtyExit(listener: (event: PtyExitEvent) => void): () => void;
   onPanelDockedBack(
@@ -138,6 +160,7 @@ export interface KveriaPreloadApi {
   onVaultWatcherStatus(
     listener: (event: VaultWatcherStatusEvent) => void,
   ): () => void;
+  onAgentEvent(listener: (event: AgentRunnerStreamEvent) => void): () => void;
 }
 
 const VALID_GLOBAL_KEY_RE = /^[a-zA-Z_$][a-zA-Z0-9_$]{0,63}$/;
@@ -277,6 +300,25 @@ export function createKveriaPreloadApi(
       invokeChannel<WindowControlActionResult>(IPC_CHANNELS.windowClose),
     getWindowState: () =>
       invokeChannel<WindowStateResult>(IPC_CHANNELS.windowGetState),
+    startAgentRun: (request) =>
+      invokeChannel<AgentStartRunResult>(IPC_CHANNELS.agentStartRun, request),
+    cancelAgentRun: (request) =>
+      invokeChannel<AgentCancelRunResult>(IPC_CHANNELS.agentCancelRun, request),
+    resolveAgentApproval: (request) =>
+      invokeChannel<AgentResolveApprovalResult>(
+        IPC_CHANNELS.agentResolveApproval,
+        request,
+      ),
+    listAgentSessions: (request) =>
+      invokeChannel<AgentListSessionsResult>(
+        IPC_CHANNELS.agentListSessions,
+        request,
+      ),
+    getAgentSessionHistory: (request) =>
+      invokeChannel<AgentGetSessionHistoryResult>(
+        IPC_CHANNELS.agentGetSessionHistory,
+        request,
+      ),
     onPtyData: (listener) =>
       subscribeChannel<PtyDataEvent>(IPC_EVENT_CHANNELS.ptyData, listener),
     onPtyExit: (listener) =>
@@ -299,6 +341,11 @@ export function createKveriaPreloadApi(
     onVaultWatcherStatus: (listener) =>
       subscribeChannel<VaultWatcherStatusEvent>(
         IPC_EVENT_CHANNELS.vaultWatcherStatus,
+        listener,
+      ),
+    onAgentEvent: (listener) =>
+      subscribeChannel<AgentRunnerStreamEvent>(
+        IPC_EVENT_CHANNELS.agentEvent,
         listener,
       ),
   };

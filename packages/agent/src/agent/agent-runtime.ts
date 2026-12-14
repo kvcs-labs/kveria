@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   AgentRuntimeError,
   assertWithinBudgetCaps,
@@ -21,9 +22,11 @@ import {
   truncateUtf8OnCharBoundary,
   utf8ByteLength,
   validateZone1PeerInvariance,
+  type AgentErrorCode,
   type AgentFallbackReason,
   type AgentProviderConfig,
   type AgentToolCall,
+  type AgentToolDefinition,
   type AgentTurnUsage,
   type CompiledThreeZoneContext,
   type ContextRef,
@@ -48,6 +51,10 @@ import {
 } from "./openai-adapter.ts";
 import type { PromptRevisionSnapshot } from "./prompt-revisions.ts";
 import type {
+  AgentApprovalDecision,
+  AgentApprovalOperationKind,
+  AgentApprovalRequest,
+  AgentStreamEvent,
   AgentTurnRequest,
   AgentTurnResult,
   BuiltInAgentRuntimeOptions,
@@ -136,7 +143,16 @@ export interface BuiltInAgentRuntime {
    * @throws {AgentRuntimeError} With `INVALID_CONFIG` if `sha256` is missing or unapproved.
    */
   applyPromptRevisionNow(sha256?: string): string | undefined;
+  /**
+   * Cancels the currently executing turn via its internal `AbortController`, if any.
+   *
+   * @returns `true` if an active turn was signaled to abort, `false` if idle.
+   */
+  cancelRun(): boolean;
 }
+
+/** Alias of `BuiltInAgentRuntime` for callers referencing `AgentRuntime`. */
+export type AgentRuntime = BuiltInAgentRuntime;
 
 function isAbortError(error: unknown, signal?: AbortSignal): boolean {
   if (signal?.aborted) {
@@ -152,6 +168,118 @@ function isAbortError(error: unknown, signal?: AbortSignal): boolean {
     return true;
   }
   return false;
+}
+
+function createAbortRuntimeError(): AgentRuntimeError {
+  return new AgentRuntimeError("ABORTED", "Agent request aborted by caller.", {
+    cause: new DOMException("The operation was aborted.", "AbortError"),
+  });
+}
+
+function linkAbortSignals(
+  callerSignal: AbortSignal | undefined,
+  turnController: AbortController,
+): () => void {
+  if (callerSignal === undefined) {
+    return () => {};
+  }
+  if (callerSignal.aborted) {
+    turnController.abort(callerSignal.reason);
+    return () => {};
+  }
+  const onAbort = (): void => {
+    turnController.abort(callerSignal.reason);
+  };
+  callerSignal.addEventListener("abort", onAbort, { once: true });
+  return () => {
+    callerSignal.removeEventListener("abort", onAbort);
+  };
+}
+
+async function awaitWithAbort<T>(
+  work: Promise<T> | T,
+  signal: AbortSignal,
+): Promise<T> {
+  if (signal.aborted) {
+    throw createAbortRuntimeError();
+  }
+  let onAbort: (() => void) | undefined;
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    onAbort = () => {
+      reject(createAbortRuntimeError());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([Promise.resolve(work), abortPromise]);
+  } finally {
+    if (onAbort !== undefined) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+}
+
+function defaultCapabilityForOperation(
+  opKind: AgentApprovalOperationKind,
+): string {
+  switch (opKind) {
+    case "vault_write":
+      return "vault:write";
+    case "prompt_proposal":
+      return "prompt:propose";
+    case "process_spawn":
+      return "process:spawn";
+    case "external_network":
+      return "network:outbound";
+  }
+}
+
+function resolveToolApprovalSpec(toolDef: AgentToolDefinition):
+  | {
+      readonly operationKind: AgentApprovalOperationKind;
+      readonly capability: string;
+    }
+  | undefined {
+  const op = toolDef.operationKind;
+  if (op === "vault_read") {
+    if (toolDef.requiresApproval === true) {
+      return {
+        operationKind: "vault_write",
+        capability: toolDef.capability ?? "vault:write",
+      };
+    }
+    return undefined;
+  }
+  if (
+    op === "vault_write" ||
+    op === "prompt_proposal" ||
+    op === "process_spawn" ||
+    op === "external_network"
+  ) {
+    return {
+      operationKind: op,
+      capability: toolDef.capability ?? defaultCapabilityForOperation(op),
+    };
+  }
+  if (toolDef.requiresApproval === true) {
+    return {
+      operationKind: "vault_write",
+      capability: toolDef.capability ?? "vault:write",
+    };
+  }
+  return undefined;
+}
+
+function extractTargetFromToolArgs(
+  args: Record<string, unknown>,
+): string | undefined {
+  for (const key of ["filePath", "relativePath", "path", "url", "command"]) {
+    const val = args[key];
+    if (typeof val === "string" && val.trim().length > 0) {
+      return truncateUtf8OnCharBoundary(val.trim(), 200);
+    }
+  }
+  return undefined;
 }
 
 function boundEvidenceCards(
@@ -511,8 +639,14 @@ export function createBuiltInAgentRuntime(
   const revisionManager = options.promptRevisionManager;
   const effectiveHarnessDb =
     options.harnessDatabase ?? revisionManager?.harnessDatabase;
-  const dialogueHistory: DialogueEntry[] = [];
+  const dialogueHistory: DialogueEntry[] = [...(options.initialDialogue ?? [])];
   const entryIdToDbTurnId = new Map<string, string>();
+  const sessionApprovedCapabilities = new Set<string>(
+    options.initialApprovedCapabilities ?? [],
+  );
+  const redactPersistedText =
+    options.redactPersistedText ?? ((text: string) => text);
+  const nowTimestamp = options.nowIso ?? (() => new Date().toISOString());
   const spillThresholdBytes =
     options.budgetPolicy.observationSpillThresholdBytes ??
     DEFAULT_OBSERVATION_SPILL_THRESHOLD_BYTES;
@@ -534,10 +668,12 @@ export function createBuiltInAgentRuntime(
   let previousZone1bSha256: string | undefined;
   let previousUsage: AgentTurnUsage | undefined;
   let cumulativeSessionUsd = 0;
-  let turnCounter = 0;
+  let turnCounter = options.initialTurnCounter ?? 0;
+  let nextTurnSequence = options.initialTurnCounter ?? 0;
   let resetGeneration = 0;
   let activeContextRef: ContextRef | undefined;
   let spilledBlobCount = 0;
+  let activeTurnController: AbortController | undefined;
 
   function resolveSessionId(
     requestAgentContext?: PeerAgentContext,
@@ -724,6 +860,7 @@ export function createBuiltInAgentRuntime(
     compiled: CompiledThreeZoneContext,
     entries: readonly DialogueEntry[],
     usage: AgentTurnUsage | undefined,
+    persistCompaction = true,
   ): void {
     const harnessDb = effectiveHarnessDb;
     if (harnessDb === undefined || sessionId === undefined) {
@@ -753,10 +890,16 @@ export function createBuiltInAgentRuntime(
     for (const entry of entries) {
       const dbTurnId = `${sessionId}:${entry.id}${genSuffix}`;
       if (harnessDb.getTurn(dbTurnId) !== undefined) {
+        entryIdToDbTurnId.set(entry.id, dbTurnId);
         continue;
       }
-      const preview =
-        entry.preview ?? truncateUtf8OnCharBoundary(entry.content, 512);
+      const preview = redactPersistedText(
+        entry.preview ?? truncateUtf8OnCharBoundary(entry.content, 512),
+      );
+      const zone2Snapshot =
+        entry.role === "user" && compiled.zone2SemiStaticSnapshot.length > 0
+          ? redactPersistedText(compiled.zone2SemiStaticSnapshot)
+          : null;
       harnessDb.appendTurn({
         id: dbTurnId,
         sessionId,
@@ -764,10 +907,7 @@ export function createBuiltInAgentRuntime(
         contentPreview: preview,
         contentBlobSha256: entry.blobSha256 ?? null,
         contentByteLength: entry.byteLength ?? utf8ByteLength(entry.content),
-        zone2Snapshot:
-          entry.role === "user" && compiled.zone2SemiStaticSnapshot.length > 0
-            ? compiled.zone2SemiStaticSnapshot
-            : null,
+        zone2Snapshot,
         promptRevisionSha256: fkSafePinnedSha,
         touchedPaths: entry.touchedPaths,
         producedCommits: entry.producedCommits,
@@ -776,6 +916,7 @@ export function createBuiltInAgentRuntime(
     }
 
     if (
+      persistCompaction &&
       compiled.appliedCompactionTier > 0 &&
       compiled.contextRef !== undefined
     ) {
@@ -939,138 +1080,148 @@ export function createBuiltInAgentRuntime(
     },
 
     async runTurn(request: AgentTurnRequest): Promise<AgentTurnResult> {
+      nextTurnSequence += 1;
+      const nextTurnId = nextTurnSequence;
+      const effectiveAgentContext =
+        request.agentContext ?? options.agentContext;
+      const effectiveSessionId = resolveSessionId(effectiveAgentContext);
+
+      const emitEvent = async (event: AgentStreamEvent): Promise<void> => {
+        if (request.onEvent !== undefined) {
+          try {
+            await request.onEvent(event);
+          } catch {
+            // Isolate listener errors from runtime persistence and spend accounting.
+          }
+        }
+        if (
+          options.onEvent !== undefined &&
+          options.onEvent !== request.onEvent
+        ) {
+          try {
+            await options.onEvent(event);
+          } catch {
+            // Isolate listener errors from runtime persistence and spend accounting.
+          }
+        }
+      };
+
+      const emitErrorEvent = async (error: unknown): Promise<void> => {
+        const aborted = isAbortError(error, request.signal);
+        const code: AgentErrorCode | "INTERNAL_ERROR" = aborted
+          ? "ABORTED"
+          : error instanceof AgentRuntimeError
+            ? error.code
+            : "INTERNAL_ERROR";
+        const message = aborted
+          ? "Agent request aborted by caller."
+          : error instanceof AgentRuntimeError
+            ? error.message
+            : error instanceof Error
+              ? error.message
+              : String(error);
+        const retryable =
+          error instanceof AgentRuntimeError ? error.retryable : false;
+        await emitEvent({
+          type: "error",
+          turnId: nextTurnId,
+          ...(effectiveSessionId !== undefined
+            ? { sessionId: effectiveSessionId }
+            : {}),
+          code,
+          message,
+          retryable,
+          aborted,
+          timestamp: nowTimestamp(),
+        });
+      };
+
       if (request.signal?.aborted) {
-        throw new AgentRuntimeError(
-          "ABORTED",
-          "Agent request aborted by caller.",
-          {
-            cause: new DOMException("The operation was aborted.", "AbortError"),
-          },
-        );
+        const abortErr = createAbortRuntimeError();
+        await emitErrorEvent(abortErr);
+        throw abortErr;
       }
 
-      const nextTurnId = turnCounter + 1;
-      const canUseTools =
-        options.provider.featureFlags.toolCalling === true &&
-        (request.tools?.length ?? 0) > 0;
       const effectiveMaxOutputTokens = resolveEffectiveMaxOutputTokens(
         request.maxOutputTokens,
         options.budgetPolicy.maxOutputTokens,
       );
-      const effectiveAgentContext =
-        request.agentContext ?? options.agentContext;
-      const effectiveSessionId = resolveSessionId(effectiveAgentContext);
-      const turnObservationBudget = createTurnObservationBudget(
-        perTurnObservationCapBytes,
-      );
-      const turnSpilledBlobHashes: string[] = [];
+      const canUseTools =
+        options.provider.featureFlags.toolCalling === true &&
+        (request.tools?.length ?? 0) > 0;
+      const effectiveApprovalHandler =
+        request.onApprovalRequest ?? options.onApprovalRequest;
+      const requireExternalNetworkApproval =
+        (request.requireApprovalForExternalNetwork ??
+          options.requireApprovalForExternalNetwork) === true &&
+        options.provider.kind === "cloud";
 
-      // Open-weight degradation: retrieve local grounded evidence cards upfront and
-      // embed into Zone 2 so Zone 1 remains frozen and no `tools` payload is sent.
-      let preRetrievedCards: readonly EvidenceCard[] = [];
-      const semiStaticFacts: SnapshotFact[] = [
-        ...(request.semiStaticFacts ?? []),
-      ];
-      const l0SpanResult = appendL0CoverageFacts(semiStaticFacts, request);
-      const l0FallbackSpans: readonly L0SourceSpan[] | undefined =
-        l0SpanResult?.spans;
-      const activatedSkillNames = appendSkillFacts(
-        semiStaticFacts,
-        request,
-        effectiveSessionId,
+      const turnController = new AbortController();
+      activeTurnController = turnController;
+      const unlinkCallerSignal = linkAbortSignals(
+        request.signal,
+        turnController,
       );
-      if (!options.provider.featureFlags.toolCalling) {
-        preRetrievedCards = await retrieveLocalEvidence(
-          request.question,
-          request,
-          options,
-        );
-        semiStaticFacts.push({
-          key: "grounded_evidence",
-          value: formatEvidenceCardsForZone2(preRetrievedCards),
+      const turnSignal = turnController.signal;
+
+      const emitThinking = async (thinkingText: string): Promise<void> => {
+        if (thinkingText.length === 0) {
+          return;
+        }
+        request.onThinkingDelta?.(thinkingText);
+        await emitEvent({
+          type: "thinking_delta",
+          turnId: nextTurnId,
+          ...(effectiveSessionId !== undefined
+            ? { sessionId: effectiveSessionId }
+            : {}),
+          delta: thinkingText,
+          ephemeral: true,
+          timestamp: nowTimestamp(),
         });
-      }
+      };
 
-      const boundUser = await boundAndSpillZone3Observation({
-        id: `turn-${nextTurnId}-user`,
-        role: "user",
-        rawContent: request.question,
-        spillThresholdBytes,
-        previewMaxBytes,
-        touchedPaths: request.touchedPaths,
-        producedCommits: request.producedCommits,
-        blobStore: options.blobStore,
-        onSpillBlob: options.onSpillBlob,
-      });
-      if (boundUser.strippedThinkingText.length > 0) {
-        request.onThinkingDelta?.(boundUser.strippedThinkingText);
-      }
-      if (boundUser.blobSha256 !== undefined) {
-        turnSpilledBlobHashes.push(boundUser.blobSha256);
-      }
-      if (boundUser.truncated) {
-        turnObservationBudget.consume(boundUser.writtenBytes);
-      }
-
-      const { compiled, userEntry } = compileTurnContext(
-        boundUser.entry,
-        semiStaticFacts,
-        effectiveAgentContext,
-        request,
-      );
-      const costEstimate = estimateAgentTurnCost({
-        compiledContext: compiled,
-        previousZone1Sha256,
-        provider: options.provider,
-        maxOutputTokens: effectiveMaxOutputTokens,
-        confirmationThresholdUsd: options.budgetPolicy.confirmationThresholdUsd,
-        isBatchBuild: request.isBatchBuild,
-        previousUsage,
-      });
-
-      // Enforce hard budget caps BEFORE any outbound network call.
-      assertWithinBudgetCaps(
-        costEstimate,
-        cumulativeSessionUsd,
-        options.budgetPolicy,
-      );
-
-      if (costEstimate.tier === "confirmation-required") {
-        if (request.onConfirmCost === undefined) {
-          throw new AgentRuntimeError(
-            "COST_CONFIRMATION_DECLINED",
-            "Turn requires explicit cost confirmation before calling provider.",
-          );
+      const requestApprovalDecision = async (
+        approval: AgentApprovalRequest,
+      ): Promise<AgentApprovalDecision> => {
+        if (sessionApprovedCapabilities.has(approval.capability)) {
+          return "approve_once";
         }
-        const confirmed = await request.onConfirmCost(costEstimate);
-        if (!confirmed) {
-          throw new AgentRuntimeError(
-            "COST_CONFIRMATION_DECLINED",
-            "User declined cost confirmation for agent turn.",
-          );
+        await emitEvent({
+          type: "approval_required",
+          turnId: nextTurnId,
+          ...(effectiveSessionId !== undefined
+            ? { sessionId: effectiveSessionId }
+            : {}),
+          approval,
+          timestamp: nowTimestamp(),
+        });
+        if (effectiveApprovalHandler === undefined) {
+          return "deny";
         }
-      }
-
-      const wireMessages: OpenAiChatMessage[] =
-        buildOpenAiMessagesFromThreeZone(
-          compiled,
-          compiled.zone3AppendOnlyDialogue.at(-1)?.id === userEntry.id
-            ? undefined
-            : userEntry.content,
+        const decision = await awaitWithAbort(
+          effectiveApprovalHandler(approval, turnSignal),
+          turnSignal,
         );
-      const systemMessageCount =
-        compiled.zone1FrozenSystemPrefix.length > 0 ? 1 : 0;
-      const toolMap = new Map(
-        (request.tools ?? []).map((tool) => [tool.name, tool]),
-      );
+        if (decision === "allow_session") {
+          sessionApprovedCapabilities.add(approval.capability);
+        }
+        return decision;
+      };
+
+      let compiledForCatch: CompiledThreeZoneContext | undefined;
+      let costEstimateForCatch: StratifiedCostEstimate | undefined;
+      let l0SpanResult: SelectDeterministicL0SpansResult | undefined;
+      let l0FallbackSpans: readonly L0SourceSpan[] | undefined;
+      let activatedSkillNames: readonly string[] = [];
+      let preRetrievedCards: readonly EvidenceCard[] = [];
+      const turnSpilledBlobHashes: string[] = [];
       const toolCallsExecuted: AgentToolCall[] = [];
-      const newDialogueEntries: DialogueEntry[] = [userEntry];
       let toolLoopSteps = 0;
       let completedRemoteCalls = 0;
       let turnAccruedUsd = 0;
       let accumulatedUsage: AgentTurnUsage | undefined;
       let lastStepUsage: AgentTurnUsage | undefined;
-      let finalAnswer: string;
       let spendCommitted = false;
 
       const commitTurnSpend = () => {
@@ -1083,10 +1234,10 @@ export function createBuiltInAgentRuntime(
             cumulativeSessionUsd + turnAccruedUsd,
           );
         }
-        if (completedRemoteCalls > 0) {
-          previousZone1Sha256 = compiled.zone1Sha256;
-          previousZone1aSha256 = compiled.zone1aSha256;
-          previousZone1bSha256 = compiled.zone1bSha256;
+        if (completedRemoteCalls > 0 && compiledForCatch !== undefined) {
+          previousZone1Sha256 = compiledForCatch.zone1Sha256;
+          previousZone1aSha256 = compiledForCatch.zone1aSha256;
+          previousZone1bSha256 = compiledForCatch.zone1bSha256;
           if (accumulatedUsage !== undefined) {
             previousUsage = accumulatedUsage;
           }
@@ -1094,18 +1245,171 @@ export function createBuiltInAgentRuntime(
       };
 
       try {
-        while (true) {
-          if (request.signal?.aborted) {
+        await emitEvent({
+          type: "turn_start",
+          turnId: nextTurnId,
+          ...(effectiveSessionId !== undefined
+            ? { sessionId: effectiveSessionId }
+            : {}),
+          questionPreview: truncateUtf8OnCharBoundary(request.question, 240),
+          providerId: options.provider.id,
+          model: options.provider.model,
+          timestamp: nowTimestamp(),
+        });
+
+        const turnObservationBudget = createTurnObservationBudget(
+          perTurnObservationCapBytes,
+        );
+
+        // Open-weight degradation: retrieve local grounded evidence cards upfront and
+        // embed into Zone 2 so Zone 1 remains frozen and no `tools` payload is sent.
+        const semiStaticFacts: SnapshotFact[] = [
+          ...(request.semiStaticFacts ?? []),
+        ];
+        l0SpanResult = appendL0CoverageFacts(semiStaticFacts, request);
+        l0FallbackSpans = l0SpanResult?.spans;
+        activatedSkillNames = appendSkillFacts(
+          semiStaticFacts,
+          request,
+          effectiveSessionId,
+        );
+        if (!options.provider.featureFlags.toolCalling) {
+          preRetrievedCards = await retrieveLocalEvidence(
+            request.question,
+            { ...request, signal: turnSignal },
+            options,
+          );
+          semiStaticFacts.push({
+            key: "grounded_evidence",
+            value: formatEvidenceCardsForZone2(preRetrievedCards),
+          });
+        }
+
+        const boundUser = await boundAndSpillZone3Observation({
+          id: `turn-${nextTurnId}-user`,
+          role: "user",
+          rawContent: request.question,
+          spillThresholdBytes,
+          previewMaxBytes,
+          touchedPaths: request.touchedPaths,
+          producedCommits: request.producedCommits,
+          blobStore: options.blobStore,
+          onSpillBlob: options.onSpillBlob,
+        });
+        if (boundUser.strippedThinkingText.length > 0) {
+          await emitThinking(boundUser.strippedThinkingText);
+        }
+        if (boundUser.blobSha256 !== undefined) {
+          turnSpilledBlobHashes.push(boundUser.blobSha256);
+        }
+        if (boundUser.truncated) {
+          turnObservationBudget.consume(boundUser.writtenBytes);
+        }
+
+        const { compiled, userEntry } = compileTurnContext(
+          boundUser.entry,
+          semiStaticFacts,
+          effectiveAgentContext,
+          request,
+        );
+        compiledForCatch = compiled;
+
+        const costEstimate = estimateAgentTurnCost({
+          compiledContext: compiled,
+          previousZone1Sha256,
+          provider: options.provider,
+          maxOutputTokens: effectiveMaxOutputTokens,
+          confirmationThresholdUsd:
+            options.budgetPolicy.confirmationThresholdUsd,
+          isBatchBuild: request.isBatchBuild,
+          previousUsage,
+        });
+        costEstimateForCatch = costEstimate;
+
+        await emitEvent({
+          type: "cost_estimate",
+          turnId: nextTurnId,
+          ...(effectiveSessionId !== undefined
+            ? { sessionId: effectiveSessionId }
+            : {}),
+          costEstimate,
+          timestamp: nowTimestamp(),
+        });
+
+        // Enforce hard budget caps BEFORE any outbound network call.
+        assertWithinBudgetCaps(
+          costEstimate,
+          cumulativeSessionUsd,
+          options.budgetPolicy,
+        );
+
+        if (costEstimate.tier === "confirmation-required") {
+          if (request.onConfirmCost === undefined) {
             throw new AgentRuntimeError(
-              "ABORTED",
-              "Agent request aborted by caller.",
-              {
-                cause: new DOMException(
-                  "The operation was aborted.",
-                  "AbortError",
-                ),
-              },
+              "COST_CONFIRMATION_DECLINED",
+              "Turn requires explicit cost confirmation before calling provider.",
             );
+          }
+          const confirmed = await awaitWithAbort(
+            request.onConfirmCost(costEstimate),
+            turnSignal,
+          );
+          if (!confirmed) {
+            throw new AgentRuntimeError(
+              "COST_CONFIRMATION_DECLINED",
+              "User declined cost confirmation for agent turn.",
+            );
+          }
+        }
+
+        if (options.persistUserTurnEarly === true) {
+          persistTurnToHarness(
+            effectiveSessionId,
+            compiled,
+            [userEntry],
+            undefined,
+            false,
+          );
+        }
+
+        if (requireExternalNetworkApproval) {
+          const networkDecision = await requestApprovalDecision({
+            approvalId: `apr-${randomUUID()}`,
+            ...(effectiveSessionId !== undefined
+              ? { sessionId: effectiveSessionId }
+              : {}),
+            turnId: nextTurnId,
+            operationKind: "external_network",
+            capability: "network:outbound",
+            summary: `Allow outbound LLM request to provider "${options.provider.id}" (${options.provider.model}).`,
+            target: options.provider.baseUrl,
+          });
+          if (networkDecision === "deny") {
+            throw new AgentRuntimeError(
+              "APPROVAL_DENIED",
+              `External network request to provider "${options.provider.id}" was denied.`,
+            );
+          }
+        }
+
+        const wireMessages: OpenAiChatMessage[] =
+          buildOpenAiMessagesFromThreeZone(
+            compiled,
+            compiled.zone3AppendOnlyDialogue.at(-1)?.id === userEntry.id
+              ? undefined
+              : userEntry.content,
+          );
+        const systemMessageCount =
+          compiled.zone1FrozenSystemPrefix.length > 0 ? 1 : 0;
+        const toolMap = new Map(
+          (request.tools ?? []).map((tool) => [tool.name, tool]),
+        );
+        const newDialogueEntries: DialogueEntry[] = [userEntry];
+        let finalAnswer: string;
+
+        while (true) {
+          if (turnSignal.aborted) {
+            throw createAbortRuntimeError();
           }
 
           let stepEstimate = costEstimate;
@@ -1144,7 +1448,22 @@ export function createBuiltInAgentRuntime(
             responseFormat: request.responseFormat,
             maxOutputTokens: effectiveMaxOutputTokens,
             temperature: request.temperature,
-            signal: request.signal,
+            signal: turnSignal,
+            stream: request.stream,
+            onTextDelta: async (delta) => {
+              await emitEvent({
+                type: "text_delta",
+                turnId: nextTurnId,
+                ...(effectiveSessionId !== undefined
+                  ? { sessionId: effectiveSessionId }
+                  : {}),
+                delta,
+                timestamp: nowTimestamp(),
+              });
+            },
+            onThinkingDelta: async (delta) => {
+              await emitThinking(delta);
+            },
             fetchFn: options.fetchFn,
             hostScopedFetch: options.hostScopedFetch,
           });
@@ -1158,11 +1477,28 @@ export function createBuiltInAgentRuntime(
           });
           turnAccruedUsd = roundMicroUsd(turnAccruedUsd + stepCost.totalUsd);
 
-          const strippedStepContent = extractAndStripThinkingBlocks(
-            completion.content,
-          );
-          if (strippedStepContent.thinkingText.length > 0) {
-            request.onThinkingDelta?.(strippedStepContent.thinkingText);
+          const strippedStepContent = completion.streamedDeltas
+            ? { cleanText: completion.content, thinkingText: "" }
+            : extractAndStripThinkingBlocks(completion.content);
+          if (
+            !completion.streamedDeltas &&
+            strippedStepContent.thinkingText.length > 0
+          ) {
+            await emitThinking(strippedStepContent.thinkingText);
+          }
+          if (
+            !completion.streamedDeltas &&
+            strippedStepContent.cleanText.length > 0
+          ) {
+            await emitEvent({
+              type: "text_delta",
+              turnId: nextTurnId,
+              ...(effectiveSessionId !== undefined
+                ? { sessionId: effectiveSessionId }
+                : {}),
+              delta: strippedStepContent.cleanText,
+              timestamp: nowTimestamp(),
+            });
           }
 
           if (!canUseTools || completion.toolCalls.length === 0) {
@@ -1188,22 +1524,25 @@ export function createBuiltInAgentRuntime(
           });
 
           for (const toolCall of completion.toolCalls) {
-            if (request.signal?.aborted) {
-              throw new AgentRuntimeError(
-                "ABORTED",
-                "Agent request aborted by caller.",
-                {
-                  cause: new DOMException(
-                    "The operation was aborted.",
-                    "AbortError",
-                  ),
-                },
-              );
+            if (turnSignal.aborted) {
+              throw createAbortRuntimeError();
             }
+
+            await emitEvent({
+              type: "tool_call",
+              turnId: nextTurnId,
+              ...(effectiveSessionId !== undefined
+                ? { sessionId: effectiveSessionId }
+                : {}),
+              toolCall,
+              step: toolLoopSteps,
+              timestamp: nowTimestamp(),
+            });
+
             const toolStartMs = performance.now();
             const toolDef = toolMap.get(toolCall.name);
             let rawToolResult: string | Record<string, unknown>;
-            let toolStatus: "ok" | "error" = "ok";
+            let toolStatus: "ok" | "error" | "denied" = "ok";
             if (toolDef === undefined) {
               toolStatus = "error";
               rawToolResult = {
@@ -1217,10 +1556,65 @@ export function createBuiltInAgentRuntime(
                 toolName: toolCall.name,
               };
             } else {
-              rawToolResult = await toolDef.execute(
-                toolCall.parsedArguments,
-                request.signal,
-              );
+              const approvalSpec = resolveToolApprovalSpec(toolDef);
+              let permitted = true;
+              if (approvalSpec !== undefined) {
+                const target = extractTargetFromToolArgs(
+                  toolCall.parsedArguments,
+                );
+                const decision = await requestApprovalDecision({
+                  approvalId: `apr-${randomUUID()}`,
+                  ...(effectiveSessionId !== undefined
+                    ? { sessionId: effectiveSessionId }
+                    : {}),
+                  turnId: nextTurnId,
+                  operationKind: approvalSpec.operationKind,
+                  capability: approvalSpec.capability,
+                  toolCallId: toolCall.id,
+                  toolName: toolCall.name,
+                  summary: `Approve ${approvalSpec.capability} for tool "${toolCall.name}"${target ? ` (${target})` : ""}.`,
+                  ...(target !== undefined ? { target } : {}),
+                  argumentsPreview: toolCall.parsedArguments,
+                });
+                if (decision === "deny") {
+                  permitted = false;
+                  toolStatus = "denied";
+                  rawToolResult = {
+                    error: "APPROVAL_DENIED",
+                    toolName: toolCall.name,
+                    capability: approvalSpec.capability,
+                    operationKind: approvalSpec.operationKind,
+                  };
+                }
+              }
+
+              if (permitted) {
+                try {
+                  rawToolResult = await awaitWithAbort(
+                    toolDef.execute(toolCall.parsedArguments, turnSignal),
+                    turnSignal,
+                  );
+                } catch (toolError) {
+                  if (isAbortError(toolError, turnSignal)) {
+                    throw toolError;
+                  }
+                  toolStatus = "error";
+                  const errorCode =
+                    typeof (toolError as { readonly code?: unknown })?.code ===
+                    "string"
+                      ? (toolError as { readonly code: string }).code
+                      : "TOOL_EXECUTION_FAILED";
+                  const rawMessage =
+                    toolError instanceof Error
+                      ? toolError.message
+                      : String(toolError);
+                  rawToolResult = {
+                    error: errorCode,
+                    toolName: toolCall.name,
+                    message: redactPersistedText(rawMessage),
+                  };
+                }
+              }
             }
             const toolDurationMs = Math.max(
               0,
@@ -1230,10 +1624,10 @@ export function createBuiltInAgentRuntime(
             const boundTool = await boundAndSpillZone3Observation({
               id: `turn-${nextTurnId}-tool-${toolCallsExecuted.length + 1}`,
               role: "tool",
-              rawContent: rawToolResult,
+              rawContent: rawToolResult!,
               toolName: toolCall.name,
               callId: toolCall.id,
-              status: toolStatus,
+              status: toolStatus === "denied" ? "error" : toolStatus,
               durationMs: toolDurationMs,
               spillThresholdBytes,
               previewMaxBytes,
@@ -1243,11 +1637,28 @@ export function createBuiltInAgentRuntime(
             });
             turnObservationBudget.consume(boundTool.writtenBytes);
             if (boundTool.strippedThinkingText.length > 0) {
-              request.onThinkingDelta?.(boundTool.strippedThinkingText);
+              await emitThinking(boundTool.strippedThinkingText);
             }
             if (boundTool.blobSha256 !== undefined) {
               turnSpilledBlobHashes.push(boundTool.blobSha256);
             }
+
+            await emitEvent({
+              type: "tool_result",
+              turnId: nextTurnId,
+              ...(effectiveSessionId !== undefined
+                ? { sessionId: effectiveSessionId }
+                : {}),
+              toolCallId: toolCall.id,
+              toolName: toolCall.name,
+              status: toolStatus,
+              outputPreview: boundTool.entry.preview ?? boundTool.entry.content,
+              durationMs: toolDurationMs,
+              ...(boundTool.blobSha256 !== undefined
+                ? { blobSha256: boundTool.blobSha256 }
+                : {}),
+              timestamp: nowTimestamp(),
+            });
 
             toolCallsExecuted.push(toolCall);
             wireMessages.push({
@@ -1258,47 +1669,47 @@ export function createBuiltInAgentRuntime(
             newDialogueEntries.push(boundTool.entry);
           }
         }
-      } catch (error) {
+
         commitTurnSpend();
+        turnCounter = nextTurnId;
 
-        if (isAbortError(error, request.signal)) {
-          if (error instanceof AgentRuntimeError && error.code === "ABORTED") {
-            throw error;
-          }
-          throw new AgentRuntimeError(
-            "ABORTED",
-            "Agent request aborted by caller.",
-            {
-              cause: new DOMException(
-                "The operation was aborted.",
-                "AbortError",
-              ),
-            },
-          );
+        const boundAssistant = await boundAndSpillZone3Observation({
+          id: `turn-${nextTurnId}-assistant`,
+          role: "assistant",
+          rawContent: finalAnswer,
+          spillThresholdBytes,
+          previewMaxBytes,
+          touchedPaths: request.touchedPaths,
+          producedCommits: request.producedCommits,
+          blobStore: options.blobStore,
+          onSpillBlob: options.onSpillBlob,
+        });
+        if (boundAssistant.strippedThinkingText.length > 0) {
+          await emitThinking(boundAssistant.strippedThinkingText);
+        }
+        if (boundAssistant.blobSha256 !== undefined) {
+          turnSpilledBlobHashes.push(boundAssistant.blobSha256);
+        }
+        newDialogueEntries.push(boundAssistant.entry);
+
+        if (compiled.appliedCompactionTier > 0) {
+          const survivingPrior =
+            compiled.zone3AppendOnlyDialogue.at(-1)?.id === userEntry.id
+              ? compiled.zone3AppendOnlyDialogue.slice(0, -1)
+              : compiled.zone3AppendOnlyDialogue;
+          dialogueHistory.length = 0;
+          dialogueHistory.push(...survivingPrior, ...newDialogueEntries);
+          activeContextRef = compiled.contextRef;
+        } else {
+          dialogueHistory.push(...newDialogueEntries);
         }
 
-        const shouldDegrade =
-          request.allowDegradedFallback !== false &&
-          error instanceof AgentRuntimeError &&
-          error.retryable &&
-          error.fallbackReason !== undefined;
-        if (!shouldDegrade) {
-          throw error;
-        }
-
-        const fallbackCards =
-          preRetrievedCards.length > 0
-            ? preRetrievedCards
-            : await retrieveLocalEvidence(request.question, request, options);
-        const reason = error.fallbackReason;
-        if (reason === undefined) {
-          throw error;
-        }
-        const banner = buildStatusBanner(reason);
-        const fallbackAnswer = buildDegradedFallbackAnswer(
-          banner,
-          fallbackCards,
-          l0SpanResult?.coverage,
+        spilledBlobCount += turnSpilledBlobHashes.length;
+        persistTurnToHarness(
+          effectiveSessionId,
+          compiled,
+          newDialogueEntries,
+          accumulatedUsage,
         );
 
         const compiledWithTelemetry = finalizeCompiledTelemetry(
@@ -1306,12 +1717,62 @@ export function createBuiltInAgentRuntime(
           accumulatedUsage,
         );
 
+        if (
+          preRetrievedCards.length > 0 ||
+          (l0FallbackSpans !== undefined && l0FallbackSpans.length > 0)
+        ) {
+          await emitEvent({
+            type: "citations",
+            turnId: nextTurnId,
+            ...(effectiveSessionId !== undefined
+              ? { sessionId: effectiveSessionId }
+              : {}),
+            evidenceCards: preRetrievedCards,
+            ...(l0FallbackSpans !== undefined
+              ? { l0Spans: l0FallbackSpans }
+              : {}),
+            timestamp: nowTimestamp(),
+          });
+        }
+
+        const cachedTokens = compiledWithTelemetry.cachedTokens;
+        const cacheReadRatio =
+          compiledWithTelemetry.cacheReadRatio ??
+          accumulatedUsage?.cacheReadRatio;
+        await emitEvent({
+          type: "usage_actual",
+          turnId: nextTurnId,
+          ...(effectiveSessionId !== undefined
+            ? { sessionId: effectiveSessionId }
+            : {}),
+          ...(accumulatedUsage !== undefined
+            ? { usage: accumulatedUsage }
+            : {}),
+          estimatedActualUsd: turnAccruedUsd,
+          cumulativeSessionUsd,
+          ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+          ...(cacheReadRatio !== undefined ? { cacheReadRatio } : {}),
+          timestamp: nowTimestamp(),
+        });
+
+        await emitEvent({
+          type: "turn_end",
+          turnId: nextTurnId,
+          ...(effectiveSessionId !== undefined
+            ? { sessionId: effectiveSessionId }
+            : {}),
+          answer: finalAnswer,
+          degradedToL0Fts5: false,
+          toolLoopSteps,
+          zone1Sha256: compiled.zone1Sha256,
+          zone1CacheHit: costEstimate.zone1CacheHit,
+          timestamp: nowTimestamp(),
+        });
+
         return {
-          answer: fallbackAnswer,
-          degradedToL0Fts5: true,
-          fallbackReason: reason,
-          statusBanner: banner,
-          evidenceCards: fallbackCards,
+          answer: finalAnswer,
+          degradedToL0Fts5: false,
+          evidenceCards: preRetrievedCards,
           toolCallsExecuted,
           toolLoopSteps,
           usedToolCalling: canUseTools,
@@ -1326,10 +1787,8 @@ export function createBuiltInAgentRuntime(
             : {}),
           zone1CacheHit: costEstimate.zone1CacheHit,
           usage: accumulatedUsage,
-          cachedTokens: compiledWithTelemetry.cachedTokens,
-          cacheReadRatio:
-            compiledWithTelemetry.cacheReadRatio ??
-            accumulatedUsage?.cacheReadRatio,
+          cachedTokens,
+          cacheReadRatio,
           compiledContext: compiledWithTelemetry,
           spilledBlobHashes:
             turnSpilledBlobHashes.length > 0
@@ -1342,84 +1801,165 @@ export function createBuiltInAgentRuntime(
           ...(l0FallbackSpans !== undefined ? { l0FallbackSpans } : {}),
           ...(activatedSkillNames.length > 0 ? { activatedSkillNames } : {}),
         };
-      }
+      } catch (error) {
+        commitTurnSpend();
 
-      commitTurnSpend();
-      turnCounter = nextTurnId;
+        if (isAbortError(error, turnSignal)) {
+          const abortErr =
+            error instanceof AgentRuntimeError && error.code === "ABORTED"
+              ? error
+              : createAbortRuntimeError();
+          await emitErrorEvent(abortErr);
+          throw abortErr;
+        }
 
-      const boundAssistant = await boundAndSpillZone3Observation({
-        id: `turn-${nextTurnId}-assistant`,
-        role: "assistant",
-        rawContent: finalAnswer,
-        spillThresholdBytes,
-        previewMaxBytes,
-        touchedPaths: request.touchedPaths,
-        producedCommits: request.producedCommits,
-        blobStore: options.blobStore,
-        onSpillBlob: options.onSpillBlob,
-      });
-      if (boundAssistant.blobSha256 !== undefined) {
-        turnSpilledBlobHashes.push(boundAssistant.blobSha256);
-      }
-      newDialogueEntries.push(boundAssistant.entry);
+        const shouldDegrade =
+          compiledForCatch !== undefined &&
+          costEstimateForCatch !== undefined &&
+          request.allowDegradedFallback !== false &&
+          error instanceof AgentRuntimeError &&
+          error.retryable &&
+          error.fallbackReason !== undefined;
+        if (
+          !shouldDegrade ||
+          compiledForCatch === undefined ||
+          costEstimateForCatch === undefined
+        ) {
+          await emitErrorEvent(error);
+          throw error;
+        }
+        const safeCompiled = compiledForCatch;
+        const safeCostEstimate = costEstimateForCatch;
 
-      if (compiled.appliedCompactionTier > 0) {
-        const survivingPrior =
-          compiled.zone3AppendOnlyDialogue.at(-1)?.id === userEntry.id
-            ? compiled.zone3AppendOnlyDialogue.slice(0, -1)
-            : compiled.zone3AppendOnlyDialogue;
-        dialogueHistory.length = 0;
-        dialogueHistory.push(...survivingPrior, ...newDialogueEntries);
-        activeContextRef = compiled.contextRef;
-      } else {
-        dialogueHistory.push(...newDialogueEntries);
-      }
+        const fallbackCards =
+          preRetrievedCards.length > 0
+            ? preRetrievedCards
+            : await retrieveLocalEvidence(
+                request.question,
+                { ...request, signal: turnSignal },
+                options,
+              );
+        const reason = error.fallbackReason;
+        if (reason === undefined) {
+          await emitErrorEvent(error);
+          throw error;
+        }
+        const banner = buildStatusBanner(reason);
+        const fallbackAnswer = buildDegradedFallbackAnswer(
+          banner,
+          fallbackCards,
+          l0SpanResult?.coverage,
+        );
 
-      spilledBlobCount += turnSpilledBlobHashes.length;
-      persistTurnToHarness(
-        effectiveSessionId,
-        compiled,
-        newDialogueEntries,
-        accumulatedUsage,
-      );
+        const compiledWithTelemetry = finalizeCompiledTelemetry(
+          safeCompiled,
+          accumulatedUsage,
+        );
 
-      const compiledWithTelemetry = finalizeCompiledTelemetry(
-        compiled,
-        accumulatedUsage,
-      );
+        if (
+          fallbackCards.length > 0 ||
+          (l0FallbackSpans !== undefined && l0FallbackSpans.length > 0)
+        ) {
+          await emitEvent({
+            type: "citations",
+            turnId: nextTurnId,
+            ...(effectiveSessionId !== undefined
+              ? { sessionId: effectiveSessionId }
+              : {}),
+            evidenceCards: fallbackCards,
+            ...(l0FallbackSpans !== undefined
+              ? { l0Spans: l0FallbackSpans }
+              : {}),
+            timestamp: nowTimestamp(),
+          });
+        }
 
-      return {
-        answer: finalAnswer,
-        degradedToL0Fts5: false,
-        evidenceCards: preRetrievedCards,
-        toolCallsExecuted,
-        toolLoopSteps,
-        usedToolCalling: canUseTools,
-        costEstimate,
-        estimatedActualUsd: turnAccruedUsd,
-        cumulativeSessionUsd,
-        zone1Sha256: compiled.zone1Sha256,
-        zone1aSha256: compiled.zone1aSha256,
-        zone1bSha256: compiled.zone1bSha256,
-        ...(pinnedPromptRevisionSha256 !== undefined
-          ? { pinnedPromptRevisionSha256 }
-          : {}),
-        zone1CacheHit: costEstimate.zone1CacheHit,
-        usage: accumulatedUsage,
-        cachedTokens: compiledWithTelemetry.cachedTokens,
-        cacheReadRatio:
+        await emitEvent({
+          type: "text_delta",
+          turnId: nextTurnId,
+          ...(effectiveSessionId !== undefined
+            ? { sessionId: effectiveSessionId }
+            : {}),
+          delta: fallbackAnswer,
+          timestamp: nowTimestamp(),
+        });
+
+        const cachedTokens = compiledWithTelemetry.cachedTokens;
+        const cacheReadRatio =
           compiledWithTelemetry.cacheReadRatio ??
-          accumulatedUsage?.cacheReadRatio,
-        compiledContext: compiledWithTelemetry,
-        spilledBlobHashes:
-          turnSpilledBlobHashes.length > 0 ? turnSpilledBlobHashes : undefined,
-        contextRef: compiledWithTelemetry.contextRef,
-        ...(l0SpanResult !== undefined
-          ? { coverage: l0SpanResult.coverage }
-          : {}),
-        ...(l0FallbackSpans !== undefined ? { l0FallbackSpans } : {}),
-        ...(activatedSkillNames.length > 0 ? { activatedSkillNames } : {}),
-      };
+          accumulatedUsage?.cacheReadRatio;
+        await emitEvent({
+          type: "usage_actual",
+          turnId: nextTurnId,
+          ...(effectiveSessionId !== undefined
+            ? { sessionId: effectiveSessionId }
+            : {}),
+          ...(accumulatedUsage !== undefined
+            ? { usage: accumulatedUsage }
+            : {}),
+          estimatedActualUsd: turnAccruedUsd,
+          cumulativeSessionUsd,
+          ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+          ...(cacheReadRatio !== undefined ? { cacheReadRatio } : {}),
+          timestamp: nowTimestamp(),
+        });
+
+        await emitEvent({
+          type: "turn_end",
+          turnId: nextTurnId,
+          ...(effectiveSessionId !== undefined
+            ? { sessionId: effectiveSessionId }
+            : {}),
+          answer: fallbackAnswer,
+          degradedToL0Fts5: true,
+          fallbackReason: reason,
+          statusBanner: banner,
+          toolLoopSteps,
+          zone1Sha256: safeCompiled.zone1Sha256,
+          zone1CacheHit: safeCostEstimate.zone1CacheHit,
+          timestamp: nowTimestamp(),
+        });
+
+        return {
+          answer: fallbackAnswer,
+          degradedToL0Fts5: true,
+          fallbackReason: reason,
+          statusBanner: banner,
+          evidenceCards: fallbackCards,
+          toolCallsExecuted,
+          toolLoopSteps,
+          usedToolCalling: canUseTools,
+          costEstimate: safeCostEstimate,
+          estimatedActualUsd: turnAccruedUsd,
+          cumulativeSessionUsd,
+          zone1Sha256: safeCompiled.zone1Sha256,
+          zone1aSha256: safeCompiled.zone1aSha256,
+          zone1bSha256: safeCompiled.zone1bSha256,
+          ...(pinnedPromptRevisionSha256 !== undefined
+            ? { pinnedPromptRevisionSha256 }
+            : {}),
+          zone1CacheHit: safeCostEstimate.zone1CacheHit,
+          usage: accumulatedUsage,
+          cachedTokens,
+          cacheReadRatio,
+          compiledContext: compiledWithTelemetry,
+          spilledBlobHashes:
+            turnSpilledBlobHashes.length > 0
+              ? turnSpilledBlobHashes
+              : undefined,
+          contextRef: compiledWithTelemetry.contextRef,
+          ...(l0SpanResult !== undefined
+            ? { coverage: l0SpanResult.coverage }
+            : {}),
+          ...(l0FallbackSpans !== undefined ? { l0FallbackSpans } : {}),
+          ...(activatedSkillNames.length > 0 ? { activatedSkillNames } : {}),
+        };
+      } finally {
+        unlinkCallerSignal();
+        if (activeTurnController === turnController) {
+          activeTurnController = undefined;
+        }
+      }
     },
 
     getSessionStats(): AgentSessionStats {
@@ -1439,20 +1979,39 @@ export function createBuiltInAgentRuntime(
     },
 
     resetSession(): void {
+      activeTurnController?.abort(
+        new DOMException("Session reset by caller.", "AbortError"),
+      );
+      activeTurnController = undefined;
       dialogueHistory.length = 0;
       entryIdToDbTurnId.clear();
+      sessionApprovedCapabilities.clear();
       previousZone1Sha256 = undefined;
       previousZone1aSha256 = undefined;
       previousZone1bSha256 = undefined;
       previousUsage = undefined;
       cumulativeSessionUsd = 0;
       turnCounter = 0;
+      nextTurnSequence = 0;
       resetGeneration += 1;
       activeContextRef = undefined;
       spilledBlobCount = 0;
       if (revisionManager !== undefined) {
         syncPinnedRevisionAtStartOrBoundary(true);
       }
+    },
+
+    cancelRun(): boolean {
+      if (
+        activeTurnController === undefined ||
+        activeTurnController.signal.aborted
+      ) {
+        return false;
+      }
+      activeTurnController.abort(
+        new DOMException("The operation was aborted.", "AbortError"),
+      );
+      return true;
     },
 
     advanceTaskBoundary(): string | undefined {
