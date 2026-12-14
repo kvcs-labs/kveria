@@ -8,14 +8,10 @@ import {
   validateSafeRegexPattern,
   type AccentSeedId,
   type CornerStyle,
-  type DoctorReport,
   type EditorDefaultViewMode,
   type ExplorerViewMode,
-  type FtsChunkHit,
   type InterfaceDensity,
   type KveriaPaths,
-  type KvcsQcceQueryResult,
-  type KvpkgLockRecord,
   type LineWidthMode,
   type LocaleId,
   type MotionSpeedMode,
@@ -23,11 +19,8 @@ import {
   type ProfileAvatarConfig,
   type ProfileConfig,
   type ProfileEditorBehaviorConfig,
-  type ReconcileVaultResult,
   type SourceRefAccessMode,
-  type SqliteIntegrityReport,
   type ThemeMode,
-  type VaultCreationViewKind,
   type VaultFileGroup,
   type VaultGrepMatch,
   type VaultGrepMode,
@@ -36,6 +29,15 @@ import {
   type VaultNewFilePlacement,
   type WorkspaceWmConfig,
 } from "@kveria/core";
+import type { KvpkgLockRecord } from "@kveria/plugin-host";
+import type { KvcsQcceQueryResult } from "@kveria/retrieval";
+import type {
+  DoctorReport,
+  FtsChunkHit,
+  ReconcileVaultResult,
+  SqliteIntegrityReport,
+  VaultCreationViewKind,
+} from "@kveria/storage";
 import {
   IPC_CHANNELS,
   IPC_EVENT_CHANNELS,

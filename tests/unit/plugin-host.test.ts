@@ -10,9 +10,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { computeManifestSha256 } from "@kveria/core";
 import {
   assertUrlAllowedByNetworkAllow,
-  computeManifestSha256,
   createPluginHostDispatcher,
   JsUtilityRuntime,
   PluginHostError,
@@ -21,7 +21,7 @@ import {
   SidecarRuntime,
   type UtilityProcessFactory,
   type UtilityProcessLike,
-} from "@kveria/core";
+} from "@kveria/plugin-host";
 
 const tempDirs: string[] = [];
 const dispatchers: ReturnType<typeof createPluginHostDispatcher>[] = [];

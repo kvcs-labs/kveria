@@ -12,14 +12,16 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
-  openKvcsVaultLedger,
-  openVaultDatabase,
   resolveKveriaPaths,
   resolveVaultStoragePaths,
   type EnvMap,
-  type KvpkgManifestData,
-  type SourceSpan,
 } from "@kveria/core";
+import {
+  openKvcsVaultLedger,
+  openVaultDatabase,
+  type SourceSpan,
+} from "@kveria/storage";
+import { type KvpkgManifestData } from "@kveria/plugin-host";
 
 const CLI_ENTRY = resolve(import.meta.dir, "../../packages/cli/src/index.ts");
 const tempDirs: string[] = [];

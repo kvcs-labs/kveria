@@ -15,7 +15,7 @@ import {
   PluginHostError,
   type PluginHostManifest,
   type RegisteredPluginConfig,
-} from "@kveria/core";
+} from "@kveria/plugin-host";
 import {
   createCredentialVault,
   createHostScopedFetch,

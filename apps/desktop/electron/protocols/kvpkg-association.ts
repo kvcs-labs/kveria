@@ -1,16 +1,15 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
+import { resolveSupportedLocale, type LocaleId } from "@kveria/core";
 import {
   KvpkgError,
   previewKvpkg,
-  resolveSupportedLocale,
   SIDECAR_KVPKG_MAX_BYTES,
   verifyKvpkg,
   type KvpkgCompressionKind,
   type KvpkgIconPreview,
   type KvpkgManifestData,
-  type LocaleId,
-} from "@kveria/core";
+} from "@kveria/plugin-host";
 import {
   validatePluginManifest,
   type CapabilityName,

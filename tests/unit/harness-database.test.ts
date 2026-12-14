@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { resolveHarnessStoragePaths } from "@kveria/core";
 import {
   applyHarnessMigrations,
   collectUnreferencedBlobs,
@@ -19,8 +20,7 @@ import {
   openHarnessDatabase,
   openSqliteAdapter,
   openVaultDatabase,
-  resolveHarnessStoragePaths,
-} from "@kveria/core";
+} from "@kveria/storage";
 
 const tempDirs: string[] = [];
 
@@ -687,7 +687,7 @@ describe("Vault Harness SQLite & Content-Addressed Blob Store", () => {
     const bundleDir = join(dir, "bundle");
     const harnessEntry = resolve(
       import.meta.dir,
-      "../../packages/core/src/harness/index.ts",
+      "../../packages/storage/src/harness/index.ts",
     );
 
     const buildResult = await Bun.build({

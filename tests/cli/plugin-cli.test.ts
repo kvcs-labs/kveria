@@ -15,13 +15,12 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
+import { resolveKveriaPaths, type EnvMap } from "@kveria/core";
 import {
   compressKvpkgGzip,
   encodePosixTar,
-  resolveKveriaPaths,
-  type EnvMap,
   type KvpkgManifestData,
-} from "@kveria/core";
+} from "@kveria/plugin-host";
 import {
   runCli,
   runCliAsync,

@@ -1,6 +1,16 @@
 import { createHash } from "node:crypto";
-import type { VaultBlobStore } from "../harness/blob-store.ts";
 import type { DialogueEntry } from "./three-zone.ts";
+
+/** Structural writer contract satisfied by `VaultBlobStore` without importing `@kveria/storage`. */
+export interface ObservationBlobWriter {
+  /**
+   * Stores `data` under its SHA-256 content address and returns the digest.
+   *
+   * @param data UTF-8 text or raw bytes to spill.
+   * @returns Object containing the 64-character lowercase SHA-256 hex digest.
+   */
+  put(data: Uint8Array | string): Promise<{ readonly sha256: string }>;
+}
 
 /** Default per-observation write-time spill threshold (4 KiB). */
 export const DEFAULT_OBSERVATION_SPILL_THRESHOLD_BYTES = 4096;
@@ -78,7 +88,7 @@ export interface BoundObservationInput {
   /** Remaining per-turn observation byte budget; triggers bounding when exceeded. */
   readonly remainingTurnBytes?: number;
   /** Optional Vault-scoped content-addressed blob store for write-time spilling. */
-  readonly blobStore?: VaultBlobStore;
+  readonly blobStore?: ObservationBlobWriter;
   /** Optional custom spill callback used when `blobStore` is absent. */
   readonly onSpillBlob?: ObservationSpillCallback;
 }

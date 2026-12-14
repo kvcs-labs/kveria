@@ -26,7 +26,7 @@ import {
   verifyK5CitationSpan,
   type K5CitationSpan,
   type VimPreviewState,
-} from "../../apps/desktop/src/editor/index.ts";
+} from "@kveria/editor";
 import { createWorkbenchStore } from "../../apps/desktop/src/store.ts";
 
 function createHeadlessEditorHarness(initialDoc: string): {

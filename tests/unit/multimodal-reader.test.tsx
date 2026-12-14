@@ -17,7 +17,7 @@ import {
   validateNormalizedBbox,
   type PdfJsModuleLike,
   type ReaderVisualAnchor,
-} from "../../apps/desktop/src/reader/index.ts";
+} from "@kveria/reader";
 import { createWorkbenchStore } from "../../apps/desktop/src/store.ts";
 
 const TEXT_ENCODER = new TextEncoder();

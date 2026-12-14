@@ -19,42 +19,42 @@ import {
 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-  allocateNonCollidingFileName,
-  assertSourceRefWritable,
-  checkCaseOnlyPathCollision,
-  checkCreatedPathGlobVisibility,
   createDefaultManagedVaultHomeSource,
   createDefaultProfile,
   createQuickstartVaultManifest,
   DEFAULT_KEYBINDINGS,
   detectKeybindingConflicts,
-  ensureManagedVaultHome,
   getSourceRefAccess,
-  grepVaultSources,
-  KvpkgError,
   normalizeProfileConfig,
-  openKvcsVaultLedger,
-  openVaultDatabase,
-  reconcileVault,
   resolveKeybindings,
-  resolveVaultCreationTarget,
-  resolveVaultMounts,
   resolveVaultStoragePaths,
-  runKvcsQcceQuery,
-  SIDECAR_KVPKG_MAX_BYTES,
-  validateSafeVaultSegmentName,
   validateVaultManifest,
-  VaultTargetError,
   type EnvMap,
-  type KvcsVaultLedger,
   type KveriaPaths,
   type ProfileConfig,
   type SourceRef,
-  type VaultDatabase,
   type VaultManifest,
-  type VaultTargetErrorCode,
 } from "@kveria/core";
+import { KvpkgError, SIDECAR_KVPKG_MAX_BYTES } from "@kveria/plugin-host";
 import { validatePluginManifest } from "@kveria/plugin-sdk";
+import { grepVaultSources, runKvcsQcceQuery } from "@kveria/retrieval";
+import {
+  allocateNonCollidingFileName,
+  assertSourceRefWritable,
+  checkCaseOnlyPathCollision,
+  checkCreatedPathGlobVisibility,
+  ensureManagedVaultHome,
+  openKvcsVaultLedger,
+  openVaultDatabase,
+  reconcileVault,
+  resolveVaultCreationTarget,
+  resolveVaultMounts,
+  validateSafeVaultSegmentName,
+  VaultTargetError,
+  type KvcsVaultLedger,
+  type VaultDatabase,
+  type VaultTargetErrorCode,
+} from "@kveria/storage";
 import {
   applyElectronHardwareAccelerationSwitches,
   collectGpuStatusSummary,
@@ -1857,7 +1857,7 @@ export function createKveriaMainHost(
 
     const bundleBytes = new Uint8Array(readFileSync(req.bundlePath));
     const paths = store.resolvePaths();
-    const { installKvpkgAtomically } = await import("@kveria/core");
+    const { installKvpkgAtomically } = await import("@kveria/plugin-host");
 
     try {
       const installed = await installKvpkgAtomically({

@@ -7,13 +7,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { resolveKveriaPaths, type EnvMap } from "@kveria/core";
 import {
   KvpkgError,
   installKvpkgAtomically,
   packKvpkgFromDirectory,
-  resolveKveriaPaths,
   verifyKvpkg,
-  type EnvMap,
   type InstallKvpkgResult,
   type KvpkgCapabilityName,
   type KvpkgManifestData,
@@ -22,7 +21,7 @@ import {
   type KvpkgTrustLevel,
   type KvpkgVerificationResult,
   type PackKvpkgResult,
-} from "@kveria/core";
+} from "@kveria/plugin-host";
 import { validatePluginManifest } from "@kveria/plugin-sdk";
 import { readFlagValue } from "./flag-utils.ts";
 import type { CliExecutionResult } from "./types.ts";

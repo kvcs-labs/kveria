@@ -30,7 +30,7 @@ import {
   TERMINAL_I18N_DICTIONARY,
   createCspSafeXtermDocument,
   getTerminalTranslations,
-} from "../../apps/desktop/src/terminal/index.ts";
+} from "@kveria/terminal";
 
 const createdTempDirs: string[] = [];
 const originalWindow = (globalThis as { window?: unknown }).window;

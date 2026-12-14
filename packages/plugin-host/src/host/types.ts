@@ -1,0 +1,274 @@
+import type {
+  CapabilityGrantMode,
+  LatticeLayerName,
+  PluginCredentialHandle,
+} from "@kveria/core";
+
+export type { PluginCredentialHandle };
+
+/** Default per-invocation execution timeout in milliseconds (30 seconds). */
+export const DEFAULT_PLUGIN_TIMEOUT_MS = 30_000;
+
+/** Default startup and handshake timeout in milliseconds (5 seconds). */
+export const DEFAULT_PLUGIN_STARTUP_TIMEOUT_MS = 5_000;
+
+/**
+ * Machine-readable error codes emitted by the isolated multi-runtime plugin host.
+ */
+export type PluginHostErrorCode =
+  | "CAPABILITY_DENIED"
+  | "CAPABILITY_APPROVAL_REQUIRED"
+  | "HOST_DISPOSED"
+  | "PLUGIN_NOT_FOUND"
+  | "PLUGIN_ALREADY_REGISTERED"
+  | "PLUGIN_UNHEALTHY"
+  | "RUNTIME_CRASHED"
+  | "RUNTIME_TIMEOUT"
+  | "INVALID_PLUGIN_CONFIG"
+  | "NETWORK_NOT_ALLOWED"
+  | "UNSAFE_ENTRYPOINT";
+
+/**
+ * Optional diagnostic metadata attached to a `PluginHostError`.
+ */
+export interface PluginHostErrorOptions {
+  /** Blocking security lattice layer when rejected by `evaluateCapabilityAccess`. */
+  readonly blockingLayer?: LatticeLayerName;
+  /** Structured audit reason code from the capability evaluator or runtime. */
+  readonly reasonCode?: string;
+  /** Optional underlying error cause. */
+  readonly cause?: unknown;
+}
+
+/**
+ * Structured error thrown by the Kveria plugin host with deterministic error
+ * codes and optional capability-lattice diagnostic metadata.
+ */
+export class PluginHostError extends Error {
+  /** Machine-readable plugin host failure code. */
+  readonly code: PluginHostErrorCode;
+  /** Blocking lattice layer when capability verification failed. */
+  readonly blockingLayer?: LatticeLayerName;
+  /** Structured audit reason code when applicable. */
+  readonly reasonCode?: string;
+
+  /**
+   * Constructs a `PluginHostError` instance.
+   *
+   * @param code Machine-readable failure classification code.
+   * @param message Human-readable diagnostic description.
+   * @param options Optional blocking layer, reason code, and cause metadata.
+   */
+  constructor(
+    code: PluginHostErrorCode,
+    message: string,
+    options?: PluginHostErrorOptions,
+  ) {
+    super(
+      message,
+      options?.cause !== undefined ? { cause: options.cause } : undefined,
+    );
+    this.name = "PluginHostError";
+    this.code = code;
+    this.blockingLayer = options?.blockingLayer;
+    this.reasonCode = options?.reasonCode;
+  }
+}
+
+/** Supported plugin execution isolation runtimes. */
+export type PluginRuntimeKind = "js-utility" | "wasm" | "sidecar" | "remote";
+
+/** Supported plugin functional role categories. */
+export type PluginHostKind =
+  "provider" | "ingestor" | "retriever" | "workbench-panel";
+
+/**
+ * Self-contained manifest schema matching `KvpkgManifestData` without
+ * importing `@kveria/plugin-sdk` inside `@kveria/core`.
+ */
+export interface PluginHostManifest {
+  /** Reverse-DNS plugin identifier. */
+  readonly id: string;
+  /** Human-readable display name. */
+  readonly name: string;
+  /** Semantic version string. */
+  readonly version: string;
+  /** Functional plugin category. */
+  readonly kind: PluginHostKind;
+  /** Execution runtime isolation mode (defaults to `"js-utility"`). */
+  readonly runtime?: PluginRuntimeKind;
+  /** Supported OS/architecture platform targets. */
+  readonly platforms?: readonly string[];
+  /** Relative POSIX entry point inside the plugin installation directory. */
+  readonly entryPoint: string;
+  /** Minimum compatible Kveria core version. */
+  readonly minKveriaVersion: string;
+  /** SPDX license expression or `"PROPRIETARY"`. */
+  readonly license: string;
+  /** Declared capability identifiers required by the plugin. */
+  readonly capabilities: readonly string[];
+  /** Outbound network allowlist for `network:outbound` / `remote` plugins. */
+  readonly networkAllow?: readonly string[];
+}
+
+/**
+ * Host-owned scoped fetch function that injects credentials behind the host
+ * boundary so plugins never observe raw secret tokens.
+ */
+export type HostScopedFetchFn = (
+  creds: PluginCredentialHandle,
+  url: string,
+  init?: RequestInit,
+) => Promise<Response>;
+
+/** Registration descriptor for a verified plugin managed by the host dispatcher. */
+export interface RegisteredPluginConfig {
+  /** Validated plugin manifest metadata. */
+  readonly manifest: PluginHostManifest;
+  /** Absolute or relative installation root confining local plugin files. */
+  readonly installDir: string;
+  /** Expected 64-char hex SHA-256 digest of `manifest.json`. */
+  readonly expectedManifestSha256: string;
+  /** Actual 64-char hex SHA-256 digest of `manifest.json` on disk. */
+  readonly actualManifestSha256: string;
+  /** Global plugin execution kill-switch state. */
+  readonly globalPluginsEnabled: boolean;
+  /** Per-capability grant modes configured in the active user profile. */
+  readonly profileGrants: Readonly<Record<string, CapabilityGrantMode>>;
+  /** Optional allowlist of vault IDs permitted to invoke this plugin. */
+  readonly allowedVaultIds?: readonly string[];
+  /** Active vault ID evaluated during start/invoke when vault ACLs apply. */
+  readonly activeVaultId?: string;
+  /** Opaque credential handle forwarded to `fetchFor` for remote plugins. */
+  readonly credentials?: PluginCredentialHandle;
+  /** Host-scoped fetch broker required for `remote` runtime plugins. */
+  readonly fetchFor?: HostScopedFetchFn;
+  /** Optional default per-call timeout override in milliseconds. */
+  readonly defaultTimeoutMs?: number;
+  /** Optional startup and handshake timeout override in milliseconds (defaults to 5000ms). */
+  readonly startupTimeoutMs?: number;
+  /** Optional RPC/WASM method invoked as a startup handshake within `startupTimeoutMs`. */
+  readonly handshakeMethod?: string;
+  /** Optional structured parameters passed to `handshakeMethod`. */
+  readonly handshakeParams?: Record<string, unknown>;
+  /** Optional allowlist of Vault `SourceRef` IDs permitted for filesystem operations. */
+  readonly allowedSourceRefIds?: readonly string[];
+  /** When `true`, blocks outbound network operations during activation and runtime. */
+  readonly offlineMode?: boolean;
+  /** Optional explicit runtime sandbox status override (defaults to `true`). */
+  readonly runtimeSandboxPassed?: boolean;
+}
+
+/** Structured invocation payload sent to a running plugin adapter. */
+export interface PluginInvokeRequest {
+  /** Target RPC method or exported WASM function name. */
+  readonly method: string;
+  /** Optional structured call parameters. */
+  readonly params?: Record<string, unknown>;
+  /** Optional per-call timeout override in milliseconds. */
+  readonly timeoutMs?: number;
+  /** Additional capabilities required for this specific invocation. */
+  readonly requiredCapabilities?: readonly string[];
+  /** Optional vault ID override for Layer 5 vault scope enforcement. */
+  readonly vaultId?: string;
+  /** Optional Vault `SourceRef` ID targeted by this invocation for confinement checks. */
+  readonly sourceRefId?: string;
+}
+
+/** Lifecycle health state tracked per isolated plugin runtime instance. */
+export type PluginRuntimeHealth = "idle" | "running" | "crashed" | "stopped";
+
+/**
+ * Minimal cross-runtime IPC handle satisfied by Electron's `UtilityProcess`,
+ * Node/Bun `worker_threads.Worker`, or test doubles.
+ */
+export interface UtilityProcessLike {
+  /** Sends a structured cloneable payload across the IPC boundary. */
+  postMessage(message: unknown): void;
+  /** Registers a message listener. */
+  on(event: "message", listener: (data: unknown) => void): unknown;
+  /** Registers an uncaught runtime error listener. */
+  on(event: "error", listener: (error: Error) => void): unknown;
+  /** Registers a worker/process exit listener. */
+  on(event: "exit", listener: (code: number) => void): unknown;
+  /** Electron `UtilityProcess.kill()` termination hook. */
+  kill?(): boolean | void;
+  /** Node/Bun `Worker.terminate()` termination hook. */
+  terminate?(): Promise<number> | void;
+}
+
+/** Options forwarded when spawning a `js-utility` process or worker. */
+export interface UtilityProcessSpawnOptions {
+  /** Confined plugin working directory. */
+  readonly cwd: string;
+  /** Sanitized environment variables excluding host secrets. */
+  readonly env?: Record<string, string>;
+}
+
+/**
+ * Pluggable factory allowing Electron `utilityProcess.fork` injection or
+ * custom worker isolation for `js-utility` plugins.
+ */
+export type UtilityProcessFactory = (
+  modulePath: string,
+  args?: readonly string[],
+  options?: UtilityProcessSpawnOptions,
+) => UtilityProcessLike | Promise<UtilityProcessLike>;
+
+/** Context passed to `WasmHostAbiFactory` when instantiating a WASM module. */
+export interface WasmHostAbiContext {
+  /** Reverse-DNS plugin identifier. */
+  readonly pluginId: string;
+  /** Validated plugin manifest metadata. */
+  readonly manifest: PluginHostManifest;
+  /** Accessor returning the module's exported linear memory once instantiated. */
+  readonly getMemory: () => WebAssembly.Memory | undefined;
+}
+
+/**
+ * Factory supplying explicit capability-gated `WebAssembly.Imports` to a WASM
+ * plugin without exposing ambient filesystem or network globals.
+ */
+export type WasmHostAbiFactory = (
+  context: WasmHostAbiContext,
+) => WebAssembly.Imports;
+
+/**
+ * Uniform lifecycle and invocation contract implemented by all 4 plugin runtimes.
+ */
+export interface PluginRuntimeAdapter {
+  /** Runtime kind handled by this adapter instance. */
+  readonly runtime: PluginRuntimeKind;
+  /** Returns the current health state of this isolated runtime. */
+  getHealth(): PluginRuntimeHealth;
+  /** Validates preconditions and starts the isolated runtime instance. */
+  start(): Promise<void>;
+  /** Executes a single method invocation inside the isolated runtime. */
+  invoke(request: PluginInvokeRequest): Promise<unknown>;
+  /** Gracefully tears down the isolated runtime and clears pending work. */
+  dispose(): Promise<void>;
+}
+
+/** Configuration options accepted by `PluginHostDispatcher`. */
+export interface PluginHostDispatcherOptions {
+  /** Optional Electron `utilityProcess.fork` or test worker factory. */
+  readonly utilityProcessFactory?: UtilityProcessFactory;
+  /** Optional explicit WASM ABI import factory. */
+  readonly wasmAbiFactory?: WasmHostAbiFactory;
+  /** Default per-invocation timeout in milliseconds. */
+  readonly defaultTimeoutMs?: number;
+  /** Default startup and handshake timeout in milliseconds (defaults to 5000ms). */
+  readonly defaultStartupTimeoutMs?: number;
+  /** Maximum permitted stdout JSON-RPC line length in bytes for sidecars. */
+  readonly maxSidecarLineBytes?: number;
+}
+
+/** Diagnostic snapshot describing a registered plugin's runtime and health. */
+export interface PluginHostStatusSnapshot {
+  /** Reverse-DNS plugin identifier. */
+  readonly pluginId: string;
+  /** Effective execution runtime kind. */
+  readonly runtime: PluginRuntimeKind;
+  /** Current isolated runtime health state. */
+  readonly health: PluginRuntimeHealth;
+}

@@ -8,19 +8,19 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { resolveVaultStoragePaths } from "@kveria/core";
 import {
   applyVaultMigrations,
   buildSafeFtsQuery,
   createNodeSqliteAdapterFromDatabaseSync,
   openSqliteAdapter,
   openVaultDatabase,
-  resolveVaultStoragePaths,
   VAULT_MIGRATIONS,
   VAULT_SCHEMA_VERSION,
   type DocLocatorRecord,
   type NodeDatabaseSyncLike,
   type SqliteValue,
-} from "@kveria/core";
+} from "@kveria/storage";
 
 const tempDirs: string[] = [];
 
@@ -535,7 +535,7 @@ describe("SQLite Adapter & Vault Storage Ledger", () => {
     const bundleDir = join(dir, "bundle");
     const storageEntry = resolve(
       import.meta.dir,
-      "../../packages/core/src/storage/index.ts",
+      "../../packages/storage/src/storage/index.ts",
     );
 
     const buildResult = await Bun.build({

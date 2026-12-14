@@ -26,19 +26,16 @@ import {
   utf8OffsetToUtf16,
   verifyK5CitationSpan,
   type VimPreviewState,
-} from "./editor/index.ts";
+} from "@kveria/editor";
 import {
   ResizeDivider,
   WorkspaceCompositor,
   formatLeafTabDisplayTitle,
   type FloatingWindowParams,
 } from "./layout/index.ts";
-import { MultimodalReader } from "./reader/index.ts";
+import { MultimodalReader } from "@kveria/reader";
 import type { WorkbenchState } from "./store.ts";
-import {
-  AgentTerminalDrawer,
-  getTerminalTranslations,
-} from "./terminal/index.ts";
+import { AgentTerminalDrawer, getTerminalTranslations } from "@kveria/terminal";
 import {
   CommandPaletteDialog,
   ContextInspectorPanel,

@@ -13,7 +13,7 @@ import type {
   VaultManifest,
   WorkspaceWmConfig,
 } from "@kveria/core";
-import type { K5CitationSpan } from "../editor/index.ts";
+import type { K5CitationSpan } from "@kveria/editor";
 
 /** Kind of node rendered inside the Vault Explorer tree. */
 export type ExplorerNodeKind = "folder" | "note" | "media";

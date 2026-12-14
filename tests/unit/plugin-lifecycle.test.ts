@@ -11,13 +11,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { type EnvMap } from "@kveria/core";
 import {
   assertPluginSourceRefAccess,
   createGlobalPluginRegistry,
   createPluginLifecycleManager,
   DEFAULT_PLUGIN_STARTUP_TIMEOUT_MS,
   detectCapabilityEscalation,
-  type EnvMap,
   type HostScopedFetchFn,
   type KvpkgManifestData,
   packKvpkgFromEntries,
@@ -30,7 +30,7 @@ import {
   type UtilityProcessLike,
   type VaultPluginPolicyConfig,
   verifyInstalledPluginOffline,
-} from "@kveria/core";
+} from "@kveria/plugin-host";
 
 const tempDirs: string[] = [];
 const managers: PluginLifecycleManager[] = [];

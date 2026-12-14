@@ -18,13 +18,14 @@ import {
   DEFAULT_PROFILE_APPEARANCE,
   DEFAULT_PROFILE_EDITOR_BEHAVIOR,
   normalizeProfileConfig,
-  openKvcsVaultLedger,
-  openVaultDatabase,
-  packKvpkgFromEntries,
   resolveVaultStoragePaths,
-  SIDECAR_KVPKG_MAX_BYTES,
   type VaultManifest,
 } from "@kveria/core";
+import { openKvcsVaultLedger, openVaultDatabase } from "@kveria/storage";
+import {
+  packKvpkgFromEntries,
+  SIDECAR_KVPKG_MAX_BYTES,
+} from "@kveria/plugin-host";
 import { validatePluginManifest } from "@kveria/plugin-sdk";
 import {
   applyElectronHardwareAccelerationSwitches,

@@ -8,11 +8,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { type VaultManifest } from "@kveria/core";
 import {
   packKvpkgFromDirectory,
   type KvpkgManifestData,
-  type VaultManifest,
-} from "@kveria/core";
+} from "@kveria/plugin-host";
 import {
   ALL_CAPABILITY_NAMES,
   validatePluginManifest,

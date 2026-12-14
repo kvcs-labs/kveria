@@ -10,19 +10,25 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
-  assertMcpCapability,
   computeManifestSha256,
   computeQuoteHash,
-  createKveriaMcpServer,
-  executeVaultCreateNote,
-  KveriaMcpError,
+  resolveVaultStoragePaths,
+  type EnvMap,
+  type VaultManifest,
+} from "@kveria/core";
+import {
   openKvcsVaultLedger,
   openVaultDatabase,
   reconcileVault,
-  resolveVaultStoragePaths,
-  type EnvMap,
-  type KveriaMcpVaultAcl,
   type KvcsVaultLedger,
+  type VaultDatabase,
+} from "@kveria/storage";
+import {
+  assertMcpCapability,
+  createKveriaMcpServer,
+  executeVaultCreateNote,
+  KveriaMcpError,
+  type KveriaMcpVaultAcl,
   type McpAssertionProposal,
   type McpGetEvidenceResult,
   type McpProposalDecision,
@@ -31,20 +37,18 @@ import {
   type McpVaultCreateNoteResult,
   type McpVaultFuzzyFindResult,
   type McpVaultGrepResult,
-  type VaultDatabase,
-  type VaultManifest,
-} from "@kveria/core";
+} from "@kveria/mcp";
 import {
   runCli,
   runCliAsync,
   type McpServeCheckJsonReport,
 } from "../../packages/cli/src/index.ts";
-import { Client } from "../../packages/core/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js";
+import { Client } from "../../packages/mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js";
 import {
   getDefaultEnvironment,
   StdioClientTransport,
-} from "../../packages/core/node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js";
-import { InMemoryTransport } from "../../packages/core/node_modules/@modelcontextprotocol/sdk/dist/esm/inMemory.js";
+} from "../../packages/mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js";
+import { InMemoryTransport } from "../../packages/mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/inMemory.js";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
 const tempDirs: string[] = [];

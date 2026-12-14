@@ -14,7 +14,7 @@ import {
   openKvcsVaultLedger,
   openVaultDatabase,
   redactSecretsAndPaths,
-} from "@kveria/core";
+} from "@kveria/storage";
 
 const tempDirs: string[] = [];
 

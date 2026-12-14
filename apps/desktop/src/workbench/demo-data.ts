@@ -3,8 +3,8 @@ import {
   utf16OffsetToUtf8,
   utf8ByteLength,
   type K5CitationSpan,
-} from "../editor/index.ts";
-import { DEMO_READER_ANCHORS } from "../reader/index.ts";
+} from "@kveria/editor";
+import { DEMO_READER_ANCHORS } from "@kveria/reader";
 import type {
   EvidenceCard,
   InstalledPluginEntry,

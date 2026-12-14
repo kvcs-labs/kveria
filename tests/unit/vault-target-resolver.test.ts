@@ -11,21 +11,23 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
-  allocateNonCollidingFileName,
-  assertSourceRefWritable,
-  checkCreatedPathGlobVisibility,
   createDefaultManagedVaultHomeSource,
-  ensureManagedVaultHome,
   getSourceRefAccess,
   parseValidatedVaultManifestRecord,
-  requireWritableSourceRef,
-  resolveVaultCreationTarget,
   validateVaultManifest,
-  VaultTargetError,
   type EnvMap,
   type SourceRef,
   type VaultManifest,
 } from "@kveria/core";
+import {
+  allocateNonCollidingFileName,
+  assertSourceRefWritable,
+  checkCreatedPathGlobVisibility,
+  ensureManagedVaultHome,
+  requireWritableSourceRef,
+  resolveVaultCreationTarget,
+  VaultTargetError,
+} from "@kveria/storage";
 
 const tempDirs: string[] = [];
 
