@@ -573,6 +573,66 @@ describe("@kveria/core .kvpkg archive format, security, and atomic install", () 
     );
   });
 
+  test("trims GNU LongName trailing NULs in O(N) without ReDoS on adversarial NUL payloads", () => {
+    // Valid GNU LongName with trailing NUL padding resolves cleanly.
+    const validPath = "assets/very-long-directory/nested-module.js";
+    const paddedLongName = new Uint8Array(512);
+    paddedLongName.set(TEXT_ENCODER.encode(validPath), 0);
+    const validLongTar = wrapRawTarWithEof([
+      buildRawUstarHeader({
+        name: "././@LongLink",
+        size: paddedLongName.length,
+        typeflag: "L",
+      }),
+      paddedLongName,
+      buildRawUstarHeader({
+        name: "fallback.js",
+        size: 0,
+        typeflag: "0",
+      }),
+    ]);
+
+    const seen: string[] = [];
+    streamParsePosixTar(
+      validLongTar,
+      { maxEntries: 10, maxTotalUncompressedBytes: 1024 * 1024 },
+      (header) => {
+        seen.push(header.path);
+      },
+    );
+    expect(seen).toEqual([validPath]);
+
+    // Adversarial payload: 50,000 NUL bytes followed by 'a' (previously triggered /\0+$/ O(N^2) backtracking).
+    const adversarialSize = 50_001;
+    const adversarialPadded = new Uint8Array(
+      Math.ceil(adversarialSize / 512) * 512,
+    );
+    adversarialPadded[adversarialSize - 1] = 0x61; // 'a'
+    const adversarialTar = wrapRawTarWithEof([
+      buildRawUstarHeader({
+        name: "././@LongLink",
+        size: adversarialSize,
+        typeflag: "L",
+      }),
+      adversarialPadded,
+      buildRawUstarHeader({
+        name: "fallback.js",
+        size: 0,
+        typeflag: "0",
+      }),
+    ]);
+
+    const startMs = performance.now();
+    expect(() =>
+      streamParsePosixTar(
+        adversarialTar,
+        { maxEntries: 10, maxTotalUncompressedBytes: 1024 * 1024 },
+        () => {},
+      ),
+    ).toThrow(KvpkgError);
+    expect(performance.now() - startMs).toBeLessThan(1000);
+  });
+
   test("executes bundled kvpkg module cleanly in a live Node.js subprocess without Bun globals", async () => {
     const outDir = makeTempDir("kveria-kvpkg-node-");
     const entryPath = resolve(

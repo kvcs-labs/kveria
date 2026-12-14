@@ -305,6 +305,25 @@ describe("L0 Multimodal Visual Reader", () => {
     expect(clean).not.toContain("animate");
     expect(clean).toContain("<circle");
     expect(clean).toContain('fill="#2563eb"');
+
+    // Scheme allowlist/blocklist regression: block unsafe data: / vbscript: while keeping raster PNG data URI.
+    const schemeSvg = [
+      '<svg xmlns="http://www.w3.org/2000/svg">',
+      '  <a href="data:text/javascript,alert(1)">js-data</a>',
+      '  <a href="data:application/javascript,alert(2)">app-js-data</a>',
+      '  <a href="data:,raw">bare-data</a>',
+      '  <image href="vbscript:msgbox(1)" />',
+      '  <image href="data:image/png;base64,iVBORw0KGgo=" />',
+      '  <rect style="background:url(data:text/javascript,alert(3))" />',
+      "</svg>",
+    ].join("\n");
+    const cleanSchemes = sanitizeReaderSvg(schemeSvg);
+    const lowerSchemes = cleanSchemes.toLowerCase();
+    expect(lowerSchemes).not.toContain("data:text/javascript");
+    expect(lowerSchemes).not.toContain("data:application/javascript");
+    expect(lowerSchemes).not.toContain("data:,raw");
+    expect(lowerSchemes).not.toContain("vbscript:");
+    expect(cleanSchemes).toContain('href="data:image/png;base64,iVBORw0KGgo="');
   });
 
   test("5. parseCbzArchive sanitizes embedded SVG pages and parseSanitizedComicInfoXml strips injected tags", async () => {

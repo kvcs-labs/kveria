@@ -69,9 +69,10 @@ lint-nix:
 codeql:
     rm -rf .codeql-db sarif-results
     mkdir -p sarif-results
-    codeql database create .codeql-db --language=javascript --build-mode=none --overwrite
+    printf 'paths-ignore:\n  - "**/dist/**"\n  - "dist/**"\n  - "**/build/**"\n  - "build/**"\n  - "**/coverage/**"\n  - "coverage/**"\n' > sarif-results/codeql-config.yml
+    codeql database create .codeql-db --language=javascript --build-mode=none --codescanning-config=sarif-results/codeql-config.yml --overwrite
     codeql database analyze .codeql-db codeql/javascript-queries --format=sarifv2.1.0 --output=sarif-results/js.sarif
-    @jq -e '[.runs[].results[]? | select(.level == "error")] | length == 0' sarif-results/js.sarif >/dev/null
+    @jq -e '[.runs[].results[]?] | length == 0' sarif-results/js.sarif >/dev/null
     rm -rf .codeql-db sarif-results
 
 commit-check message=".git/COMMIT_EDITMSG":

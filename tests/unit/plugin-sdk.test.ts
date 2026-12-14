@@ -4,8 +4,13 @@ import {
   capabilitiesToBitmask,
   DEFAULT_PLUGIN_RUNTIME,
   hasCapabilityFlag,
+  KveriaCustomProvider,
   PluginCapabilityFlags,
   type PluginManifest,
+  type ProviderCompleteRequest,
+  type ProviderCompleteResponse,
+  type ProviderEmbedRequest,
+  type ProviderHealthStatus,
   resolvePluginRuntime,
   SUPPORTED_PLUGIN_PLATFORMS,
   SUPPORTED_PLUGIN_RUNTIMES,
@@ -310,5 +315,56 @@ describe("@kveria/plugin-sdk capabilities and manifest validation", () => {
         makeBaseManifest({ capabilities: ["vault:read", "vault:read"] }),
       ).valid,
     ).toBe(false);
+  });
+
+  test("KveriaCustomProvider strips trailing slashes from baseUrl in O(N) without ReDoS", () => {
+    class TestProvider extends KveriaCustomProvider {
+      readonly featureMask = 0;
+
+      getBaseUrl(): string {
+        return this.baseUrl;
+      }
+
+      complete(
+        _request: ProviderCompleteRequest,
+      ): Promise<ProviderCompleteResponse> {
+        return Promise.reject(new Error("not implemented"));
+      }
+
+      embed(_request: ProviderEmbedRequest): Promise<readonly number[][]> {
+        return Promise.reject(new Error("not implemented"));
+      }
+
+      healthCheck(_signal: AbortSignal): Promise<ProviderHealthStatus> {
+        return Promise.resolve({ ok: true, latencyMs: 0, code: "OK" });
+      }
+    }
+
+    const dummyContext = {
+      creds: { keyRef: "test-key", profileId: "default" },
+      fetchFor: () => Promise.resolve(new Response()),
+    };
+
+    const normal = new TestProvider({
+      ...dummyContext,
+      baseUrl: "https://api.example.com/v1///",
+    });
+    expect(normal.getBaseUrl()).toBe("https://api.example.com/v1");
+
+    const noTrailing = new TestProvider({
+      ...dummyContext,
+      baseUrl: "https://api.example.com/v1",
+    });
+    expect(noTrailing.getBaseUrl()).toBe("https://api.example.com/v1");
+
+    // Adversarial input: 50,000 '/' chars followed by 'x' (previously O(N^2) with /\/+$/).
+    const adversarialUrl = `https://api.example.com/${"/".repeat(50_000)}x`;
+    const startMs = performance.now();
+    const adversarial = new TestProvider({
+      ...dummyContext,
+      baseUrl: adversarialUrl,
+    });
+    expect(adversarial.getBaseUrl()).toBe(adversarialUrl);
+    expect(performance.now() - startMs).toBeLessThan(1000);
   });
 });

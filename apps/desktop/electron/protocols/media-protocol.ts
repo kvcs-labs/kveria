@@ -384,18 +384,63 @@ function stripAsciiControlsAndWhitespace(text: string): string {
   return out;
 }
 
+const SAFE_RASTER_DATA_URI_PREFIXES: readonly string[] = [
+  "data:image/png;base64,",
+  "data:image/jpeg;base64,",
+  "data:image/jpg;base64,",
+  "data:image/gif;base64,",
+  "data:image/webp;base64,",
+  "data:image/bmp;base64,",
+  "data:image/avif;base64,",
+  "data:image/x-icon;base64,",
+];
+
+function isSafeRasterDataUri(compactLowerUri: string): boolean {
+  for (const prefix of SAFE_RASTER_DATA_URI_PREFIXES) {
+    if (compactLowerUri.startsWith(prefix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isAsciiSchemeChar(code: number): boolean {
+  return (
+    (code >= 97 && code <= 122) ||
+    (code >= 48 && code <= 57) ||
+    code === 43 ||
+    code === 45 ||
+    code === 46
+  );
+}
+
+function hasUnsafeDataUri(compactLower: string): boolean {
+  let searchFrom = 0;
+  while (searchFrom < compactLower.length) {
+    const idx = compactLower.indexOf("data:", searchFrom);
+    if (idx === -1) {
+      return false;
+    }
+    const isSchemeStart =
+      idx === 0 || !isAsciiSchemeChar(compactLower.charCodeAt(idx - 1));
+    if (isSchemeStart && !isSafeRasterDataUri(compactLower.slice(idx))) {
+      return true;
+    }
+    searchFrom = idx + 5;
+  }
+  return false;
+}
+
 function isDangerousUriValue(rawValue: string): boolean {
   const decoded = decodeHtmlEntities(rawValue);
   const compact = stripAsciiControlsAndWhitespace(decoded).toLowerCase();
-  return (
-    compact.startsWith("javascript:") ||
-    compact.startsWith("vbscript:") ||
-    compact.startsWith("data:text/html") ||
-    compact.startsWith("data:application/xhtml+xml") ||
-    compact.startsWith("data:image/svg+xml") ||
-    compact.startsWith("data:text/xml") ||
-    compact.startsWith("data:application/xml")
-  );
+  if (compact.startsWith("javascript:") || compact.startsWith("vbscript:")) {
+    return true;
+  }
+  if (compact.startsWith("data:")) {
+    return !isSafeRasterDataUri(compact);
+  }
+  return false;
 }
 
 function hasDangerousCssValue(rawValue: string): boolean {
@@ -405,11 +450,7 @@ function hasDangerousCssValue(rawValue: string): boolean {
   return (
     compact.includes("javascript:") ||
     compact.includes("vbscript:") ||
-    compact.includes("data:text/html") ||
-    compact.includes("data:application/xhtml+xml") ||
-    compact.includes("data:image/svg+xml") ||
-    compact.includes("data:text/xml") ||
-    compact.includes("data:application/xml") ||
+    hasUnsafeDataUri(compact) ||
     compact.includes("expression(") ||
     compact.includes("@import")
   );
