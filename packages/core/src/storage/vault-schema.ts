@@ -6,7 +6,7 @@ export interface VaultMigration {
 }
 
 /** Current target schema version for Vault SQLite ledgers. */
-export const VAULT_SCHEMA_VERSION = 2;
+export const VAULT_SCHEMA_VERSION = 3;
 
 /** Ordered list of forward-only migrations applied to Vault SQLite ledgers. */
 export const VAULT_MIGRATIONS: readonly VaultMigration[] = [
@@ -247,6 +247,67 @@ export const VAULT_MIGRATIONS: readonly VaultMigration[] = [
       BEGIN
         SELECT RAISE(ABORT, 'KVCS_LEDGER_GUARD: direct DELETE from kvcs_commit_parents is forbidden; use @kvcs/core KvcsVaultLedger');
       END;`,
+    ],
+  },
+  {
+    version: 3,
+    name: "kvcs_head_projection_cache",
+    upSql: [
+      `CREATE TABLE IF NOT EXISTS kvcs_head_projection_meta (
+        cache_id INTEGER PRIMARY KEY CHECK (cache_id = 1),
+        head_commit_seq INTEGER NOT NULL,
+        head_commit_id TEXT,
+        state_hash TEXT NOT NULL,
+        l0_digest TEXT NOT NULL DEFAULT '',
+        coverage TEXT NOT NULL DEFAULT 'L0_ONLY' CHECK (coverage IN ('L0_ONLY', 'L1_PARTIAL', 'L1_COMPLETE')),
+        node_count INTEGER NOT NULL DEFAULT 0,
+        edge_count INTEGER NOT NULL DEFAULT 0,
+        rebuilt_at TEXT NOT NULL
+      );`,
+      `CREATE TABLE IF NOT EXISTS kvcs_head_nodes (
+        node_id TEXT PRIMARY KEY,
+        layer TEXT NOT NULL CHECK (layer IN ('L0', 'L1')),
+        kind TEXT NOT NULL CHECK (kind IN ('document', 'entity')),
+        label TEXT NOT NULL,
+        entity_type TEXT,
+        doc_id TEXT,
+        canonical_path TEXT,
+        media_kind TEXT,
+        doc_status TEXT,
+        scope_id TEXT,
+        cluster_id TEXT,
+        cluster_ids_json TEXT NOT NULL DEFAULT '[]',
+        commit_id TEXT,
+        reveal_ordinal INTEGER,
+        degree INTEGER NOT NULL DEFAULT 0,
+        metadata_json TEXT NOT NULL DEFAULT '{}'
+      );`,
+      `CREATE INDEX IF NOT EXISTS idx_head_projection_nodes_layer_degree
+        ON kvcs_head_nodes(layer, degree DESC, node_id ASC);`,
+      `CREATE INDEX IF NOT EXISTS idx_head_projection_nodes_doc_id
+        ON kvcs_head_nodes(doc_id);`,
+      `CREATE TABLE IF NOT EXISTS kvcs_head_edges (
+        edge_id TEXT PRIMARY KEY,
+        layer TEXT NOT NULL CHECK (layer IN ('L0', 'L1')),
+        kind TEXT NOT NULL CHECK (kind IN ('doc_link', 'citation', 'assertion', 'identity_link')),
+        source_id TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        predicate TEXT NOT NULL,
+        tms_status TEXT NOT NULL CHECK (tms_status IN ('VALID', 'NEEDS_REVIEW', 'INVALIDATED')),
+        epistemic_status TEXT,
+        scope_id TEXT,
+        commit_id TEXT,
+        reveal_ordinal INTEGER,
+        doc_id TEXT,
+        evidence_json TEXT,
+        metadata_json TEXT NOT NULL DEFAULT '{}'
+      );`,
+      `CREATE INDEX IF NOT EXISTS idx_head_projection_edges_source
+        ON kvcs_head_edges(source_id, layer, tms_status);`,
+      `CREATE INDEX IF NOT EXISTS idx_head_projection_edges_target
+        ON kvcs_head_edges(target_id, layer, tms_status);`,
+      `CREATE INDEX IF NOT EXISTS idx_head_projection_edges_layer_status
+        ON kvcs_head_edges(layer, tms_status, edge_id);`,
     ],
   },
 ];

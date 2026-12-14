@@ -137,11 +137,13 @@ describe("kvcs_commit_parents DAG Table & Single-Writer Ledger Guard", () => {
       v1Adapter.close();
     }
 
-    // Open with VaultDatabase to trigger v2 migration + backfill.
+    // Open with VaultDatabase to trigger migrations (v2 backfill + v3 HEAD projection cache).
     const db = await openVaultDatabase({ filename: dbFile });
     try {
-      expect(db.getAppliedMigrations().map((m) => m.version)).toEqual([1, 2]);
-      expect(VAULT_SCHEMA_VERSION).toBe(2);
+      expect(db.getAppliedMigrations().map((m) => m.version)).toEqual([
+        1, 2, 3,
+      ]);
+      expect(VAULT_SCHEMA_VERSION).toBe(3);
 
       // Verify index exists.
       const parentIndex = db.adapter

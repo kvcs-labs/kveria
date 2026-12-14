@@ -70,6 +70,20 @@ export interface SourceChunkInput {
   readonly createdAt?: string;
 }
 
+/** Persisted source chunk row returned from `source_chunks`. */
+export interface SourceChunkRecord {
+  readonly chunkId: string;
+  readonly docId: string;
+  readonly chunkIndex: number;
+  readonly commitSeq: number;
+  readonly startOffset: number;
+  readonly endOffset: number;
+  readonly quoteSha256: string;
+  readonly content: string;
+  readonly tags: readonly string[];
+  readonly createdAt: string;
+}
+
 /** Full-text search match returned by `VaultDatabase.searchChunksFts`. */
 export interface FtsChunkHit {
   readonly chunkId: string;
@@ -246,6 +260,36 @@ export interface VaultDatabase {
   listLocatorsBySource(sourceRefId: string): readonly DocLocatorRecord[];
 
   /**
+   * Lists all document locators stored across all `SourceRef`s in deterministic order.
+   *
+   * @returns Ordered locator records across the Vault.
+   */
+  listAllLocators(): readonly DocLocatorRecord[];
+
+  /**
+   * Lists persisted chunks for a single document ordered by `chunk_index ASC`.
+   *
+   * @param docId Owning document identifier.
+   * @returns Ordered chunk records for `docId`.
+   */
+  listDocChunks(docId: string): readonly SourceChunkRecord[];
+
+  /**
+   * Lists all persisted chunks across the Vault ordered by `doc_id ASC, chunk_index ASC`.
+   *
+   * @returns Ordered chunk records across all tracked documents.
+   */
+  listAllSourceChunks(): readonly SourceChunkRecord[];
+
+  /**
+   * Drops all rows in the disposable materialized `HEAD` semantic projection cache
+   * (`kvcs_head_edges`, `kvcs_head_nodes`, `kvcs_head_projection_meta`).
+   *
+   * @throws {KvcsLedgerGuardError} If the database handle is read-only.
+   */
+  clearHeadProjectionCache(): void;
+
+  /**
    * Atomically replaces all indexed chunks for `docId` and synchronizes FTS5.
    *
    * @param docId Owning document identifier.
@@ -409,6 +453,21 @@ function mapLocatorRow(row: SqliteRow): DocLocatorRecord {
     status: String(row.status) as DocLocatorStatus,
     mediaKind: String(row.media_kind) as DocMediaKind,
     updatedAt: String(row.updated_at),
+  };
+}
+
+function mapSourceChunkRow(row: SqliteRow): SourceChunkRecord {
+  return {
+    chunkId: String(row.chunk_id),
+    docId: String(row.doc_id),
+    chunkIndex: Number(row.chunk_index),
+    commitSeq: Number(row.commit_seq),
+    startOffset: Number(row.start_offset),
+    endOffset: Number(row.end_offset),
+    quoteSha256: String(row.quote_sha256),
+    content: String(row.content),
+    tags: parseStringArrayJson(String(row.tags_json ?? "[]")),
+    createdAt: String(row.created_at),
   };
 }
 
@@ -791,6 +850,53 @@ export async function openVaultDatabase(
           )
           .all(sourceRefId);
         return rows.map(mapLocatorRow);
+      },
+
+      listAllLocators(): readonly DocLocatorRecord[] {
+        const rows = adapter
+          .prepare<SqliteRow>(
+            `SELECT * FROM doc_locators
+             ORDER BY canonical_path ASC, doc_id ASC`,
+          )
+          .all();
+        return rows.map(mapLocatorRow);
+      },
+
+      listDocChunks(docId: string): readonly SourceChunkRecord[] {
+        const rows = adapter
+          .prepare<SqliteRow>(
+            `SELECT chunk_id, doc_id, chunk_index, commit_seq, start_offset, end_offset, quote_sha256, content, tags_json, created_at
+             FROM source_chunks
+             WHERE doc_id = ?
+             ORDER BY chunk_index ASC`,
+          )
+          .all(docId);
+        return rows.map(mapSourceChunkRow);
+      },
+
+      listAllSourceChunks(): readonly SourceChunkRecord[] {
+        const rows = adapter
+          .prepare<SqliteRow>(
+            `SELECT chunk_id, doc_id, chunk_index, commit_seq, start_offset, end_offset, quote_sha256, content, tags_json, created_at
+             FROM source_chunks
+             ORDER BY doc_id ASC, chunk_index ASC`,
+          )
+          .all();
+        return rows.map(mapSourceChunkRow);
+      },
+
+      clearHeadProjectionCache(): void {
+        if (isReadonly) {
+          throw new KvcsLedgerGuardError(
+            "READONLY_LEDGER",
+            "Cannot clearHeadProjectionCache on a read-only VaultDatabase.",
+          );
+        }
+        adapter.transaction(() => {
+          adapter.prepare("DELETE FROM kvcs_head_edges").run();
+          adapter.prepare("DELETE FROM kvcs_head_nodes").run();
+          adapter.prepare("DELETE FROM kvcs_head_projection_meta").run();
+        });
       },
 
       replaceDocChunks(
