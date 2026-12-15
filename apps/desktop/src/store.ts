@@ -176,6 +176,7 @@ import {
   type SettingsSectionId,
   type VaultCreationViewKindUi,
   type VaultExplorerNode,
+  type VaultExternalChangeEventUi,
   type VaultLinkUpdateToast,
   type VaultMountStatusReportUi,
   type VaultSearchTier,
@@ -203,12 +204,25 @@ export interface PendingJumpLocation {
   readonly seq: number;
 }
 
+/** Per-note external conflict snapshot used by the 4-action conflict banner. */
+export interface NoteConflictState {
+  readonly detectedAt: string;
+  readonly source: "external-change" | "save-conflict";
+  readonly diskExists: boolean;
+  readonly diskSha256: string | null;
+  readonly diskText: string | null;
+  readonly showDiff: boolean;
+}
+
 /** Per-note-path editor buffer keeping split/multi-tab notes isolated. */
 export interface NoteBufferEntry {
   readonly text: string;
   readonly lastSavedText: string;
   readonly dirty: boolean;
   readonly lastSavedSha256?: string;
+  readonly externalConflict?: NoteConflictState;
+  readonly deletedOnDisk?: boolean;
+  readonly bufferId?: string;
 }
 
 /** Complete UI and workspace state managed by Zustand. */
@@ -435,6 +449,20 @@ export interface WorkbenchState {
   saveActiveNote: () => Promise<boolean>;
   saveNoteForPath: (notePath?: string | null) => Promise<boolean>;
   loadNotePathIntoBuffer: (notePath: string) => Promise<void>;
+  handleVaultExternalChange: (
+    event: VaultExternalChangeEventUi,
+  ) => Promise<void>;
+  toggleNoteConflictDiff: (notePath: string) => Promise<void>;
+  resolveNoteConflictReloadFromDisk: (notePath: string) => Promise<boolean>;
+  resolveNoteConflictOverwriteDisk: (notePath: string) => Promise<boolean>;
+  resolveNoteConflictSaveAsCopy: (notePath: string) => Promise<boolean>;
+  saveDeletedNoteBackToDisk: (notePath: string) => Promise<boolean>;
+  closeDeletedNoteTab: (
+    notePath: string,
+    tabKey?: string,
+    leafId?: string,
+  ) => void;
+  dismissNoteSaveNotice: () => void;
   setLivePreviewEnabled: (enabled: boolean) => void;
   toggleLivePreview: () => void;
   setCursorUtf8Offset: (offset: number) => void;
@@ -1403,103 +1431,138 @@ function isPathInsideScope(
   );
 }
 
-function remapLayoutNodeNotePaths(
+function remapTabNotePath(
+  tab: PanelTabItem,
+  oldPath: string,
+  newPath: string,
+  isDirectory: boolean,
+): PanelTabItem {
+  if (tab.kind !== "notes" || tab.notePath === undefined) {
+    return tab;
+  }
+  const mappedPath = rewriteRenamedPathKey(
+    tab.notePath,
+    oldPath,
+    newPath,
+    isDirectory,
+  );
+  if (mappedPath === tab.notePath) {
+    return tab;
+  }
+  const nextTitle = mappedPath.split(/[\\/]/).pop() ?? tab.title;
+  const nextKey =
+    tab.key === `note:${tab.notePath}` ? `note:${mappedPath}` : tab.key;
+  return {
+    ...tab,
+    key: nextKey,
+    title: nextTitle,
+    notePath: mappedPath,
+  };
+}
+
+function remapLayoutNodePaths(
   node: LayoutNode,
   oldPath: string,
   newPath: string,
   isDirectory: boolean,
 ): LayoutNode {
   if (node.type === "split") {
-    return {
-      ...node,
-      first: remapLayoutNodeNotePaths(
-        node.first,
-        oldPath,
-        newPath,
-        isDirectory,
-      ),
-      second: remapLayoutNodeNotePaths(
-        node.second,
-        oldPath,
-        newPath,
-        isDirectory,
-      ),
-    };
-  }
-  let changed = false;
-  const nextTabs = node.tabs.map((tab) => {
-    if (tab.kind !== "notes" || tab.notePath === undefined) {
-      return tab;
-    }
-    const mapped = rewriteRenamedPathKey(
-      tab.notePath,
+    const nextFirst = remapLayoutNodePaths(
+      node.first,
       oldPath,
       newPath,
       isDirectory,
     );
-    if (mapped === tab.notePath) {
-      return tab;
+    const nextSecond = remapLayoutNodePaths(
+      node.second,
+      oldPath,
+      newPath,
+      isDirectory,
+    );
+    if (nextFirst === node.first && nextSecond === node.second) {
+      return node;
     }
-    changed = true;
-    const baseName = mapped.split(/[\\/]/).pop() ?? tab.title;
     return {
-      ...tab,
-      notePath: mapped,
-      title: baseName,
-      ...(tab.key === `note:${tab.notePath}` ? { key: `note:${mapped}` } : {}),
+      ...node,
+      first: nextFirst,
+      second: nextSecond,
     };
+  }
+
+  let changed = false;
+  let nextActiveKey = node.activeTabKey;
+  const nextTabs = node.tabs.map((tab) => {
+    const mapped = remapTabNotePath(tab, oldPath, newPath, isDirectory);
+    if (mapped !== tab) {
+      changed = true;
+      if (node.activeTabKey === tab.key) {
+        nextActiveKey = mapped.key;
+      }
+    }
+    return mapped;
   });
+
   if (!changed) {
     return node;
   }
-  const activeTab = node.tabs.find((t) => t.key === node.activeTabKey);
-  const mappedActiveKey =
-    activeTab?.kind === "notes" &&
-    activeTab.notePath !== undefined &&
-    activeTab.key === `note:${activeTab.notePath}`
-      ? `note:${rewriteRenamedPathKey(activeTab.notePath, oldPath, newPath, isDirectory)}`
-      : node.activeTabKey;
   return {
     ...node,
     tabs: nextTabs,
-    activeTabKey: mappedActiveKey,
+    activeTabKey: nextActiveKey,
   };
 }
 
-function remapWorkspaceLayoutNotePaths(
+function remapWorkspaceLayoutPaths(
   layout: WorkspaceLayoutState,
   oldPath: string,
   newPath: string,
   isDirectory: boolean,
 ): WorkspaceLayoutState {
-  const mapTab = (tab: PanelTabItem): PanelTabItem => {
-    if (tab.kind !== "notes" || tab.notePath === undefined) {
-      return tab;
-    }
-    const mapped = rewriteRenamedPathKey(
-      tab.notePath,
+  const nextRoot = remapLayoutNodePaths(
+    layout.root,
+    oldPath,
+    newPath,
+    isDirectory,
+  );
+  let floatingChanged = false;
+  const nextFloating = layout.floatingPanels.map((panel) => {
+    const mappedTab = remapTabNotePath(
+      panel.tab,
       oldPath,
       newPath,
       isDirectory,
     );
-    if (mapped === tab.notePath) {
-      return tab;
+    if (mappedTab !== panel.tab) {
+      floatingChanged = true;
+      return { ...panel, tab: mappedTab };
     }
-    return {
-      ...tab,
-      notePath: mapped,
-      title: mapped.split(/[\\/]/).pop() ?? tab.title,
-      ...(tab.key === `note:${tab.notePath}` ? { key: `note:${mapped}` } : {}),
-    };
-  };
+    return panel;
+  });
+  let scratchpadChanged = false;
+  let nextActiveScratchKey = layout.activeScratchpadTabKey;
+  const nextScratch = layout.scratchpadTabs.map((tab) => {
+    const mapped = remapTabNotePath(tab, oldPath, newPath, isDirectory);
+    if (mapped !== tab) {
+      scratchpadChanged = true;
+      if (layout.activeScratchpadTabKey === tab.key) {
+        nextActiveScratchKey = mapped.key;
+      }
+    }
+    return mapped;
+  });
+  if (nextRoot === layout.root && !floatingChanged && !scratchpadChanged) {
+    return layout;
+  }
   return {
     ...layout,
-    root: remapLayoutNodeNotePaths(layout.root, oldPath, newPath, isDirectory),
-    scratchpadTabs: layout.scratchpadTabs.map(mapTab),
-    floatingPanels: layout.floatingPanels.map((fp) => ({
-      ...fp,
-      tab: mapTab(fp.tab),
-    })),
+    root: nextRoot,
+    ...(floatingChanged ? { floatingPanels: nextFloating } : {}),
+    ...(scratchpadChanged
+      ? {
+          scratchpadTabs: nextScratch,
+          activeScratchpadTabKey: nextActiveScratchKey,
+        }
+      : {}),
   };
 }
 
@@ -1663,9 +1726,14 @@ function remapRenamedVaultState(
   isDirectory: boolean,
 ): Pick<
   WorkbenchState,
-  "noteBuffersByPath" | "itemCustomizations" | "fileGroups" | "workspaceLayout"
+  | "noteBuffersByPath"
+  | "itemCustomizations"
+  | "fileGroups"
+  | "workspaceLayout"
+  | "layoutHistory"
 > & {
   readonly activeNotePath?: string;
+  readonly pendingJumpLocation?: PendingJumpLocation;
   readonly profile?: WorkbenchState["profile"];
 } {
   const nextBuffers: Record<
@@ -1689,16 +1757,25 @@ function remapRenamedVaultState(
       ),
     }),
   );
-  const nextLayout = remapWorkspaceLayoutNotePaths(
+  const mappedActiveNotePath =
+    prev.activeNotePath !== null
+      ? rewriteRenamedPathKey(
+          prev.activeNotePath,
+          oldPath,
+          newPath,
+          isDirectory,
+        )
+      : null;
+  const nextWorkspaceLayout = remapWorkspaceLayoutPaths(
     prev.workspaceLayout,
     oldPath,
     newPath,
     isDirectory,
   );
-  const mappedActiveNotePath =
-    prev.activeNotePath !== null
+  const mappedJumpPath =
+    prev.pendingJumpLocation !== null
       ? rewriteRenamedPathKey(
-          prev.activeNotePath,
+          prev.pendingJumpLocation.notePath,
           oldPath,
           newPath,
           isDirectory,
@@ -1709,10 +1786,24 @@ function remapRenamedVaultState(
     mappedActiveNotePath !== prev.activeNotePath
       ? { activeNotePath: mappedActiveNotePath }
       : {}),
+    ...(mappedJumpPath !== null &&
+    prev.pendingJumpLocation !== null &&
+    mappedJumpPath !== prev.pendingJumpLocation.notePath
+      ? {
+          pendingJumpLocation: {
+            ...prev.pendingJumpLocation,
+            notePath: mappedJumpPath,
+          },
+        }
+      : {}),
     noteBuffersByPath: nextBuffers,
     itemCustomizations: nextCustomizations,
     fileGroups: nextGroups,
-    workspaceLayout: nextLayout,
+    workspaceLayout: nextWorkspaceLayout,
+    layoutHistory:
+      nextWorkspaceLayout !== prev.workspaceLayout
+        ? { ...prev.layoutHistory, present: nextWorkspaceLayout }
+        : prev.layoutHistory,
     ...(prev.profile !== null
       ? {
           profile: {
@@ -1722,6 +1813,313 @@ function remapRenamedVaultState(
           },
         }
       : {}),
+  };
+}
+
+function isFileMissingError(error: unknown): boolean {
+  if (error !== null && typeof error === "object") {
+    const code = (error as { readonly code?: unknown }).code;
+    if (code === "FILE_NOT_FOUND" || code === "ENOENT") {
+      return true;
+    }
+    const msg = (error as { readonly message?: unknown }).message;
+    if (typeof msg === "string" && /not found|enoent|no such file/i.test(msg)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function buildConflictCopyFileName(notePath: string): string {
+  const baseName = notePath.split(/[\\/]/).pop()?.trim() || "note.md";
+  const dotIdx = baseName.lastIndexOf(".");
+  if (dotIdx > 0) {
+    return `${baseName.slice(0, dotIdx)}.conflict${baseName.slice(dotIdx)}`;
+  }
+  return `${baseName}.conflict`;
+}
+
+function isStandardNoteExtension(fileName: string): boolean {
+  const lower = fileName.toLowerCase();
+  return (
+    lower.endsWith(".md") ||
+    lower.endsWith(".markdown") ||
+    lower.endsWith(".txt")
+  );
+}
+
+function findNodeByIdInTree(
+  nodes: readonly VaultExplorerNode[],
+  nodeId: string,
+): VaultExplorerNode | null {
+  for (const node of nodes) {
+    if (node.id === nodeId) {
+      return node;
+    }
+    if (node.children !== undefined) {
+      const nested = findNodeByIdInTree(node.children, nodeId);
+      if (nested !== null) {
+        return nested;
+      }
+    }
+  }
+  return null;
+}
+
+function resolveVaultExternalPath(
+  state: WorkbenchState,
+  sourceRefId: string,
+  rawPathOrRel: string | undefined,
+): string | null {
+  if (rawPathOrRel === undefined) {
+    return null;
+  }
+  const normalizedInput = rawPathOrRel.trim().replace(/\\/g, "/");
+  if (normalizedInput.length === 0) {
+    return null;
+  }
+  if (
+    Object.hasOwn(state.noteBuffersByPath, normalizedInput) ||
+    state.activeNotePath === normalizedInput
+  ) {
+    return normalizedInput;
+  }
+  for (const leaf of collectLeaves(state.workspaceLayout.root)) {
+    for (const tab of leaf.tabs) {
+      if (tab.kind === "notes" && tab.notePath === normalizedInput) {
+        return normalizedInput;
+      }
+    }
+  }
+
+  if (
+    normalizedInput.startsWith("/") ||
+    /^[A-Za-z]:\//.test(normalizedInput) ||
+    normalizedInput.startsWith("$KVERIA_VAULT_PATH") ||
+    normalizedInput.startsWith("memory://")
+  ) {
+    return normalizedInput;
+  }
+
+  const rel = normalizedInput.replace(/^(\.\/|\/)+/, "");
+  if (rel.length === 0) {
+    return null;
+  }
+  const exactNode = findNodeByIdInTree(
+    state.explorerSources,
+    `node:${sourceRefId}:${rel}`,
+  );
+  if (exactNode !== null) {
+    return exactNode.path;
+  }
+
+  const rootNode = state.explorerSources.find(
+    (node) => node.sourceRefId === sourceRefId && node.parentId === null,
+  );
+  if (rootNode !== undefined && !rootNode.path.startsWith("./")) {
+    return `${rootNode.path.replace(/[\\/]+$/, "")}/${rel}`;
+  }
+
+  const mountResolved = state.vaultMountReport?.sources.find(
+    (src) => src.sourceRefId === sourceRefId && src.resolvedPath !== undefined,
+  )?.resolvedPath;
+  if (mountResolved !== undefined) {
+    return `${mountResolved.replace(/[\\/]+$/, "")}/${rel}`;
+  }
+
+  const manifestSource = state.activeVault?.sources.find(
+    (src) => src.id === sourceRefId,
+  );
+  if (
+    manifestSource !== undefined &&
+    (manifestSource.rootUri.startsWith("/") ||
+      /^[A-Za-z]:[\\/]/.test(manifestSource.rootUri) ||
+      manifestSource.rootUri.startsWith("$KVERIA_VAULT_PATH"))
+  ) {
+    return `${manifestSource.rootUri.replace(/[\\/]+$/, "")}/${rel}`;
+  }
+
+  const openMatches = new Set<string>();
+  const suffix = `/${rel}`;
+  for (const key of Object.keys(state.noteBuffersByPath)) {
+    if (key === rel || key.endsWith(suffix)) {
+      openMatches.add(key);
+    }
+  }
+  if (
+    state.activeNotePath !== null &&
+    (state.activeNotePath === rel || state.activeNotePath.endsWith(suffix))
+  ) {
+    openMatches.add(state.activeNotePath);
+  }
+  for (const leaf of collectLeaves(state.workspaceLayout.root)) {
+    for (const tab of leaf.tabs) {
+      if (
+        tab.kind === "notes" &&
+        tab.notePath !== undefined &&
+        (tab.notePath === rel || tab.notePath.endsWith(suffix))
+      ) {
+        openMatches.add(tab.notePath);
+      }
+    }
+  }
+  if (openMatches.size === 1) {
+    return [...openMatches][0]!;
+  }
+
+  return rel;
+}
+
+function collectLayoutNotePaths(layout: WorkspaceLayoutState): Set<string> {
+  const openPaths = new Set<string>();
+  for (const leaf of collectLeaves(layout.root)) {
+    for (const tab of leaf.tabs) {
+      if (tab.kind === "notes" && tab.notePath !== undefined) {
+        openPaths.add(tab.notePath);
+      }
+    }
+  }
+  for (const panel of layout.floatingPanels) {
+    if (panel.tab.kind === "notes" && panel.tab.notePath !== undefined) {
+      openPaths.add(panel.tab.notePath);
+    }
+  }
+  for (const tab of layout.scratchpadTabs) {
+    if (tab.kind === "notes" && tab.notePath !== undefined) {
+      openPaths.add(tab.notePath);
+    }
+  }
+  return openPaths;
+}
+
+function collectOpenNotePaths(state: WorkbenchState): Set<string> {
+  const openPaths = collectLayoutNotePaths(state.workspaceLayout);
+  for (const key of Object.keys(state.noteBuffersByPath)) {
+    openPaths.add(key);
+  }
+  if (state.activeNotePath !== null) {
+    openPaths.add(state.activeNotePath);
+  }
+  return openPaths;
+}
+
+function clearSoleNoteTabInLeaf(
+  node: LayoutNode,
+  notePath: string,
+  explicitTabKey?: string,
+  explicitLeafId?: string,
+): LayoutNode {
+  if (node.type === "split") {
+    const nextFirst = clearSoleNoteTabInLeaf(
+      node.first,
+      notePath,
+      explicitTabKey,
+      explicitLeafId,
+    );
+    const nextSecond = clearSoleNoteTabInLeaf(
+      node.second,
+      notePath,
+      explicitTabKey,
+      explicitLeafId,
+    );
+    return nextFirst === node.first && nextSecond === node.second
+      ? node
+      : { ...node, first: nextFirst, second: nextSecond };
+  }
+  if (explicitLeafId !== undefined && node.id !== explicitLeafId) {
+    return node;
+  }
+  let changed = false;
+  let nextActiveKey = node.activeTabKey;
+  const nextTabs = node.tabs.map((tab) => {
+    const matches =
+      tab.kind === "notes" &&
+      (explicitTabKey !== undefined
+        ? tab.key === explicitTabKey
+        : tab.notePath === notePath);
+    if (matches) {
+      changed = true;
+      const { notePath: _omitted, ...rest } = tab;
+      const resetKey = "tab-notes";
+      if (node.activeTabKey === tab.key) {
+        nextActiveKey = resetKey;
+      }
+      return {
+        ...rest,
+        key: resetKey,
+        title: "Knowledge View",
+      };
+    }
+    return tab;
+  });
+  return changed
+    ? { ...node, tabs: nextTabs, activeTabKey: nextActiveKey }
+    : node;
+}
+
+function removeDeletedPathFromLayout(
+  layout: WorkspaceLayoutState,
+  notePath: string,
+  explicitTabKey?: string,
+  explicitLeafId?: string,
+): WorkspaceLayoutState {
+  let nextLayout = layout;
+  const hasExplicitTarget =
+    explicitTabKey !== undefined || explicitLeafId !== undefined;
+  const leaves = collectLeaves(nextLayout.root);
+  for (const leaf of leaves) {
+    if (explicitLeafId !== undefined && leaf.id !== explicitLeafId) {
+      continue;
+    }
+    const matchingTabs = leaf.tabs.filter(
+      (tab) =>
+        tab.kind === "notes" &&
+        (explicitTabKey !== undefined
+          ? tab.key === explicitTabKey
+          : tab.notePath === notePath),
+    );
+    for (const matchTab of matchingTabs) {
+      const currentLeaves = collectLeaves(nextLayout.root);
+      const currentLeaf = findLeafById(nextLayout.root, leaf.id);
+      if (
+        currentLeaf !== null &&
+        (currentLeaf.tabs.length > 1 || currentLeaves.length > 1)
+      ) {
+        nextLayout = closeTabOrLeaf(nextLayout, leaf.id, matchTab.key);
+      }
+    }
+  }
+
+  const cleanedRoot = clearSoleNoteTabInLeaf(
+    nextLayout.root,
+    notePath,
+    explicitTabKey,
+    explicitLeafId,
+  );
+  if (hasExplicitTarget) {
+    return cleanedRoot === nextLayout.root
+      ? nextLayout
+      : { ...nextLayout, root: cleanedRoot };
+  }
+
+  const nextFloating = nextLayout.floatingPanels.filter(
+    (panel) => !(panel.tab.kind === "notes" && panel.tab.notePath === notePath),
+  );
+  const nextScratch = nextLayout.scratchpadTabs.filter(
+    (tab) => !(tab.kind === "notes" && tab.notePath === notePath),
+  );
+  const nextActiveScratch = nextScratch.some(
+    (t) => t.key === nextLayout.activeScratchpadTabKey,
+  )
+    ? nextLayout.activeScratchpadTabKey
+    : (nextScratch[0]?.key ?? null);
+
+  return {
+    ...nextLayout,
+    root: cleanedRoot,
+    floatingPanels: nextFloating,
+    scratchpadTabs: nextScratch,
+    activeScratchpadTabKey: nextActiveScratch,
   };
 }
 
@@ -2193,12 +2591,44 @@ export function createWorkbenchStore(
     initial.activeDocumentText ?? DEFAULT_WORKBENCH_DOCUMENT;
   const initialEvidenceCards = initial.evidenceCards ?? [];
   let nextJumpSeq = 0;
+  let nextBufferSeq = 0;
   let latestVaultGrepReqSeq = 0;
   let latestGraphProjectReqSeq = 0;
   let latestQcceQueryReqSeq = 0;
   let nextSynthesisSeq = 0;
   let nextAgentSeq = 0;
+  let externalChangeQueue: Promise<void> = Promise.resolve();
   const cancelledAgentRunIds = new Set<string>();
+
+  const allocateBufferId = (): string => {
+    nextBufferSeq += 1;
+    return `buf-${nextBufferSeq}`;
+  };
+
+  const upsertNoteBufferPreservingSyncMeta = (
+    existing: NoteBufferEntry | undefined,
+    nextValues: {
+      readonly text: string;
+      readonly lastSavedText: string;
+      readonly dirty: boolean;
+      readonly lastSavedSha256?: string;
+    },
+  ): NoteBufferEntry => {
+    const sha = nextValues.lastSavedSha256 ?? existing?.lastSavedSha256;
+    return {
+      text: nextValues.text,
+      lastSavedText: nextValues.lastSavedText,
+      dirty: nextValues.dirty,
+      bufferId: existing?.bufferId ?? allocateBufferId(),
+      ...(sha !== undefined ? { lastSavedSha256: sha } : {}),
+      ...(existing?.externalConflict !== undefined
+        ? { externalConflict: existing.externalConflict }
+        : {}),
+      ...(existing?.deletedOnDisk !== undefined
+        ? { deletedOnDisk: existing.deletedOnDisk }
+        : {}),
+    };
+  };
 
   const createAgentId = (prefix: string): string => {
     nextAgentSeq += 1;
@@ -2457,6 +2887,9 @@ export function createWorkbenchStore(
                       text: nextDoc,
                       lastSavedText: nextDoc,
                       dirty: false,
+                      bufferId:
+                        prev.noteBuffersByPath[nextPath]?.bufferId ??
+                        allocateBufferId(),
                       ...(nextSha256 !== undefined
                         ? { lastSavedSha256: nextSha256 }
                         : {}),
@@ -2467,6 +2900,34 @@ export function createWorkbenchStore(
           }
         : {}),
     }));
+  };
+
+  const refreshExplorerTreeNonDestructive = async (
+    bridge: KveriaRendererBridge,
+    vaultId: string,
+  ): Promise<void> => {
+    if (bridge.scanVaultTree === undefined) {
+      return;
+    }
+    const scanned = await bridge.scanVaultTree({ vaultId });
+    set((prev) => {
+      if (prev.activeVault?.id !== vaultId) {
+        return prev;
+      }
+      const matchedActive =
+        prev.activeNotePath !== null
+          ? findNodeByPathInTree(scanned.nodes, prev.activeNotePath)
+          : null;
+      return {
+        explorerSources: scanned.nodes,
+        ...(scanned.mountReport !== undefined
+          ? { vaultMountReport: scanned.mountReport }
+          : {}),
+        ...(matchedActive !== null
+          ? { activeExplorerNodeId: matchedActive.id }
+          : {}),
+      };
+    });
   };
 
   const syncNoteSelectionFromTab = (tab: PanelTabItem | undefined): void => {
@@ -2512,11 +2973,14 @@ export function createWorkbenchStore(
         : {}),
       noteBuffersByPath: {
         ...prev.noteBuffersByPath,
-        [targetPath]: {
-          text: fallbackText,
-          lastSavedText: fallbackText,
-          dirty: false,
-        },
+        [targetPath]: upsertNoteBufferPreservingSyncMeta(
+          prev.noteBuffersByPath[targetPath],
+          {
+            text: fallbackText,
+            lastSavedText: fallbackText,
+            dirty: false,
+          },
+        ),
       },
     }));
 
@@ -3110,11 +3574,14 @@ export function createWorkbenchStore(
           set((prev) => ({
             noteBuffersByPath: {
               ...prev.noteBuffersByPath,
-              [node.path]: {
-                text: seedText,
-                lastSavedText: seedText,
-                dirty: false,
-              },
+              [node.path]: upsertNoteBufferPreservingSyncMeta(
+                prev.noteBuffersByPath[node.path],
+                {
+                  text: seedText,
+                  lastSavedText: seedText,
+                  dirty: false,
+                },
+              ),
             },
           }));
         }
@@ -3405,6 +3872,7 @@ export function createWorkbenchStore(
               text: memoryDoc,
               lastSavedText: memoryDoc,
               dirty: false,
+              bufferId: allocateBufferId(),
             },
           },
         }));
@@ -3954,8 +4422,15 @@ export function createWorkbenchStore(
                   text,
                   lastSavedText: lastSaved,
                   dirty,
+                  bufferId: existing?.bufferId ?? allocateBufferId(),
                   ...(existing?.lastSavedSha256 !== undefined
                     ? { lastSavedSha256: existing.lastSavedSha256 }
+                    : {}),
+                  ...(existing?.externalConflict !== undefined
+                    ? { externalConflict: existing.externalConflict }
+                    : {}),
+                  ...(existing?.deletedOnDisk !== undefined
+                    ? { deletedOnDisk: existing.deletedOnDisk }
                     : {}),
                 },
               },
@@ -4022,9 +4497,15 @@ export function createWorkbenchStore(
               filePath: notePath,
             });
             set((prev) => {
+              const existingByRes = prev.noteBuffersByPath[res.filePath];
+              const existingByNote = prev.noteBuffersByPath[notePath];
               if (
-                prev.noteBuffersByPath[res.filePath]?.dirty === true ||
-                prev.noteBuffersByPath[notePath]?.dirty === true
+                existingByRes?.dirty === true ||
+                existingByNote?.dirty === true ||
+                existingByRes?.deletedOnDisk === true ||
+                existingByNote?.deletedOnDisk === true ||
+                existingByRes?.externalConflict !== undefined ||
+                existingByNote?.externalConflict !== undefined
               ) {
                 return prev;
               }
@@ -4035,6 +4516,10 @@ export function createWorkbenchStore(
                 prev.pendingJumpLocation !== null &&
                 (prev.pendingJumpLocation.notePath === res.filePath ||
                   prev.pendingJumpLocation.notePath === notePath);
+              const stableBufferId =
+                existingByRes?.bufferId ??
+                existingByNote?.bufferId ??
+                allocateBufferId();
               return {
                 noteBuffersByPath: {
                   ...prev.noteBuffersByPath,
@@ -4042,6 +4527,7 @@ export function createWorkbenchStore(
                     text: res.content,
                     lastSavedText: res.content,
                     dirty: false,
+                    bufferId: stableBufferId,
                     ...(res.sha256 !== undefined
                       ? { lastSavedSha256: res.sha256 }
                       : {}),
@@ -4050,6 +4536,7 @@ export function createWorkbenchStore(
                     text: res.content,
                     lastSavedText: res.content,
                     dirty: false,
+                    bufferId: stableBufferId,
                     ...(res.sha256 !== undefined
                       ? { lastSavedSha256: res.sha256 }
                       : {}),
@@ -4085,18 +4572,23 @@ export function createWorkbenchStore(
         if (matchingNode?.documentText !== undefined) {
           const docText = matchingNode.documentText;
           set((prev) => {
-            if (prev.noteBuffersByPath[notePath]?.dirty === true) {
+            const existing = prev.noteBuffersByPath[notePath];
+            if (
+              existing?.dirty === true ||
+              existing?.deletedOnDisk === true ||
+              existing?.externalConflict !== undefined
+            ) {
               return prev;
             }
             const isCurrent = prev.activeNotePath === notePath;
             return {
               noteBuffersByPath: {
                 ...prev.noteBuffersByPath,
-                [notePath]: {
+                [notePath]: upsertNoteBufferPreservingSyncMeta(existing, {
                   text: docText,
                   lastSavedText: docText,
                   dirty: false,
-                },
+                }),
               },
               ...(isCurrent
                 ? {
@@ -4115,6 +4607,12 @@ export function createWorkbenchStore(
         const targetPath = notePath ?? state.activeNotePath;
         const targetEntry =
           targetPath !== null ? state.noteBuffersByPath[targetPath] : undefined;
+        if (
+          targetEntry?.externalConflict !== undefined ||
+          targetEntry?.deletedOnDisk === true
+        ) {
+          return false;
+        }
         const contentToSave =
           targetEntry?.text ??
           (targetPath === state.activeNotePath || notePath === undefined
@@ -4141,12 +4639,120 @@ export function createWorkbenchStore(
               reconcile: true,
             });
             if (saveRes?.conflict === true || saveRes?.ok === false) {
-              set({
-                savingNote: false,
-                recoveryError: sanitizeUserErrorMessage(
-                  { code: saveRes.code ?? "SAVE_CONFLICT" },
-                  state.locale,
-                ),
+              if (
+                saveRes.diskExists === false ||
+                saveRes.reason === "file_missing"
+              ) {
+                set((prev) => {
+                  const existingBuf = prev.noteBuffersByPath[targetPath];
+                  const resolvedText = existingBuf?.text ?? contentToSave;
+                  const resolvedLastSaved =
+                    existingBuf?.lastSavedText ??
+                    (targetPath === prev.activeNotePath
+                      ? prev.lastSavedDocumentText
+                      : resolvedText);
+                  return {
+                    savingNote: false,
+                    recoveryError: sanitizeUserErrorMessage(
+                      { code: saveRes.code ?? "SAVE_CONFLICT" },
+                      prev.locale,
+                    ),
+                    noteBuffersByPath: {
+                      ...prev.noteBuffersByPath,
+                      [targetPath]: {
+                        text: resolvedText,
+                        lastSavedText: resolvedLastSaved,
+                        dirty: existingBuf?.dirty ?? prev.noteDirty,
+                        bufferId: existingBuf?.bufferId ?? allocateBufferId(),
+                        ...(existingBuf?.lastSavedSha256 !== undefined
+                          ? { lastSavedSha256: existingBuf.lastSavedSha256 }
+                          : {}),
+                        deletedOnDisk: true,
+                      },
+                    },
+                  };
+                });
+                return false;
+              }
+
+              let diskContent: string | null = null;
+              let diskSha256: string | null = saveRes.currentSha256 ?? null;
+              if (bridge.readNote !== undefined) {
+                try {
+                  const diskRead = await bridge.readNote({
+                    vaultId: state.activeVault.id,
+                    filePath: targetPath,
+                  });
+                  diskContent = diskRead.content;
+                  diskSha256 = diskRead.sha256 ?? diskSha256;
+                } catch (readErr: unknown) {
+                  if (isFileMissingError(readErr)) {
+                    set((prev) => {
+                      const existingBuf = prev.noteBuffersByPath[targetPath];
+                      return {
+                        savingNote: false,
+                        recoveryError: sanitizeUserErrorMessage(
+                          { code: saveRes.code ?? "SAVE_CONFLICT" },
+                          prev.locale,
+                        ),
+                        noteBuffersByPath: {
+                          ...prev.noteBuffersByPath,
+                          [targetPath]: {
+                            text: existingBuf?.text ?? contentToSave,
+                            lastSavedText:
+                              existingBuf?.lastSavedText ?? contentToSave,
+                            dirty: existingBuf?.dirty ?? prev.noteDirty,
+                            bufferId:
+                              existingBuf?.bufferId ?? allocateBufferId(),
+                            ...(existingBuf?.lastSavedSha256 !== undefined
+                              ? { lastSavedSha256: existingBuf.lastSavedSha256 }
+                              : {}),
+                            deletedOnDisk: true,
+                          },
+                        },
+                      };
+                    });
+                    return false;
+                  }
+                }
+              }
+
+              set((prev) => {
+                const existingBuf = prev.noteBuffersByPath[targetPath];
+                const resolvedText = existingBuf?.text ?? contentToSave;
+                const resolvedLastSaved =
+                  existingBuf?.lastSavedText ??
+                  (targetPath === prev.activeNotePath
+                    ? prev.lastSavedDocumentText
+                    : resolvedText);
+                return {
+                  savingNote: false,
+                  recoveryError: sanitizeUserErrorMessage(
+                    { code: saveRes.code ?? "SAVE_CONFLICT" },
+                    prev.locale,
+                  ),
+                  noteBuffersByPath: {
+                    ...prev.noteBuffersByPath,
+                    [targetPath]: {
+                      text: resolvedText,
+                      lastSavedText: resolvedLastSaved,
+                      dirty: existingBuf?.dirty ?? prev.noteDirty,
+                      bufferId: existingBuf?.bufferId ?? allocateBufferId(),
+                      ...(existingBuf?.lastSavedSha256 !== undefined
+                        ? { lastSavedSha256: existingBuf.lastSavedSha256 }
+                        : {}),
+                      externalConflict: {
+                        detectedAt: new Date().toISOString(),
+                        source: "save-conflict",
+                        diskExists: true,
+                        diskSha256,
+                        diskText: diskContent,
+                        showDiff:
+                          existingBuf?.externalConflict?.showDiff ?? false,
+                      },
+                    },
+                  },
+                };
               });
               return false;
             }
@@ -4163,6 +4769,9 @@ export function createWorkbenchStore(
                   text: contentToSave,
                   lastSavedText: contentToSave,
                   dirty: false,
+                  bufferId:
+                    prev.noteBuffersByPath[targetPath]?.bufferId ??
+                    allocateBufferId(),
                   ...(nextSha256 !== undefined
                     ? { lastSavedSha256: nextSha256 }
                     : {}),
@@ -4240,6 +4849,1329 @@ export function createWorkbenchStore(
       },
 
       saveActiveNote: async () => get().saveNoteForPath(get().activeNotePath),
+
+      dismissNoteSaveNotice: () => {
+        set({ noteSaveNotice: null });
+      },
+
+      handleVaultExternalChange: (event) => {
+        const run = externalChangeQueue
+          .catch(() => undefined)
+          .then(async () => {
+            const initial = get();
+            if (
+              initial.activeVault === null ||
+              event.vaultId !== initial.activeVault.id
+            ) {
+              return;
+            }
+            const vaultId = initial.activeVault.id;
+            const bridge = getKveriaBridge();
+            const t = getWorkbenchTranslations(initial.locale);
+
+            // 1. Apply reconciled moves/renames first (deduplicated) so oldPath is not treated as deleted.
+            const relocations: Array<{
+              readonly oldPath: string;
+              readonly newPath: string;
+              movedAndEdited: boolean;
+            }> = [];
+            const relocationIndexByPair = new Map<string, number>();
+            const relocatedOldPaths = new Set<string>();
+            const relocatedNewPaths = new Map<string, boolean>();
+
+            const addRelocation = (
+              oldPath: string | null,
+              newPath: string | null,
+              movedAndEdited: boolean,
+            ): void => {
+              if (oldPath === null || newPath === null || oldPath === newPath) {
+                return;
+              }
+              const pairKey = `${oldPath}->${newPath}`;
+              const existingIdx = relocationIndexByPair.get(pairKey);
+              if (existingIdx !== undefined) {
+                if (movedAndEdited) {
+                  relocations[existingIdx]!.movedAndEdited = true;
+                  relocatedNewPaths.set(newPath, true);
+                }
+                return;
+              }
+              relocationIndexByPair.set(pairKey, relocations.length);
+              relocations.push({ oldPath, newPath, movedAndEdited });
+              relocatedOldPaths.add(oldPath);
+              relocatedNewPaths.set(newPath, movedAndEdited);
+            };
+
+            for (const pair of event.reconcile?.relocated ?? []) {
+              const oldPath = resolveVaultExternalPath(
+                initial,
+                pair.previousSourceRefId ?? pair.sourceRefId,
+                pair.oldPath,
+              );
+              const newPath = resolveVaultExternalPath(
+                initial,
+                pair.sourceRefId,
+                pair.newPath,
+              );
+              addRelocation(oldPath, newPath, pair.movedAndEdited === true);
+            }
+
+            for (const item of event.reconcile?.changes ?? []) {
+              if (
+                item.action !== "relocated" &&
+                item.action !== "moved-and-edited"
+              ) {
+                continue;
+              }
+              const oldPath =
+                item.oldPath !== undefined
+                  ? resolveVaultExternalPath(
+                      initial,
+                      item.previousSourceRefId ?? item.sourceRefId,
+                      item.oldPath,
+                    )
+                  : resolveVaultExternalPath(
+                      initial,
+                      item.previousSourceRefId ?? item.sourceRefId,
+                      item.previousRelativePath,
+                    );
+              const newPath =
+                item.newPath !== undefined
+                  ? resolveVaultExternalPath(
+                      initial,
+                      item.sourceRefId,
+                      item.newPath,
+                    )
+                  : resolveVaultExternalPath(
+                      initial,
+                      item.sourceRefId,
+                      item.relativePath,
+                    );
+              addRelocation(
+                oldPath,
+                newPath,
+                item.action === "moved-and-edited",
+              );
+            }
+
+            if (relocations.length > 0) {
+              set((prev) => {
+                if (prev.activeVault?.id !== vaultId) {
+                  return prev;
+                }
+                let nextState: WorkbenchState = prev;
+                let touchedOpenBuffer = false;
+                const openBefore = collectOpenNotePaths(prev);
+                for (const rel of relocations) {
+                  if (openBefore.has(rel.oldPath)) {
+                    touchedOpenBuffer = true;
+                  }
+                  const remapped = remapRenamedVaultState(
+                    nextState,
+                    rel.oldPath,
+                    rel.newPath,
+                    false,
+                  );
+                  const nextBuffers = { ...remapped.noteBuffersByPath };
+                  const movedBuf = nextBuffers[rel.newPath];
+                  if (movedBuf?.deletedOnDisk === true) {
+                    const { deletedOnDisk: _cleared, ...restBuf } = movedBuf;
+                    nextBuffers[rel.newPath] = restBuf;
+                  }
+                  nextState = {
+                    ...nextState,
+                    ...remapped,
+                    noteBuffersByPath: nextBuffers,
+                  };
+                }
+                return {
+                  ...(nextState.activeNotePath !== prev.activeNotePath
+                    ? { activeNotePath: nextState.activeNotePath }
+                    : {}),
+                  ...(nextState.pendingJumpLocation !== prev.pendingJumpLocation
+                    ? { pendingJumpLocation: nextState.pendingJumpLocation }
+                    : {}),
+                  noteBuffersByPath: nextState.noteBuffersByPath,
+                  itemCustomizations: nextState.itemCustomizations,
+                  fileGroups: nextState.fileGroups,
+                  workspaceLayout: nextState.workspaceLayout,
+                  layoutHistory: nextState.layoutHistory,
+                  ...(nextState.profile !== prev.profile
+                    ? { profile: nextState.profile }
+                    : {}),
+                  ...(touchedOpenBuffer
+                    ? { noteSaveNotice: t.externalRelocatedNotice }
+                    : {}),
+                };
+              });
+            }
+
+            const afterRelocate = get();
+            if (afterRelocate.activeVault?.id !== vaultId) {
+              return;
+            }
+            const openPaths = collectOpenNotePaths(afterRelocate);
+
+            // 2. Identify externally removed files (excluding relocated oldPaths).
+            const removedPaths = new Set<string>();
+            for (const ev of event.events) {
+              if (ev.action === "removed") {
+                const resolved = resolveVaultExternalPath(
+                  afterRelocate,
+                  ev.sourceRefId,
+                  ev.canonicalPath,
+                );
+                if (resolved !== null && !relocatedOldPaths.has(resolved)) {
+                  removedPaths.add(resolved);
+                }
+              }
+            }
+            for (const item of event.reconcile?.changes ?? []) {
+              if (
+                item.action === "retracted" ||
+                item.action === "missing-pending"
+              ) {
+                const resolved = resolveVaultExternalPath(
+                  afterRelocate,
+                  item.sourceRefId,
+                  item.relativePath,
+                );
+                if (resolved !== null && !relocatedOldPaths.has(resolved)) {
+                  removedPaths.add(resolved);
+                }
+              }
+            }
+
+            const openRemovedPaths = [...removedPaths].filter((p) =>
+              openPaths.has(p),
+            );
+            if (openRemovedPaths.length > 0) {
+              set((prev) => {
+                if (prev.activeVault?.id !== vaultId) {
+                  return prev;
+                }
+                const nextBuffers = { ...prev.noteBuffersByPath };
+                for (const removedPath of openRemovedPaths) {
+                  const existing = nextBuffers[removedPath];
+                  const fallbackNode = findNodeByPathInTree(
+                    prev.explorerSources,
+                    removedPath,
+                  );
+                  const text =
+                    existing?.text ??
+                    (prev.activeNotePath === removedPath
+                      ? prev.activeDocumentText
+                      : (fallbackNode?.documentText ?? ""));
+                  const lastSavedText =
+                    existing?.lastSavedText ??
+                    (prev.activeNotePath === removedPath
+                      ? prev.lastSavedDocumentText
+                      : text);
+                  const {
+                    externalConflict: _clearedConflict,
+                    ...restExisting
+                  } = existing ?? {
+                    text,
+                    lastSavedText,
+                    dirty:
+                      prev.activeNotePath === removedPath
+                        ? prev.noteDirty
+                        : false,
+                  };
+                  nextBuffers[removedPath] = {
+                    ...restExisting,
+                    text,
+                    lastSavedText,
+                    dirty:
+                      existing?.dirty ??
+                      (prev.activeNotePath === removedPath
+                        ? prev.noteDirty
+                        : false),
+                    bufferId: existing?.bufferId ?? allocateBufferId(),
+                    deletedOnDisk: true,
+                  };
+                }
+                return { noteBuffersByPath: nextBuffers };
+              });
+            }
+
+            // 3. Identify modified / restored / moved-and-edited open buffers.
+            const modifiedPaths = new Set<string>();
+            for (const ev of event.events) {
+              if (ev.action === "modified" || ev.action === "added") {
+                const resolved = resolveVaultExternalPath(
+                  afterRelocate,
+                  ev.sourceRefId,
+                  ev.canonicalPath,
+                );
+                if (
+                  resolved !== null &&
+                  !removedPaths.has(resolved) &&
+                  !relocatedOldPaths.has(resolved)
+                ) {
+                  modifiedPaths.add(resolved);
+                }
+              }
+            }
+            for (const item of event.reconcile?.changes ?? []) {
+              if (
+                item.action === "edited" ||
+                item.action === "restored" ||
+                item.action === "moved-and-edited" ||
+                item.action === "relocated"
+              ) {
+                const resolved = resolveVaultExternalPath(
+                  afterRelocate,
+                  item.sourceRefId,
+                  item.relativePath,
+                );
+                if (resolved !== null && !removedPaths.has(resolved)) {
+                  modifiedPaths.add(resolved);
+                }
+              }
+            }
+
+            for (const modPath of modifiedPaths) {
+              if (!openPaths.has(modPath)) {
+                continue;
+              }
+              const currentState = get();
+              if (currentState.activeVault?.id !== vaultId) {
+                return;
+              }
+              const currentBuf = currentState.noteBuffersByPath[modPath];
+              const isCurrentlyDirty =
+                currentBuf !== undefined
+                  ? currentBuf.dirty
+                  : currentState.activeNotePath === modPath
+                    ? currentState.noteDirty
+                    : false;
+
+              if (bridge?.readNote !== undefined) {
+                try {
+                  const readRes = await bridge.readNote({
+                    vaultId,
+                    filePath: modPath,
+                  });
+                  set((prev) => {
+                    if (prev.activeVault?.id !== vaultId) {
+                      return prev;
+                    }
+                    const latestBuf = prev.noteBuffersByPath[modPath];
+                    const latestDirty =
+                      latestBuf !== undefined
+                        ? latestBuf.dirty
+                        : prev.activeNotePath === modPath
+                          ? prev.noteDirty
+                          : false;
+
+                    if (!latestDirty) {
+                      const isUnchangedEcho =
+                        latestBuf !== undefined &&
+                        latestBuf.deletedOnDisk !== true &&
+                        latestBuf.externalConflict === undefined &&
+                        readRes.content === latestBuf.text &&
+                        readRes.sha256 === latestBuf.lastSavedSha256;
+                      if (isUnchangedEcho) {
+                        return prev;
+                      }
+                      const stableId =
+                        latestBuf?.bufferId ?? allocateBufferId();
+                      const nextEntry: NoteBufferEntry = {
+                        text: readRes.content,
+                        lastSavedText: readRes.content,
+                        dirty: false,
+                        bufferId: stableId,
+                        ...(readRes.sha256 !== undefined
+                          ? { lastSavedSha256: readRes.sha256 }
+                          : {}),
+                      };
+                      const nextBuffers = {
+                        ...prev.noteBuffersByPath,
+                        [modPath]: nextEntry,
+                        ...(readRes.filePath !== modPath
+                          ? { [readRes.filePath]: nextEntry }
+                          : {}),
+                      };
+                      const isActive =
+                        prev.activeNotePath === modPath ||
+                        prev.activeNotePath === readRes.filePath;
+                      const matchingNode = findNodeByPathInTree(
+                        prev.explorerSources,
+                        modPath,
+                      );
+                      const wasPureRelocation =
+                        relocatedNewPaths.get(modPath) === false &&
+                        latestBuf?.lastSavedSha256 !== undefined &&
+                        readRes.sha256 === latestBuf.lastSavedSha256;
+                      return {
+                        noteBuffersByPath: nextBuffers,
+                        recoveryError: null,
+                        ...(isActive
+                          ? {
+                              activeDocumentText: readRes.content,
+                              lastSavedDocumentText: readRes.content,
+                              noteDirty: false,
+                            }
+                          : {}),
+                        ...(matchingNode !== null
+                          ? {
+                              explorerSources: updateNodeTextInTree(
+                                prev.explorerSources,
+                                matchingNode.id,
+                                readRes.content,
+                              ),
+                            }
+                          : {}),
+                        noteSaveNotice: wasPureRelocation
+                          ? t.externalRelocatedNotice
+                          : t.externalReloadNotice,
+                      };
+                    }
+
+                    if (
+                      readRes.sha256 !== undefined &&
+                      latestBuf?.lastSavedSha256 !== undefined &&
+                      readRes.sha256 === latestBuf.lastSavedSha256
+                    ) {
+                      if (latestBuf.deletedOnDisk === true) {
+                        const { deletedOnDisk: _cleared, ...rest } = latestBuf;
+                        return {
+                          noteBuffersByPath: {
+                            ...prev.noteBuffersByPath,
+                            [modPath]: rest,
+                          },
+                        };
+                      }
+                      return prev;
+                    }
+
+                    const baseText =
+                      latestBuf?.text ??
+                      (prev.activeNotePath === modPath
+                        ? prev.activeDocumentText
+                        : "");
+                    const baseSaved =
+                      latestBuf?.lastSavedText ??
+                      (prev.activeNotePath === modPath
+                        ? prev.lastSavedDocumentText
+                        : baseText);
+                    const { deletedOnDisk: _clearedDeleted, ...restLatest } =
+                      latestBuf ?? {
+                        text: baseText,
+                        lastSavedText: baseSaved,
+                        dirty: true,
+                      };
+                    return {
+                      noteBuffersByPath: {
+                        ...prev.noteBuffersByPath,
+                        [modPath]: {
+                          ...restLatest,
+                          text: baseText,
+                          lastSavedText: baseSaved,
+                          dirty: true,
+                          bufferId: latestBuf?.bufferId ?? allocateBufferId(),
+                          externalConflict: {
+                            detectedAt: new Date().toISOString(),
+                            source: "external-change",
+                            diskExists: true,
+                            diskSha256: readRes.sha256 ?? null,
+                            diskText: readRes.content,
+                            showDiff:
+                              latestBuf?.externalConflict?.showDiff ?? false,
+                          },
+                        },
+                      },
+                    };
+                  });
+                } catch (readErr: unknown) {
+                  if (isFileMissingError(readErr)) {
+                    set((prev) => {
+                      if (prev.activeVault?.id !== vaultId) {
+                        return prev;
+                      }
+                      const latestBuf = prev.noteBuffersByPath[modPath];
+                      const fallbackText =
+                        latestBuf?.text ??
+                        (prev.activeNotePath === modPath
+                          ? prev.activeDocumentText
+                          : "");
+                      const fallbackSaved =
+                        latestBuf?.lastSavedText ?? fallbackText;
+                      const { externalConflict: _clearedConflict, ...rest } =
+                        latestBuf ?? {
+                          text: fallbackText,
+                          lastSavedText: fallbackSaved,
+                          dirty: isCurrentlyDirty,
+                        };
+                      return {
+                        noteBuffersByPath: {
+                          ...prev.noteBuffersByPath,
+                          [modPath]: {
+                            ...rest,
+                            text: fallbackText,
+                            lastSavedText: fallbackSaved,
+                            dirty: latestBuf?.dirty ?? isCurrentlyDirty,
+                            bufferId: latestBuf?.bufferId ?? allocateBufferId(),
+                            deletedOnDisk: true,
+                          },
+                        },
+                      };
+                    });
+                  }
+                }
+              } else if (isCurrentlyDirty) {
+                set((prev) => {
+                  if (prev.activeVault?.id !== vaultId) {
+                    return prev;
+                  }
+                  const latestBuf = prev.noteBuffersByPath[modPath];
+                  const fallbackText =
+                    latestBuf?.text ??
+                    (prev.activeNotePath === modPath
+                      ? prev.activeDocumentText
+                      : "");
+                  const fallbackSaved =
+                    latestBuf?.lastSavedText ?? fallbackText;
+                  return {
+                    noteBuffersByPath: {
+                      ...prev.noteBuffersByPath,
+                      [modPath]: {
+                        ...(latestBuf ?? {
+                          text: fallbackText,
+                          lastSavedText: fallbackSaved,
+                          dirty: true,
+                        }),
+                        bufferId: latestBuf?.bufferId ?? allocateBufferId(),
+                        externalConflict: {
+                          detectedAt: new Date().toISOString(),
+                          source: "external-change",
+                          diskExists: true,
+                          diskSha256: null,
+                          diskText: null,
+                          showDiff:
+                            latestBuf?.externalConflict?.showDiff ?? false,
+                        },
+                      },
+                    },
+                  };
+                });
+              }
+            }
+
+            if (get().activeVault?.id !== vaultId) {
+              return;
+            }
+
+            // 4. Refresh Vault Explorer tree without clobbering open/dirty/deleted buffers.
+            if (bridge?.scanVaultTree !== undefined) {
+              try {
+                await refreshExplorerTreeNonDestructive(bridge, vaultId);
+              } catch {
+                // Keep current explorer tree when transient scan fails.
+              }
+            }
+
+            if (
+              get().activeVault?.id === vaultId &&
+              (get().graphProjection !== null || get().activeTabId === "graph")
+            ) {
+              void get().projectVaultGraph();
+            }
+          });
+        externalChangeQueue = run;
+        return run;
+      },
+
+      toggleNoteConflictDiff: async (notePath) => {
+        const state = get();
+        const existing = state.noteBuffersByPath[notePath];
+        if (existing?.externalConflict === undefined) {
+          return;
+        }
+        const nextShowDiff = !existing.externalConflict.showDiff;
+        let nextDiskText = existing.externalConflict.diskText;
+        let nextDiskSha = existing.externalConflict.diskSha256;
+
+        const bridge = getKveriaBridge();
+        if (
+          nextShowDiff &&
+          nextDiskText === null &&
+          bridge?.readNote !== undefined &&
+          state.activeVault !== null
+        ) {
+          try {
+            const readRes = await bridge.readNote({
+              vaultId: state.activeVault.id,
+              filePath: notePath,
+            });
+            nextDiskText = readRes.content;
+            nextDiskSha = readRes.sha256 ?? nextDiskSha;
+          } catch {
+            // Leave diskText null if disk read fails.
+          }
+        }
+
+        set((prev) => {
+          const latest = prev.noteBuffersByPath[notePath];
+          if (latest?.externalConflict === undefined) {
+            return prev;
+          }
+          return {
+            noteBuffersByPath: {
+              ...prev.noteBuffersByPath,
+              [notePath]: {
+                ...latest,
+                externalConflict: {
+                  ...latest.externalConflict,
+                  diskText: nextDiskText,
+                  diskSha256: nextDiskSha,
+                  showDiff: nextShowDiff,
+                },
+              },
+            },
+          };
+        });
+      },
+
+      resolveNoteConflictReloadFromDisk: async (notePath) => {
+        const state = get();
+        const existing = state.noteBuffersByPath[notePath];
+        const bridge = getKveriaBridge();
+        let nextText = existing?.externalConflict?.diskText ?? null;
+        let nextSha = existing?.externalConflict?.diskSha256 ?? undefined;
+
+        if (bridge?.readNote !== undefined && state.activeVault !== null) {
+          try {
+            const readRes = await bridge.readNote({
+              vaultId: state.activeVault.id,
+              filePath: notePath,
+            });
+            nextText = readRes.content;
+            nextSha = readRes.sha256 ?? nextSha;
+          } catch (err: unknown) {
+            if (isFileMissingError(err)) {
+              set((prev) => {
+                const latest = prev.noteBuffersByPath[notePath];
+                if (latest === undefined) {
+                  return prev;
+                }
+                const { externalConflict: _clearedConflict, ...rest } = latest;
+                return {
+                  recoveryError: null,
+                  noteBuffersByPath: {
+                    ...prev.noteBuffersByPath,
+                    [notePath]: {
+                      ...rest,
+                      deletedOnDisk: true,
+                    },
+                  },
+                };
+              });
+              return false;
+            }
+            set({
+              recoveryError: sanitizeUserErrorMessage(err, state.locale),
+            });
+            return false;
+          }
+        }
+
+        if (nextText === null) {
+          return false;
+        }
+
+        const resolvedText = nextText;
+        set((prev) => {
+          const latest = prev.noteBuffersByPath[notePath];
+          const t = getWorkbenchTranslations(prev.locale);
+          const matchingNode = findNodeByPathInTree(
+            prev.explorerSources,
+            notePath,
+          );
+          const isActive = prev.activeNotePath === notePath;
+          return {
+            recoveryError: null,
+            noteSaveNotice: t.externalConflictReloadedNotice,
+            noteBuffersByPath: {
+              ...prev.noteBuffersByPath,
+              [notePath]: {
+                text: resolvedText,
+                lastSavedText: resolvedText,
+                dirty: false,
+                bufferId: latest?.bufferId ?? allocateBufferId(),
+                ...(nextSha !== undefined ? { lastSavedSha256: nextSha } : {}),
+              },
+            },
+            ...(isActive
+              ? {
+                  activeDocumentText: resolvedText,
+                  lastSavedDocumentText: resolvedText,
+                  noteDirty: false,
+                }
+              : {}),
+            ...(matchingNode !== null
+              ? {
+                  explorerSources: updateNodeTextInTree(
+                    prev.explorerSources,
+                    matchingNode.id,
+                    resolvedText,
+                  ),
+                }
+              : {}),
+          };
+        });
+        return true;
+      },
+
+      resolveNoteConflictOverwriteDisk: async (notePath) => {
+        const state = get();
+        const existing = state.noteBuffersByPath[notePath];
+        if (existing === undefined) {
+          return false;
+        }
+        const contentToSave = existing.text;
+        const expectedSha256 =
+          existing.externalConflict?.diskSha256 ?? undefined;
+        const bridge = getKveriaBridge();
+
+        set({ savingNote: true });
+        if (bridge?.saveNote !== undefined && state.activeVault !== null) {
+          try {
+            const saveRes = await bridge.saveNote({
+              vaultId: state.activeVault.id,
+              filePath: notePath,
+              content: contentToSave,
+              ...(expectedSha256 !== null && expectedSha256 !== undefined
+                ? { expectedSha256 }
+                : {}),
+              reconcile: true,
+            });
+            if (saveRes?.conflict === true || saveRes?.ok === false) {
+              if (
+                saveRes.diskExists === false ||
+                saveRes.reason === "file_missing"
+              ) {
+                set((prev) => {
+                  const latest = prev.noteBuffersByPath[notePath] ?? existing;
+                  const { externalConflict: _clearedConflict, ...rest } =
+                    latest;
+                  return {
+                    savingNote: false,
+                    recoveryError: sanitizeUserErrorMessage(
+                      { code: saveRes.code ?? "SAVE_CONFLICT" },
+                      prev.locale,
+                    ),
+                    noteBuffersByPath: {
+                      ...prev.noteBuffersByPath,
+                      [notePath]: {
+                        ...rest,
+                        deletedOnDisk: true,
+                      },
+                    },
+                  };
+                });
+                return false;
+              }
+              let diskContent: string | null =
+                existing.externalConflict?.diskText ?? null;
+              let diskSha256: string | null =
+                saveRes.currentSha256 ?? expectedSha256 ?? null;
+              if (bridge.readNote !== undefined) {
+                try {
+                  const freshRead = await bridge.readNote({
+                    vaultId: state.activeVault.id,
+                    filePath: notePath,
+                  });
+                  diskContent = freshRead.content;
+                  diskSha256 = freshRead.sha256 ?? diskSha256;
+                } catch {
+                  // Keep fallback diskSha256 if read fails.
+                }
+              }
+              set((prev) => {
+                const latest = prev.noteBuffersByPath[notePath] ?? existing;
+                return {
+                  savingNote: false,
+                  recoveryError: sanitizeUserErrorMessage(
+                    { code: saveRes.code ?? "SAVE_CONFLICT" },
+                    prev.locale,
+                  ),
+                  noteBuffersByPath: {
+                    ...prev.noteBuffersByPath,
+                    [notePath]: {
+                      ...latest,
+                      externalConflict: {
+                        detectedAt: new Date().toISOString(),
+                        source: "save-conflict",
+                        diskExists: true,
+                        diskSha256,
+                        diskText: diskContent,
+                        showDiff: latest.externalConflict?.showDiff ?? false,
+                      },
+                    },
+                  },
+                };
+              });
+              return false;
+            }
+
+            const nextSha256 = saveRes.sha256;
+            set((prev) => {
+              const t = getWorkbenchTranslations(prev.locale);
+              const matchingNode = findNodeByPathInTree(
+                prev.explorerSources,
+                notePath,
+              );
+              return {
+                savingNote: false,
+                recoveryError: null,
+                noteSaveNotice: t.headerSavedBadge,
+                noteBuffersByPath: {
+                  ...prev.noteBuffersByPath,
+                  [notePath]: {
+                    text: contentToSave,
+                    lastSavedText: contentToSave,
+                    dirty: false,
+                    bufferId: existing.bufferId ?? allocateBufferId(),
+                    ...(nextSha256 !== undefined
+                      ? { lastSavedSha256: nextSha256 }
+                      : {}),
+                  },
+                },
+                ...(prev.activeNotePath === notePath
+                  ? {
+                      activeDocumentText: contentToSave,
+                      lastSavedDocumentText: contentToSave,
+                      noteDirty: false,
+                    }
+                  : {}),
+                ...(matchingNode !== null
+                  ? {
+                      explorerSources: updateNodeTextInTree(
+                        prev.explorerSources,
+                        matchingNode.id,
+                        contentToSave,
+                      ),
+                    }
+                  : {}),
+              };
+            });
+            return true;
+          } catch (err: unknown) {
+            set({
+              savingNote: false,
+              recoveryError: sanitizeUserErrorMessage(err, state.locale),
+            });
+            return false;
+          }
+        }
+
+        set((prev) => {
+          const t = getWorkbenchTranslations(prev.locale);
+          return {
+            savingNote: false,
+            recoveryError: null,
+            noteSaveNotice: t.headerSavedBadge,
+            noteBuffersByPath: {
+              ...prev.noteBuffersByPath,
+              [notePath]: {
+                text: contentToSave,
+                lastSavedText: contentToSave,
+                dirty: false,
+                bufferId: existing.bufferId ?? allocateBufferId(),
+              },
+            },
+            ...(prev.activeNotePath === notePath
+              ? {
+                  activeDocumentText: contentToSave,
+                  lastSavedDocumentText: contentToSave,
+                  noteDirty: false,
+                }
+              : {}),
+          };
+        });
+        return true;
+      },
+
+      resolveNoteConflictSaveAsCopy: async (notePath) => {
+        const state = get();
+        const existing = state.noteBuffersByPath[notePath];
+        if (existing === undefined || state.activeVault === null) {
+          return false;
+        }
+        const copyFileName = buildConflictCopyFileName(notePath);
+        const matchingNode = findNodeByPathInTree(
+          state.explorerSources,
+          notePath,
+        );
+        const sourceObj =
+          matchingNode !== null
+            ? state.activeVault.sources.find(
+                (src) => src.id === matchingNode.sourceRefId,
+              )
+            : undefined;
+        const isReadOnlySource =
+          matchingNode?.access === "read-only" ||
+          (sourceObj !== undefined &&
+            getSourceRefAccess(sourceObj) === "read-only");
+        const parentDir = getPosixDirname(notePath);
+        const bridge = getKveriaBridge();
+
+        if (bridge?.createNote !== undefined) {
+          try {
+            const createRes = await bridge.createNote({
+              vaultId: state.activeVault.id,
+              ...(!isReadOnlySource && parentDir.length > 0
+                ? { parentDir }
+                : {}),
+              ...(!isReadOnlySource && matchingNode?.sourceRefId !== undefined
+                ? { sourceRefId: matchingNode.sourceRefId }
+                : {}),
+              activePath: notePath,
+              ...(matchingNode?.sourceRefId !== undefined
+                ? { activeSourceRefId: matchingNode.sourceRefId }
+                : {}),
+              viewKind: "tree",
+              placement: "active-folder",
+              fileName: copyFileName,
+              content: existing.text,
+              autoRenameOnCollision: true,
+              ...(!isStandardNoteExtension(copyFileName)
+                ? { genericFile: true }
+                : {}),
+            });
+
+            let copySha256: string | undefined;
+            if (bridge.readNote !== undefined) {
+              try {
+                const copyRead = await bridge.readNote({
+                  vaultId: state.activeVault.id,
+                  filePath: createRes.filePath,
+                });
+                copySha256 = copyRead.sha256;
+              } catch {
+                // Continue cleanly without SHA if immediate read fails.
+              }
+            }
+
+            if (bridge.scanVaultTree !== undefined) {
+              try {
+                await refreshExplorerTreeNonDestructive(
+                  bridge,
+                  state.activeVault.id,
+                );
+              } catch {
+                // Keep existing tree on transient scan failure.
+              }
+            }
+
+            let diskText = existing.externalConflict?.diskText ?? null;
+            let diskSha256 = existing.externalConflict?.diskSha256 ?? null;
+            let diskDeleted = false;
+            if (diskText === null && bridge.readNote !== undefined) {
+              try {
+                const origRead = await bridge.readNote({
+                  vaultId: state.activeVault.id,
+                  filePath: notePath,
+                });
+                diskText = origRead.content;
+                diskSha256 = origRead.sha256 ?? diskSha256;
+              } catch (readErr: unknown) {
+                if (isFileMissingError(readErr)) {
+                  diskDeleted = true;
+                }
+              }
+            }
+
+            set((prev) => {
+              const t = getWorkbenchTranslations(prev.locale);
+              const nextBuffers = { ...prev.noteBuffersByPath };
+              if (diskText !== null) {
+                nextBuffers[notePath] = {
+                  text: diskText,
+                  lastSavedText: diskText,
+                  dirty: false,
+                  bufferId: existing.bufferId ?? allocateBufferId(),
+                  ...(diskSha256 !== null
+                    ? { lastSavedSha256: diskSha256 }
+                    : {}),
+                };
+              } else if (diskDeleted) {
+                const { externalConflict: _clearedConflict, ...restOrig } =
+                  existing;
+                nextBuffers[notePath] = {
+                  ...restOrig,
+                  deletedOnDisk: true,
+                };
+              } else {
+                const { externalConflict: _clearedConflict, ...restOrig } =
+                  existing;
+                nextBuffers[notePath] = {
+                  ...restOrig,
+                  lastSavedText: existing.lastSavedText,
+                  dirty: existing.text !== existing.lastSavedText,
+                };
+              }
+
+              nextBuffers[createRes.filePath] = {
+                text: existing.text,
+                lastSavedText: existing.text,
+                dirty: false,
+                bufferId: allocateBufferId(),
+                ...(copySha256 !== undefined
+                  ? { lastSavedSha256: copySha256 }
+                  : {}),
+              };
+
+              const copyTitle =
+                createRes.filePath.split(/[\\/]/).pop() ?? copyFileName;
+              const nextLayout = dockTabIntoLeaf(
+                prev.workspaceLayout,
+                prev.workspaceLayout.focusedLeafId,
+                {
+                  key: `note:${createRes.filePath}`,
+                  kind: "notes",
+                  title: copyTitle,
+                  notePath: createRes.filePath,
+                  closable: true,
+                },
+                "center",
+              );
+
+              const copyNode = findNodeByPathInTree(
+                prev.explorerSources,
+                createRes.filePath,
+              );
+
+              return {
+                recoveryError: null,
+                noteSaveNotice: `${t.externalConflictSavedCopyNotice}: ${copyTitle}`,
+                activeTabId: "notes",
+                activeNotePath: createRes.filePath,
+                activeDocumentText: existing.text,
+                lastSavedDocumentText: existing.text,
+                noteDirty: false,
+                ...(copyNode !== null
+                  ? { activeExplorerNodeId: copyNode.id }
+                  : {}),
+                noteBuffersByPath: nextBuffers,
+                workspaceLayout: nextLayout,
+                layoutHistory: pushLayoutSnapshot(
+                  prev.layoutHistory,
+                  nextLayout,
+                ),
+              };
+            });
+            return true;
+          } catch (err: unknown) {
+            set({
+              recoveryError: sanitizeUserErrorMessage(err, state.locale),
+            });
+            return false;
+          }
+        }
+
+        // In-memory / mock-bridge fallback for unit tests without bridge.createNote.
+        const copyPath =
+          parentDir.length > 0 ? `${parentDir}/${copyFileName}` : copyFileName;
+        const diskText = existing.externalConflict?.diskText ?? null;
+        const diskSha256 = existing.externalConflict?.diskSha256 ?? null;
+        set((prev) => {
+          const t = getWorkbenchTranslations(prev.locale);
+          const nextBuffers = { ...prev.noteBuffersByPath };
+          if (diskText !== null) {
+            nextBuffers[notePath] = {
+              text: diskText,
+              lastSavedText: diskText,
+              dirty: false,
+              bufferId: existing.bufferId ?? allocateBufferId(),
+              ...(diskSha256 !== null ? { lastSavedSha256: diskSha256 } : {}),
+            };
+          } else {
+            const { externalConflict: _clearedConflict, ...restOrig } =
+              existing;
+            nextBuffers[notePath] = {
+              ...restOrig,
+              dirty: false,
+              lastSavedText: existing.text,
+            };
+          }
+          nextBuffers[copyPath] = {
+            text: existing.text,
+            lastSavedText: existing.text,
+            dirty: false,
+            bufferId: allocateBufferId(),
+          };
+          const copyTitle = copyPath.split(/[\\/]/).pop() ?? copyFileName;
+          const nextLayout = dockTabIntoLeaf(
+            prev.workspaceLayout,
+            prev.workspaceLayout.focusedLeafId,
+            {
+              key: `note:${copyPath}`,
+              kind: "notes",
+              title: copyTitle,
+              notePath: copyPath,
+              closable: true,
+            },
+            "center",
+          );
+          return {
+            recoveryError: null,
+            noteSaveNotice: `${t.externalConflictSavedCopyNotice}: ${copyTitle}`,
+            activeTabId: "notes",
+            activeNotePath: copyPath,
+            activeDocumentText: existing.text,
+            lastSavedDocumentText: existing.text,
+            noteDirty: false,
+            noteBuffersByPath: nextBuffers,
+            workspaceLayout: nextLayout,
+            layoutHistory: pushLayoutSnapshot(prev.layoutHistory, nextLayout),
+          };
+        });
+        return true;
+      },
+
+      saveDeletedNoteBackToDisk: async (notePath) => {
+        const state = get();
+        const existing = state.noteBuffersByPath[notePath];
+        if (existing === undefined || state.activeVault === null) {
+          return false;
+        }
+        const contentToSave = existing.text;
+        const bridge = getKveriaBridge();
+        set({ savingNote: true });
+
+        if (bridge?.saveNote !== undefined) {
+          try {
+            const saveRes = await bridge.saveNote({
+              vaultId: state.activeVault.id,
+              filePath: notePath,
+              content: contentToSave,
+              reconcile: true,
+            });
+            if (saveRes?.conflict === true || saveRes?.ok === false) {
+              set({
+                savingNote: false,
+                recoveryError: sanitizeUserErrorMessage(
+                  { code: saveRes.code ?? "SAVE_CONFLICT" },
+                  state.locale,
+                ),
+              });
+              return false;
+            }
+            if (bridge.scanVaultTree !== undefined) {
+              try {
+                await refreshExplorerTreeNonDestructive(
+                  bridge,
+                  state.activeVault.id,
+                );
+              } catch {
+                // Keep existing tree on transient scan failure.
+              }
+            }
+            set((prev) => {
+              const t = getWorkbenchTranslations(prev.locale);
+              return {
+                savingNote: false,
+                recoveryError: null,
+                noteSaveNotice: t.externalDeletedRestoredNotice,
+                noteBuffersByPath: {
+                  ...prev.noteBuffersByPath,
+                  [notePath]: {
+                    text: contentToSave,
+                    lastSavedText: contentToSave,
+                    dirty: false,
+                    bufferId: existing.bufferId ?? allocateBufferId(),
+                    ...(saveRes.sha256 !== undefined
+                      ? { lastSavedSha256: saveRes.sha256 }
+                      : {}),
+                  },
+                },
+                ...(prev.activeNotePath === notePath
+                  ? {
+                      activeDocumentText: contentToSave,
+                      lastSavedDocumentText: contentToSave,
+                      noteDirty: false,
+                    }
+                  : {}),
+              };
+            });
+            return true;
+          } catch (err: unknown) {
+            if (bridge.createNote !== undefined) {
+              try {
+                const fileName = notePath.split(/[\\/]/).pop() ?? "note.md";
+                const parentDir = getPosixDirname(notePath);
+                const createRes = await bridge.createNote({
+                  vaultId: state.activeVault.id,
+                  ...(parentDir.length > 0 ? { parentDir } : {}),
+                  activePath: notePath,
+                  fileName,
+                  content: contentToSave,
+                  overwrite: true,
+                  ...(!isStandardNoteExtension(fileName)
+                    ? { genericFile: true }
+                    : {}),
+                });
+                if (bridge.scanVaultTree !== undefined) {
+                  try {
+                    await refreshExplorerTreeNonDestructive(
+                      bridge,
+                      state.activeVault.id,
+                    );
+                  } catch {
+                    // Ignore transient scan failure.
+                  }
+                }
+                set((prev) => {
+                  const t = getWorkbenchTranslations(prev.locale);
+                  const nextBuffers = { ...prev.noteBuffersByPath };
+                  delete nextBuffers[notePath];
+                  nextBuffers[createRes.filePath] = {
+                    text: contentToSave,
+                    lastSavedText: contentToSave,
+                    dirty: false,
+                    bufferId: existing.bufferId ?? allocateBufferId(),
+                  };
+                  const remappedLayout = remapWorkspaceLayoutPaths(
+                    prev.workspaceLayout,
+                    notePath,
+                    createRes.filePath,
+                    false,
+                  );
+                  return {
+                    savingNote: false,
+                    recoveryError: null,
+                    noteSaveNotice: t.externalDeletedRestoredNotice,
+                    noteBuffersByPath: nextBuffers,
+                    workspaceLayout: remappedLayout,
+                    layoutHistory: {
+                      ...prev.layoutHistory,
+                      present: remappedLayout,
+                    },
+                    ...(prev.activeNotePath === notePath
+                      ? {
+                          activeNotePath: createRes.filePath,
+                          activeDocumentText: contentToSave,
+                          lastSavedDocumentText: contentToSave,
+                          noteDirty: false,
+                        }
+                      : {}),
+                  };
+                });
+                return true;
+              } catch (fallbackErr: unknown) {
+                set({
+                  savingNote: false,
+                  recoveryError: sanitizeUserErrorMessage(
+                    fallbackErr,
+                    state.locale,
+                  ),
+                });
+                return false;
+              }
+            }
+            set({
+              savingNote: false,
+              recoveryError: sanitizeUserErrorMessage(err, state.locale),
+            });
+            return false;
+          }
+        }
+
+        set((prev) => {
+          const t = getWorkbenchTranslations(prev.locale);
+          return {
+            savingNote: false,
+            recoveryError: null,
+            noteSaveNotice: t.externalDeletedRestoredNotice,
+            noteBuffersByPath: {
+              ...prev.noteBuffersByPath,
+              [notePath]: {
+                text: contentToSave,
+                lastSavedText: contentToSave,
+                dirty: false,
+                bufferId: existing.bufferId ?? allocateBufferId(),
+              },
+            },
+            ...(prev.activeNotePath === notePath
+              ? {
+                  activeDocumentText: contentToSave,
+                  lastSavedDocumentText: contentToSave,
+                  noteDirty: false,
+                }
+              : {}),
+          };
+        });
+        return true;
+      },
+
+      closeDeletedNoteTab: (notePath, tabKey, leafId) => {
+        set((prev) => {
+          const nextLayout = removeDeletedPathFromLayout(
+            prev.workspaceLayout,
+            notePath,
+            tabKey,
+            leafId,
+          );
+          const stillOpenElsewhere =
+            collectLayoutNotePaths(nextLayout).has(notePath);
+          const nextBuffers = { ...prev.noteBuffersByPath };
+          if (!stillOpenElsewhere) {
+            delete nextBuffers[notePath];
+          }
+
+          const focusedLeaf = findLeafById(
+            nextLayout.root,
+            nextLayout.focusedLeafId,
+          );
+          const activeTab = focusedLeaf?.tabs.find(
+            (item) => item.key === focusedLeaf.activeTabKey,
+          );
+
+          let nextActiveNotePath = prev.activeNotePath;
+          let nextActiveDocumentText = prev.activeDocumentText;
+          let nextLastSavedDocumentText = prev.lastSavedDocumentText;
+          let nextNoteDirty = prev.noteDirty;
+
+          if (prev.activeNotePath === notePath) {
+            if (
+              activeTab?.kind === "notes" &&
+              activeTab.notePath !== undefined
+            ) {
+              const nextBuf = nextBuffers[activeTab.notePath];
+              const nextNode = findNodeByPathInTree(
+                prev.explorerSources,
+                activeTab.notePath,
+              );
+              nextActiveNotePath = activeTab.notePath;
+              nextActiveDocumentText =
+                nextBuf?.text ?? nextNode?.documentText ?? "";
+              nextLastSavedDocumentText =
+                nextBuf?.lastSavedText ?? nextActiveDocumentText;
+              nextNoteDirty = nextBuf?.dirty ?? false;
+            } else {
+              nextActiveNotePath = null;
+              nextActiveDocumentText = "";
+              nextLastSavedDocumentText = "";
+              nextNoteDirty = false;
+            }
+          }
+
+          return {
+            noteBuffersByPath: nextBuffers,
+            workspaceLayout: nextLayout,
+            layoutHistory: pushLayoutSnapshot(prev.layoutHistory, nextLayout),
+            activeNotePath: nextActiveNotePath,
+            activeDocumentText: nextActiveDocumentText,
+            lastSavedDocumentText: nextLastSavedDocumentText,
+            noteDirty: nextNoteDirty,
+            recoveryError: null,
+            noteSaveNotice: null,
+          };
+        });
+      },
 
       setLivePreviewEnabled: (enabled) => {
         set({ livePreviewEnabled: enabled });
@@ -4999,6 +6931,7 @@ export function createWorkbenchStore(
                     text: resolvedText,
                     lastSavedText: resolvedLastSaved,
                     dirty: false,
+                    bufferId: existingBuf?.bufferId ?? allocateBufferId(),
                     ...(existingSha256 !== undefined
                       ? { lastSavedSha256: existingSha256 }
                       : {}),
@@ -5232,6 +7165,7 @@ export function createWorkbenchStore(
                     text: finalContent,
                     lastSavedText: finalContent,
                     dirty: false,
+                    bufferId: allocateBufferId(),
                   },
                 },
               }
@@ -6653,14 +8587,14 @@ export function createWorkbenchStore(
                   noteDirty: nextDirty,
                   noteBuffersByPath: {
                     ...prev.noteBuffersByPath,
-                    [targetPath]: {
-                      text: nextText,
-                      lastSavedText: nextLastSaved,
-                      dirty: nextDirty,
-                      ...(existingBuffer?.lastSavedSha256 !== undefined
-                        ? { lastSavedSha256: existingBuffer.lastSavedSha256 }
-                        : {}),
-                    },
+                    [targetPath]: upsertNoteBufferPreservingSyncMeta(
+                      existingBuffer,
+                      {
+                        text: nextText,
+                        lastSavedText: nextLastSaved,
+                        dirty: nextDirty,
+                      },
+                    ),
                   },
                 }
               : {}),
@@ -7390,14 +9324,14 @@ export function createWorkbenchStore(
                   noteDirty: nextDirty,
                   noteBuffersByPath: {
                     ...prev.noteBuffersByPath,
-                    [target.path]: {
-                      text: nextText,
-                      lastSavedText: nextLastSaved,
-                      dirty: nextDirty,
-                      ...(existingBuffer?.lastSavedSha256 !== undefined
-                        ? { lastSavedSha256: existingBuffer.lastSavedSha256 }
-                        : {}),
-                    },
+                    [target.path]: upsertNoteBufferPreservingSyncMeta(
+                      existingBuffer,
+                      {
+                        text: nextText,
+                        lastSavedText: nextLastSaved,
+                        dirty: nextDirty,
+                      },
+                    ),
                   },
                 }
               : {}),
@@ -7746,14 +9680,14 @@ export function createWorkbenchStore(
                     noteDirty: targetDirty,
                     noteBuffersByPath: {
                       ...prev.noteBuffersByPath,
-                      [targetPath]: {
-                        text: targetText,
-                        lastSavedText: targetLastSaved,
-                        dirty: targetDirty,
-                        ...(existingBuffer?.lastSavedSha256 !== undefined
-                          ? { lastSavedSha256: existingBuffer.lastSavedSha256 }
-                          : {}),
-                      },
+                      [targetPath]: upsertNoteBufferPreservingSyncMeta(
+                        prev.noteBuffersByPath[targetPath] ?? existingBuffer,
+                        {
+                          text: targetText,
+                          lastSavedText: targetLastSaved,
+                          dirty: targetDirty,
+                        },
+                      ),
                     },
                   }
                 : {}),
@@ -10589,12 +12523,15 @@ export function createWorkbenchStore(
                   noteDirty: existingBuffer?.dirty ?? false,
                   noteBuffersByPath: {
                     ...prev.noteBuffersByPath,
-                    [targetPath]: {
-                      text: targetText,
-                      lastSavedText:
-                        existingBuffer?.lastSavedText ?? targetText,
-                      dirty: existingBuffer?.dirty ?? false,
-                    },
+                    [targetPath]: upsertNoteBufferPreservingSyncMeta(
+                      prev.noteBuffersByPath[targetPath] ?? existingBuffer,
+                      {
+                        text: targetText,
+                        lastSavedText:
+                          existingBuffer?.lastSavedText ?? targetText,
+                        dirty: existingBuffer?.dirty ?? false,
+                      },
+                    ),
                   },
                 }
               : {}),
