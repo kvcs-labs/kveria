@@ -148,7 +148,9 @@ import {
   type AgentChatSessionState,
   type AgentChatToolCallItem,
   type AgentChatTurnMessage,
+  type AgentContextInspectUiState,
   type AgentRunnerStreamEventUi,
+  type ContextInspectSnapshotResult,
   type AgentSessionSummaryItem,
   type BridgePluginListItem,
   type CreateVaultFolderOptions,
@@ -311,6 +313,10 @@ export interface WorkbenchState {
   readonly activeAgentSessionId: string;
   readonly agentSelectedProviderId: string;
   readonly agentProviderCustomized: boolean;
+  readonly contextInspectRedactContent: boolean;
+  readonly contextInspectBySessionId: Readonly<
+    Record<string, AgentContextInspectUiState>
+  >;
   readonly groundedCardCount: number;
   readonly readerPages: readonly ReaderPageItem[];
   readonly readerAnchors: readonly ReaderVisualAnchor[];
@@ -711,6 +717,20 @@ export interface WorkbenchState {
   ) => void;
   refreshAgentSessionsFromBridge: () => Promise<void>;
   loadAgentSessionHistory: (sessionId: string) => Promise<void>;
+  loadContextInspection: (sessionId?: string) => Promise<void>;
+  selectContextInspectTurn: (
+    turnId: string,
+    sessionId?: string,
+  ) => Promise<void>;
+  setContextInspectRedactContent: (
+    redactContent: boolean,
+    sessionId?: string,
+  ) => Promise<void>;
+  rollbackContextPromptRevision: (
+    revisionId: string,
+    sessionId?: string,
+  ) => Promise<boolean>;
+  openContextInspectorPanel: (sessionId?: string) => void;
   handleAgentStreamEvent: (event: AgentRunnerStreamEventUi) => void;
   sendAgentPrompt: (
     question: string,
@@ -771,6 +791,7 @@ export interface WorkbenchStoreOptions {
   readonly activePluginContributions?: ActivePluginContributionsUi;
   readonly pluginViewerHints?: readonly PluginViewerAvailabilityHintUi[];
   readonly pendingConsentPluginId?: string | null;
+  readonly contextInspectRedactContent?: boolean;
 }
 
 const EMPTY_ACTIVE_PLUGIN_CONTRIBUTIONS: ActivePluginContributionsUi = {
@@ -2633,6 +2654,25 @@ export function createWorkbenchStore(
   let nextAgentSeq = 0;
   let externalChangeQueue: Promise<void> = Promise.resolve();
   const cancelledAgentRunIds = new Set<string>();
+  const contextInspectReqSeqBySession = new Map<string, number>();
+
+  const emptyContextInspectState = (): AgentContextInspectUiState => ({
+    loading: false,
+    error: null,
+    session: null,
+    selectedTurnId: null,
+    snapshot: null,
+    snapshotLoading: false,
+    rollbackBusyRevisionId: null,
+    rollbackNotice: null,
+    rollbackError: null,
+  });
+
+  const nextContextInspectSeq = (sessionId: string): number => {
+    const next = (contextInspectReqSeqBySession.get(sessionId) ?? 0) + 1;
+    contextInspectReqSeqBySession.set(sessionId, next);
+    return next;
+  };
 
   const allocateBufferId = (): string => {
     nextBufferSeq += 1;
@@ -3125,6 +3165,8 @@ export function createWorkbenchStore(
       activeAgentSessionId: initialDefaultAgentSession.sessionId,
       agentSelectedProviderId: "builtin-local",
       agentProviderCustomized: false,
+      contextInspectRedactContent: initial.contextInspectRedactContent ?? true,
+      contextInspectBySessionId: {},
       groundedCardCount:
         initial.groundedCardCount ??
         countGroundedEvidenceCards(initialEvidenceCards),
@@ -11453,6 +11495,303 @@ export function createWorkbenchStore(
         }
       },
 
+      loadContextInspection: async (sessionId) => {
+        const state = get();
+        const targetSessionId = sessionId ?? state.activeAgentSessionId;
+        const bridge = getKveriaBridge();
+        if (
+          bridge?.inspectContextSession === undefined ||
+          state.activeVault === null
+        ) {
+          set((prev) => {
+            if (prev.contextInspectBySessionId[targetSessionId] !== undefined) {
+              return prev;
+            }
+            return {
+              contextInspectBySessionId: {
+                ...prev.contextInspectBySessionId,
+                [targetSessionId]: emptyContextInspectState(),
+              },
+            };
+          });
+          return;
+        }
+        const seq = nextContextInspectSeq(targetSessionId);
+        const existingBefore = state.contextInspectBySessionId[targetSessionId];
+        set((prev) => ({
+          contextInspectBySessionId: {
+            ...prev.contextInspectBySessionId,
+            [targetSessionId]: {
+              ...(prev.contextInspectBySessionId[targetSessionId] ??
+                emptyContextInspectState()),
+              loading: true,
+              error: null,
+            },
+          },
+        }));
+        const vaultId = state.activeVault.id;
+        const redactContent = state.contextInspectRedactContent;
+        try {
+          const result = await bridge.inspectContextSession({
+            vaultId,
+            sessionId: targetSessionId,
+            redactContent,
+          });
+          if (contextInspectReqSeqBySession.get(targetSessionId) !== seq) {
+            return;
+          }
+          const prevSelected = existingBefore?.selectedTurnId ?? null;
+          const targetTurnId =
+            prevSelected !== null &&
+            result.snapshots.some(
+              (snapshot) => snapshot.turnId === prevSelected,
+            )
+              ? prevSelected
+              : (result.snapshots[result.snapshots.length - 1]?.turnId ?? null);
+          let snapshot: ContextInspectSnapshotResult | null = null;
+          let snapshotError: string | null = null;
+          if (
+            targetTurnId !== null &&
+            bridge.inspectContextSnapshot !== undefined
+          ) {
+            try {
+              snapshot = await bridge.inspectContextSnapshot({
+                vaultId,
+                turnId: targetTurnId,
+                redactContent,
+              });
+            } catch (err: unknown) {
+              snapshotError = sanitizeUserErrorMessage(err, get().locale);
+            }
+          }
+          if (contextInspectReqSeqBySession.get(targetSessionId) !== seq) {
+            return;
+          }
+          set((prev) => {
+            const existing =
+              prev.contextInspectBySessionId[targetSessionId] ??
+              emptyContextInspectState();
+            return {
+              contextInspectBySessionId: {
+                ...prev.contextInspectBySessionId,
+                [targetSessionId]: {
+                  ...existing,
+                  loading: false,
+                  error: snapshotError,
+                  session: result,
+                  selectedTurnId: targetTurnId,
+                  snapshot,
+                  snapshotLoading: false,
+                },
+              },
+            };
+          });
+        } catch (err: unknown) {
+          if (contextInspectReqSeqBySession.get(targetSessionId) !== seq) {
+            return;
+          }
+          set((prev) => {
+            const existing =
+              prev.contextInspectBySessionId[targetSessionId] ??
+              emptyContextInspectState();
+            return {
+              contextInspectBySessionId: {
+                ...prev.contextInspectBySessionId,
+                [targetSessionId]: {
+                  ...existing,
+                  loading: false,
+                  error: sanitizeUserErrorMessage(err, get().locale),
+                },
+              },
+            };
+          });
+        }
+      },
+
+      selectContextInspectTurn: async (turnId, sessionId) => {
+        const state = get();
+        const targetSessionId = sessionId ?? state.activeAgentSessionId;
+        const bridge = getKveriaBridge();
+        const canFetch =
+          bridge?.inspectContextSnapshot !== undefined &&
+          state.activeVault !== null;
+        const seq = nextContextInspectSeq(targetSessionId);
+        set((prev) => {
+          const existing =
+            prev.contextInspectBySessionId[targetSessionId] ??
+            emptyContextInspectState();
+          return {
+            contextInspectBySessionId: {
+              ...prev.contextInspectBySessionId,
+              [targetSessionId]: {
+                ...existing,
+                selectedTurnId: turnId,
+                snapshotLoading: canFetch,
+                error: null,
+              },
+            },
+          };
+        });
+        if (!canFetch || state.activeVault === null) {
+          return;
+        }
+        try {
+          const snapshot = await bridge.inspectContextSnapshot({
+            vaultId: state.activeVault.id,
+            turnId,
+            redactContent: state.contextInspectRedactContent,
+          });
+          if (contextInspectReqSeqBySession.get(targetSessionId) !== seq) {
+            return;
+          }
+          set((prev) => {
+            const existing =
+              prev.contextInspectBySessionId[targetSessionId] ??
+              emptyContextInspectState();
+            return {
+              contextInspectBySessionId: {
+                ...prev.contextInspectBySessionId,
+                [targetSessionId]: {
+                  ...existing,
+                  selectedTurnId: turnId,
+                  snapshot,
+                  snapshotLoading: false,
+                  error: null,
+                },
+              },
+            };
+          });
+        } catch (err: unknown) {
+          if (contextInspectReqSeqBySession.get(targetSessionId) !== seq) {
+            return;
+          }
+          set((prev) => {
+            const existing =
+              prev.contextInspectBySessionId[targetSessionId] ??
+              emptyContextInspectState();
+            return {
+              contextInspectBySessionId: {
+                ...prev.contextInspectBySessionId,
+                [targetSessionId]: {
+                  ...existing,
+                  snapshotLoading: false,
+                  error: sanitizeUserErrorMessage(err, get().locale),
+                },
+              },
+            };
+          });
+        }
+      },
+
+      setContextInspectRedactContent: async (redactContent, sessionId) => {
+        set({ contextInspectRedactContent: redactContent });
+        const targetSessionId = sessionId ?? get().activeAgentSessionId;
+        const ids = new Set<string>([
+          targetSessionId,
+          ...Object.keys(get().contextInspectBySessionId),
+        ]);
+        await Promise.all(
+          Array.from(ids).map((id) => get().loadContextInspection(id)),
+        );
+      },
+
+      rollbackContextPromptRevision: async (revisionId, sessionId) => {
+        const state = get();
+        const targetSessionId = sessionId ?? state.activeAgentSessionId;
+        const bridge = getKveriaBridge();
+        if (
+          bridge?.rollbackPromptRevision === undefined ||
+          state.activeVault === null
+        ) {
+          return false;
+        }
+        set((prev) => {
+          const existing =
+            prev.contextInspectBySessionId[targetSessionId] ??
+            emptyContextInspectState();
+          return {
+            contextInspectBySessionId: {
+              ...prev.contextInspectBySessionId,
+              [targetSessionId]: {
+                ...existing,
+                rollbackBusyRevisionId: revisionId,
+                rollbackNotice: null,
+                rollbackError: null,
+              },
+            },
+          };
+        });
+        try {
+          await bridge.rollbackPromptRevision({
+            vaultId: state.activeVault.id,
+            revisionId,
+            sessionId: targetSessionId,
+            applyImmediately: true,
+          });
+          const t = getWorkbenchTranslations(get().locale);
+          const notice = t.contextInspectorRollbackNoticeFormat.replace(
+            "{revision}",
+            revisionId.slice(0, 12),
+          );
+          set((prev) => {
+            const existing =
+              prev.contextInspectBySessionId[targetSessionId] ??
+              emptyContextInspectState();
+            return {
+              contextInspectBySessionId: {
+                ...prev.contextInspectBySessionId,
+                [targetSessionId]: {
+                  ...existing,
+                  rollbackBusyRevisionId: null,
+                  rollbackNotice: notice,
+                  rollbackError: null,
+                },
+              },
+            };
+          });
+          await get().loadContextInspection(targetSessionId);
+          return true;
+        } catch (err: unknown) {
+          set((prev) => {
+            const existing =
+              prev.contextInspectBySessionId[targetSessionId] ??
+              emptyContextInspectState();
+            return {
+              contextInspectBySessionId: {
+                ...prev.contextInspectBySessionId,
+                [targetSessionId]: {
+                  ...existing,
+                  rollbackBusyRevisionId: null,
+                  rollbackError: sanitizeUserErrorMessage(err, get().locale),
+                },
+              },
+            };
+          });
+          return false;
+        }
+      },
+
+      openContextInspectorPanel: (sessionId) => {
+        set((prev) => {
+          const nextLayout = ensurePanelVisible(
+            prev.workspaceLayout,
+            "inspector",
+            {
+              title: getWorkbenchTranslations(prev.locale)
+                .contextInspectorTitle,
+              closable: true,
+            },
+          );
+          return {
+            workspaceLayout: nextLayout,
+            layoutHistory: { ...prev.layoutHistory, present: nextLayout },
+          };
+        });
+        if (sessionId !== undefined) {
+          void get().loadContextInspection(sessionId);
+        }
+      },
+
       handleAgentStreamEvent: (event) => {
         if (
           event.type !== "turn_start" &&
@@ -11460,6 +11799,9 @@ export function createWorkbenchStore(
         ) {
           return;
         }
+        const shouldRefreshContextInspect =
+          (event.type === "turn_start" || event.type === "turn_end") &&
+          get().contextInspectBySessionId[event.sessionId] !== undefined;
         set((prev) => {
           const session =
             prev.agentSessionStatesById[event.sessionId] ??
@@ -11778,6 +12120,9 @@ export function createWorkbenchStore(
             ),
           };
         });
+        if (shouldRefreshContextInspect) {
+          void get().loadContextInspection(event.sessionId);
+        }
       },
 
       sendAgentPrompt: async (question, options = {}) => {

@@ -43,6 +43,7 @@ import {
   AgentChatPanel,
   CommandPaletteDialog,
   ContextInspectorPanel,
+  DocumentInspectorPanel,
   EvidenceInspector,
   IconBookOpen,
   IconClose,
@@ -242,7 +243,7 @@ function renderPanelKindIcon(kind: PanelKind): ReactNode {
  *    document/panel tab strip (`Tab 1 x | Tab 2 x | +`) and OS window controls (`_`, `[]`, `X`).
  * 2. Narrow `44px` Left Icon Ribbon (`Files/Clusters`, `Search/Grep`, `2D Graph`,
  *    `Command Palette`, `Scratchpad`, `Terminal`, bottom `Profile Avatar` & `Settings`).
- * 3. Collapsible decluttered Left Explorer + Right Context Inspector.
+ * 3. Collapsible decluttered Left Explorer + Right Document Inspector.
  * 4. Borderless full-page/split workspace canvas (`@kveria/panel-wm`) + `24px` bottom Status Bar.
  *
  * @param props Current Zustand workbench state snapshot.
@@ -620,8 +621,17 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         id: "cmd-toggle-inspector",
         label: uxT.commandCmdToggleInspector,
         category: "action",
-        keywords: "inspector outline right sidebar",
+        keywords:
+          "document inspector outline backlinks properties right sidebar",
         onExecute: () => state.toggleInspector(),
+      },
+      {
+        id: "cmd-open-context-inspector",
+        label: uxT.commandCmdOpenContextInspector,
+        category: "action",
+        keywords:
+          "context inspector tokens zone cache audit compaction prompt revision redact",
+        onExecute: () => state.openContextInspectorPanel(),
       },
       {
         id: "cmd-toggle-vim",
@@ -2123,24 +2133,9 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                   if (tab.kind === "inspector") {
                     return (
                       <ContextInspectorPanel
-                        locale={state.locale}
-                        activeVault={state.activeVault}
-                        activeTabId={state.activeTabId}
-                        documentText={state.activeDocumentText}
-                        activeNotePath={state.activeNotePath}
-                        evidenceCards={state.evidenceCards}
-                        groundedCardCount={state.groundedCardCount}
-                        widthStyle="100%"
-                        onSelectHeading={(offset) => {
-                          state.setActiveTab("notes");
-                          setJumpToRequest((prev) => ({
-                            offset,
-                            seq: (prev?.seq ?? 0) + 1,
-                          }));
-                        }}
-                        onJumpToEvidenceCard={(cardId) =>
-                          state.jumpToEvidenceCard(cardId)
-                        }
+                        state={state}
+                        sessionId={tab.agentSessionId}
+                        variant="panel"
                       />
                     );
                   }
@@ -2203,12 +2198,13 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                 state.resizeInspectorRatio(nextRatio, recordHistory)
               }
             />
-            <ContextInspectorPanel
+            <DocumentInspectorPanel
               locale={state.locale}
               activeVault={state.activeVault}
               activeTabId={state.activeTabId}
               documentText={state.activeDocumentText}
               activeNotePath={state.activeNotePath}
+              explorerSources={state.explorerSources}
               evidenceCards={state.evidenceCards}
               groundedCardCount={state.groundedCardCount}
               widthStyle={`${state.workspaceLayout.inspectorRatio * 100}%`}
@@ -2222,6 +2218,15 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
               onJumpToEvidenceCard={(cardId) =>
                 state.jumpToEvidenceCard(cardId)
               }
+              onOpenBacklink={(sourcePath) => {
+                const sourceNode = findExplorerNodeByPath(
+                  state.explorerSources,
+                  sourcePath,
+                );
+                if (sourceNode !== null) {
+                  state.selectExplorerNode(sourceNode.id);
+                }
+              }}
             />
           </>
         )}
@@ -2976,16 +2981,9 @@ export function FloatingWindowShell({
         )}
         {params.panel === "inspector" && (
           <ContextInspectorPanel
-            locale={state.locale}
-            activeVault={state.activeVault}
-            activeTabId={state.activeTabId}
-            documentText={state.activeDocumentText}
-            activeNotePath={state.activeNotePath}
-            evidenceCards={state.evidenceCards}
-            groundedCardCount={state.groundedCardCount}
-            widthStyle="100%"
-            onSelectHeading={() => undefined}
-            onJumpToEvidenceCard={(cardId) => state.jumpToEvidenceCard(cardId)}
+            state={state}
+            sessionId={params.agentSessionId}
+            variant="panel"
           />
         )}
         {params.panel === "explorer" && state.activeVault !== null && (

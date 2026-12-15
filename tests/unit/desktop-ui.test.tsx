@@ -34,7 +34,10 @@ describe("Desktop React 19 UI Surface", () => {
     expect(activeHtml).toContain('data-testid="kveria-status-bar"');
     expect(activeHtml).toContain('data-testid="kveria-header-gpu-badge"');
     expect(activeHtml).toContain('data-testid="kveria-header-save-note"');
-    expect(activeHtml).toContain('data-testid="kveria-context-inspector"');
+    expect(activeHtml).toContain('data-testid="kveria-document-inspector"');
+    expect(activeHtml).toContain(
+      'data-testid="kveria-document-inspector-tablist"',
+    );
   });
 
   test("renders onboarding browse folder button and empty workspace local folder actions", () => {
