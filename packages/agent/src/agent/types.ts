@@ -27,11 +27,14 @@ import type {
 import type { HostScopedFetchFn } from "@kveria/plugin-host";
 import type { L0SourceSpan } from "@kveria/retrieval";
 import type {
+  HarnessBillingMode,
   HarnessDatabase,
   KvcsVaultLedger,
+  ReconcileVaultResult,
   VaultBlobStore,
   VaultDatabase,
 } from "@kveria/storage";
+import type { AcpQuotaSummary } from "../acp/types.ts";
 import type { SkillCatalog } from "../skills/catalog.ts";
 import type { SkillDescriptor } from "../skills/types.ts";
 import type { PromptRevisionManager } from "./prompt-revisions.ts";
@@ -85,6 +88,7 @@ export type AgentStreamEvent =
       readonly questionPreview: string;
       readonly providerId: string;
       readonly model: string;
+      readonly runtimeKind?: "builtin" | "acp";
       readonly timestamp: string;
     }
   | {
@@ -149,10 +153,12 @@ export type AgentStreamEvent =
       readonly turnId: number;
       readonly sessionId?: string;
       readonly usage?: AgentTurnUsage;
-      readonly estimatedActualUsd: number;
-      readonly cumulativeSessionUsd: number;
+      readonly estimatedActualUsd?: number;
+      readonly cumulativeSessionUsd?: number;
       readonly cachedTokens?: number;
       readonly cacheReadRatio?: number;
+      readonly billingMode?: HarnessBillingMode;
+      readonly quotaSummary?: AcpQuotaSummary;
       readonly timestamp: string;
     }
   | {
@@ -166,6 +172,13 @@ export type AgentStreamEvent =
       readonly toolLoopSteps: number;
       readonly zone1Sha256: string;
       readonly zone1CacheHit: boolean;
+      readonly runtimeKind?: "builtin" | "acp";
+      readonly adapterId?: string;
+      readonly billingMode?: HarnessBillingMode;
+      readonly producedCommits?: readonly string[];
+      readonly touchedPaths?: readonly string[];
+      readonly reconcile?: ReconcileVaultResult;
+      readonly handoffContextRef?: ContextRef;
       readonly timestamp: string;
     }
   | {
@@ -291,6 +304,22 @@ export interface AgentTurnResult {
   readonly l0FallbackSpans?: readonly L0SourceSpan[];
   /** Skill names injected into the trailing turn (`Zone 2`) for this turn. */
   readonly activatedSkillNames?: readonly string[];
+  /** Executing runtime kind (`"builtin"` or `"acp"`). */
+  readonly runtimeKind?: "builtin" | "acp";
+  /** Adapter or provider identifier that executed this turn. */
+  readonly adapterId?: string;
+  /** Honest billing classification recorded for this turn. */
+  readonly billingMode?: HarnessBillingMode;
+  /** Honest ACP quota summary when `runtimeKind === "acp"`. */
+  readonly quotaSummary?: AcpQuotaSummary;
+  /** KVCS commit IDs produced during this turn (including ACP `turn_end` reconcile). */
+  readonly producedCommits?: readonly string[];
+  /** Vault-relative paths touched during this turn. */
+  readonly touchedPaths?: readonly string[];
+  /** Incremental `reconcileVault` report triggered on ACP `turn_end`. */
+  readonly reconcile?: ReconcileVaultResult;
+  /** Bounded `<= 12 KiB` `ContextRef` runtime handoff used when switching runtimes. */
+  readonly handoffContextRef?: ContextRef;
 }
 
 /** Construction options for `createBuiltInAgentRuntime`. */
@@ -362,6 +391,8 @@ export interface BuiltInAgentRuntimeOptions {
   readonly nowIso?: () => string;
   /** Optional pre-hydrated Zone 3 dialogue entries when resuming an existing session. */
   readonly initialDialogue?: readonly DialogueEntry[];
+  /** Optional bounded `<= 12 KiB` `ContextRef` handoff injected when switching runtimes mid-session. */
+  readonly initialContextRef?: ContextRef;
   /** Optional starting turn counter when resuming an existing session from `harness.sqlite`. */
   readonly initialTurnCounter?: number;
   /** Optional pre-approved session capabilities (`"vault:write"`, `"network:outbound"`, etc.). */

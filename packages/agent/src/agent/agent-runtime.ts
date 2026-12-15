@@ -43,6 +43,7 @@ import {
   type L0SourceSpan,
   type SelectDeterministicL0SpansResult,
 } from "@kveria/retrieval";
+import type { HarnessBillingMode } from "@kveria/storage";
 import { formatMatchedSkillsForTrailingTurn } from "../skills/discovery.ts";
 import type { SkillDescriptor } from "../skills/types.ts";
 import {
@@ -671,7 +672,7 @@ export function createBuiltInAgentRuntime(
   let turnCounter = options.initialTurnCounter ?? 0;
   let nextTurnSequence = options.initialTurnCounter ?? 0;
   let resetGeneration = 0;
-  let activeContextRef: ContextRef | undefined;
+  let activeContextRef: ContextRef | undefined = options.initialContextRef;
   let spilledBlobCount = 0;
   let activeTurnController: AbortController | undefined;
 
@@ -861,6 +862,7 @@ export function createBuiltInAgentRuntime(
     entries: readonly DialogueEntry[],
     usage: AgentTurnUsage | undefined,
     persistCompaction = true,
+    estimatedActualUsd?: number,
   ): void {
     const harnessDb = effectiveHarnessDb;
     if (harnessDb === undefined || sessionId === undefined) {
@@ -886,12 +888,23 @@ export function createBuiltInAgentRuntime(
       harnessDb.pinSessionPromptRevision(sessionId, fkSafePinnedSha);
     }
 
+    const billingMode: HarnessBillingMode =
+      options.provider.pricing !== undefined ||
+      options.provider.kind === "cloud"
+        ? "api"
+        : options.provider.kind === "local"
+          ? "local-free"
+          : "intranet-free";
+
     const genSuffix = resetGeneration > 0 ? `:r${resetGeneration}` : "";
     for (const entry of entries) {
-      const dbTurnId = `${sessionId}:${entry.id}${genSuffix}`;
-      if (harnessDb.getTurn(dbTurnId) !== undefined) {
-        entryIdToDbTurnId.set(entry.id, dbTurnId);
+      if (entryIdToDbTurnId.has(entry.id)) {
         continue;
+      }
+      const baseDbTurnId = `${sessionId}:${entry.id}${genSuffix}`;
+      let dbTurnId = baseDbTurnId;
+      while (harnessDb.getTurn(dbTurnId) !== undefined) {
+        dbTurnId = `${baseDbTurnId}-${randomUUID().slice(0, 6)}`;
       }
       const preview = redactPersistedText(
         entry.preview ?? truncateUtf8OnCharBoundary(entry.content, 512),
@@ -900,10 +913,37 @@ export function createBuiltInAgentRuntime(
         entry.role === "user" && compiled.zone2SemiStaticSnapshot.length > 0
           ? redactPersistedText(compiled.zone2SemiStaticSnapshot)
           : null;
+      const turnUsage: Record<string, unknown> =
+        entry.role === "assistant"
+          ? {
+              ...(usage?.promptTokens !== undefined
+                ? { promptTokens: usage.promptTokens }
+                : {}),
+              ...(usage?.cachedPromptTokens !== undefined
+                ? { cachedPromptTokens: usage.cachedPromptTokens }
+                : {}),
+              ...(usage?.completionTokens !== undefined
+                ? { completionTokens: usage.completionTokens }
+                : {}),
+              ...(usage?.totalTokens !== undefined
+                ? { totalTokens: usage.totalTokens }
+                : {}),
+              ...(billingMode === "api" && estimatedActualUsd !== undefined
+                ? {
+                    estimatedActualUsd,
+                    cumulativeSessionUsd,
+                  }
+                : {}),
+            }
+          : {};
       harnessDb.appendTurn({
         id: dbTurnId,
         sessionId,
         role: entry.role,
+        runtimeKind: "builtin",
+        adapterId: options.provider.id,
+        billingMode,
+        usage: turnUsage,
         contentPreview: preview,
         contentBlobSha256: entry.blobSha256 ?? null,
         contentByteLength: entry.byteLength ?? utf8ByteLength(entry.content),
@@ -1710,6 +1750,8 @@ export function createBuiltInAgentRuntime(
           compiled,
           newDialogueEntries,
           accumulatedUsage,
+          true,
+          turnAccruedUsd,
         );
 
         const compiledWithTelemetry = finalizeCompiledTelemetry(

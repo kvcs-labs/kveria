@@ -11,33 +11,52 @@ import {
 import { isIP } from "node:net";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
+  BUILTIN_ACP_REGISTRY,
   createBuiltInAgentRuntime,
+  createKveriaAcpClient,
   createPromptRevisionManager,
+  formatAcpPromptWithHandoff,
+  mergeAcpRegistries,
+  prepareRuntimeSwitchHandoff,
   PromptRevisionError,
+  resolveVaultScopedAcpCwd,
+  validateAcpRegistryEntry,
+  type AcpClientConfig,
+  type AcpClientEvent,
+  type AcpPermissionContext,
+  type AcpRegistryEntry,
+  type AcpTurnResult,
   type AgentApprovalDecision,
   type AgentApprovalRequest,
   type AgentFetchFn,
   type AgentStreamEvent,
   type AgentTurnResult,
   type BuiltInAgentRuntime,
+  type KveriaAcpClient,
   type PromptRevisionManager,
+  type RequestPermissionResponse,
   type SkillCatalog,
   type SkillDescriptor,
+  type Stream,
 } from "@kveria/agent";
 import {
   computeManifestSha256,
+  DEFAULT_OBSERVATION_SPILL_THRESHOLD_BYTES,
   evaluateCapabilityAccess,
   extractAndStripThinkingBlocks,
+  getSourceRefAccess,
   resolveHarnessStoragePaths,
   resolveVaultStoragePaths,
   ThreeZoneInvariantError,
   truncateUtf8OnCharBoundary,
   type AgentBudgetPolicy,
   type AgentProviderConfig,
+  type AgentToolCall,
   type AgentToolDefinition,
   type CapabilityAccessDecision,
   type CapabilityAccessRequest,
   type CapabilityGrantMode,
+  type ContextRef,
   type DialogueEntry,
   type EnvMap,
   type EvidenceCard,
@@ -59,13 +78,16 @@ import {
   openHarnessDatabase,
   openKvcsVaultLedger,
   openVaultDatabase,
+  reconcileVault,
   redactSecretsAndPaths,
   resolveVaultCreationTarget,
   resolveVaultMounts,
   VaultTargetError,
   type EpisodicMemoryStore,
+  type HarnessBillingMode,
   type HarnessDatabase,
   type HarnessTurnRecord,
+  type ReconcileVaultResult,
   type ToolCallStatus,
   type VaultBlobStore,
 } from "@kveria/storage";
@@ -186,6 +208,27 @@ export interface AgentSessionRunnerOptions {
   readonly extraTools?: readonly AgentToolDefinition[];
   readonly skillCatalog?: SkillCatalog;
   readonly knownSecrets?: readonly string[];
+  readonly acpRegistry?: readonly AcpRegistryEntry[];
+  readonly acpClientFactory?: (config: AcpClientConfig) => KveriaAcpClient;
+  readonly acpStreamFactory?: (input: {
+    readonly adapter: AcpRegistryEntry;
+    readonly cwd: string;
+    readonly vaultId: string;
+    readonly sessionId: string;
+  }) => Stream | undefined;
+  readonly onAcpPermissionRequest?: (
+    context: AcpPermissionContext,
+    runContext: {
+      readonly vaultId: string;
+      readonly sessionId: string;
+      readonly runId: string;
+    },
+  ) => Promise<RequestPermissionResponse> | RequestPermissionResponse;
+  readonly reconcileVaultForAgent?: (input: {
+    readonly vault: ActiveVaultDescriptor;
+    readonly targetedManifest: VaultManifest;
+    readonly touchedSourceRefIds: readonly string[];
+  }) => Promise<ReconcileVaultResult> | ReconcileVaultResult;
 }
 
 /** Resident Electron Main-Process Core Session Runner backed by `harness.sqlite`. */
@@ -419,6 +462,13 @@ export function redactAgentRunnerStreamEvent(
         ...(event.statusBanner !== undefined
           ? { statusBanner: redactTextK10(event.statusBanner, knownSecrets) }
           : {}),
+        ...(event.touchedPaths !== undefined
+          ? {
+              touchedPaths: event.touchedPaths.map((p) =>
+                redactTextK10(p, knownSecrets),
+              ),
+            }
+          : {}),
       };
     case "error":
       return {
@@ -442,6 +492,20 @@ function parseMaxTurnNumberFromLineage(
     }
   }
   return Math.max(maxTurn, lineage.length);
+}
+
+function resolveNextTurnCounter(
+  harnessDb: HarnessDatabase,
+  sessionId: string,
+  lineage: readonly HarnessTurnRecord[],
+): number {
+  let counter = parseMaxTurnNumberFromLineage(lineage);
+  while (
+    harnessDb.getTurn(`${sessionId}:turn-${counter + 1}-user`) !== undefined
+  ) {
+    counter += 1;
+  }
+  return counter;
 }
 
 function lineageToInitialDialogue(
@@ -543,6 +607,117 @@ function resolveVaultScopedRoots(
     });
   }
   return { vaultBaseDir, roots };
+}
+
+/**
+ * Collects writable `SourceRef` IDs touched during an ACP run from its resolved
+ * `cwd` and any `toolCalls[].locations` entries. Falls back to all writable
+ * sources in the Vault when a tool reports a location outside `resolvedCwd`
+ * so multi-source edits reconcile with zero lag.
+ *
+ * @param params Scoped Vault inputs and ACP run outputs.
+ * @returns Deduplicated writable `SourceRef` IDs to reconcile.
+ */
+function collectTouchedWritableSourceIds(params: {
+  readonly manifest: VaultManifest;
+  readonly manifestPath: string | null;
+  readonly store: XdgPersistenceStore | undefined;
+  readonly env: EnvMap;
+  readonly resolvedCwd: {
+    readonly cwd: string;
+    readonly sourceRefId: string | null;
+  };
+  readonly toolCalls: readonly {
+    readonly locations?: readonly string[];
+  }[];
+}): string[] {
+  const touchedIds = new Set<string>();
+  if (params.resolvedCwd.sourceRefId !== null) {
+    touchedIds.add(params.resolvedCwd.sourceRefId);
+  }
+  const { roots } = resolveVaultScopedRoots(
+    params.manifest,
+    params.manifestPath,
+    params.store,
+    params.env,
+  );
+  const writableRoots = roots
+    .filter((root) => getSourceRefAccess(root.sourceRef) === "read-write")
+    .sort((a, b) => b.canonicalRoot.length - a.canonicalRoot.length);
+  if (writableRoots.length === 0) {
+    return [];
+  }
+
+  let realCwd = params.resolvedCwd.cwd;
+  const cwdStat = lstatIfPresent(params.resolvedCwd.cwd);
+  if (cwdStat !== undefined && !cwdStat.isSymbolicLink()) {
+    try {
+      realCwd = realpathSync(params.resolvedCwd.cwd);
+    } catch {
+      realCwd = params.resolvedCwd.cwd;
+    }
+  }
+
+  const resolveCandidateCanonical = (candidatePath: string): string => {
+    let cursor = candidatePath;
+    const tail: string[] = [];
+    let stat = lstatIfPresent(cursor);
+    while (stat === undefined) {
+      const parent = dirname(cursor);
+      if (parent === cursor) {
+        return candidatePath;
+      }
+      tail.unshift(relative(parent, cursor));
+      cursor = parent;
+      stat = lstatIfPresent(cursor);
+    }
+    if (stat.isSymbolicLink()) {
+      return candidatePath;
+    }
+    try {
+      const realAnc = realpathSync(cursor);
+      return tail.length > 0 ? join(realAnc, ...tail) : realAnc;
+    } catch {
+      return candidatePath;
+    }
+  };
+
+  for (const tc of params.toolCalls) {
+    for (const rawLoc of tc.locations ?? []) {
+      const trimmed = rawLoc.trim();
+      if (trimmed.length === 0 || trimmed.includes("\0")) {
+        continue;
+      }
+      const candidate = isAbsolute(trimmed)
+        ? resolve(trimmed)
+        : resolve(params.resolvedCwd.cwd, trimmed);
+      const canonicalCandidate = resolveCandidateCanonical(candidate);
+
+      let matchedWritable = false;
+      for (const root of writableRoots) {
+        if (
+          isInsideCanonicalRoot(canonicalCandidate, root.canonicalRoot, true) ||
+          isInsideCanonicalRoot(candidate, resolve(root.rawDir), true)
+        ) {
+          touchedIds.add(root.sourceRef.id);
+          matchedWritable = true;
+          break;
+        }
+      }
+
+      if (
+        !matchedWritable &&
+        !isInsideCanonicalRoot(canonicalCandidate, realCwd, true)
+      ) {
+        for (const root of writableRoots) {
+          touchedIds.add(root.sourceRef.id);
+        }
+        return [...touchedIds];
+      }
+    }
+  }
+
+  return [...touchedIds];
 }
 
 function validateSafeVaultPathInput(rawPath: string): string {
@@ -980,6 +1155,94 @@ function mapToolStatusToEpisodic(
   }
 }
 
+function mapAcpToolStatusToEpisodic(
+  status: string | null | undefined,
+): ToolCallStatus {
+  switch ((status ?? "").toLowerCase()) {
+    case "completed":
+    case "success":
+    case "ok":
+      return "success";
+    case "failed":
+    case "error":
+      return "error";
+    case "cancelled":
+    case "canceled":
+      return "cancelled";
+    case "denied":
+      return "denied";
+    case "timeout":
+      return "timeout";
+    case "in_progress":
+    case "running":
+      return "running";
+    default:
+      return "pending";
+  }
+}
+
+function mapAcpToolStatusToStream(
+  status: string | null | undefined,
+): "ok" | "error" | "denied" {
+  switch ((status ?? "").toLowerCase()) {
+    case "denied":
+      return "denied";
+    case "failed":
+    case "error":
+    case "cancelled":
+    case "canceled":
+    case "timeout":
+      return "error";
+    default:
+      return "ok";
+  }
+}
+
+function resolveAcpBillingMode(turn: AcpTurnResult): HarnessBillingMode {
+  if (turn.quotaSummary.mode === "local-free") {
+    return "local-free";
+  }
+  if (turn.quotaSummary.mode === "intranet-free") {
+    return "intranet-free";
+  }
+  return turn.quotaSummary.agentReportedUsedTokens !== undefined
+    ? "acp-reported"
+    : "subscription";
+}
+
+function selectAcpPermissionOption(
+  context: AcpPermissionContext,
+  allow: boolean,
+): RequestPermissionResponse {
+  const options = context.request.options;
+  if (!allow) {
+    const rejectOpt = options.find(
+      (opt) => opt.kind === "reject_once" || opt.kind === "reject_always",
+    );
+    if (rejectOpt !== undefined) {
+      return {
+        outcome: { outcome: "selected", optionId: rejectOpt.optionId },
+      };
+    }
+    return { outcome: { outcome: "cancelled" } };
+  }
+  const allowOpt = options.find(
+    (opt) => opt.kind === "allow_once" || opt.kind === "allow_always",
+  );
+  if (allowOpt === undefined) {
+    return { outcome: { outcome: "cancelled" } };
+  }
+  return {
+    outcome: { outcome: "selected", optionId: allowOpt.optionId },
+  };
+}
+
+interface CachedAcpSessionClient {
+  readonly client: KveriaAcpClient;
+  readonly adapterId: string;
+  readonly cwd: string;
+}
+
 /**
  * Instantiates the resident Electron Main-Process Core Session Runner backed by
  * per-Vault `harness.sqlite` (`HarnessDatabase`, `EpisodicMemoryStore`, and
@@ -1006,6 +1269,7 @@ export function createAgentSessionRunner(
   const vaultResources = new Map<string, VaultHarnessResources>();
   const disposingVaults = new Map<string, Promise<void>>();
   const sessionRuntimes = new Map<string, BuiltInAgentRuntime>();
+  const acpSessionClients = new Map<string, CachedAcpSessionClient>();
   const sessionAllowedCapabilities = new Map<string, Set<string>>();
   const activeRuns = new Map<string, ActiveAgentRun>();
   const sinks = new Set<AgentRunnerEventSink>();
@@ -1640,11 +1904,13 @@ export function createAgentSessionRunner(
     provider: AgentProviderConfig,
     resources: VaultHarnessResources,
     sessionCaps: ReadonlySet<string>,
+    initialContextRef?: ContextRef,
   ): BuiltInAgentRuntime => {
     const cacheKey = `${vaultId}:${sessionId}`;
     const existing = sessionRuntimes.get(cacheKey);
     if (
       existing !== undefined &&
+      initialContextRef === undefined &&
       areProviderConfigsEqual(existing.provider, provider)
     ) {
       return existing;
@@ -1665,7 +1931,12 @@ export function createAgentSessionRunner(
       hostScopedFetch: options.hostScopedFetch,
       nowIso,
       initialDialogue: lineageToInitialDialogue(lineage),
-      initialTurnCounter: parseMaxTurnNumberFromLineage(lineage),
+      ...(initialContextRef !== undefined ? { initialContextRef } : {}),
+      initialTurnCounter: resolveNextTurnCounter(
+        resources.harnessDb,
+        sessionId,
+        lineage,
+      ),
       initialApprovedCapabilities: [...sessionCaps],
       redactPersistedText: (text) => redactTextK10(text, knownSecrets),
       persistUserTurnEarly: true,
@@ -1674,21 +1945,190 @@ export function createAgentSessionRunner(
     return runtime;
   };
 
+  const resolveVaultBaseDir = (vault: ActiveVaultDescriptor): string =>
+    vault.manifestPath !== null
+      ? dirname(vault.manifestPath)
+      : options.store !== undefined
+        ? dirname(options.store.resolveVaultManifestPath(vault.manifest.id))
+        : process.cwd();
+
+  const runTargetedIncrementalReconcile = async (
+    vault: ActiveVaultDescriptor,
+    touchedSourceRefIds: readonly string[],
+  ): Promise<ReconcileVaultResult | undefined> => {
+    const writableSources = vault.manifest.sources.filter(
+      (src) => getSourceRefAccess(src) === "read-write",
+    );
+    if (writableSources.length === 0) {
+      return undefined;
+    }
+    const touchedWritable =
+      touchedSourceRefIds.length > 0
+        ? writableSources.filter((src) => touchedSourceRefIds.includes(src.id))
+        : [];
+    const targetSources =
+      touchedWritable.length > 0 ? touchedWritable : writableSources;
+    const targetedManifest: VaultManifest = {
+      ...vault.manifest,
+      sources: targetSources,
+    };
+
+    if (options.reconcileVaultForAgent !== undefined) {
+      return await options.reconcileVaultForAgent({
+        vault,
+        targetedManifest,
+        touchedSourceRefIds: targetSources.map((s) => s.id),
+      });
+    }
+
+    const storagePaths = resolveVaultStoragePaths(vault.manifest.id, env);
+    const vaultBaseDir = resolveVaultBaseDir(vault);
+    const database = await openVaultDatabase({
+      filename: storagePaths.databaseFile,
+      nowIso,
+    });
+    let ledger: Awaited<ReturnType<typeof openKvcsVaultLedger>> | undefined;
+    try {
+      ledger = await openKvcsVaultLedger({
+        repoId: vault.manifest.id,
+        database,
+        nowIso,
+      });
+      return reconcileVault({
+        manifest: targetedManifest,
+        database,
+        ledger,
+        vaultBaseDir,
+        env,
+        nowIso,
+      });
+    } finally {
+      try {
+        ledger?.close();
+      } finally {
+        database.close();
+      }
+    }
+  };
+
+  const requestRunApproval = async (
+    activeRun: ActiveAgentRun,
+    vaultId: string,
+    sessionCaps: Set<string>,
+    approvalReq: AgentApprovalRequest,
+    signal?: AbortSignal,
+  ): Promise<AgentApprovalDecision> => {
+    const latticeDecision = checkLatticeCapability(
+      vaultId,
+      approvalReq.capability,
+      sessionCaps,
+    );
+    if (latticeDecision.verdict === "deny") {
+      const resources = vaultResources.get(vaultId);
+      if (
+        resources !== undefined &&
+        !resources.disposed &&
+        activeRun.userDbTurnId !== undefined
+      ) {
+        resources.episodic.recordDecision({
+          sessionId: activeRun.sessionId,
+          turnId: activeRun.userDbTurnId,
+          status: "rejected",
+          title: `Capability denied: ${approvalReq.capability}`,
+          rationale: approvalReq.summary,
+          createdAt: nowIso(),
+        });
+      }
+      return "deny";
+    }
+    if (latticeDecision.verdict === "allow") {
+      return "approve_once";
+    }
+    if (signal?.aborted) {
+      throw new DOMException("The operation was aborted.", "AbortError");
+    }
+
+    activeRun.status = "awaiting_approval";
+    emitEvent({
+      type: "approval_required",
+      runId: activeRun.runId,
+      vaultId,
+      sessionId: activeRun.sessionId,
+      turnId: approvalReq.turnId,
+      approval: approvalReq,
+      timestamp: nowIso(),
+    });
+
+    return await new Promise<AgentApprovalDecision>((resolve, reject) => {
+      const onAbort = (): void => {
+        activeRun.pendingApprovals.delete(approvalReq.approvalId);
+        if (activeRun.pendingApprovals.size === 0) {
+          activeRun.status = "running";
+        }
+        reject(new DOMException("The operation was aborted.", "AbortError"));
+      };
+      const entry: PendingApprovalEntry = {
+        approvalId: approvalReq.approvalId,
+        request: approvalReq,
+        resolve: (decision) => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve(decision);
+        },
+        reject: (err) => {
+          signal?.removeEventListener("abort", onAbort);
+          reject(err);
+        },
+      };
+      activeRun.pendingApprovals.set(approvalReq.approvalId, entry);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  };
+
+  const resolveAcpAdapter = (
+    request: AgentStartRunRequest,
+    channel: string,
+  ): AcpRegistryEntry => {
+    if (request.acp?.adapter !== undefined) {
+      try {
+        return validateAcpRegistryEntry(request.acp.adapter);
+      } catch (error: unknown) {
+        throw k10Error(
+          "INVALID_PAYLOAD",
+          error instanceof Error ? error.message : String(error),
+          channel,
+        );
+      }
+    }
+    const merged = mergeAcpRegistries(
+      BUILTIN_ACP_REGISTRY,
+      options.acpRegistry ?? [],
+    );
+    const adapterId = request.acp?.adapterId;
+    if (adapterId === undefined) {
+      throw k10Error(
+        "INVALID_PAYLOAD",
+        "ACP run requires acp.adapterId or acp.adapter.",
+        channel,
+      );
+    }
+    const found = merged.find((entry) => entry.id === adapterId);
+    if (found === undefined) {
+      throw k10Error(
+        "INVALID_PAYLOAD",
+        `Unknown ACP adapter "${adapterId}".`,
+        channel,
+      );
+    }
+    return found;
+  };
+
   const startRun = async (
     request: AgentStartRunRequest,
   ): Promise<AgentStartRunResult> => {
     const channel = IPC_CHANNELS.agentStartRun;
     const vault = resolveActiveVaultOrThrow(request.vaultId, channel);
     const vaultId = vault.manifest.id;
-
-    const provider = request.provider ?? options.defaultProvider;
-    if (provider === undefined) {
-      throw k10Error(
-        "INVALID_PAYLOAD",
-        "No agent provider configuration was supplied or configured in profile.",
-        channel,
-      );
-    }
+    const targetRuntimeKind = request.runtimeKind ?? "builtin";
 
     const sessionId = request.sessionId ?? `sess-${randomUUID()}`;
     const sessionCaps = getSessionCapabilities(vaultId, sessionId);
@@ -1702,6 +2142,779 @@ export function createAgentSessionRunner(
       throw k10Error(
         "AGENT_CAPABILITY_DENIED",
         `Capability "vault:read" denied at ${readDecision.blockingLayer ?? "lattice"} (${readDecision.reasonCode}).`,
+        channel,
+      );
+    }
+
+    for (const active of activeRuns.values()) {
+      if (active.vaultId === vaultId && active.sessionId === sessionId) {
+        throw k10Error(
+          "AGENT_CONFLICT",
+          `Session "${sessionId}" already has an active run "${active.runId}".`,
+          channel,
+        );
+      }
+    }
+    if (activeRuns.size >= MAX_ACTIVE_RUNS) {
+      throw k10Error(
+        "AGENT_CONFLICT",
+        `Maximum concurrent active agent runs (${MAX_ACTIVE_RUNS}) reached.`,
+        channel,
+      );
+    }
+
+    if (targetRuntimeKind === "acp") {
+      const adapter = resolveAcpAdapter(request, channel);
+      if (adapter.deployment === "cloud-subscription" && isAirGapped()) {
+        throw k10Error(
+          "AIR_GAP_BLOCKED",
+          `Cloud ACP adapter "${adapter.id}" is blocked while Air-Gapped mode is active.`,
+          channel,
+        );
+      }
+
+      const spawnDecision = checkLatticeCapability(
+        vaultId,
+        "process:spawn",
+        sessionCaps,
+      );
+      if (spawnDecision.verdict === "deny") {
+        throw k10Error(
+          "AGENT_CAPABILITY_DENIED",
+          `Capability "process:spawn" denied at ${spawnDecision.blockingLayer ?? "lattice"} (${spawnDecision.reasonCode}).`,
+          channel,
+        );
+      }
+
+      const vaultBaseDir = resolveVaultBaseDir(vault);
+      let resolvedCwd: ReturnType<typeof resolveVaultScopedAcpCwd>;
+      try {
+        resolvedCwd = resolveVaultScopedAcpCwd({
+          manifest: vault.manifest,
+          vaultBaseDir,
+          requestedCwd: request.acp?.cwd,
+          env,
+        });
+      } catch (error: unknown) {
+        throw k10Error(
+          "VAULT_SCOPE_VIOLATION",
+          error instanceof Error ? error.message : String(error),
+          channel,
+        );
+      }
+
+      const resources = await getOrOpenVaultResources(vaultId);
+      const existingSession = resources.harnessDb.getSession(sessionId);
+      if (existingSession === undefined) {
+        const strippedQuestion = extractAndStripThinkingBlocks(
+          request.question,
+        ).cleanText.trim();
+        const rawTitle =
+          request.title ??
+          truncateUtf8OnCharBoundary(
+            strippedQuestion.length > 0 ? strippedQuestion : "New session",
+            80,
+          );
+        resources.harnessDb.createSession({
+          id: sessionId,
+          vaultId,
+          title: redactTextK10(rawTitle, knownSecrets),
+          runtimeKind: "acp",
+          createdAt: nowIso(),
+        });
+      }
+
+      const lineage = resources.harnessDb.getSessionLineage(sessionId);
+      const cacheKey = `${vaultId}:${sessionId}`;
+      const existingAcpClient = acpSessionClients.get(cacheKey);
+      const lastTurn = lineage.at(-1);
+      const needsHandoff =
+        lineage.length > 0 &&
+        (lastTurn?.runtimeKind !== "acp" ||
+          existingAcpClient === undefined ||
+          existingAcpClient.adapterId !== adapter.id ||
+          existingAcpClient.cwd !== resolvedCwd.cwd);
+
+      let handoffContextRef: ContextRef | undefined;
+      let handoffRecordId: string | undefined;
+      let handoffOverflowSha256: string | undefined;
+
+      if (needsHandoff) {
+        const prepared = await prepareRuntimeSwitchHandoff({
+          harnessDb: resources.harnessDb,
+          episodic: resources.episodic,
+          blobStore: resources.blobStore,
+          sessionId,
+          fromRuntime:
+            lastTurn?.runtimeKind ?? existingSession?.runtimeKind ?? "builtin",
+          toRuntime: "acp",
+          knownSecrets,
+          nowIso,
+        });
+        if (prepared !== undefined) {
+          handoffContextRef = prepared.contextRef;
+          handoffRecordId = prepared.contextRefRecord.id;
+          handoffOverflowSha256 = prepared.overflowBlob?.sha256;
+        }
+      }
+
+      if (
+        existingSession !== undefined &&
+        existingSession.runtimeKind !== "acp"
+      ) {
+        resources.harnessDb.updateSessionRuntimeKind(
+          sessionId,
+          "acp",
+          nowIso(),
+        );
+      }
+
+      // Evict stale built-in runtime cache so switching back later re-hydrates from harness.sqlite.
+      sessionRuntimes.delete(cacheKey);
+
+      const nextTurnNumber =
+        resolveNextTurnCounter(resources.harnessDb, sessionId, lineage) + 1;
+      const runId = `run-${randomUUID()}`;
+      const startedAt = nowIso();
+      const abortController = new AbortController();
+
+      const activeRun: ActiveAgentRun = {
+        runId,
+        vaultId,
+        sessionId,
+        abortController,
+        startedAt,
+        status: "running",
+        pendingApprovals: new Map(),
+        completionPromise: Promise.resolve(
+          undefined as unknown as AgentTurnResult,
+        ),
+      };
+
+      const executeAcpRun = async (): Promise<AgentTurnResult> => {
+        try {
+          const cleanQuestion = extractAndStripThinkingBlocks(
+            request.question,
+          ).cleanText;
+          const initialBillingMode: HarnessBillingMode =
+            adapter.deployment === "local-only"
+              ? "local-free"
+              : adapter.deployment === "intranet-only"
+                ? "intranet-free"
+                : "subscription";
+
+          const baseUserTurnId = `${sessionId}:turn-${nextTurnNumber}-user`;
+          const userTurnId =
+            resources.harnessDb.getTurn(baseUserTurnId) === undefined
+              ? baseUserTurnId
+              : `${baseUserTurnId}-${randomUUID().slice(0, 6)}`;
+
+          const userTurn = resources.episodic.recordTurn({
+            id: userTurnId,
+            sessionId,
+            role: "user",
+            runtimeKind: "acp",
+            adapterId: adapter.id,
+            billingMode: initialBillingMode,
+            contentPreview: truncateUtf8OnCharBoundary(cleanQuestion, 512),
+            contentByteLength: Buffer.byteLength(cleanQuestion, "utf8"),
+            metadata: {
+              ...(handoffRecordId !== undefined
+                ? { handoffContextRefId: handoffRecordId }
+                : {}),
+              ...(handoffContextRef !== undefined
+                ? { handoffSpanSha256: handoffContextRef.spanSha256 }
+                : {}),
+              ...(handoffOverflowSha256 !== undefined
+                ? { handoffOverflowBlobSha256: handoffOverflowSha256 }
+                : {}),
+            },
+            createdAt: startedAt,
+          });
+          activeRun.userDbTurnId = userTurn.id;
+
+          emitEvent({
+            type: "turn_start",
+            runId,
+            vaultId,
+            sessionId,
+            turnId: nextTurnNumber,
+            questionPreview: truncateUtf8OnCharBoundary(cleanQuestion, 240),
+            providerId: adapter.id,
+            model: adapter.displayName,
+            runtimeKind: "acp",
+            timestamp: startedAt,
+          });
+
+          const canReuseClient =
+            existingAcpClient !== undefined &&
+            existingAcpClient.adapterId === adapter.id &&
+            existingAcpClient.cwd === resolvedCwd.cwd &&
+            existingAcpClient.client.getState() === "connected" &&
+            existingAcpClient.client.getActiveSessionId() !== undefined;
+
+          let acpClient: KveriaAcpClient;
+          if (canReuseClient) {
+            acpClient = existingAcpClient.client;
+          } else {
+            if (existingAcpClient !== undefined) {
+              acpSessionClients.delete(cacheKey);
+              await existingAcpClient.client.dispose().catch(() => {});
+            }
+            const clientFactory =
+              options.acpClientFactory ?? createKveriaAcpClient;
+            const customStream = options.acpStreamFactory?.({
+              adapter,
+              cwd: resolvedCwd.cwd,
+              vaultId,
+              sessionId,
+            });
+            const policy = options.capabilityPolicy;
+            const grantMode = resolveCapabilityGrantMode(
+              "process:spawn",
+              sessionCaps,
+            );
+            acpClient = clientFactory({
+              adapter,
+              airGappedIntranetOnly: isAirGapped(),
+              capabilityRequest: {
+                pluginId: AGENT_PLUGIN_ID,
+                capability: "process:spawn",
+                manifestCapabilities: AGENT_CAPABILITIES,
+                expectedManifestSha256: AGENT_MANIFEST_SHA256,
+                actualManifestSha256: AGENT_MANIFEST_SHA256,
+                globalPluginsEnabled: policy?.globalAgentEnabled ?? true,
+                profileGrantMode: grantMode,
+                ...(policy?.allowedVaultIds !== undefined
+                  ? { allowedVaultIds: policy.allowedVaultIds }
+                  : {}),
+                activeVaultId: vaultId,
+                runtimeSandboxPassed: policy?.runtimeSandboxPassed ?? true,
+              },
+              capabilityApprovalHandler: async (decision) => {
+                const approvalDecision = await requestRunApproval(
+                  activeRun,
+                  vaultId,
+                  sessionCaps,
+                  {
+                    approvalId: `appr-${randomUUID()}`,
+                    sessionId,
+                    turnId: nextTurnNumber,
+                    operationKind: "process_spawn",
+                    capability: "process:spawn",
+                    summary: `Launch ACP adapter "${adapter.displayName}" (${decision.reasonCode})`,
+                    target: adapter.command,
+                  },
+                  abortController.signal,
+                );
+                if (approvalDecision === "allow_session") {
+                  sessionCaps.add("process:spawn");
+                }
+                if (
+                  !resources.disposed &&
+                  activeRun.userDbTurnId !== undefined
+                ) {
+                  resources.episodic.recordDecision({
+                    sessionId,
+                    turnId: activeRun.userDbTurnId,
+                    agentId: adapter.id,
+                    status:
+                      approvalDecision === "deny" ? "rejected" : "accepted",
+                    title: `ACP spawn ${approvalDecision}: ${adapter.id}`,
+                    rationale: `Capability process:spawn (${decision.reasonCode})`,
+                    createdAt: nowIso(),
+                  });
+                }
+                return approvalDecision !== "deny";
+              },
+              vaultWriteGrant: request.acp?.vaultWriteGrant ?? "prompt",
+              cwd: resolvedCwd.cwd,
+              vaultScope: {
+                manifest: vault.manifest,
+                vaultBaseDir,
+                allowVaultBaseDir: true,
+              },
+              env,
+              allowedEnvKeys: request.acp?.allowedEnvKeys,
+              ...(customStream !== undefined ? { stream: customStream } : {}),
+              onPermissionRequest: async (permCtx) => {
+                if (options.onAcpPermissionRequest !== undefined) {
+                  return await options.onAcpPermissionRequest(permCtx, {
+                    vaultId,
+                    sessionId,
+                    runId,
+                  });
+                }
+                if (
+                  permCtx.category === "file-read" ||
+                  permCtx.category === "mcp-tool"
+                ) {
+                  const readVerdict = checkLatticeCapability(
+                    vaultId,
+                    "vault:read",
+                    sessionCaps,
+                  );
+                  return selectAcpPermissionOption(
+                    permCtx,
+                    readVerdict.verdict === "allow",
+                  );
+                }
+                if (permCtx.category === "network" && isAirGapped()) {
+                  return selectAcpPermissionOption(permCtx, false);
+                }
+                const opKind =
+                  permCtx.category === "network"
+                    ? "external_network"
+                    : permCtx.category === "shell-exec"
+                      ? "process_spawn"
+                      : "vault_write";
+                const cap =
+                  permCtx.category === "network"
+                    ? "network:outbound"
+                    : permCtx.category === "shell-exec"
+                      ? "process:spawn"
+                      : "vault:write";
+                const decision = await requestRunApproval(
+                  activeRun,
+                  vaultId,
+                  sessionCaps,
+                  {
+                    approvalId: `appr-${randomUUID()}`,
+                    sessionId,
+                    turnId: nextTurnNumber,
+                    operationKind: opKind,
+                    capability: cap,
+                    toolCallId: permCtx.request.toolCall.toolCallId,
+                    toolName:
+                      permCtx.toolCallName ??
+                      permCtx.toolCallTitle ??
+                      permCtx.category,
+                    summary: `ACP permission (${permCtx.category}): ${permCtx.toolCallTitle ?? permCtx.toolCallName ?? "tool action"}`,
+                    ...(permCtx.locations[0] !== undefined
+                      ? { target: permCtx.locations[0] }
+                      : {}),
+                  },
+                  abortController.signal,
+                );
+                if (decision === "allow_session") {
+                  sessionCaps.add(cap);
+                }
+                return selectAcpPermissionOption(permCtx, decision !== "deny");
+              },
+            });
+
+            await acpClient.connect();
+            await acpClient.startSession({
+              cwd: resolvedCwd.cwd,
+              mcpInjection: {
+                vaultId,
+                readOnly: request.acp?.mcpReadOnly ?? true,
+                maxRevealOrdinal: request.acp?.maxRevealOrdinal,
+                asOf: request.acp?.asOf,
+                allowedSourceRefIds: request.acp?.allowedSourceRefIds,
+                env,
+                allowedEnvKeys: request.acp?.allowedEnvKeys,
+              },
+            });
+            acpSessionClients.set(cacheKey, {
+              client: acpClient,
+              adapterId: adapter.id,
+              cwd: resolvedCwd.cwd,
+            });
+          }
+
+          const promptForAcp =
+            handoffContextRef !== undefined
+              ? formatAcpPromptWithHandoff(cleanQuestion, handoffContextRef)
+              : cleanQuestion;
+
+          const acpResult = await acpClient.sendPrompt({
+            promptText: promptForAcp,
+            signal: abortController.signal,
+            onEvent: (acpEvent: AcpClientEvent) => {
+              if (acpEvent.type !== "session-update") {
+                return;
+              }
+              const { update } = acpEvent;
+              if (
+                update.sessionUpdate === "agent_message_chunk" &&
+                update.content.type === "text"
+              ) {
+                emitEvent({
+                  type: "text_delta",
+                  runId,
+                  vaultId,
+                  sessionId,
+                  turnId: nextTurnNumber,
+                  delta: update.content.text,
+                  timestamp: nowIso(),
+                });
+              } else if (
+                update.sessionUpdate === "agent_thought_chunk" &&
+                update.content.type === "text"
+              ) {
+                emitEvent({
+                  type: "thinking_delta",
+                  runId,
+                  vaultId,
+                  sessionId,
+                  turnId: nextTurnNumber,
+                  delta: update.content.text,
+                  ephemeral: true,
+                  timestamp: nowIso(),
+                });
+              } else if (update.sessionUpdate === "tool_call") {
+                const argsJson =
+                  update.rawInput !== undefined
+                    ? JSON.stringify(update.rawInput)
+                    : "{}";
+                emitEvent({
+                  type: "tool_call",
+                  runId,
+                  vaultId,
+                  sessionId,
+                  turnId: nextTurnNumber,
+                  step: 1,
+                  toolCall: {
+                    id: update.toolCallId,
+                    name: update.name ?? update.title ?? update.toolCallId,
+                    argumentsJson: argsJson,
+                  },
+                  timestamp: nowIso(),
+                });
+              }
+            },
+          });
+
+          const toolTouchedSourceIds = collectTouchedWritableSourceIds({
+            manifest: vault.manifest,
+            manifestPath: vault.manifestPath,
+            store: options.store,
+            env,
+            resolvedCwd,
+            toolCalls: acpResult.toolCalls,
+          });
+          let reconcileResult: ReconcileVaultResult | undefined;
+          try {
+            reconcileResult = await runTargetedIncrementalReconcile(
+              vault,
+              toolTouchedSourceIds,
+            );
+          } catch (reconcileError) {
+            const safeWarning = redactTextK10(
+              reconcileError instanceof Error
+                ? reconcileError.message
+                : String(reconcileError),
+              knownSecrets,
+            );
+            if (!resources.disposed) {
+              resources.episodic.recordDecision({
+                sessionId,
+                turnId: userTurn.id,
+                agentId: adapter.id,
+                status: "recorded",
+                title: "ACP turn_end incremental reconcile failed",
+                rationale: truncateUtf8OnCharBoundary(safeWarning, 512),
+                metadata: {
+                  warning: true,
+                  phase: "acp_turn_end_reconcile",
+                },
+                createdAt: nowIso(),
+              });
+            }
+          }
+
+          const commitSet = new Set<string>();
+          const docIdSet = new Set<string>();
+          const touchedPathSet = new Set<string>();
+          if (reconcileResult !== undefined) {
+            for (const change of reconcileResult.changes) {
+              if (change.action === "unchanged") {
+                continue;
+              }
+              if (
+                change.kvcsCommitId !== undefined &&
+                change.kvcsCommitId.trim().length > 0
+              ) {
+                commitSet.add(change.kvcsCommitId.trim());
+              }
+              if (change.docId.trim().length > 0) {
+                docIdSet.add(change.docId.trim());
+              }
+              touchedPathSet.add(change.relativePath);
+            }
+          }
+          for (const tc of acpResult.toolCalls) {
+            for (const loc of tc.locations ?? []) {
+              const trimmedLoc = loc.trim();
+              if (trimmedLoc.length > 0) {
+                touchedPathSet.add(trimmedLoc);
+              }
+            }
+          }
+
+          const producedCommits = [...commitSet];
+          const docIds = [...docIdSet];
+          const touchedPaths = [...touchedPathSet];
+          const billingMode = resolveAcpBillingMode(acpResult);
+          const usageMetadata: Record<string, unknown> = {
+            quotaMode: acpResult.quotaSummary.mode,
+            displayBadge: acpResult.quotaSummary.displayBadge,
+            estimatedContextTokens:
+              acpResult.quotaSummary.estimatedContextTokens,
+            ...(acpResult.quotaSummary.agentReportedUsedTokens !== undefined
+              ? {
+                  agentReportedUsedTokens:
+                    acpResult.quotaSummary.agentReportedUsedTokens,
+                }
+              : {}),
+            ...(acpResult.quotaSummary.agentReportedContextSize !== undefined
+              ? {
+                  agentReportedContextSize:
+                    acpResult.quotaSummary.agentReportedContextSize,
+                }
+              : {}),
+          };
+
+          const cleanAnswer = redactTextK10(
+            extractAndStripThinkingBlocks(acpResult.assistantText).cleanText,
+            knownSecrets,
+          );
+          const answerBytes = Buffer.byteLength(cleanAnswer, "utf8");
+          let answerBlobSha256: string | null = null;
+          if (answerBytes > DEFAULT_OBSERVATION_SPILL_THRESHOLD_BYTES) {
+            const spilled = await resources.blobStore.put(cleanAnswer);
+            answerBlobSha256 = spilled.sha256;
+          }
+
+          const finishedAt = nowIso();
+          const baseAssistantTurnId = `${sessionId}:turn-${nextTurnNumber}-assistant`;
+          const assistantTurnId =
+            resources.harnessDb.getTurn(baseAssistantTurnId) === undefined
+              ? baseAssistantTurnId
+              : `${baseAssistantTurnId}-${randomUUID().slice(0, 6)}`;
+
+          resources.episodic.recordTurn({
+            id: assistantTurnId,
+            sessionId,
+            role: "assistant",
+            runtimeKind: "acp",
+            adapterId: adapter.id,
+            billingMode,
+            usage: usageMetadata,
+            contentPreview: truncateUtf8OnCharBoundary(cleanAnswer, 512),
+            contentBlobSha256: answerBlobSha256,
+            contentByteLength: answerBytes,
+            producedCommits,
+            touchedPaths,
+            metadata: {
+              stopReason: acpResult.stopReason,
+              acpSessionId: acpResult.sessionId,
+              ...(docIds.length > 0 ? { docIds } : {}),
+            },
+            createdAt: finishedAt,
+          });
+
+          for (const tc of acpResult.toolCalls) {
+            const toolName = tc.name ?? tc.title ?? tc.toolCallId;
+            const outputSummary =
+              tc.outputPreview ??
+              (tc.title !== undefined && tc.title !== toolName
+                ? tc.title
+                : `ACP tool status: ${tc.status ?? "completed"}`);
+            const safeOutput = redactTextK10(
+              truncateUtf8OnCharBoundary(outputSummary, 512),
+              knownSecrets,
+            );
+            const safeInput =
+              tc.inputPreview !== undefined
+                ? redactTextK10(
+                    truncateUtf8OnCharBoundary(tc.inputPreview, 512),
+                    knownSecrets,
+                  )
+                : "";
+            const toolLocations = (tc.locations ?? []).map((loc) =>
+              redactTextK10(loc, knownSecrets),
+            );
+            resources.episodic.recordToolCall({
+              sessionId,
+              turnId: userTurn.id,
+              agentId: adapter.id,
+              runtimeKind: "acp",
+              toolName,
+              callId: tc.toolCallId,
+              status: mapAcpToolStatusToEpisodic(tc.status),
+              inputPreview: safeInput,
+              outputPreview: safeOutput,
+              touchedPaths: toolLocations,
+              producedCommits,
+              metadata: {
+                acpToolKind: tc.kind ?? null,
+                acpStatus: tc.status ?? null,
+              },
+              createdAt: finishedAt,
+            });
+
+            emitEvent({
+              type: "tool_result",
+              runId,
+              vaultId,
+              sessionId,
+              turnId: nextTurnNumber,
+              toolCallId: tc.toolCallId,
+              toolName,
+              status: mapAcpToolStatusToStream(tc.status),
+              outputPreview: safeOutput,
+              durationMs: 0,
+              timestamp: finishedAt,
+            });
+          }
+
+          const isHonestZeroUsd =
+            billingMode === "local-free" || billingMode === "intranet-free";
+          emitEvent({
+            type: "usage_actual",
+            runId,
+            vaultId,
+            sessionId,
+            turnId: nextTurnNumber,
+            ...(acpResult.quotaSummary.agentReportedUsedTokens !== undefined
+              ? {
+                  usage: {
+                    totalTokens: acpResult.quotaSummary.agentReportedUsedTokens,
+                  },
+                }
+              : {}),
+            ...(isHonestZeroUsd
+              ? { estimatedActualUsd: 0, cumulativeSessionUsd: 0 }
+              : {}),
+            billingMode,
+            quotaSummary: acpResult.quotaSummary,
+            timestamp: finishedAt,
+          });
+
+          const zone1Sha256 = computeManifestSha256(`acp:${adapter.id}`);
+          emitEvent({
+            type: "turn_end",
+            runId,
+            vaultId,
+            sessionId,
+            turnId: nextTurnNumber,
+            answer: cleanAnswer,
+            degradedToL0Fts5: false,
+            toolLoopSteps: acpResult.toolCalls.length,
+            zone1Sha256,
+            zone1CacheHit: false,
+            runtimeKind: "acp",
+            adapterId: adapter.id,
+            billingMode,
+            producedCommits,
+            touchedPaths,
+            ...(reconcileResult !== undefined
+              ? { reconcile: reconcileResult }
+              : {}),
+            ...(handoffContextRef !== undefined ? { handoffContextRef } : {}),
+            timestamp: finishedAt,
+          });
+
+          const mappedToolCalls: AgentToolCall[] = acpResult.toolCalls.map(
+            (tc) => ({
+              id: tc.toolCallId,
+              name: tc.name ?? tc.title ?? tc.toolCallId,
+              argumentsJson: tc.inputPreview ?? "{}",
+            }),
+          );
+
+          return {
+            answer: cleanAnswer,
+            degradedToL0Fts5: false,
+            evidenceCards: [],
+            toolCallsExecuted: mappedToolCalls,
+            toolLoopSteps: acpResult.toolCalls.length,
+            usedToolCalling: acpResult.toolCalls.length > 0,
+            costEstimate: {
+              tier:
+                billingMode === "local-free" || billingMode === "intranet-free"
+                  ? "local-free"
+                  : "inline-badge",
+              displayBadge: acpResult.quotaSummary.displayBadge,
+              estimatedInputTokens:
+                acpResult.quotaSummary.estimatedContextTokens,
+              estimatedCachedZone1Tokens: 0,
+              estimatedOutputTokens: 0,
+              estimatedMinUsd: 0,
+              estimatedWorstCaseUsd: 0,
+              zone1Sha256,
+              zone1CacheHit: false,
+            },
+            estimatedActualUsd: 0,
+            cumulativeSessionUsd: 0,
+            zone1Sha256,
+            zone1CacheHit: false,
+            runtimeKind: "acp",
+            adapterId: adapter.id,
+            billingMode,
+            quotaSummary: acpResult.quotaSummary,
+            producedCommits,
+            touchedPaths,
+            ...(reconcileResult !== undefined
+              ? { reconcile: reconcileResult }
+              : {}),
+            ...(handoffContextRef !== undefined ? { handoffContextRef } : {}),
+          };
+        } catch (error: unknown) {
+          const isAbort =
+            abortController.signal.aborted ||
+            (error instanceof Error && error.name === "AbortError");
+          emitEvent({
+            type: "error",
+            runId,
+            vaultId,
+            sessionId,
+            turnId: nextTurnNumber,
+            code: isAbort ? "ABORTED" : "INTERNAL_ERROR",
+            message: redactTextK10(
+              error instanceof Error ? error.message : String(error),
+              knownSecrets,
+            ),
+            retryable: false,
+            aborted: isAbort,
+            timestamp: nowIso(),
+          });
+          throw error;
+        } finally {
+          for (const pending of activeRun.pendingApprovals.values()) {
+            pending.reject(
+              new DOMException(
+                "Agent run ended before approval.",
+                "AbortError",
+              ),
+            );
+          }
+          activeRun.pendingApprovals.clear();
+          activeRuns.delete(runId);
+        }
+      };
+
+      const completionPromise = executeAcpRun();
+      completionPromise.catch(() => {});
+      activeRun.completionPromise = completionPromise;
+      activeRuns.set(runId, activeRun);
+
+      return {
+        runId,
+        sessionId,
+        vaultId,
+        status: "running",
+        startedAt,
+      };
+    }
+
+    const provider = request.provider ?? options.defaultProvider;
+    if (provider === undefined) {
+      throw k10Error(
+        "INVALID_PAYLOAD",
+        "No agent provider configuration was supplied or configured in profile.",
         channel,
       );
     }
@@ -1729,25 +2942,9 @@ export function createAgentSessionRunner(
       }
     }
 
-    for (const active of activeRuns.values()) {
-      if (active.vaultId === vaultId && active.sessionId === sessionId) {
-        throw k10Error(
-          "AGENT_CONFLICT",
-          `Session "${sessionId}" already has an active run "${active.runId}".`,
-          channel,
-        );
-      }
-    }
-    if (activeRuns.size >= MAX_ACTIVE_RUNS) {
-      throw k10Error(
-        "AGENT_CONFLICT",
-        `Maximum concurrent active agent runs (${MAX_ACTIVE_RUNS}) reached.`,
-        channel,
-      );
-    }
-
     const resources = await getOrOpenVaultResources(vaultId);
-    if (resources.harnessDb.getSession(sessionId) === undefined) {
+    const existingSession = resources.harnessDb.getSession(sessionId);
+    if (existingSession === undefined) {
       const strippedQuestion = extractAndStripThinkingBlocks(
         request.question,
       ).cleanText.trim();
@@ -1766,12 +2963,50 @@ export function createAgentSessionRunner(
       });
     }
 
+    const cacheKey = `${vaultId}:${sessionId}`;
+    const lineage = resources.harnessDb.getSessionLineage(sessionId);
+    const lastTurn = lineage.at(-1);
+    let handoffContextRef: ContextRef | undefined;
+    if (
+      lineage.length > 0 &&
+      (lastTurn?.runtimeKind !== "builtin" ||
+        existingSession?.runtimeKind !== "builtin")
+    ) {
+      const prepared = await prepareRuntimeSwitchHandoff({
+        harnessDb: resources.harnessDb,
+        episodic: resources.episodic,
+        blobStore: resources.blobStore,
+        sessionId,
+        fromRuntime:
+          lastTurn?.runtimeKind ?? existingSession?.runtimeKind ?? "acp",
+        toRuntime: "builtin",
+        knownSecrets,
+        nowIso,
+      });
+      if (prepared !== undefined) {
+        handoffContextRef = prepared.contextRef;
+      }
+      resources.harnessDb.updateSessionRuntimeKind(
+        sessionId,
+        "builtin",
+        nowIso(),
+      );
+      // Force fresh BuiltInAgentRuntime hydration from latest harness.sqlite lineage + ContextRef.
+      sessionRuntimes.delete(cacheKey);
+    }
+    const cachedAcp = acpSessionClients.get(cacheKey);
+    if (cachedAcp !== undefined) {
+      acpSessionClients.delete(cacheKey);
+      await cachedAcp.client.dispose().catch(() => {});
+    }
+
     const runtime = getOrCreateSessionRuntime(
       vaultId,
       sessionId,
       provider,
       resources,
       sessionCaps,
+      handoffContextRef,
     );
     const tools =
       request.enableBuiltInTools === false
@@ -1894,10 +3129,27 @@ export function createAgentSessionRunner(
               const candidateUserDbTurnId = `${sessionId}:turn-${event.turnId}-user`;
               if (
                 activeRun.userDbTurnId === undefined &&
-                event.type !== "turn_start" &&
-                resources.harnessDb.getTurn(candidateUserDbTurnId) !== undefined
+                event.type !== "turn_start"
               ) {
-                activeRun.userDbTurnId = candidateUserDbTurnId;
+                const sessionRow = resources.harnessDb.getSession(sessionId);
+                const headTurn =
+                  sessionRow?.headTurnId !== null &&
+                  sessionRow?.headTurnId !== undefined
+                    ? resources.harnessDb.getTurn(sessionRow.headTurnId)
+                    : undefined;
+                if (
+                  headTurn !== undefined &&
+                  headTurn.role === "user" &&
+                  (headTurn.id === candidateUserDbTurnId ||
+                    headTurn.id.startsWith(`${candidateUserDbTurnId}-`))
+                ) {
+                  activeRun.userDbTurnId = headTurn.id;
+                } else if (
+                  resources.harnessDb.getTurn(candidateUserDbTurnId) !==
+                  undefined
+                ) {
+                  activeRun.userDbTurnId = candidateUserDbTurnId;
+                }
               }
 
               if (
@@ -2083,11 +3335,19 @@ export function createAgentSessionRunner(
     const rows = resources.harnessDb.listSessions(vaultId);
     const sessions: AgentSessionSummary[] = rows.map((row) => {
       const activeRun = activeBySession.get(row.id);
+      const lineage = resources.harnessDb.getSessionLineage(row.id);
+      const runtimeKinds = [
+        ...new Set(lineage.map((turn) => turn.runtimeKind)),
+      ];
       return {
         id: row.id,
         vaultId: row.vaultId,
         title: redactTextK10(row.title, knownSecrets),
         runtimeKind: row.runtimeKind,
+        runtimeKinds:
+          runtimeKinds.length > 0 ? runtimeKinds : [row.runtimeKind],
+        turnCount: lineage.length,
+        forkedFromSessionId: row.forkedFromSessionId,
         headTurnId: row.headTurnId,
         pinnedPromptRevisionSha256: row.pinnedPromptRevisionSha256,
         createdAt: row.createdAt,
@@ -2127,6 +3387,7 @@ export function createAgentSessionRunner(
     const timeline = resources.episodic.getSessionTimeline(request.sessionId, {
       limit: request.limit,
     });
+    const contextRefs = resources.harnessDb.listContextRefs(request.sessionId);
 
     let activeRunInfo: AgentGetSessionHistoryResult["activeRun"];
     for (const run of activeRuns.values()) {
@@ -2150,6 +3411,7 @@ export function createAgentSessionRunner(
       decisions: timeline.decisions,
       toolCalls: timeline.toolCalls,
       entries: timeline.entries,
+      contextRefs,
       ...(activeRunInfo !== undefined ? { activeRun: activeRunInfo } : {}),
     };
   };
@@ -2189,6 +3451,12 @@ export function createAgentSessionRunner(
     for (const key of [...sessionRuntimes.keys()]) {
       if (key.startsWith(`${vaultId}:`)) {
         sessionRuntimes.delete(key);
+      }
+    }
+    for (const [key, cached] of [...acpSessionClients.entries()]) {
+      if (key.startsWith(`${vaultId}:`)) {
+        acpSessionClients.delete(key);
+        pendingPromises.push(cached.client.dispose().catch(() => {}));
       }
     }
     for (const key of [...sessionAllowedCapabilities.keys()]) {
@@ -2232,10 +3500,16 @@ export function createAgentSessionRunner(
       );
     }
     const handles = [...vaultResources.values()];
+    const acpClientsToDispose = [...acpSessionClients.values()];
     vaultResources.clear();
     sessionRuntimes.clear();
+    acpSessionClients.clear();
     sessionAllowedCapabilities.clear();
     sinks.clear();
+
+    for (const cached of acpClientsToDispose) {
+      pendingPromises.push(cached.client.dispose().catch(() => {}));
+    }
 
     if (pendingPromises.length === 0) {
       for (const handle of handles) {

@@ -123,8 +123,18 @@ export interface DialogueEntry {
   readonly producedCommits?: readonly string[];
 }
 
-/** Kind tag for a Wheel-TS `ContextRef` pointer summary emitted on head truncation. */
-export type ContextRefKind = "head-truncation";
+/** Kind tag for a Wheel-TS `ContextRef` pointer summary emitted on compaction or runtime switch. */
+export type ContextRefKind = "head-truncation" | "runtime-handoff";
+
+/** Content-addressed `VaultBlobStore` pointer attached when a `ContextRef` spills overflow text. */
+export interface ContextRefOverflowBlob {
+  /** Content-addressed blob identifier in `VaultBlobStore` (lowercase SHA-256 hex). */
+  readonly blobId: string;
+  /** Lowercase 64-character SHA-256 hex digest of the spilled overflow payload. */
+  readonly sha256: string;
+  /** Exact UTF-8 byte size of the spilled overflow payload. */
+  readonly byteSize: number;
+}
 
 /** Truncated Zone 3 turn range and byte savings summary inside `ContextRef`. */
 export interface ContextRefTurnRange {
@@ -144,34 +154,86 @@ export interface ContextRefTurnRange {
   }>;
 }
 
-/** Deterministic bounded (`<= 12 KiB`) pointer summary emitted on head truncation. */
+/** Deterministic bounded (`<= 12 KiB`) pointer summary emitted on head truncation or runtime handoff. */
 export interface ContextRef {
   /** Schema version for forward-compatible `ContextRef` decoding. */
   readonly version: 1;
-  /** Compaction pointer kind (`"head-truncation"`). */
+  /** Compaction or handoff pointer kind (`"head-truncation"` or `"runtime-handoff"`). */
   readonly kind: ContextRefKind;
-  /** Deterministic SHA-256 hex digest of the canonical truncated head entries. */
+  /** Deterministic SHA-256 hex digest of the canonical summarized entries. */
   readonly spanSha256: string;
-  /** Truncated head span bounds, count, freed bytes, and role breakdown. */
+  /** Summarized span bounds, count, freed bytes, and role breakdown. */
   readonly span: ContextRefTurnRange;
-  /** Deduplicated sorted tool identifiers invoked within the truncated span. */
+  /** Deduplicated sorted tool identifiers invoked within the span. */
   readonly toolNames: readonly string[];
-  /** Deduplicated sorted document or file paths touched within the truncated span. */
+  /** Deduplicated sorted document or file paths touched within the span. */
   readonly touchedDocs: readonly string[];
-  /** Deduplicated sorted SHA-256 pointers to spilled blobs from the truncated span. */
+  /** Deduplicated sorted SHA-256 pointers to spilled blobs from the span. */
   readonly blobSha256s: readonly string[];
-  /** Deduplicated sorted KVCS commit identifiers from the truncated span. */
+  /** Deduplicated sorted KVCS commit identifiers from the span. */
   readonly commitIds: readonly string[];
+  /** Optional deduplicated sorted Vault document IDs associated with the span. */
+  readonly docIds?: readonly string[];
+  /** Optional bounded list of key session decisions carried in a runtime handoff. */
+  readonly decisions?: readonly string[];
+  /** Optional source runtime identifier when `kind === "runtime-handoff"`. */
+  readonly fromRuntime?: string;
+  /** Optional destination runtime identifier when `kind === "runtime-handoff"`. */
+  readonly toRuntime?: string;
+  /** Optional `VaultBlobStore` pointer when full handoff context spilled beyond `<= 12 KiB`. */
+  readonly overflowBlob?: ContextRefOverflowBlob;
   /** Optional active session identifier. */
   readonly sessionId?: string;
   /** Optional pinned Zone 1 SHA-256 digest. */
   readonly zone1Sha256?: string;
-  /** Bounded plain-text digest of the truncated head turns (never containing thinking). */
+  /** Bounded plain-text digest of the summarized turns (never containing thinking). */
   readonly summary: string;
   /** Exact UTF-8 byte length of `refJson` (strictly `<= 12288`). */
   readonly byteLength: number;
   /** Canonical serialized JSON representation (`utf8ByteLength(refJson) <= 12288`). */
   readonly refJson: string;
+}
+
+/** Bounded redacted tool outcome entry included in a mid-session runtime handoff. */
+export interface RuntimeHandoffToolOutcome {
+  /** Tool function or ACP tool title/name. */
+  readonly toolName: string;
+  /** Execution status (`"success"`, `"error"`, `"denied"`, etc.). */
+  readonly status: string;
+  /** Concise K-10 redacted outcome summary. */
+  readonly summary?: string;
+}
+
+/** Input options for building a deterministic `<= 12 KiB` runtime-switch `ContextRef` handoff. */
+export interface BuildRuntimeHandoffContextRefInput {
+  /** Active harness session identifier. */
+  readonly sessionId: string;
+  /** Runtime kind handing off context (`"builtin"` or `"acp"` or adapter label). */
+  readonly fromRuntime: string;
+  /** Target runtime kind receiving the bounded handoff (`"builtin"` or `"acp"`). */
+  readonly toRuntime: string;
+  /** Ordered prior turns converted to Zone 3 `DialogueEntry` items. */
+  readonly entries: readonly DialogueEntry[];
+  /** Optional recorded decisions to surface in the handoff. */
+  readonly decisions?: readonly string[];
+  /** Optional tool execution summaries to surface in the handoff. */
+  readonly toolOutcomes?: readonly RuntimeHandoffToolOutcome[];
+  /** Optional deduplicated KVCS commit identifiers produced in prior turns. */
+  readonly commitIds?: readonly string[];
+  /** Optional deduplicated Vault document IDs touched/produced in prior turns. */
+  readonly docIds?: readonly string[];
+  /** Optional deduplicated touched document paths. */
+  readonly touchedDocs?: readonly string[];
+  /** Optional prior `ContextRef` carried forward across chained switches. */
+  readonly priorContextRef?: ContextRef;
+  /** Optional pinned Zone 1 SHA-256 digest. */
+  readonly zone1Sha256?: string;
+  /** Optional overflow blob pointer when the full redacted transcript spilled to `VaultBlobStore`. */
+  readonly overflowBlob?: ContextRefOverflowBlob;
+  /** Optional caller-supplied K-10 redactor (e.g. `redactSecretsAndPaths`). */
+  readonly redactText?: (text: string) => string;
+  /** Optional strict JSON byte limit (clamped to `<= 12288`, default `12288`). */
+  readonly maxBytes?: number;
 }
 
 /** Input options for building a deterministic `<= 12 KiB` `ContextRef`. */
@@ -935,121 +997,10 @@ export function buildContextRef(input: BuildContextRefInput): ContextRef {
   );
   const prior = input.priorContextRef;
 
-  const toolSet = new Set<string>(prior?.toolNames ?? []);
-  const docSet = new Set<string>([
-    ...(prior?.touchedDocs ?? []),
-    ...(input.touchedDocs ?? []),
-  ]);
-  const blobSet = new Set<string>(prior?.blobSha256s ?? []);
-  const commitSet = new Set<string>([
-    ...(prior?.commitIds ?? []),
-    ...(input.commitIds ?? []),
-  ]);
-
-  let userCount = prior?.span.roleCounts.user ?? 0;
-  let assistantCount = prior?.span.roleCounts.assistant ?? 0;
-  let toolCount = prior?.span.roleCounts.tool ?? 0;
-  let deltaFreedBytes = 0;
-
-  const hasher = createHash("sha256");
-  if (prior !== undefined) {
-    hasher.update(prior.spanSha256, "utf8");
-    hasher.update("\n", "utf8");
-  }
-
-  const snippetLines: string[] = [];
-  if (prior !== undefined && prior.summary.length > 0) {
-    snippetLines.push(prior.summary);
-  }
-
-  for (const entry of cleanEntries) {
-    deltaFreedBytes += byteLen(entry.role) + byteLen(entry.content) + 4;
-    if (entry.role === "user") {
-      userCount += 1;
-    } else if (entry.role === "assistant") {
-      assistantCount += 1;
-    } else {
-      toolCount += 1;
-    }
-
-    if (entry.toolName !== undefined && entry.toolName.trim().length > 0) {
-      toolSet.add(entry.toolName.trim());
-    }
-    if (entry.touchedPaths !== undefined) {
-      for (const path of entry.touchedPaths) {
-        docSet.add(path);
-      }
-    }
-    if (entry.producedCommits !== undefined) {
-      for (const commitId of entry.producedCommits) {
-        commitSet.add(commitId);
-      }
-    }
-    if (
-      entry.blobSha256 !== undefined &&
-      SHA256_HEX_PATTERN.test(entry.blobSha256.toLowerCase())
-    ) {
-      blobSet.add(entry.blobSha256.toLowerCase());
-    }
-
-    const structured = parseStructuredObservation(entry.content);
-    if (structured !== undefined) {
-      if (
-        structured.toolName !== undefined &&
-        structured.toolName.trim().length > 0
-      ) {
-        toolSet.add(structured.toolName.trim());
-      }
-      if (
-        structured.blobSha256 !== undefined &&
-        SHA256_HEX_PATTERN.test(structured.blobSha256.toLowerCase())
-      ) {
-        blobSet.add(structured.blobSha256.toLowerCase());
-      }
-      const label = structured.toolName ?? entry.id;
-      const previewExcerpt = truncateUtf8OnCharBoundary(
-        extractAndStripThinkingBlocks(structured.preview)
-          .cleanText.replace(/\s+/g, " ")
-          .trim(),
-        120,
-      );
-      const refTag =
-        structured.blobSha256 !== undefined
-          ? `blob:${structured.blobSha256.slice(0, 12)}`
-          : `sha256:${structured.digestSha256.slice(0, 12)}`;
-      snippetLines.push(
-        previewExcerpt.length > 0
-          ? `${entry.role}[${label}] (${refTag}): ${previewExcerpt}`
-          : `${entry.role}[${label}] (${refTag}, ${structured.byteLength}B)`,
-      );
-    } else {
-      const compactBody = truncateUtf8OnCharBoundary(
-        extractAndStripThinkingBlocks(entry.content)
-          .cleanText.replace(/\s+/g, " ")
-          .trim(),
-        140,
-      );
-      const label = entry.toolName ?? entry.id;
-      if (compactBody.length > 0) {
-        snippetLines.push(`${entry.role}[${label}]: ${compactBody}`);
-      }
-    }
-
-    hasher.update(entry.id, "utf8");
-    hasher.update("\0", "utf8");
-    hasher.update(entry.role, "utf8");
-    hasher.update("\0", "utf8");
-    hasher.update(entry.content, "utf8");
-    hasher.update("\0", "utf8");
-    hasher.update(entry.blobSha256 ?? "", "utf8");
-    hasher.update("\n", "utf8");
-  }
-
-  const spanSha256 = hasher.digest("hex");
-  const allBlobs = sortedUniqueBoundedStrings(blobSet, 64);
-  const allTools = sortedUniqueBoundedStrings(toolSet, 128);
-  const allDocs = sortedUniqueBoundedStrings(docSet, 256);
-  const allCommits = sortedUniqueBoundedStrings(commitSet, 128);
+  const collected = collectSpanMetadata(cleanEntries, prior, {
+    commitIds: input.commitIds,
+    touchedDocs: input.touchedDocs,
+  });
 
   const firstEntry = cleanEntries[0]!;
   const lastEntry = cleanEntries[cleanEntries.length - 1]!;
@@ -1060,7 +1011,7 @@ export function buildContextRef(input: BuildContextRefInput): ContextRef {
   const toEntryId = truncateUtf8OnCharBoundary(lastEntry.id, 128);
   const truncatedCount =
     (prior?.span.truncatedCount ?? 0) + cleanEntries.length;
-  const freedBytes = (prior?.span.freedBytes ?? 0) + deltaFreedBytes;
+  const freedBytes = (prior?.span.freedBytes ?? 0) + collected.deltaFreedBytes;
 
   const sessionId =
     input.sessionId !== undefined && input.sessionId.trim().length > 0
@@ -1074,17 +1025,13 @@ export function buildContextRef(input: BuildContextRefInput): ContextRef {
   let basePayload: Omit<ContextRef, "byteLength" | "refJson"> = {
     version: 1,
     kind: "head-truncation",
-    spanSha256,
+    spanSha256: collected.spanSha256,
     span: {
       fromEntryId,
       toEntryId,
       truncatedCount,
       freedBytes,
-      roleCounts: {
-        user: userCount,
-        assistant: assistantCount,
-        tool: toolCount,
-      },
+      roleCounts: collected.roleCounts,
     },
     toolNames: [],
     touchedDocs: [],
@@ -1101,17 +1048,13 @@ export function buildContextRef(input: BuildContextRefInput): ContextRef {
     basePayload = {
       version: 1,
       kind: "head-truncation",
-      spanSha256,
+      spanSha256: collected.spanSha256,
       span: {
         fromEntryId: truncateUtf8OnCharBoundary(fromEntryId, 32),
         toEntryId: truncateUtf8OnCharBoundary(toEntryId, 32),
         truncatedCount,
         freedBytes,
-        roleCounts: {
-          user: userCount,
-          assistant: assistantCount,
-          tool: toolCount,
-        },
+        roleCounts: collected.roleCounts,
       },
       toolNames: [],
       touchedDocs: [],
@@ -1121,7 +1064,329 @@ export function buildContextRef(input: BuildContextRefInput): ContextRef {
     };
   }
 
-  // Reserve room for summary & metadata when packing large pointer arrays.
+  return finalizeBoundedContextRef(
+    basePayload,
+    {
+      blobSha256s: collected.allBlobs,
+      toolNames: collected.allTools,
+      touchedDocs: collected.allDocs,
+      commitIds: collected.allCommits,
+    },
+    collected.snippetLines.join("\n"),
+    effectiveMaxBytes,
+  );
+}
+
+const HANDOFF_SECRET_HEADER_RE =
+  /\b(authorization|proxy-authorization|x-api-key|api-key|x-goog-api-key|x-auth-token|x-access-token|cookie|set-cookie|api_key|apiKey|access_token|refresh_token|client_secret|password|passwd|secret|token)\s*([:=])\s*(?:"[^"]*"|'[^']*'|`[^`]*`|(?:Bearer|Basic|Token)\s+[^\s,;'"|]+|[^\s,;'"|]+)/gi;
+const HANDOFF_BEARER_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*/gi;
+const HANDOFF_PROVIDER_KEY_RE =
+  /(?<![A-Za-z0-9])(?:(?:sk|pk|rk)-[A-Za-z0-9._-]{8,}|(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{10,}|AIza[0-9A-Za-z_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/g;
+const HANDOFF_JWT_RE =
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
+
+function scrubUrlUserinfoLinear(text: string): string {
+  let cursor = 0;
+  let result = "";
+  while (cursor < text.length) {
+    const sepIdx = text.indexOf("://", cursor);
+    if (sepIdx === -1) {
+      result += text.slice(cursor);
+      break;
+    }
+    let schemeStart = sepIdx;
+    while (schemeStart > cursor) {
+      const code = text.charCodeAt(schemeStart - 1);
+      const valid =
+        (code >= 97 && code <= 122) ||
+        (code >= 65 && code <= 90) ||
+        (code >= 48 && code <= 57) ||
+        code === 43 ||
+        code === 45 ||
+        code === 46;
+      if (!valid) {
+        break;
+      }
+      schemeStart -= 1;
+    }
+    const firstCode = schemeStart < sepIdx ? text.charCodeAt(schemeStart) : 0;
+    const hasAlphaStart =
+      (firstCode >= 97 && firstCode <= 122) ||
+      (firstCode >= 65 && firstCode <= 90);
+    const authorityStart = sepIdx + 3;
+    if (!hasAlphaStart) {
+      result += text.slice(cursor, authorityStart);
+      cursor = authorityStart;
+      continue;
+    }
+    let scan = authorityStart;
+    let atIdx = -1;
+    while (scan < text.length) {
+      const ch = text[scan]!;
+      if (
+        ch === "/" ||
+        ch === '"' ||
+        ch === "'" ||
+        ch === "<" ||
+        ch === ">" ||
+        /\s/.test(ch)
+      ) {
+        break;
+      }
+      if (ch === "@") {
+        atIdx = scan;
+      }
+      scan += 1;
+    }
+    if (atIdx > authorityStart) {
+      result += `${text.slice(cursor, authorityStart)}[REDACTED]@`;
+      cursor = atIdx + 1;
+    } else {
+      result += text.slice(cursor, authorityStart);
+      cursor = authorityStart;
+    }
+  }
+  return result;
+}
+
+function scrubContextTextK10(
+  text: string,
+  extraRedactor?: (raw: string) => string,
+): string {
+  const cleanThinking = extractAndStripThinkingBlocks(text).cleanText;
+  let output =
+    extraRedactor !== undefined ? extraRedactor(cleanThinking) : cleanThinking;
+  output = scrubUrlUserinfoLinear(output);
+  // Linear PEM private key scrub
+  const beginMarker = "-----BEGIN ";
+  const endMarker = "-----END ";
+  let cursor = 0;
+  let pemScrubbed = "";
+  while (cursor < output.length) {
+    const startIdx = output.indexOf(beginMarker, cursor);
+    if (startIdx === -1) {
+      pemScrubbed += output.slice(cursor);
+      break;
+    }
+    const keyHeader = output.indexOf("PRIVATE KEY-----", startIdx);
+    const endIdx = keyHeader === -1 ? -1 : output.indexOf(endMarker, keyHeader);
+    const endClose =
+      endIdx === -1 ? -1 : output.indexOf("-----", endIdx + endMarker.length);
+    if (keyHeader === -1 || endIdx === -1 || endClose === -1) {
+      pemScrubbed += output.slice(cursor);
+      break;
+    }
+    pemScrubbed += `${output.slice(cursor, startIdx)}[REDACTED_PRIVATE_KEY]`;
+    cursor = endClose + 5;
+  }
+  output = pemScrubbed
+    .replace(
+      HANDOFF_SECRET_HEADER_RE,
+      (_m, keyName: string, sep: string) =>
+        `${keyName}${sep === ":" ? ": " : "="}[REDACTED]`,
+    )
+    .replace(HANDOFF_BEARER_RE, (_m, scheme: string) => `${scheme} [REDACTED]`)
+    .replace(HANDOFF_PROVIDER_KEY_RE, "[REDACTED]")
+    .replace(HANDOFF_JWT_RE, "[REDACTED]");
+  return output;
+}
+
+function collectSpanMetadata(
+  cleanEntries: readonly DialogueEntry[],
+  prior: ContextRef | undefined,
+  extra: {
+    readonly commitIds?: readonly string[];
+    readonly touchedDocs?: readonly string[];
+    readonly redact?: (text: string) => string;
+  },
+): {
+  readonly spanSha256: string;
+  readonly roleCounts: ContextRefTurnRange["roleCounts"];
+  readonly deltaFreedBytes: number;
+  readonly allBlobs: string[];
+  readonly allTools: string[];
+  readonly allDocs: string[];
+  readonly allCommits: string[];
+  readonly snippetLines: string[];
+} {
+  const applyRedact = (s: string): string =>
+    extra.redact !== undefined ? extra.redact(s) : s;
+  const toolSet = new Set<string>(prior?.toolNames ?? []);
+  const docSet = new Set<string>([
+    ...(prior?.touchedDocs ?? []),
+    ...(extra.touchedDocs ?? []).map(applyRedact),
+  ]);
+  const blobSet = new Set<string>(prior?.blobSha256s ?? []);
+  const commitSet = new Set<string>([
+    ...(prior?.commitIds ?? []),
+    ...(extra.commitIds ?? []),
+  ]);
+
+  let userCount = prior?.span.roleCounts.user ?? 0;
+  let assistantCount = prior?.span.roleCounts.assistant ?? 0;
+  let toolCount = prior?.span.roleCounts.tool ?? 0;
+  let deltaFreedBytes = 0;
+
+  const hasher = createHash("sha256");
+  if (prior !== undefined) {
+    hasher.update(prior.spanSha256, "utf8");
+    hasher.update("\n", "utf8");
+  }
+
+  const snippetLines: string[] = [];
+  if (prior !== undefined && prior.summary.length > 0) {
+    snippetLines.push(applyRedact(prior.summary));
+  }
+
+  for (const entry of cleanEntries) {
+    const safeContent = applyRedact(entry.content);
+    deltaFreedBytes += byteLen(entry.role) + byteLen(safeContent) + 4;
+    if (entry.role === "user") {
+      userCount += 1;
+    } else if (entry.role === "assistant") {
+      assistantCount += 1;
+    } else {
+      toolCount += 1;
+    }
+
+    if (entry.toolName !== undefined && entry.toolName.trim().length > 0) {
+      toolSet.add(entry.toolName.trim());
+    }
+    if (entry.touchedPaths !== undefined) {
+      for (const path of entry.touchedPaths) {
+        docSet.add(applyRedact(path));
+      }
+    }
+    if (entry.producedCommits !== undefined) {
+      for (const commitId of entry.producedCommits) {
+        commitSet.add(commitId);
+      }
+    }
+    if (
+      entry.blobSha256 !== undefined &&
+      SHA256_HEX_PATTERN.test(entry.blobSha256.toLowerCase())
+    ) {
+      blobSet.add(entry.blobSha256.toLowerCase());
+    }
+
+    const structured = parseStructuredObservation(safeContent);
+    if (structured !== undefined) {
+      if (
+        structured.toolName !== undefined &&
+        structured.toolName.trim().length > 0
+      ) {
+        toolSet.add(structured.toolName.trim());
+      }
+      if (
+        structured.blobSha256 !== undefined &&
+        SHA256_HEX_PATTERN.test(structured.blobSha256.toLowerCase())
+      ) {
+        blobSet.add(structured.blobSha256.toLowerCase());
+      }
+      const label = structured.toolName ?? entry.id;
+      const previewExcerpt = truncateUtf8OnCharBoundary(
+        applyRedact(
+          extractAndStripThinkingBlocks(structured.preview)
+            .cleanText.replace(/\s+/g, " ")
+            .trim(),
+        ),
+        120,
+      );
+      const refTag =
+        structured.blobSha256 !== undefined
+          ? `blob:${structured.blobSha256.slice(0, 12)}`
+          : `sha256:${structured.digestSha256.slice(0, 12)}`;
+      snippetLines.push(
+        previewExcerpt.length > 0
+          ? `${entry.role}[${label}] (${refTag}): ${previewExcerpt}`
+          : `${entry.role}[${label}] (${refTag}, ${structured.byteLength}B)`,
+      );
+    } else {
+      const compactBody = truncateUtf8OnCharBoundary(
+        applyRedact(
+          extractAndStripThinkingBlocks(safeContent)
+            .cleanText.replace(/\s+/g, " ")
+            .trim(),
+        ),
+        140,
+      );
+      const label = entry.toolName ?? entry.id;
+      if (compactBody.length > 0) {
+        snippetLines.push(`${entry.role}[${label}]: ${compactBody}`);
+      }
+    }
+
+    hasher.update(entry.id, "utf8");
+    hasher.update("\0", "utf8");
+    hasher.update(entry.role, "utf8");
+    hasher.update("\0", "utf8");
+    hasher.update(safeContent, "utf8");
+    hasher.update("\0", "utf8");
+    hasher.update(entry.blobSha256 ?? "", "utf8");
+    hasher.update("\n", "utf8");
+  }
+
+  return {
+    spanSha256: hasher.digest("hex"),
+    roleCounts: {
+      user: userCount,
+      assistant: assistantCount,
+      tool: toolCount,
+    },
+    deltaFreedBytes,
+    allBlobs: sortedUniqueBoundedStrings(blobSet, 64),
+    allTools: sortedUniqueBoundedStrings(toolSet, 128),
+    allDocs: sortedUniqueBoundedStrings(docSet, 256),
+    allCommits: sortedUniqueBoundedStrings(commitSet, 128),
+    snippetLines,
+  };
+}
+
+function packContextRefArray(
+  current: Omit<ContextRef, "byteLength" | "refJson">,
+  field:
+    | "blobSha256s"
+    | "toolNames"
+    | "touchedDocs"
+    | "commitIds"
+    | "docIds"
+    | "decisions",
+  candidates: readonly string[],
+  budgetLimit: number,
+): Omit<ContextRef, "byteLength" | "refJson"> {
+  if (candidates.length === 0) {
+    return current;
+  }
+  const accepted: string[] = [];
+  for (const item of candidates) {
+    const trial = {
+      ...current,
+      [field]: [...accepted, item],
+    };
+    if (utf8ByteLength(serializeContextRefPayload(trial)) > budgetLimit) {
+      break;
+    }
+    accepted.push(item);
+  }
+  return {
+    ...current,
+    [field]: accepted,
+  };
+}
+
+function finalizeBoundedContextRef(
+  basePayload: Omit<ContextRef, "byteLength" | "refJson">,
+  arrays: {
+    readonly blobSha256s: readonly string[];
+    readonly toolNames: readonly string[];
+    readonly touchedDocs: readonly string[];
+    readonly commitIds: readonly string[];
+    readonly docIds?: readonly string[];
+    readonly decisions?: readonly string[];
+  },
+  rawSummary: string,
+  effectiveMaxBytes: number,
+): ContextRef {
   const summaryReserveBytes =
     effectiveMaxBytes >= 4096 ? 2048 : Math.floor(effectiveMaxBytes / 4);
   const pointerBudgetBytes = Math.max(
@@ -1129,40 +1394,47 @@ export function buildContextRef(input: BuildContextRefInput): ContextRef {
     effectiveMaxBytes - summaryReserveBytes,
   );
 
-  const packArray = (
-    current: Omit<ContextRef, "byteLength" | "refJson">,
-    field: "blobSha256s" | "toolNames" | "touchedDocs" | "commitIds",
-    candidates: readonly string[],
-    budgetLimit: number,
-  ): Omit<ContextRef, "byteLength" | "refJson"> => {
-    const accepted: string[] = [];
-    for (const item of candidates) {
-      const trial = {
-        ...current,
-        [field]: [...accepted, item],
-      };
-      if (utf8ByteLength(serializeContextRefPayload(trial)) > budgetLimit) {
-        break;
-      }
-      accepted.push(item);
-    }
-    return {
-      ...current,
-      [field]: accepted,
-    };
-  };
-
-  let packed = packArray(
+  let packed = packContextRefArray(
     basePayload,
     "blobSha256s",
-    allBlobs,
+    arrays.blobSha256s,
     pointerBudgetBytes,
   );
-  packed = packArray(packed, "toolNames", allTools, pointerBudgetBytes);
-  packed = packArray(packed, "touchedDocs", allDocs, pointerBudgetBytes);
-  packed = packArray(packed, "commitIds", allCommits, pointerBudgetBytes);
+  packed = packContextRefArray(
+    packed,
+    "toolNames",
+    arrays.toolNames,
+    pointerBudgetBytes,
+  );
+  packed = packContextRefArray(
+    packed,
+    "touchedDocs",
+    arrays.touchedDocs,
+    pointerBudgetBytes,
+  );
+  packed = packContextRefArray(
+    packed,
+    "commitIds",
+    arrays.commitIds,
+    pointerBudgetBytes,
+  );
+  if (arrays.docIds !== undefined && arrays.docIds.length > 0) {
+    packed = packContextRefArray(
+      packed,
+      "docIds",
+      arrays.docIds,
+      pointerBudgetBytes,
+    );
+  }
+  if (arrays.decisions !== undefined && arrays.decisions.length > 0) {
+    packed = packContextRefArray(
+      packed,
+      "decisions",
+      arrays.decisions,
+      pointerBudgetBytes,
+    );
+  }
 
-  const rawSummary = snippetLines.join("\n");
   const boundedSummary = fitStringWithinJsonCap(
     packed,
     rawSummary,
@@ -1180,6 +1452,277 @@ export function buildContextRef(input: BuildContextRefInput): ContextRef {
     byteLength,
     refJson,
   });
+}
+
+/**
+ * Formats the complete, K-10 redacted canonical handoff transcript payload used
+ * to compute deterministic handoff digests and spill overflow context into
+ * `VaultBlobStore` when mid-session history exceeds the `12 KiB` `ContextRef` cap.
+ *
+ * Time Complexity: O(T + D + O), over turns, decisions, and tool outcomes.
+ * Space Complexity: O(N) in total redacted transcript bytes.
+ *
+ * @param input Runtime switch handoff context fields.
+ * @returns K-10 redacted canonical UTF-8 handoff document without `<think>` traces.
+ */
+export function formatRuntimeHandoffOverflowPayload(
+  input: BuildRuntimeHandoffContextRefInput,
+): string {
+  const redact = (text: string): string =>
+    scrubContextTextK10(text, input.redactText);
+  const sections: string[] = [
+    `[Kveria Runtime Handoff] session=${redact(input.sessionId)} from=${redact(input.fromRuntime)} to=${redact(input.toRuntime)}`,
+  ];
+
+  const commits = sortedUniqueBoundedStrings(input.commitIds ?? [], 128);
+  if (commits.length > 0) {
+    sections.push(`Commits: ${commits.join(", ")}`);
+  }
+  const docIds = sortedUniqueBoundedStrings(input.docIds ?? [], 128);
+  if (docIds.length > 0) {
+    sections.push(`DocIDs: ${docIds.join(", ")}`);
+  }
+  const touchedDocs = sortedUniqueBoundedStrings(
+    (input.touchedDocs ?? []).map(redact),
+    256,
+  );
+  if (touchedDocs.length > 0) {
+    sections.push(`TouchedDocs: ${touchedDocs.join(", ")}`);
+  }
+  if (input.decisions !== undefined && input.decisions.length > 0) {
+    sections.push("Decisions:");
+    for (const dec of input.decisions) {
+      const clean = redact(dec).replace(/\s+/g, " ").trim();
+      if (clean.length > 0) {
+        sections.push(`- ${clean}`);
+      }
+    }
+  }
+  if (input.toolOutcomes !== undefined && input.toolOutcomes.length > 0) {
+    sections.push("Tool Outcomes:");
+    for (const outcome of input.toolOutcomes) {
+      const name = redact(outcome.toolName).trim();
+      const status = redact(outcome.status).trim();
+      const summary =
+        outcome.summary !== undefined
+          ? redact(outcome.summary).replace(/\s+/g, " ").trim()
+          : "";
+      sections.push(
+        summary.length > 0
+          ? `- ${name} [${status}]: ${summary}`
+          : `- ${name} [${status}]`,
+      );
+    }
+  }
+  if (input.entries.length > 0) {
+    sections.push("Prior Turns:");
+    for (const entry of input.entries) {
+      const sanitized = sanitizeDialogueEntryForPersistence(entry);
+      const cleanBody = redact(sanitized.content).replace(/\s+/g, " ").trim();
+      const blobTag =
+        sanitized.blobSha256 !== undefined
+          ? ` (blob:${sanitized.blobSha256})`
+          : "";
+      sections.push(
+        `- ${sanitized.role}[${sanitized.id}]${blobTag}: ${cleanBody}`,
+      );
+    }
+  }
+
+  return sections.join("\n");
+}
+
+/**
+ * Builds a deterministic, strictly bounded (`<= 12 KiB`) `ContextRef` with
+ * `kind: "runtime-handoff"` when switching runtimes mid-session (`builtin -> acp`,
+ * `acp -> builtin`, or launching ACP on an existing session). Summarizes prior
+ * turns, key `producedCommits[]` / `docIds` / `decisions`, redacted tool
+ * outcomes, and any `VaultBlobStore` `overflowBlob` pointer (`sha256`,
+ * `byteSize`, `blobId`).
+ *
+ * Time Complexity: O(T log T + M), where T is entries and M is bounded summary length.
+ * Space Complexity: O(T) bounded strictly to `<= 12 KiB` serialized JSON.
+ *
+ * @param input Runtime handoff inputs, redacted outcomes, commits, docIds, and optional overflow pointer.
+ * @returns Deterministic `ContextRef` guaranteed to satisfy `byteLength <= 12288`.
+ */
+export function buildRuntimeHandoffContextRef(
+  input: BuildRuntimeHandoffContextRefInput,
+): ContextRef {
+  const effectiveMaxBytes = Math.min(
+    MAX_CONTEXT_REF_BYTES,
+    Math.max(256, Math.floor(input.maxBytes ?? MAX_CONTEXT_REF_BYTES)),
+  );
+  const redact = (text: string): string =>
+    scrubContextTextK10(text, input.redactText);
+
+  const cleanEntries = input.entries.map((entry) =>
+    sanitizeDialogueEntryForPersistence(entry),
+  );
+  const collected = collectSpanMetadata(cleanEntries, input.priorContextRef, {
+    commitIds: input.commitIds,
+    touchedDocs: input.touchedDocs,
+    redact,
+  });
+
+  const toolSet = new Set<string>(collected.allTools);
+  const outcomeLines: string[] = [];
+  for (const outcome of input.toolOutcomes ?? []) {
+    const toolName = redact(outcome.toolName).trim();
+    const status = redact(outcome.status).trim();
+    if (toolName.length > 0) {
+      toolSet.add(toolName);
+    }
+    const detail =
+      outcome.summary !== undefined
+        ? truncateUtf8OnCharBoundary(
+            redact(outcome.summary).replace(/\s+/g, " ").trim(),
+            120,
+          )
+        : "";
+    outcomeLines.push(
+      detail.length > 0
+        ? `tool[${toolName}:${status}]: ${detail}`
+        : `tool[${toolName}:${status}]`,
+    );
+  }
+
+  const normalizedDecisions = sortedUniqueBoundedStrings(
+    (input.decisions ?? []).map((d) => redact(d).replace(/\s+/g, " ").trim()),
+    200,
+  );
+  const normalizedDocIds = sortedUniqueBoundedStrings(
+    [
+      ...(input.priorContextRef?.docIds ?? []),
+      ...(input.docIds ?? []).map((id) => redact(id).trim()),
+    ],
+    128,
+  );
+
+  const blobSet = new Set<string>(collected.allBlobs);
+  let overflowBlob: ContextRefOverflowBlob | undefined;
+  if (input.overflowBlob !== undefined) {
+    const normalizedSha = input.overflowBlob.sha256.toLowerCase();
+    const normalizedBlobId = input.overflowBlob.blobId.toLowerCase();
+    overflowBlob = {
+      blobId: normalizedBlobId,
+      sha256: normalizedSha,
+      byteSize: Math.max(0, Math.floor(input.overflowBlob.byteSize)),
+    };
+    if (SHA256_HEX_PATTERN.test(normalizedSha)) {
+      blobSet.add(normalizedSha);
+    }
+  }
+
+  const firstId = cleanEntries[0]?.id ?? "empty";
+  const lastId = cleanEntries.at(-1)?.id ?? firstId;
+  const fromEntryId = truncateUtf8OnCharBoundary(
+    input.priorContextRef?.span.fromEntryId ?? firstId,
+    128,
+  );
+  const toEntryId = truncateUtf8OnCharBoundary(lastId, 128);
+  const truncatedCount =
+    (input.priorContextRef?.span.truncatedCount ?? 0) + cleanEntries.length;
+  const sessionId = truncateUtf8OnCharBoundary(
+    redact(input.sessionId.trim()),
+    128,
+  );
+  const fromRuntime = truncateUtf8OnCharBoundary(
+    redact(input.fromRuntime.trim()),
+    64,
+  );
+  const toRuntime = truncateUtf8OnCharBoundary(
+    redact(input.toRuntime.trim()),
+    64,
+  );
+  const zone1Sha256 =
+    input.zone1Sha256 !== undefined && input.zone1Sha256.trim().length > 0
+      ? truncateUtf8OnCharBoundary(input.zone1Sha256.trim(), 64)
+      : input.priorContextRef?.zone1Sha256;
+
+  // Deterministic digest folds runtime switch metadata + entries + outcomes.
+  const handoffHasher = createHash("sha256");
+  handoffHasher.update(collected.spanSha256, "utf8");
+  handoffHasher.update(`\n${fromRuntime}->${toRuntime}\n`, "utf8");
+  if (overflowBlob !== undefined) {
+    handoffHasher.update(
+      `${overflowBlob.sha256}:${overflowBlob.byteSize}\n`,
+      "utf8",
+    );
+  }
+  const spanSha256 = handoffHasher.digest("hex");
+
+  const summaryParts: string[] = [
+    `Handoff ${fromRuntime} -> ${toRuntime}`,
+    ...normalizedDecisions.map((d) => `decision: ${d}`),
+    ...outcomeLines,
+    ...collected.snippetLines,
+  ];
+  const rawSummary = summaryParts.join("\n");
+
+  let basePayload: Omit<ContextRef, "byteLength" | "refJson"> = {
+    version: 1,
+    kind: "runtime-handoff",
+    spanSha256,
+    span: {
+      fromEntryId,
+      toEntryId,
+      truncatedCount,
+      freedBytes: collected.deltaFreedBytes,
+      roleCounts: collected.roleCounts,
+    },
+    toolNames: [],
+    touchedDocs: [],
+    blobSha256s: [],
+    commitIds: [],
+    ...(normalizedDocIds.length > 0 ? { docIds: [] } : {}),
+    ...(normalizedDecisions.length > 0 ? { decisions: [] } : {}),
+    fromRuntime,
+    toRuntime,
+    ...(overflowBlob !== undefined ? { overflowBlob } : {}),
+    ...(sessionId.length > 0 ? { sessionId } : {}),
+    ...(zone1Sha256 !== undefined ? { zone1Sha256 } : {}),
+    summary: "",
+  };
+
+  if (
+    utf8ByteLength(serializeContextRefPayload(basePayload)) > effectiveMaxBytes
+  ) {
+    basePayload = {
+      version: 1,
+      kind: "runtime-handoff",
+      spanSha256,
+      span: {
+        fromEntryId: truncateUtf8OnCharBoundary(fromEntryId, 32),
+        toEntryId: truncateUtf8OnCharBoundary(toEntryId, 32),
+        truncatedCount,
+        freedBytes: collected.deltaFreedBytes,
+        roleCounts: collected.roleCounts,
+      },
+      toolNames: [],
+      touchedDocs: [],
+      blobSha256s: [],
+      commitIds: [],
+      fromRuntime,
+      toRuntime,
+      ...(overflowBlob !== undefined ? { overflowBlob } : {}),
+      summary: "",
+    };
+  }
+
+  return finalizeBoundedContextRef(
+    basePayload,
+    {
+      blobSha256s: sortedUniqueBoundedStrings(blobSet, 64),
+      toolNames: sortedUniqueBoundedStrings(toolSet, 128),
+      touchedDocs: collected.allDocs,
+      commitIds: collected.allCommits,
+      docIds: normalizedDocIds,
+      decisions: normalizedDecisions,
+    },
+    rawSummary,
+    effectiveMaxBytes,
+  );
 }
 
 /**

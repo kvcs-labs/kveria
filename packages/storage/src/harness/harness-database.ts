@@ -23,6 +23,10 @@ export type PromptAuthorKind = "human" | "agent" | "migration";
 /** Supported dialogue turn roles inside `harness.sqlite`. */
 export type HarnessTurnRole = "user" | "assistant" | "tool" | "system";
 
+/** Honest billing and quota classification recorded per turn in `harness.sqlite`. */
+export type HarnessBillingMode =
+  "api" | "subscription" | "acp-reported" | "local-free" | "intranet-free";
+
 /** Immutable prompt revision snapshot stored in `prompt_revisions`. */
 export interface PromptRevisionRecord {
   readonly sha256: string;
@@ -144,6 +148,10 @@ export interface HarnessTurnRecord {
   readonly sessionId: string;
   readonly parentId: string | null;
   readonly role: HarnessTurnRole;
+  readonly runtimeKind: string;
+  readonly adapterId: string | null;
+  readonly billingMode: HarnessBillingMode | null;
+  readonly usage: Readonly<Record<string, unknown>>;
   readonly contentPreview: string;
   readonly contentBlobSha256: string | null;
   readonly contentByteLength: number;
@@ -161,6 +169,10 @@ export interface AppendTurnInput {
   readonly sessionId: string;
   readonly parentId?: string | null;
   readonly role: HarnessTurnRole;
+  readonly runtimeKind?: string;
+  readonly adapterId?: string | null;
+  readonly billingMode?: HarnessBillingMode | null;
+  readonly usage?: Readonly<Record<string, unknown>>;
   readonly contentPreview?: string;
   readonly contentBlobSha256?: string | null;
   readonly contentByteLength?: number;
@@ -376,6 +388,22 @@ export interface HarnessDatabase {
   renameSession(
     sessionId: string,
     title: string,
+    updatedAt?: string,
+  ): HarnessSessionRecord;
+
+  /**
+   * Updates `sessions.runtime_kind` and `updated_at` when switching runtimes
+   * mid-session (`"builtin"` <-> `"acp"`) without mutating historical turns.
+   *
+   * @param sessionId Target session identifier.
+   * @param runtimeKind Active runtime identifier (`"builtin"`, `"acp"`, etc.).
+   * @param updatedAt Optional ISO-8601 update timestamp.
+   * @returns Updated `HarnessSessionRecord`.
+   * @throws {Error} If `sessionId` does not exist or `runtimeKind` is empty.
+   */
+  updateSessionRuntimeKind(
+    sessionId: string,
+    runtimeKind: string,
     updatedAt?: string,
   ): HarnessSessionRecord;
 
@@ -731,6 +759,35 @@ function hasSqliteTable(adapter: SqliteAdapter, tableName: string): boolean {
   return row !== undefined;
 }
 
+const VALID_BILLING_MODES = new Set<HarnessBillingMode>([
+  "api",
+  "subscription",
+  "acp-reported",
+  "local-free",
+  "intranet-free",
+]);
+
+function validateOptionalBillingMode(
+  value: HarnessBillingMode | null | undefined,
+): HarnessBillingMode | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (!VALID_BILLING_MODES.has(value)) {
+    throw new Error(`Invalid harness billingMode: ${String(value)}`);
+  }
+  return value;
+}
+
+function hasSqliteColumn(
+  adapter: SqliteAdapter,
+  tableName: string,
+  columnName: string,
+): boolean {
+  const rows = adapter.pragma<{ name: string }>(`table_info(${tableName})`);
+  return rows.some((row) => row.name === columnName);
+}
+
 function parseOptionalCommitSeq(commitId: string): number | null {
   if (!/^\d{1,15}$/.test(commitId)) {
     return null;
@@ -828,6 +885,20 @@ function mapTurnRow(row: SqliteRow): HarnessTurnRecord {
     sessionId: String(row.session_id),
     parentId: row.parent_id === null ? null : String(row.parent_id),
     role: String(row.role) as HarnessTurnRole,
+    runtimeKind:
+      typeof row.runtime_kind === "string" && row.runtime_kind.length > 0
+        ? row.runtime_kind
+        : "builtin",
+    adapterId:
+      row.adapter_id === undefined || row.adapter_id === null
+        ? null
+        : String(row.adapter_id),
+    billingMode:
+      row.billing_mode === undefined || row.billing_mode === null
+        ? null
+        : (String(row.billing_mode) as HarnessBillingMode),
+    usage:
+      typeof row.usage_json === "string" ? parseJsonObject(row.usage_json) : {},
     contentPreview: String(row.content_preview),
     contentBlobSha256:
       row.content_blob_sha256 === null ? null : String(row.content_blob_sha256),
@@ -1262,6 +1333,29 @@ export async function openHarnessDatabase(
         });
       },
 
+      updateSessionRuntimeKind(
+        sessionId: string,
+        runtimeKind: string,
+        updatedAt?: string,
+      ): HarnessSessionRecord {
+        const id = assertNonEmpty(sessionId, "sessionId");
+        const normalizedRuntime = assertNonEmpty(runtimeKind, "runtimeKind");
+        const timestamp = updatedAt ?? nowIso();
+
+        return adapter.transaction(() => {
+          const existing = getSession(id);
+          if (existing === undefined) {
+            throw new Error(`Session not found: ${id}`);
+          }
+          adapter
+            .prepare(
+              "UPDATE sessions SET runtime_kind = ?, updated_at = ? WHERE id = ?",
+            )
+            .run(normalizedRuntime, timestamp, id);
+          return getSession(id)!;
+        });
+      },
+
       getSessionGoal(sessionId: string): SessionGoalRecord | undefined {
         const id = assertNonEmpty(sessionId, "sessionId");
         if (!hasSqliteTable(adapter, "session_goals")) {
@@ -1482,6 +1576,16 @@ export async function openHarnessDatabase(
       appendTurn(input: AppendTurnInput): HarnessTurnRecord {
         const id = assertNonEmpty(input.id, "turnId");
         const sessionId = assertNonEmpty(input.sessionId, "sessionId");
+        const runtimeKind =
+          input.runtimeKind === undefined
+            ? "builtin"
+            : assertNonEmpty(input.runtimeKind, "runtimeKind");
+        const adapterId =
+          input.adapterId === undefined || input.adapterId === null
+            ? null
+            : assertNonEmpty(input.adapterId, "adapterId");
+        const billingMode = validateOptionalBillingMode(input.billingMode);
+        const usageJson = JSON.stringify(input.usage ?? {});
         const contentPreview = input.contentPreview ?? "";
         const contentBlobSha256 = normalizeOptionalSha256(
           input.contentBlobSha256,
@@ -1520,39 +1624,83 @@ export async function openHarnessDatabase(
             throw new Error(`Parent turn not found: ${parentId}`);
           }
 
-          adapter
-            .prepare(
-              `INSERT INTO turns (
-                 id,
-                 session_id,
-                 parent_id,
-                 role,
-                 content_preview,
-                 content_blob_sha256,
-                 content_byte_length,
-                 zone2_snapshot,
-                 prompt_revision_sha256,
-                 produced_commits_json,
-                 touched_paths_json,
-                 metadata_json,
-                 created_at
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            )
-            .run(
-              id,
-              sessionId,
-              parentId,
-              input.role,
-              contentPreview,
-              contentBlobSha256,
-              contentByteLength,
-              input.zone2Snapshot ?? null,
-              promptRevisionSha256,
-              producedCommitsJson,
-              touchedPathsJson,
-              metadataJson,
-              createdAt,
-            );
+          if (hasSqliteColumn(adapter, "turns", "runtime_kind")) {
+            adapter
+              .prepare(
+                `INSERT INTO turns (
+                   id,
+                   session_id,
+                   parent_id,
+                   role,
+                   runtime_kind,
+                   adapter_id,
+                   billing_mode,
+                   usage_json,
+                   content_preview,
+                   content_blob_sha256,
+                   content_byte_length,
+                   zone2_snapshot,
+                   prompt_revision_sha256,
+                   produced_commits_json,
+                   touched_paths_json,
+                   metadata_json,
+                   created_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              )
+              .run(
+                id,
+                sessionId,
+                parentId,
+                input.role,
+                runtimeKind,
+                adapterId,
+                billingMode,
+                usageJson,
+                contentPreview,
+                contentBlobSha256,
+                contentByteLength,
+                input.zone2Snapshot ?? null,
+                promptRevisionSha256,
+                producedCommitsJson,
+                touchedPathsJson,
+                metadataJson,
+                createdAt,
+              );
+          } else {
+            adapter
+              .prepare(
+                `INSERT INTO turns (
+                   id,
+                   session_id,
+                   parent_id,
+                   role,
+                   content_preview,
+                   content_blob_sha256,
+                   content_byte_length,
+                   zone2_snapshot,
+                   prompt_revision_sha256,
+                   produced_commits_json,
+                   touched_paths_json,
+                   metadata_json,
+                   created_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              )
+              .run(
+                id,
+                sessionId,
+                parentId,
+                input.role,
+                contentPreview,
+                contentBlobSha256,
+                contentByteLength,
+                input.zone2Snapshot ?? null,
+                promptRevisionSha256,
+                producedCommitsJson,
+                touchedPathsJson,
+                metadataJson,
+                createdAt,
+              );
+          }
 
           adapter
             .prepare(

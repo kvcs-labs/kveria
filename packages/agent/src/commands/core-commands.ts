@@ -61,7 +61,8 @@ function parseStoredContextRef(refJson: string): ContextRef | undefined {
     if (
       typeof parsed === "object" &&
       parsed !== null &&
-      (parsed as { kind?: unknown }).kind === "head-truncation" &&
+      ((parsed as { kind?: unknown }).kind === "head-truncation" ||
+        (parsed as { kind?: unknown }).kind === "runtime-handoff") &&
       typeof (parsed as { spanSha256?: unknown }).spanSha256 === "string"
     ) {
       return parsed as ContextRef;

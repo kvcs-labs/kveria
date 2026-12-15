@@ -21,6 +21,7 @@ import type {
   CapabilityAccessRequest,
   CapabilityGrantMode,
   EnvMap,
+  VaultManifest,
 } from "@kveria/core";
 
 /** Deployment boundary for an external ACP adapter or built-in runtime. */
@@ -251,6 +252,14 @@ export interface AcpClientConfig {
   readonly stream?: Stream;
   /** Working directory used when spawning a managed adapter subprocess. */
   readonly cwd?: string;
+  /** Optional Vault confinement boundary enforced on `cwd` and `startSession` via `resolveVaultScopedAcpCwd`. */
+  readonly vaultScope?: {
+    readonly manifest: VaultManifest;
+    readonly vaultBaseDir?: string;
+    readonly mountsFilePath?: string;
+    readonly preferredSourceRefId?: string;
+    readonly allowVaultBaseDir?: boolean;
+  };
   /** Source environment dictionary scrubbed before subprocess spawn. */
   readonly env?: EnvMap;
   /** Additional non-secret environment variable names forwarded to the subprocess. */
@@ -323,6 +332,12 @@ export interface AcpTrackedToolCall {
   readonly kind?: string | null;
   /** Latest execution status (`"pending"`, `"in_progress"`, `"completed"`, `"failed"`). */
   readonly status?: string | null;
+  /** Optional sanitized file locations reported on `tool_call` / `tool_call_update`. */
+  readonly locations?: readonly string[];
+  /** Optional bounded input preview summarized from `rawInput`. */
+  readonly inputPreview?: string;
+  /** Optional bounded output preview summarized from `rawOutput` or `content`. */
+  readonly outputPreview?: string;
 }
 
 /** Honest quota/cost reporting mode for ACP agents (never fabricating USD figures). */
