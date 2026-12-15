@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  resolveHarnessStoragePaths,
   resolveKveriaPaths,
   resolveVaultStoragePaths,
   type EnvMap,
@@ -139,6 +140,31 @@ function runLiveCli(
     stdout: new TextDecoder().decode(proc.stdout),
     stderr: new TextDecoder().decode(proc.stderr),
   };
+}
+
+async function runLiveCliAsync(
+  args: readonly string[],
+  spawnEnv: Record<string, string>,
+  cwd: string,
+  stdinText?: string,
+): Promise<{
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}> {
+  const proc = Bun.spawn(["bun", CLI_ENTRY, ...args], {
+    cwd,
+    env: spawnEnv,
+    stdin: stdinText !== undefined ? Buffer.from(stdinText, "utf8") : undefined,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [exitCode, stdout, stderr] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ]);
+  return { exitCode, stdout, stderr };
 }
 
 afterEach(() => {
@@ -597,5 +623,126 @@ describe("@kveria/cli Subprocess E2E", () => {
       "kvcs_propose_assertion",
       "vault_read_span",
     ]);
+  });
+
+  test("ask --json and piped chat execute end-to-end against shared harness.sqlite", async () => {
+    const { rootDir, vaultsDir, notesDir, env, spawnEnv } =
+      createIsolatedCliEnv("agent-e2e");
+    writeVaultManifest(vaultsDir, "agent-e2e");
+
+    writeFileSync(
+      join(notesDir, "e2e-agent.md"),
+      "Kveria CLI ask and chat share harness.sqlite with Desktop.",
+      "utf8",
+    );
+
+    const reconcileRes = runLiveCli(
+      ["vault", "reconcile", "agent-e2e", "--json"],
+      spawnEnv,
+      rootDir,
+    );
+    expect(reconcileRes.exitCode).toBe(0);
+
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        return Response.json({
+          choices: [
+            {
+              finish_reason: "stop",
+              message: {
+                content: "E2E grounded answer from local mock server.",
+              },
+            },
+          ],
+          usage: {
+            prompt_tokens: 64,
+            completion_tokens: 12,
+            total_tokens: 76,
+          },
+        });
+      },
+    });
+
+    try {
+      const baseUrl = `http://127.0.0.1:${server.port}/v1`;
+      const askRes = await runLiveCliAsync(
+        [
+          "ask",
+          "agent-e2e",
+          "harness",
+          "--session",
+          "sess-e2e-cli",
+          "--base-url",
+          baseUrl,
+          "--model",
+          "local-e2e",
+          "--json",
+        ],
+        spawnEnv,
+        rootDir,
+      );
+      expect(askRes.exitCode).toBe(0);
+      const askJson = JSON.parse(askRes.stdout) as {
+        readonly ok: boolean;
+        readonly vaultId: string;
+        readonly sessionId: string;
+        readonly answer: string;
+        readonly citations: readonly { readonly quote: string }[];
+      };
+      expect(askJson.ok).toBe(true);
+      expect(askJson.vaultId).toBe("agent-e2e");
+      expect(askJson.sessionId).toBe("sess-e2e-cli");
+      expect(askJson.answer).toBe(
+        "E2E grounded answer from local mock server.",
+      );
+      expect(askJson.citations.length).toBeGreaterThanOrEqual(1);
+
+      const chatProc = await runLiveCliAsync(
+        [
+          "chat",
+          "agent-e2e",
+          "--session",
+          "sess-e2e-cli",
+          "--base-url",
+          baseUrl,
+          "--model",
+          "local-e2e",
+        ],
+        spawnEnv,
+        rootDir,
+        '/session list\n/goal set "Verify E2E" --max-turns 3\nFollow up question\n/exit\n',
+      );
+      const chatStdout = chatProc.stdout;
+      const chatStderr = chatProc.stderr;
+      expect(chatProc.exitCode).toBe(0);
+      expect(chatStdout).toContain("sess-e2e-cli");
+      expect(chatStdout).toContain(
+        "Set active goal for session 'sess-e2e-cli'",
+      );
+      expect(chatStdout).toContain(
+        "E2E grounded answer from local mock server.",
+      );
+      expect(chatStdout).toContain("Goodbye.");
+      expect(chatStderr).toContain("[usage]");
+    } finally {
+      await server.stop(true);
+    }
+
+    const harnessPaths = resolveHarnessStoragePaths("agent-e2e", env);
+    const { openHarnessDatabase } = await import("@kveria/storage");
+    const harnessDb = await openHarnessDatabase({
+      filename: harnessPaths.harnessDatabaseFile,
+      readonly: true,
+    });
+    try {
+      const turns = harnessDb.getSessionLineage("sess-e2e-cli");
+      expect(turns.length).toBe(4);
+      const goal = harnessDb.getSessionGoal("sess-e2e-cli");
+      expect(goal?.objective).toBe("Verify E2E");
+    } finally {
+      harnessDb.close();
+    }
   });
 });

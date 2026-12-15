@@ -4,9 +4,30 @@ import {
   validateAcpRegistryEntry,
   type AcpRegistryEntry,
   type AgentApprovalDecision,
-  type AgentStreamEvent,
+  type AgentCancelRunRequest,
+  type AgentCancelRunResult,
+  type AgentGetSessionHistoryRequest,
+  type AgentGetSessionHistoryResult,
+  type AgentListSessionsRequest,
+  type AgentListSessionsResult,
+  type AgentResolveApprovalRequest,
+  type AgentResolveApprovalResult,
+  type AgentRunnerStreamEvent,
+  type AgentSessionSummary,
+  type AgentStartRunAcpConfig,
+  type AgentStartRunRequest,
+  type AgentStartRunResult,
+  type ContextInspectPromptRevisionItem,
+  type ContextInspectSessionRequest,
+  type ContextInspectSessionResult,
+  type ContextInspectSessionTotals,
+  type ContextInspectSnapshotRefSummary,
+  type ContextInspectSnapshotRequest,
+  type ContextInspectSnapshotResult,
+  type ContextInspectSnapshotToolCallSummary,
+  type ContextRollbackRevisionRequest,
+  type ContextRollbackRevisionResult,
   type InteractiveAgentKind,
-  type PromptRevisionStatus,
 } from "@kveria/agent";
 import {
   isSafeRasterImageDataUrl,
@@ -64,21 +85,12 @@ import type {
 import type { KvcsQcceQueryResult, VaultCoverageTier } from "@kveria/retrieval";
 import type {
   CoalescedFilesystemEvent,
-  CompactionLogRecord,
-  ContextRefRecord,
-  DecisionRecord,
   DoctorReport,
-  EpisodicTimelineEntry,
   FtsChunkHit,
-  HarnessSessionRecord,
-  HarnessTurnRecord,
-  PromptAuthorKind,
   ReconcileVaultResult,
-  RedactedContextSnapshot,
   ResolvedVaultSourceMount,
   SourceRefWatcherStatus,
   SqliteIntegrityReport,
-  ToolCallRecord,
   VaultCreationViewKind,
   VaultMountOrigin,
   VaultMountResolutionReport,
@@ -4086,261 +4098,31 @@ export function validateVaultGrepRequest(payload: unknown): VaultGrepRequest {
   };
 }
 
-/** External ACP adapter configuration accepted by `kveria:agent:startRun`. */
-export interface AgentStartRunAcpConfig {
-  readonly adapterId?: string;
-  readonly adapter?: AcpRegistryEntry;
-  readonly cwd?: string;
-  readonly vaultWriteGrant?: CapabilityGrantMode;
-  readonly mcpReadOnly?: boolean;
-  readonly maxRevealOrdinal?: number | null;
-  readonly asOf?: string | null;
-  readonly allowedSourceRefIds?: readonly string[];
-  readonly allowedEnvKeys?: readonly string[];
-}
-
-/** Request payload accepted by `kveria:agent:startRun`. */
-export interface AgentStartRunRequest {
-  readonly vaultId?: string;
-  readonly sessionId?: string;
-  readonly title?: string;
-  readonly question: string;
-  readonly runtimeKind?: InteractiveAgentKind;
-  readonly provider?: AgentProviderConfig;
-  readonly acp?: AgentStartRunAcpConfig;
-  readonly maxOutputTokens?: number;
-  readonly temperature?: number;
-  readonly allowDegradedFallback?: boolean;
-  readonly enableBuiltInTools?: boolean;
-  readonly stream?: boolean;
-  readonly l0SpanTopK?: number;
-  readonly l0SpanBudgetBytes?: number;
-  readonly locale?: LocaleId;
-  readonly activeSkillNames?: readonly string[];
-  readonly autoMatchSkills?: boolean;
-}
-
-/** Response returned by `kveria:agent:startRun`. */
-export interface AgentStartRunResult {
-  readonly runId: string;
-  readonly sessionId: string;
-  readonly vaultId: string;
-  readonly status: "running";
-  readonly startedAt: string;
-}
-
-/** Request payload accepted by `kveria:agent:cancelRun`. */
-export interface AgentCancelRunRequest {
-  readonly runId: string;
-}
-
-/** Response returned by `kveria:agent:cancelRun`. */
-export interface AgentCancelRunResult {
-  readonly runId: string;
-  readonly cancelled: boolean;
-}
-
-/** Request payload accepted by `kveria:agent:resolveApproval`. */
-export interface AgentResolveApprovalRequest {
-  readonly runId: string;
-  readonly approvalId: string;
-  readonly decision: AgentApprovalDecision;
-}
-
-/** Response returned by `kveria:agent:resolveApproval`. */
-export interface AgentResolveApprovalResult {
-  readonly runId: string;
-  readonly approvalId: string;
-  readonly decision: AgentApprovalDecision;
-  readonly resolved: boolean;
-}
-
-/** Request payload accepted by `kveria:agent:listSessions`. */
-export interface AgentListSessionsRequest {
-  readonly vaultId?: string;
-}
-
-/** Summary entry returned inside `AgentListSessionsResult`. */
-export interface AgentSessionSummary {
-  readonly id: string;
-  readonly vaultId: string;
-  readonly title: string;
-  readonly runtimeKind: string;
-  readonly runtimeKinds?: readonly string[];
-  readonly turnCount?: number;
-  readonly forkedFromSessionId?: string | null;
-  readonly headTurnId: string | null;
-  readonly pinnedPromptRevisionSha256: string | null;
-  readonly createdAt: string;
-  readonly updatedAt: string;
-  readonly activeRunId?: string;
-  readonly activeRunStatus?: "running" | "awaiting_approval";
-}
-
-/** Response returned by `kveria:agent:listSessions`. */
-export interface AgentListSessionsResult {
-  readonly vaultId: string;
-  readonly sessions: readonly AgentSessionSummary[];
-}
-
-/** Request payload accepted by `kveria:agent:getSessionHistory`. */
-export interface AgentGetSessionHistoryRequest {
-  readonly vaultId?: string;
-  readonly sessionId: string;
-  readonly limit?: number;
-}
-
-/** Response returned by `kveria:agent:getSessionHistory`. */
-export interface AgentGetSessionHistoryResult {
-  readonly vaultId: string;
-  readonly session: HarnessSessionRecord;
-  readonly turns: readonly HarnessTurnRecord[];
-  readonly decisions: readonly DecisionRecord[];
-  readonly toolCalls: readonly ToolCallRecord[];
-  readonly entries: readonly EpisodicTimelineEntry[];
-  readonly contextRefs?: readonly ContextRefRecord[];
-  readonly activeRun?: {
-    readonly runId: string;
-    readonly status: "running" | "awaiting_approval";
-    readonly pendingApprovalIds: readonly string[];
-  };
-}
-
-/** K-10 redacted agent stream event pushed over `kveria:agent:event`. */
-export type AgentRunnerStreamEvent = AgentStreamEvent & {
-  readonly runId: string;
-  readonly vaultId: string;
-  readonly sessionId: string;
+export type {
+  AgentCancelRunRequest,
+  AgentCancelRunResult,
+  AgentGetSessionHistoryRequest,
+  AgentGetSessionHistoryResult,
+  AgentListSessionsRequest,
+  AgentListSessionsResult,
+  AgentResolveApprovalRequest,
+  AgentResolveApprovalResult,
+  AgentRunnerStreamEvent,
+  AgentSessionSummary,
+  AgentStartRunAcpConfig,
+  AgentStartRunRequest,
+  AgentStartRunResult,
+  ContextInspectPromptRevisionItem,
+  ContextInspectSessionRequest,
+  ContextInspectSessionResult,
+  ContextInspectSessionTotals,
+  ContextInspectSnapshotRefSummary,
+  ContextInspectSnapshotRequest,
+  ContextInspectSnapshotResult,
+  ContextInspectSnapshotToolCallSummary,
+  ContextRollbackRevisionRequest,
+  ContextRollbackRevisionResult,
 };
-
-/** Request payload accepted by `kveria:context:inspectSession`. */
-export interface ContextInspectSessionRequest {
-  readonly vaultId?: string;
-  readonly sessionId: string;
-  readonly redactContent?: boolean;
-  readonly limit?: number;
-}
-
-/** Prompt revision summary entry returned by `kveria:context:inspectSession`. */
-export interface ContextInspectPromptRevisionItem {
-  readonly sha256: string;
-  readonly parentRevisionSha256: string | null;
-  readonly authorKind: PromptAuthorKind;
-  readonly status: PromptRevisionStatus;
-  readonly rationale: string;
-  readonly zone1aBytes: number;
-  readonly zone1bBytes: number;
-  readonly compiledBytes: number;
-  readonly approvedBy: string | null;
-  readonly approvedAt: string | null;
-  readonly createdAt: string;
-  readonly isActive: boolean;
-  readonly isPendingBoundary: boolean;
-  readonly isPinnedToSession: boolean;
-  readonly diffSummary: {
-    readonly addedCount: number;
-    readonly removedCount: number;
-    readonly unchangedCount: number;
-    readonly addedLines?: readonly string[];
-    readonly removedLines?: readonly string[];
-  };
-  readonly rules: readonly string[];
-}
-
-/** Aggregated Layer-1 cost, cache-savings, and spill totals for a session. */
-export interface ContextInspectSessionTotals {
-  readonly snapshotCount: number;
-  readonly totalEstimatedCostUsd: number;
-  readonly totalActualCostUsd: number;
-  readonly totalCacheHitSavingsUsd: number;
-  readonly totalInputTokens: number;
-  readonly totalOutputTokens: number;
-  readonly totalCachedTokens: number;
-  readonly totalSpilledBlobs: number;
-  readonly compactionCount: number;
-  readonly totalFreedBytes: number;
-}
-
-/** Response returned by `kveria:context:inspectSession`. */
-export interface ContextInspectSessionResult {
-  readonly vaultId: string;
-  readonly sessionId: string;
-  readonly contentRedacted: boolean;
-  readonly pinnedPromptRevisionSha256: string | null;
-  readonly activePromptRevisionSha256: string | null;
-  readonly pendingBoundaryRevisionSha256: string | null;
-  readonly snapshots: readonly RedactedContextSnapshot[];
-  readonly compactionLogs: readonly CompactionLogRecord[];
-  readonly promptRevisions: readonly ContextInspectPromptRevisionItem[];
-  readonly totals: ContextInspectSessionTotals;
-}
-
-/** Request payload accepted by `kveria:context:inspectSnapshot`. */
-export interface ContextInspectSnapshotRequest {
-  readonly vaultId?: string;
-  readonly turnId: string;
-  readonly redactContent?: boolean;
-}
-
-/** Sanitized `ContextRef` detail attached to `ContextInspectSnapshotResult`. */
-export interface ContextInspectSnapshotRefSummary {
-  readonly id: string;
-  readonly kind: string;
-  readonly byteLength: number;
-  readonly blobSha256: string | null;
-  readonly spanSha256: string | null;
-  readonly toolNames: readonly string[];
-  readonly touchedDocs: readonly string[];
-  readonly docIds: readonly string[];
-  readonly commitIds: readonly string[];
-  readonly summary: string;
-  readonly createdAt: string;
-}
-
-/** Sanitized `ToolCall` detail attached to `ContextInspectSnapshotResult`. */
-export interface ContextInspectSnapshotToolCallSummary {
-  readonly id: string;
-  readonly toolName: string;
-  readonly callId: string;
-  readonly status: string;
-  readonly durationMs: number;
-  readonly inputPreview: string;
-  readonly outputPreview: string;
-  readonly blobSha256: string | null;
-  readonly createdAt: string;
-}
-
-/** Response returned by `kveria:context:inspectSnapshot`. */
-export interface ContextInspectSnapshotResult {
-  readonly vaultId: string;
-  readonly sessionId: string;
-  readonly turnId: string;
-  readonly contentRedacted: boolean;
-  readonly snapshot: RedactedContextSnapshot;
-  readonly compactionLogs: readonly CompactionLogRecord[];
-  readonly contextRefs: readonly ContextInspectSnapshotRefSummary[];
-  readonly toolCalls: readonly ContextInspectSnapshotToolCallSummary[];
-}
-
-/** Request payload accepted by `kveria:context:rollbackRevision`. */
-export interface ContextRollbackRevisionRequest {
-  readonly vaultId?: string;
-  readonly revisionId: string;
-  readonly applyImmediately?: boolean;
-  readonly sessionId?: string;
-  readonly reason?: string;
-}
-
-/** Response returned by `kveria:context:rollbackRevision`. */
-export interface ContextRollbackRevisionResult {
-  readonly vaultId: string;
-  readonly revisionId: string;
-  readonly activeRevisionSha256: string | null;
-  readonly pendingNextBoundaryRevisionSha256: string | null;
-  readonly appliedImmediately: boolean;
-  readonly sessionId?: string;
-  readonly reason?: string;
-}
 
 const AGENT_SESSION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
 const AGENT_TURN_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,191}$/;
