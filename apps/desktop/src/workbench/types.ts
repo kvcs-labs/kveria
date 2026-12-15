@@ -1,5 +1,6 @@
 import type {
   AccentSeedId,
+  AgentProviderConfig,
   DocLocatorStatus,
   DocMediaKind,
   ExplorerViewMode,
@@ -211,6 +212,300 @@ export type RecoveryActionId =
 
 /** Interactive agent runtime preference configurable in `SettingsDialog`. */
 export type AgentRuntimePreference = "built-in" | "external-acp";
+
+/** Approval resolution decision forwarded to `kveria:agent:resolveApproval`. */
+export type AgentChatApprovalDecision =
+  "approve_once" | "allow_session" | "deny";
+
+/** Operation classification for an inline Option 3A approval gate card. */
+export type AgentChatApprovalOperationKind =
+  "vault_write" | "prompt_proposal" | "process_spawn" | "external_network";
+
+/** Browser-safe mirror of `AgentApprovalRequest` tracked inside an assistant turn. */
+export interface AgentChatApprovalItem {
+  readonly approvalId: string;
+  readonly runId: string;
+  readonly turnId: number;
+  readonly operationKind: AgentChatApprovalOperationKind;
+  readonly capability: string;
+  readonly toolCallId?: string;
+  readonly toolName?: string;
+  readonly summary: string;
+  readonly target?: string;
+  readonly argumentsPreview?: Readonly<Record<string, unknown>>;
+  readonly status: "pending" | "resolved";
+  readonly decision?: AgentChatApprovalDecision;
+  readonly resolving?: boolean;
+  readonly error?: string;
+}
+
+/** Tool execution card rendered inside an assistant turn transcript. */
+export interface AgentChatToolCallItem {
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly step: number;
+  readonly argumentsJson: string;
+  readonly status: "running" | "ok" | "error" | "denied";
+  readonly outputPreview?: string;
+  readonly durationMs?: number;
+}
+
+/** Grounded citation chip/card attached to an assistant response turn. */
+export interface AgentChatCitationItem {
+  readonly id: string;
+  readonly title: string;
+  readonly sourcePath: string;
+  readonly quote: string;
+  readonly quoteSha256: string;
+  readonly charStart?: number;
+  readonly charEnd?: number;
+  readonly docId?: string;
+  readonly blockId?: string | null;
+  readonly evidenceCardId?: string;
+}
+
+/** Pre-flight token and USD cost estimate surfaced per turn and in composer. */
+export interface AgentChatCostEstimate {
+  readonly tier: "local-free" | "inline-badge" | "confirmation-required";
+  readonly displayBadge: string;
+  readonly estimatedInputTokens: number;
+  readonly estimatedCachedZone1Tokens?: number;
+  readonly estimatedOutputTokens: number;
+  readonly estimatedMinUsd: number;
+  readonly estimatedWorstCaseUsd: number;
+  readonly zone1Sha256?: string;
+  readonly zone1CacheHit?: boolean;
+}
+
+/** Measured token and USD usage telemetry emitted after provider completion. */
+export interface AgentChatUsageActual {
+  readonly promptTokens?: number;
+  readonly completionTokens?: number;
+  readonly totalTokens?: number;
+  readonly cachedTokens?: number;
+  readonly cacheReadRatio?: number;
+  readonly estimatedActualUsd: number;
+  readonly cumulativeSessionUsd: number;
+}
+
+/** Single message turn rendered inside `AgentChatPanel`. */
+export interface AgentChatTurnMessage {
+  readonly id: string;
+  readonly runId?: string;
+  readonly turnId: number;
+  readonly role: "user" | "assistant" | "system";
+  readonly content: string;
+  readonly thinkingText?: string;
+  readonly streaming: boolean;
+  readonly costEstimate?: AgentChatCostEstimate;
+  readonly usageActual?: AgentChatUsageActual;
+  readonly toolCalls: readonly AgentChatToolCallItem[];
+  readonly approvals: readonly AgentChatApprovalItem[];
+  readonly citations: readonly AgentChatCitationItem[];
+  readonly degradedToL0Fts5?: boolean;
+  readonly fallbackReason?: string;
+  readonly statusBanner?: string;
+  readonly errorMessage?: string;
+  readonly timestamp: string;
+}
+
+/** Summary entry for an agent session displayed in the session switcher. */
+export interface AgentSessionSummaryItem {
+  readonly id: string;
+  readonly vaultId?: string;
+  readonly title: string;
+  readonly runtimeKind: string;
+  readonly parentSessionId?: string;
+  readonly forkedAtTurnIndex?: number;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly activeRunId?: string;
+  readonly activeRunStatus?: "running" | "awaiting_approval";
+  readonly turnCount?: number;
+}
+
+/** Complete isolated state for one Agent Chat session. */
+export interface AgentChatSessionState {
+  readonly sessionId: string;
+  readonly title: string;
+  readonly parentSessionId?: string;
+  readonly forkedAtTurnIndex?: number;
+  readonly runtimeKind: string;
+  readonly providerId: string;
+  readonly model: string;
+  readonly providerCustomized?: boolean;
+  readonly status: "idle" | "running" | "awaiting_approval" | "error";
+  readonly activeRunId: string | null;
+  readonly messages: readonly AgentChatTurnMessage[];
+  readonly activeGoal?: string;
+  readonly activeSkills: readonly string[];
+  readonly compactedNotice?: string;
+  readonly cumulativeSessionUsd: number;
+  readonly lastError: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/** Browser-safe union of all 11 `AgentRunnerStreamEvent` payloads from `kveria:agent:event`. */
+export type AgentRunnerStreamEventUi =
+  | {
+      readonly type: "turn_start";
+      readonly runId: string;
+      readonly vaultId: string;
+      readonly sessionId: string;
+      readonly turnId: number;
+      readonly questionPreview: string;
+      readonly providerId: string;
+      readonly model: string;
+      readonly timestamp: string;
+    }
+  | {
+      readonly type: "cost_estimate";
+      readonly runId: string;
+      readonly vaultId: string;
+      readonly sessionId: string;
+      readonly turnId: number;
+      readonly costEstimate: AgentChatCostEstimate;
+      readonly timestamp: string;
+    }
+  | {
+      readonly type: "text_delta";
+      readonly runId: string;
+      readonly vaultId: string;
+      readonly sessionId: string;
+      readonly turnId: number;
+      readonly delta: string;
+      readonly timestamp: string;
+    }
+  | {
+      readonly type: "thinking_delta";
+      readonly runId: string;
+      readonly vaultId: string;
+      readonly sessionId: string;
+      readonly turnId: number;
+      readonly delta: string;
+      readonly ephemeral: true;
+      readonly timestamp: string;
+    }
+  | {
+      readonly type: "tool_call";
+      readonly runId: string;
+      readonly vaultId: string;
+      readonly sessionId: string;
+      readonly turnId: number;
+      readonly toolCall: {
+        readonly id: string;
+        readonly name: string;
+        readonly argumentsJson: string;
+      };
+      readonly step: number;
+      readonly timestamp: string;
+    }
+  | {
+      readonly type: "approval_required";
+      readonly runId: string;
+      readonly vaultId: string;
+      readonly sessionId: string;
+      readonly turnId: number;
+      readonly approval: {
+        readonly approvalId: string;
+        readonly sessionId?: string;
+        readonly turnId: number;
+        readonly operationKind: AgentChatApprovalOperationKind;
+        readonly capability: string;
+        readonly toolCallId?: string;
+        readonly toolName?: string;
+        readonly summary: string;
+        readonly target?: string;
+        readonly argumentsPreview?: Readonly<Record<string, unknown>>;
+      };
+      readonly timestamp: string;
+    }
+  | {
+      readonly type: "tool_result";
+      readonly runId: string;
+      readonly vaultId: string;
+      readonly sessionId: string;
+      readonly turnId: number;
+      readonly toolCallId: string;
+      readonly toolName: string;
+      readonly status: "ok" | "error" | "denied";
+      readonly outputPreview: string;
+      readonly durationMs: number;
+      readonly blobSha256?: string;
+      readonly timestamp: string;
+    }
+  | {
+      readonly type: "citations";
+      readonly runId: string;
+      readonly vaultId: string;
+      readonly sessionId: string;
+      readonly turnId: number;
+      readonly evidenceCards: readonly {
+        readonly id: string;
+        readonly sourceId: string;
+        readonly commitSeq: number;
+        readonly startOffset: number;
+        readonly endOffset: number;
+        readonly quoteHash: string;
+        readonly excerpt: string;
+        readonly score?: number;
+        readonly viaNeighborExpansion?: boolean;
+      }[];
+      readonly l0Spans?: readonly {
+        readonly docId: string;
+        readonly relativePath: string;
+        readonly charStart: number;
+        readonly charEnd: number;
+        readonly quote: string;
+        readonly quoteSha256: string;
+      }[];
+      readonly timestamp: string;
+    }
+  | {
+      readonly type: "usage_actual";
+      readonly runId: string;
+      readonly vaultId: string;
+      readonly sessionId: string;
+      readonly turnId: number;
+      readonly usage?: {
+        readonly promptTokens: number;
+        readonly completionTokens: number;
+        readonly totalTokens: number;
+      };
+      readonly estimatedActualUsd: number;
+      readonly cumulativeSessionUsd: number;
+      readonly cachedTokens?: number;
+      readonly cacheReadRatio?: number;
+      readonly timestamp: string;
+    }
+  | {
+      readonly type: "turn_end";
+      readonly runId: string;
+      readonly vaultId: string;
+      readonly sessionId: string;
+      readonly turnId: number;
+      readonly answer: string;
+      readonly degradedToL0Fts5: boolean;
+      readonly fallbackReason?: string;
+      readonly statusBanner?: string;
+      readonly toolLoopSteps: number;
+      readonly zone1Sha256: string;
+      readonly zone1CacheHit: boolean;
+      readonly timestamp: string;
+    }
+  | {
+      readonly type: "error";
+      readonly runId: string;
+      readonly vaultId: string;
+      readonly sessionId: string;
+      readonly turnId: number;
+      readonly code: string;
+      readonly message: string;
+      readonly retryable: boolean;
+      readonly aborted: boolean;
+      readonly timestamp: string;
+    };
 
 /** Privacy and cost governance configuration stored in workbench state. */
 export interface PrivacyCostSettings {
@@ -862,6 +1157,7 @@ export interface KveriaRendererBridge {
       | "terminal";
     readonly title: string;
     readonly notePath?: string;
+    readonly agentSessionId?: string;
     readonly width?: number;
     readonly height?: number;
   }) => Promise<{
@@ -881,6 +1177,7 @@ export interface KveriaRendererBridge {
       | "terminal";
     readonly title: string;
     readonly notePath?: string;
+    readonly agentSessionId?: string;
     readonly restoreToLayout?: boolean;
   }) => Promise<{
     readonly windowId: string;
@@ -1005,6 +1302,95 @@ export interface KveriaRendererBridge {
   readonly setPtyApproval?: (request: {
     readonly approved: boolean;
   }) => Promise<{ readonly approved: boolean }>;
+  readonly startAgentRun?: (request: {
+    readonly vaultId?: string;
+    readonly sessionId?: string;
+    readonly title?: string;
+    readonly question: string;
+    readonly provider?: AgentProviderConfig;
+    readonly maxOutputTokens?: number;
+    readonly temperature?: number;
+    readonly allowDegradedFallback?: boolean;
+    readonly enableBuiltInTools?: boolean;
+    readonly stream?: boolean;
+    readonly l0SpanTopK?: number;
+    readonly l0SpanBudgetBytes?: number;
+    readonly locale?: LocaleId;
+    readonly activeSkillNames?: readonly string[];
+    readonly autoMatchSkills?: boolean;
+  }) => Promise<{
+    readonly runId: string;
+    readonly sessionId: string;
+    readonly vaultId: string;
+    readonly status: "running";
+    readonly startedAt: string;
+  }>;
+  readonly cancelAgentRun?: (request: { readonly runId: string }) => Promise<{
+    readonly runId: string;
+    readonly cancelled: boolean;
+  }>;
+  readonly resolveAgentApproval?: (request: {
+    readonly runId: string;
+    readonly approvalId: string;
+    readonly decision: AgentChatApprovalDecision;
+  }) => Promise<{
+    readonly runId: string;
+    readonly approvalId: string;
+    readonly decision: AgentChatApprovalDecision;
+    readonly resolved: boolean;
+  }>;
+  readonly listAgentSessions?: (request?: {
+    readonly vaultId?: string;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly sessions: readonly AgentSessionSummaryItem[];
+  }>;
+  readonly getAgentSessionHistory?: (request: {
+    readonly vaultId?: string;
+    readonly sessionId: string;
+    readonly limit?: number;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly session: {
+      readonly id: string;
+      readonly title: string;
+      readonly runtimeKind: string;
+      readonly createdAt: string;
+      readonly updatedAt: string;
+    };
+    readonly turns: readonly {
+      readonly id: string;
+      readonly role: "user" | "assistant" | "system";
+      readonly contentPreview: string;
+      readonly createdAt: string;
+    }[];
+    readonly decisions: readonly {
+      readonly id: string;
+      readonly turnId: string;
+      readonly status: string;
+      readonly title: string;
+      readonly rationale: string;
+      readonly createdAt: string;
+    }[];
+    readonly toolCalls: readonly {
+      readonly id: string;
+      readonly turnId: string;
+      readonly toolName: string;
+      readonly callId: string;
+      readonly status: "ok" | "error" | "denied";
+      readonly durationMs: number;
+      readonly outputPreview: string;
+      readonly createdAt: string;
+    }[];
+    readonly activeRun?: {
+      readonly runId: string;
+      readonly status: "running" | "awaiting_approval";
+      readonly pendingApprovalIds: readonly string[];
+    };
+  }>;
+  readonly onAgentEvent?: (
+    listener: (event: AgentRunnerStreamEventUi) => void,
+  ) => () => void;
   readonly onPtyData?: (
     listener: (event: {
       readonly sessionId: string;
@@ -1032,6 +1418,7 @@ export interface KveriaRendererBridge {
         | "terminal";
       readonly title: string;
       readonly notePath?: string;
+      readonly agentSessionId?: string;
       readonly restoreToLayout: boolean;
     }) => void,
   ) => () => void;

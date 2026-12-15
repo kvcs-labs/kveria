@@ -387,6 +387,7 @@ export interface SpawnFloatingWindowInput {
   readonly panel: PopoutPanelKind;
   readonly title: string;
   readonly notePath?: string;
+  readonly agentSessionId?: string;
   readonly width: number;
   readonly height: number;
 }
@@ -4079,6 +4080,9 @@ export function createKveriaMainHost(
       panel: req.panel,
       title: req.title,
       ...(req.notePath !== undefined ? { notePath: req.notePath } : {}),
+      ...(req.agentSessionId !== undefined
+        ? { agentSessionId: req.agentSessionId }
+        : {}),
       width: req.width ?? 760,
       height: req.height ?? 560,
     });
@@ -4099,6 +4103,9 @@ export function createKveriaMainHost(
       panel: req.panel,
       title: req.title,
       ...(req.notePath !== undefined ? { notePath: req.notePath } : {}),
+      ...(req.agentSessionId !== undefined
+        ? { agentSessionId: req.agentSessionId }
+        : {}),
       restoreToLayout: req.restoreToLayout ?? true,
     };
     pushToWebContents(IPC_EVENT_CHANNELS.windowPanelDockedBack, eventPayload);
@@ -4413,6 +4420,9 @@ export async function launchElectronApp(
     });
     if (input.notePath !== undefined) {
       query.set("notePath", input.notePath);
+    }
+    if (input.agentSessionId !== undefined) {
+      query.set("agentSessionId", input.agentSessionId);
     }
 
     if (options.rendererUrl !== undefined) {

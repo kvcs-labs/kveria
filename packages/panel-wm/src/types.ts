@@ -24,6 +24,7 @@ export interface PanelTabItem {
   readonly kind: PanelKind;
   readonly title: string;
   readonly notePath?: string;
+  readonly agentSessionId?: string;
   readonly closable?: boolean;
 }
 

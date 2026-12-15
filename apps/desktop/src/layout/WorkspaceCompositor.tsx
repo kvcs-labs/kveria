@@ -46,6 +46,7 @@ export interface FloatingWindowParams {
   readonly panel: PanelKind;
   readonly title: string;
   readonly notePath?: string;
+  readonly agentSessionId?: string;
 }
 
 const VALID_PANEL_KINDS: ReadonlySet<string> = new Set([
@@ -83,11 +84,13 @@ export function parseFloatingWindowQuery(
   const windowId = params.get("windowId")?.trim() || undefined;
   const title = params.get("title")?.trim() || panelRaw;
   const notePath = params.get("notePath")?.trim() || undefined;
+  const agentSessionId = params.get("agentSessionId")?.trim() || undefined;
   return {
     ...(windowId !== undefined ? { windowId } : {}),
     panel: panelRaw as PanelKind,
     title,
     ...(notePath !== undefined ? { notePath } : {}),
+    ...(agentSessionId !== undefined ? { agentSessionId } : {}),
   };
 }
 
@@ -296,6 +299,7 @@ interface SerializedDragPayload {
   readonly kind: PanelKind;
   readonly title: string;
   readonly notePath?: string;
+  readonly agentSessionId?: string;
 }
 
 function parseDragPayload(raw: string): SerializedDragPayload | null {
@@ -324,6 +328,9 @@ function parseDragPayload(raw: string): SerializedDragPayload | null {
       title: parsed.title,
       ...(typeof parsed.notePath === "string"
         ? { notePath: parsed.notePath }
+        : {}),
+      ...(typeof parsed.agentSessionId === "string"
+        ? { agentSessionId: parsed.agentSessionId }
         : {}),
     };
   } catch {
@@ -805,6 +812,9 @@ export function WorkspaceCompositor({
       kind: payload.kind,
       title: payload.title,
       ...(payload.notePath !== undefined ? { notePath: payload.notePath } : {}),
+      ...(payload.agentSessionId !== undefined
+        ? { agentSessionId: payload.agentSessionId }
+        : {}),
       closable: true,
     };
     onDockTab(leafId, nextTab, zone, payload.sourceLeafId);
@@ -920,6 +930,9 @@ export function WorkspaceCompositor({
                         title: tab.title,
                         ...(tab.notePath !== undefined
                           ? { notePath: tab.notePath }
+                          : {}),
+                        ...(tab.agentSessionId !== undefined
+                          ? { agentSessionId: tab.agentSessionId }
                           : {}),
                       });
                       event.dataTransfer.effectAllowed = "move";
@@ -1038,7 +1051,7 @@ export function WorkspaceCompositor({
 
         <div
           className={
-            activeTab?.kind === "graph"
+            activeTab?.kind === "graph" || activeTab?.kind === "agents"
               ? "flex min-h-0 flex-1 flex-col overflow-hidden"
               : "min-h-0 flex-1 overflow-auto p-3"
           }

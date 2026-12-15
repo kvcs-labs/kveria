@@ -1,0 +1,490 @@
+import type {
+  AgentProviderConfig,
+  LocaleId,
+  ProfileConfig,
+} from "@kveria/core";
+import { utf8ByteLength } from "@kveria/editor";
+import { isLocalProviderEndpoint } from "./qcce-helpers.ts";
+import type {
+  AgentChatCitationItem,
+  AgentChatCostEstimate,
+  AgentRuntimePreference,
+  EvidenceCard,
+  PendingSynthesisContext,
+} from "./types.ts";
+
+/** Canonical metadata descriptor for a built-in agent `/` slash command. */
+export interface AgentSlashCommandEntry {
+  readonly name: string;
+  readonly usage: string;
+  readonly category: "session" | "context" | "goal" | "extension";
+  readonly requiresArgs: boolean;
+  readonly descriptionEn: string;
+  readonly descriptionZh: string;
+  readonly template: string;
+}
+
+/** Built-in slash command catalog mirrored safely from `@kveria/agent` without `node:*` dependencies. */
+export const AGENT_SLASH_COMMANDS: readonly AgentSlashCommandEntry[] = [
+  {
+    name: "session",
+    usage: "/session <list|create|switch|resume|rename> [title|id]",
+    category: "session",
+    requiresArgs: false,
+    descriptionEn: "List, create, switch, resume, or rename agent sessions.",
+    descriptionZh: "列出、新建、切换、恢复或重命名 Agent 会话。",
+    template: "/session ",
+  },
+  {
+    name: "fork",
+    usage: '/fork [turn] [--title "..."]',
+    category: "session",
+    requiresArgs: false,
+    descriptionEn:
+      "Branch the current session side-by-side in a new Panel-WM split.",
+    descriptionZh: "基于当前或指定轮次创建零拷贝分支，并在分屏面板中并排打开。",
+    template: "/fork",
+  },
+  {
+    name: "rewind",
+    usage: "/rewind <turn>",
+    category: "session",
+    requiresArgs: true,
+    descriptionEn:
+      "Move dialogue context head back to an earlier turn (never edits disk files).",
+    descriptionZh: "将对话上下文指针回退到更早的轮次（不会修改磁盘文件）。",
+    template: "/rewind ",
+  },
+  {
+    name: "compact",
+    usage: "/compact",
+    category: "context",
+    requiresArgs: false,
+    descriptionEn:
+      "Compact older Zone 3 dialogue turns to keep prefix caching lean.",
+    descriptionZh: "压缩较早的 Zone 3 对话轮次以控制上下文体积。",
+    template: "/compact",
+  },
+  {
+    name: "skills",
+    usage: "/skills <list|use|clear> [name]",
+    category: "extension",
+    requiresArgs: false,
+    descriptionEn:
+      "Inspect, activate, or clear SKILL.md workflows for this session.",
+    descriptionZh: "查看、启用或清除当前会话的 SKILL.md 技能。",
+    template: "/skills ",
+  },
+  {
+    name: "goal",
+    usage: "/goal <set|status|pause|resume|cancel> [objective]",
+    category: "goal",
+    requiresArgs: false,
+    descriptionEn:
+      "Set, inspect, pause, resume, or cancel a persistent session goal.",
+    descriptionZh: "设置、查看、暂停、恢复或取消当前会话目标。",
+    template: "/goal ",
+  },
+  {
+    name: "mcp",
+    usage: "/mcp <list|status>",
+    category: "extension",
+    requiresArgs: false,
+    descriptionEn: "Inspect connected local MCP servers and vault tool status.",
+    descriptionZh: "查看已连接的本地 MCP 服务与工具状态。",
+    template: "/mcp ",
+  },
+] as const;
+
+/** Parsed slash command invocation extracted from composer text. */
+export interface ParsedAgentSlashCommand {
+  readonly command: string;
+  readonly subcommand?: string;
+  readonly positional: readonly string[];
+  readonly flags: Readonly<Record<string, string | boolean>>;
+  readonly raw: string;
+}
+
+/** Provider preset descriptor displayed inside the Agent Chat provider switcher. */
+export interface AgentProviderPreset {
+  readonly id: string;
+  readonly label: string;
+  readonly kind: "local" | "intranet" | "cloud";
+  readonly model: string;
+  readonly baseUrl: string;
+  readonly runtime: AgentRuntimePreference;
+  readonly isLocalFree: boolean;
+}
+
+/** Built-in provider presets available before custom profile providers are configured. */
+export const DEFAULT_AGENT_PROVIDER_PRESETS: readonly AgentProviderPreset[] = [
+  {
+    id: "builtin-local",
+    label: "Built-in Local / Ollama",
+    kind: "local",
+    model: "qwen2.5-coder",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    runtime: "built-in",
+    isLocalFree: true,
+  },
+  {
+    id: "intranet-vllm",
+    label: "Intranet OpenAI-Compatible",
+    kind: "intranet",
+    model: "deepseek-v4-flash",
+    baseUrl: "http://127.0.0.1:8000/v1",
+    runtime: "built-in",
+    isLocalFree: true,
+  },
+  {
+    id: "external-acp-opencode",
+    label: "opencode (ACP)",
+    kind: "local",
+    model: "deepseek-v4.1-flash",
+    baseUrl: "http://127.0.0.1:4096/v1",
+    runtime: "external-acp",
+    isLocalFree: true,
+  },
+] as const;
+
+/**
+ * Filters `AGENT_SLASH_COMMANDS` when the composer input begins with `/`.
+ *
+ * @param inputText Raw composer input value.
+ * @returns Matching slash command entries, or `[]` when not in slash mode.
+ */
+export function filterAgentSlashCommands(
+  inputText: string,
+): readonly AgentSlashCommandEntry[] {
+  const trimmedStart = inputText.trimStart();
+  if (!trimmedStart.startsWith("/") || trimmedStart.includes("\n")) {
+    return [];
+  }
+  const firstToken =
+    trimmedStart.slice(1).split(/\s+/, 1)[0]?.toLowerCase() ?? "";
+  if (trimmedStart.slice(1).includes(" ")) {
+    return AGENT_SLASH_COMMANDS.filter((cmd) => cmd.name === firstToken);
+  }
+  if (firstToken.length === 0) {
+    return AGENT_SLASH_COMMANDS;
+  }
+  return AGENT_SLASH_COMMANDS.filter((cmd) =>
+    cmd.name.toLowerCase().startsWith(firstToken),
+  );
+}
+
+/**
+ * Tokenizes and parses a raw `/command ...` string safely in browser contexts
+ * supporting single/double quotes and `--flag value` / `--flag=value` options.
+ *
+ * @param raw Raw composer input beginning with `/`.
+ * @returns Parsed command payload, or `null` if the input is not a slash command.
+ */
+export function parseAgentSlashCommand(
+  raw: string,
+): ParsedAgentSlashCommand | null {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/")) {
+    return null;
+  }
+  const tokens: string[] = [];
+  let current = "";
+  let quote: '"' | "'" | null = null;
+  let escaping = false;
+
+  for (let i = 1; i < trimmed.length; i += 1) {
+    const ch = trimmed[i]!;
+    if (escaping) {
+      current += ch;
+      escaping = false;
+      continue;
+    }
+    if (ch === "\\" && quote !== "'") {
+      escaping = true;
+      continue;
+    }
+    if (quote !== null) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (current.length > 0) {
+        tokens.push(current);
+        current = "";
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (current.length > 0) {
+    tokens.push(current);
+  }
+
+  const commandName = tokens[0]?.toLowerCase() ?? "";
+  if (commandName.length === 0) {
+    return null;
+  }
+
+  const positional: string[] = [];
+  const flags: Record<string, string | boolean> = {};
+  for (let i = 1; i < tokens.length; i += 1) {
+    const tok = tokens[i]!;
+    if (tok === "--no-select") {
+      flags.select = false;
+      continue;
+    }
+    if (tok.startsWith("--") && tok.length > 2) {
+      const eqIdx = tok.indexOf("=");
+      if (eqIdx > 2) {
+        const key = tok.slice(2, eqIdx);
+        const val = tok.slice(eqIdx + 1);
+        flags[key] = val;
+      } else {
+        const key = tok.slice(2);
+        const next = tokens[i + 1];
+        if (next !== undefined && !next.startsWith("--")) {
+          flags[key] = next;
+          i += 1;
+        } else {
+          flags[key] = true;
+        }
+      }
+      continue;
+    }
+    positional.push(tok);
+  }
+
+  const subcommand = positional[0];
+  return {
+    command: commandName,
+    ...(subcommand !== undefined ? { subcommand } : {}),
+    positional,
+    flags,
+    raw: trimmed,
+  };
+}
+
+/**
+ * Builds the combined list of available provider presets from built-in defaults
+ * plus any configured `ProfileConfig.providers`.
+ *
+ * @param profile Active user profile, if loaded.
+ * @returns Ordered readonly array of `AgentProviderPreset` entries.
+ */
+export function resolveAgentProviderPresets(
+  profile: ProfileConfig | null,
+): readonly AgentProviderPreset[] {
+  const presets: AgentProviderPreset[] = [...DEFAULT_AGENT_PROVIDER_PRESETS];
+  if (profile === null) {
+    return presets;
+  }
+  for (const binding of profile.providers) {
+    const isLocal = isLocalProviderEndpoint(binding.endpointUrl);
+    if (!presets.some((item) => item.id === binding.id)) {
+      presets.push({
+        id: binding.id,
+        label: `${binding.id} (${binding.modelId})`,
+        kind: isLocal ? "local" : "cloud",
+        model: binding.modelId,
+        baseUrl: binding.endpointUrl,
+        runtime: binding.kind === "plugin" ? "external-acp" : "built-in",
+        isLocalFree: isLocal,
+      });
+    }
+  }
+  return presets;
+}
+
+/**
+ * Resolves a browser-safe `AgentProviderConfig` payload suitable for passing to
+ * `kveria:agent:startRun` without embedding raw credentials.
+ *
+ * @param preset Selected provider preset.
+ * @param airGapped Whether Air-Gapped lockout is active.
+ * @returns Structured `AgentProviderConfig`.
+ */
+export function buildAgentProviderConfigFromPreset(
+  preset: AgentProviderPreset,
+  airGapped: boolean,
+): AgentProviderConfig {
+  const effectiveKind =
+    airGapped && preset.kind === "cloud" ? "local" : preset.kind;
+  return {
+    id: preset.id,
+    kind: effectiveKind,
+    baseUrl: preset.baseUrl,
+    model: preset.model,
+    featureFlags: {
+      toolCalling: true,
+      structuredJson: false,
+      vision: false,
+      prefixCacheHint: true,
+    },
+    ...(effectiveKind === "cloud"
+      ? {
+          pricing: {
+            inputUsdPerMillion: 3.0,
+            cachedInputUsdPerMillion: 0.75,
+            outputUsdPerMillion: 15.0,
+          },
+        }
+      : {}),
+  };
+}
+
+/**
+ * Estimates upfront prompt tokens and approximate USD spend for the Agent Chat
+ * composer without making any network calls or relying on Node `Buffer`.
+ *
+ * @param inputText Current draft text in the composer.
+ * @param synthesisContext Optional pending QCCE synthesis context attached.
+ * @param preset Active provider preset.
+ * @param airGapped Whether Air-Gapped mode is active.
+ * @param locale Active UI locale (`"en"` or `"zh-CN"`).
+ * @returns `AgentChatCostEstimate` ready for display in the composer pill.
+ */
+export function estimateComposerCost(
+  inputText: string,
+  synthesisContext: PendingSynthesisContext | null,
+  preset: AgentProviderPreset,
+  airGapped: boolean,
+  locale: LocaleId,
+): AgentChatCostEstimate {
+  const baseSystemTokens = 320;
+  const draftTokens = Math.ceil(utf8ByteLength(inputText.trim()) / 4);
+  const synthesisTokens = synthesisContext?.estimatedTokens ?? 0;
+  const estimatedInputTokens = Math.max(
+    64,
+    baseSystemTokens + draftTokens + synthesisTokens,
+  );
+  const estimatedOutputTokens = 1024;
+  const isLocalFree =
+    airGapped || preset.isLocalFree || preset.kind !== "cloud";
+
+  if (isLocalFree) {
+    return {
+      tier: "local-free",
+      displayBadge:
+        locale === "zh-CN"
+          ? "$0.00（本地 / 内网）"
+          : "$0.00 (Local / Intranet)",
+      estimatedInputTokens,
+      estimatedOutputTokens,
+      estimatedMinUsd: 0,
+      estimatedWorstCaseUsd: 0,
+    };
+  }
+
+  const inputUsd = (estimatedInputTokens / 1_000_000) * 3.0;
+  const worstCaseUsd = inputUsd + (estimatedOutputTokens / 1_000_000) * 15.0;
+  const roundedMin = Number(inputUsd.toFixed(6));
+  const roundedWorst = Number(worstCaseUsd.toFixed(4));
+  return {
+    tier: roundedWorst >= 0.25 ? "confirmation-required" : "inline-badge",
+    displayBadge: `~$${roundedMin.toFixed(4)}–$${roundedWorst.toFixed(4)}`,
+    estimatedInputTokens,
+    estimatedOutputTokens,
+    estimatedMinUsd: roundedMin,
+    estimatedWorstCaseUsd: roundedWorst,
+  };
+}
+
+/**
+ * Maps a `citations` stream event payload into unified `AgentChatCitationItem`
+ * entries while linking against existing `EvidenceCard` records when available.
+ *
+ * @param eventCitations `evidenceCards` and optional `l0Spans` from `kveria:agent:event`.
+ * @param existingCards Current workbench `evidenceCards` catalog.
+ * @returns Normalized `AgentChatCitationItem` array.
+ */
+export function normalizeStreamCitations(
+  eventCitations: {
+    readonly evidenceCards: readonly {
+      readonly id: string;
+      readonly sourceId: string;
+      readonly commitSeq: number;
+      readonly startOffset: number;
+      readonly endOffset: number;
+      readonly quoteHash: string;
+      readonly excerpt: string;
+    }[];
+    readonly l0Spans?: readonly {
+      readonly docId: string;
+      readonly relativePath: string;
+      readonly charStart: number;
+      readonly charEnd: number;
+      readonly quote: string;
+      readonly quoteSha256: string;
+    }[];
+  },
+  existingCards: readonly EvidenceCard[],
+): readonly AgentChatCitationItem[] {
+  const out: AgentChatCitationItem[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const card of eventCitations.evidenceCards) {
+    const safeSourceId = typeof card.sourceId === "string" ? card.sourceId : "";
+    const matched = existingCards.find(
+      (existing) =>
+        existing.id === card.id ||
+        (existing.quoteSha256 === card.quoteHash &&
+          safeSourceId.length > 0 &&
+          existing.sourcePath.endsWith(safeSourceId)),
+    );
+    const title =
+      matched?.title ??
+      (safeSourceId.split(/[\\/]/).pop() || safeSourceId || card.id);
+    const sourcePath = matched?.sourcePath ?? safeSourceId;
+    const dedupKey = `${sourcePath}:${card.startOffset}:${card.endOffset}:${card.quoteHash}`;
+    if (seenKeys.has(dedupKey)) {
+      continue;
+    }
+    seenKeys.add(dedupKey);
+    out.push({
+      id: card.id,
+      title,
+      sourcePath,
+      quote: card.excerpt,
+      quoteSha256: card.quoteHash,
+      charStart: card.startOffset,
+      charEnd: card.endOffset,
+      ...(matched !== undefined ? { evidenceCardId: matched.id } : {}),
+    });
+  }
+
+  for (let i = 0; i < (eventCitations.l0Spans?.length ?? 0); i += 1) {
+    const span = eventCitations.l0Spans![i]!;
+    const matched = existingCards.find(
+      (existing) =>
+        existing.quoteSha256 === span.quoteSha256 ||
+        existing.sourcePath.endsWith(span.relativePath),
+    );
+    const dedupKey = `${span.relativePath}:${span.charStart}:${span.charEnd}:${span.quoteSha256}`;
+    if (seenKeys.has(dedupKey)) {
+      continue;
+    }
+    seenKeys.add(dedupKey);
+    const title = span.relativePath.split(/[\\/]/).pop() || span.relativePath;
+    out.push({
+      id: `l0-${span.docId}-${span.charStart}-${i}`,
+      title,
+      sourcePath: span.relativePath,
+      quote: span.quote,
+      quoteSha256: span.quoteSha256,
+      charStart: span.charStart,
+      charEnd: span.charEnd,
+      docId: span.docId,
+      ...(matched !== undefined ? { evidenceCardId: matched.id } : {}),
+    });
+  }
+
+  return out;
+}

@@ -1,3 +1,17 @@
+export { AgentChatPanel, type AgentChatPanelProps } from "./AgentChatPanel.tsx";
+export {
+  AGENT_SLASH_COMMANDS,
+  DEFAULT_AGENT_PROVIDER_PRESETS,
+  buildAgentProviderConfigFromPreset,
+  estimateComposerCost,
+  filterAgentSlashCommands,
+  normalizeStreamCitations,
+  parseAgentSlashCommand,
+  resolveAgentProviderPresets,
+  type AgentProviderPreset,
+  type AgentSlashCommandEntry,
+  type ParsedAgentSlashCommand,
+} from "./agent-chat-helpers.ts";
 export {
   CommandPaletteDialog,
   type CommandPaletteActionItem,
@@ -141,7 +155,18 @@ export {
 } from "./fuzzy-highlight.tsx";
 export { getKveriaBridge } from "./types.ts";
 export type {
+  AgentChatApprovalDecision,
+  AgentChatApprovalItem,
+  AgentChatApprovalOperationKind,
+  AgentChatCitationItem,
+  AgentChatCostEstimate,
+  AgentChatSessionState,
+  AgentChatToolCallItem,
+  AgentChatTurnMessage,
+  AgentChatUsageActual,
+  AgentRunnerStreamEventUi,
   AgentRuntimePreference,
+  AgentSessionSummaryItem,
   CreateVaultFolderOptions,
   CreateVaultNoteOptions,
   CreationWarningBanner,

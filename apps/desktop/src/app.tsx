@@ -38,8 +38,13 @@ export function KveriaApp({
   const floatingParams = parseFloatingWindowQuery(effectiveSearch);
 
   useEffect(() => {
-    void store.getState().hydrateFromBridge(floatingParams?.notePath);
-  }, [store, floatingParams?.notePath]);
+    void store
+      .getState()
+      .hydrateFromBridge(
+        floatingParams?.notePath,
+        floatingParams?.agentSessionId,
+      );
+  }, [store, floatingParams?.notePath, floatingParams?.agentSessionId]);
 
   useEffect(() => {
     applyProfileAppearanceToDocument({
