@@ -1,13 +1,21 @@
 import { randomUUID } from "node:crypto";
+import { scrubContextTextK10 } from "@kveria/core";
 import type { SqliteRow, SqliteValue } from "../storage/sqlite-adapter.ts";
 import { buildSafeFtsQuery } from "../storage/vault-database.ts";
 import { normalizeSha256Hex } from "./blob-store.ts";
 import type {
+  CitedNoteSpan,
+  CompactionAction,
+  CompactionLogRecord,
+  CompleteContextSnapshotTurnEndInput,
+  ContextSnapshotRecord,
+  ContextSnapshotStatus,
   HarnessBillingMode,
   HarnessDatabase,
   HarnessSessionRecord,
   HarnessTurnRecord,
   HarnessTurnRole,
+  RecordContextSnapshotStartInput,
 } from "./harness-database.ts";
 
 /** Discriminator for episodic log entries persisted in `harness.sqlite`. */
@@ -252,6 +260,73 @@ export interface VerifyVaultCommitLinksOptions {
   readonly alias?: string;
 }
 
+/** Zone raw prompt preview stored in `VaultBlobStore` for unredacted inspection. */
+export interface ContextSnapshotZonePreview {
+  readonly zone1aText?: string;
+  readonly zone1bText?: string;
+  readonly zone2Text?: string;
+  readonly zone3Text?: string;
+  readonly compiledPromptText?: string;
+}
+
+/** Options accepted by `redactContextSnapshotForTransport`. */
+export interface RedactContextSnapshotOptions {
+  /** Whether to strip raw prompt preview text (default `true`, fail-closed). */
+  readonly redactContent?: boolean;
+  /** Optional zone raw preview loaded from `VaultBlobStore`. */
+  readonly rawPreview?: ContextSnapshotZonePreview | null;
+  /** Optional explicit secrets to scrub per KVCS K-10. */
+  readonly knownSecrets?: readonly string[];
+  /** Optional caller-supplied redactor applied during K-10 scrubbing. */
+  readonly extraRedactor?: (raw: string) => string;
+}
+
+/** Transport-safe `ContextSnapshot` payload returned across IPC boundaries. */
+export interface RedactedContextSnapshot {
+  readonly id: string;
+  readonly sessionId: string;
+  readonly turnId: string;
+  readonly runtimeKind: string;
+  readonly adapterId: string | null;
+  readonly zone1aBytes: number;
+  readonly zone1bBytes: number;
+  readonly zone1Bytes: number;
+  readonly zone2Bytes: number;
+  readonly zone3Bytes: number;
+  readonly zone1BudgetBytes: number | null;
+  readonly zone2BudgetBytes: number | null;
+  readonly zone3BudgetBytes: number | null;
+  readonly zone1Sha256: string | null;
+  readonly pinnedRevisionId: string | null;
+  readonly citedSpans: readonly CitedNoteSpan[];
+  readonly spilledBlobCount: number;
+  readonly spilledBlobHashes: readonly string[];
+  readonly compactionAction: CompactionAction;
+  readonly bytesBefore: number;
+  readonly bytesAfter: number;
+  readonly contextRefId: string | null;
+  readonly previewBlobSha256: string | null;
+  readonly estimatedInputTokens: number;
+  readonly estimatedCostUsd: number | null;
+  readonly inputTokens: number | null;
+  readonly outputTokens: number | null;
+  readonly cachedTokens: number | null;
+  readonly actualCostUsd: number | null;
+  readonly cacheHitSavingsUsd: number | null;
+  readonly billingMode: HarnessBillingMode | null;
+  readonly status: ContextSnapshotStatus;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly contentRedacted: boolean;
+  readonly rawPreview?: {
+    readonly zone1aText: string;
+    readonly zone1bText: string;
+    readonly zone2Text: string;
+    readonly zone3Text: string;
+    readonly compiledPromptText?: string;
+  };
+}
+
 /** High-level episodic memory service backed exclusively by `harness.sqlite`. */
 export interface EpisodicMemoryStore {
   readonly harnessDb: HarnessDatabase;
@@ -370,6 +445,55 @@ export interface EpisodicMemoryStore {
     vaultDbPath: string,
     options?: VerifyVaultCommitLinksOptions,
   ): readonly LinkedVaultCommitDescription[];
+
+  /**
+   * Persists a turn's compiled `context_snapshots` row at `turn_start`.
+   *
+   * @param input Zone byte counts, budgets, hashes, spans, and cost estimate.
+   * @returns Persisted `ContextSnapshotRecord`.
+   */
+  recordContextSnapshotStart(
+    input: RecordContextSnapshotStartInput,
+  ): ContextSnapshotRecord;
+
+  /**
+   * Backfills measured tokens, actual USD spend, cache-hit savings, and final
+   * turn status on an existing `context_snapshots` row at `turn_end`.
+   *
+   * @param input Measured usage, cost/savings, status, and optional final compaction fields.
+   * @returns Updated `ContextSnapshotRecord`.
+   */
+  completeContextSnapshotTurnEnd(
+    input: CompleteContextSnapshotTurnEndInput,
+  ): ContextSnapshotRecord;
+
+  /**
+   * Lists `ContextSnapshotRecord` entries for `sessionId` ordered chronologically.
+   *
+   * @param sessionId Target session identifier.
+   * @param limit Optional maximum rows to return.
+   * @returns Ordered `ContextSnapshotRecord` entries.
+   */
+  listContextSnapshots(
+    sessionId: string,
+    limit?: number,
+  ): readonly ContextSnapshotRecord[];
+
+  /**
+   * Fetches the `ContextSnapshotRecord` associated with `turnId`, if present.
+   *
+   * @param turnId Target turn identifier.
+   * @returns Matching `ContextSnapshotRecord` or `undefined`.
+   */
+  getContextSnapshot(turnId: string): ContextSnapshotRecord | undefined;
+
+  /**
+   * Lists compaction audit logs for `sessionId` ordered chronologically.
+   *
+   * @param sessionId Session identifier.
+   * @returns Ordered `CompactionLogRecord` entries.
+   */
+  listCompactionLogs(sessionId: string): readonly CompactionLogRecord[];
 }
 
 const REDACTED_MARKER = "[REDACTED]";
@@ -586,6 +710,100 @@ export function redactSecretsAndPaths(
   }
 
   return output;
+}
+
+/**
+ * Formats a `ContextSnapshotRecord` for server-to-renderer IPC transport,
+ * enforcing K-10 secret/path scrubbing on all metadata and conditionally
+ * stripping raw prompt preview text unless `redactContent === false`.
+ *
+ * Time Complexity: O(S + P), where S is cited span count and P is preview length.
+ * Space Complexity: O(S + P).
+ *
+ * @param snapshot Persisted `ContextSnapshotRecord` from `harness.sqlite`.
+ * @param options Redaction toggle (`redactContent` defaults to `true`), preview, and known secrets.
+ * @returns Transport-safe `RedactedContextSnapshot`.
+ */
+export function redactContextSnapshotForTransport(
+  snapshot: ContextSnapshotRecord,
+  options: RedactContextSnapshotOptions = {},
+): RedactedContextSnapshot {
+  const redactContent = options.redactContent !== false;
+  const scrub = (raw: string): string => {
+    const k10 = scrubContextTextK10(raw, options.extraRedactor);
+    return redactSecretsAndPaths(k10, {
+      redactSecrets: true,
+      redactPaths: true,
+      knownSecrets: options.knownSecrets,
+    });
+  };
+
+  const safeSpans: CitedNoteSpan[] = snapshot.citedSpans.map((span) => ({
+    docId: scrub(span.docId),
+    title: scrub(span.title),
+    charStart: span.charStart,
+    charEnd: span.charEnd,
+    sha256: span.sha256,
+  }));
+
+  const base: RedactedContextSnapshot = {
+    id: snapshot.id,
+    sessionId: snapshot.sessionId,
+    turnId: snapshot.turnId,
+    runtimeKind: snapshot.runtimeKind,
+    adapterId: snapshot.adapterId,
+    zone1aBytes: snapshot.zone1aBytes,
+    zone1bBytes: snapshot.zone1bBytes,
+    zone1Bytes: snapshot.zone1Bytes,
+    zone2Bytes: snapshot.zone2Bytes,
+    zone3Bytes: snapshot.zone3Bytes,
+    zone1BudgetBytes: snapshot.zone1BudgetBytes,
+    zone2BudgetBytes: snapshot.zone2BudgetBytes,
+    zone3BudgetBytes: snapshot.zone3BudgetBytes,
+    zone1Sha256: snapshot.zone1Sha256,
+    pinnedRevisionId: snapshot.pinnedRevisionId,
+    citedSpans: safeSpans,
+    spilledBlobCount: snapshot.spilledBlobCount,
+    spilledBlobHashes: [...snapshot.spilledBlobHashes],
+    compactionAction: snapshot.compactionAction,
+    bytesBefore: snapshot.bytesBefore,
+    bytesAfter: snapshot.bytesAfter,
+    contextRefId: snapshot.contextRefId,
+    previewBlobSha256: snapshot.previewBlobSha256,
+    estimatedInputTokens: snapshot.estimatedInputTokens,
+    estimatedCostUsd: snapshot.estimatedCostUsd,
+    inputTokens: snapshot.inputTokens,
+    outputTokens: snapshot.outputTokens,
+    cachedTokens: snapshot.cachedTokens,
+    actualCostUsd: snapshot.actualCostUsd,
+    cacheHitSavingsUsd: snapshot.cacheHitSavingsUsd,
+    billingMode: snapshot.billingMode,
+    status: snapshot.status,
+    createdAt: snapshot.createdAt,
+    updatedAt: snapshot.updatedAt,
+    contentRedacted: redactContent,
+  };
+
+  if (
+    redactContent ||
+    options.rawPreview === undefined ||
+    options.rawPreview === null
+  ) {
+    return base;
+  }
+
+  return {
+    ...base,
+    rawPreview: {
+      zone1aText: scrub(options.rawPreview.zone1aText ?? ""),
+      zone1bText: scrub(options.rawPreview.zone1bText ?? ""),
+      zone2Text: scrub(options.rawPreview.zone2Text ?? ""),
+      zone3Text: scrub(options.rawPreview.zone3Text ?? ""),
+      ...(options.rawPreview.compiledPromptText !== undefined
+        ? { compiledPromptText: scrub(options.rawPreview.compiledPromptText) }
+        : {}),
+    },
+  };
 }
 
 function redactMetadataRecord(
@@ -1985,6 +2203,33 @@ export function createEpisodicMemoryStore(
         },
         { alias: verifyOptions.alias },
       );
+    },
+
+    recordContextSnapshotStart(
+      input: RecordContextSnapshotStartInput,
+    ): ContextSnapshotRecord {
+      return harnessDb.recordContextSnapshotStart(input);
+    },
+
+    completeContextSnapshotTurnEnd(
+      input: CompleteContextSnapshotTurnEndInput,
+    ): ContextSnapshotRecord {
+      return harnessDb.completeContextSnapshotTurnEnd(input);
+    },
+
+    listContextSnapshots(
+      sessionId: string,
+      limit?: number,
+    ): readonly ContextSnapshotRecord[] {
+      return harnessDb.listContextSnapshots(sessionId, limit);
+    },
+
+    getContextSnapshot(turnId: string): ContextSnapshotRecord | undefined {
+      return harnessDb.getContextSnapshot(turnId);
+    },
+
+    listCompactionLogs(sessionId: string): readonly CompactionLogRecord[] {
+      return harnessDb.listCompactionLogs(sessionId);
     },
   };
 }

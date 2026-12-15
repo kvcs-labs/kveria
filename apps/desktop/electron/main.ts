@@ -122,6 +122,9 @@ import {
   validateAgentResolveApprovalRequest,
   validateAgentStartRunRequest,
   validateAppGetGpuStatusRequest,
+  validateContextInspectSessionRequest,
+  validateContextInspectSnapshotRequest,
+  validateContextRollbackRevisionRequest,
   validateDialogOpenPathRequest,
   validateDoctorRunRequest,
   validateGraphProjectRequest,
@@ -169,6 +172,9 @@ import {
   type AgentResolveApprovalResult,
   type AgentStartRunResult,
   type CompleteOnboardingDiskResult,
+  type ContextInspectSessionResult,
+  type ContextInspectSnapshotResult,
+  type ContextRollbackRevisionResult,
   type DialogOpenPathResult,
   type DoctorRunResponse,
   type GraphLayerMode,
@@ -4309,6 +4315,30 @@ export function createKveriaMainHost(
     return await agentRunner.getSessionHistory(req);
   };
 
+  const handleContextInspectSession = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<ContextInspectSessionResult> => {
+    const req = validateContextInspectSessionRequest(payload);
+    return await agentRunner.inspectContextSession(req);
+  };
+
+  const handleContextInspectSnapshot = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<ContextInspectSnapshotResult> => {
+    const req = validateContextInspectSnapshotRequest(payload);
+    return await agentRunner.inspectContextSnapshot(req);
+  };
+
+  const handleContextRollbackRevision = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<ContextRollbackRevisionResult> => {
+    const req = validateContextRollbackRevisionRequest(payload);
+    return await agentRunner.rollbackPromptRevision(req);
+  };
+
   const handlers: Readonly<Record<IpcChannelName, IpcMainInvokeHandler>> = {
     [IPC_CHANNELS.pathsResolve]: handlePathsResolve,
     [IPC_CHANNELS.onboardingComplete]: handleOnboardingComplete,
@@ -4361,6 +4391,9 @@ export function createKveriaMainHost(
     [IPC_CHANNELS.agentResolveApproval]: handleAgentResolveApproval,
     [IPC_CHANNELS.agentListSessions]: handleAgentListSessions,
     [IPC_CHANNELS.agentGetSessionHistory]: handleAgentGetSessionHistory,
+    [IPC_CHANNELS.contextInspectSession]: handleContextInspectSession,
+    [IPC_CHANNELS.contextInspectSnapshot]: handleContextInspectSnapshot,
+    [IPC_CHANNELS.contextRollbackRevision]: handleContextRollbackRevision,
   };
 
   return {

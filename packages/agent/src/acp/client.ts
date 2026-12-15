@@ -174,6 +174,10 @@ interface ActiveTurnState {
   readonly plans: Plan[];
   agentReportedUsedTokens?: number;
   agentReportedContextSize?: number;
+  agentReportedCachedTokens?: number;
+  agentReportedInputTokens?: number;
+  agentReportedOutputTokens?: number;
+  agentReportedCostUsd?: number;
   readonly onEvent?: (event: AcpClientEvent) => void;
   readonly reject: (error: Error) => void;
 }
@@ -377,21 +381,42 @@ function estimatePromptBlockTokens(blocks: readonly ContentBlock[]): number {
 function buildQuotaSummary(
   adapter: AcpRegistryEntry,
   estimatedContextTokens: number,
-  agentReportedUsedTokens?: number,
-  agentReportedContextSize?: number,
+  reported: {
+    readonly usedTokens?: number;
+    readonly contextSize?: number;
+    readonly cachedTokens?: number;
+    readonly inputTokens?: number;
+    readonly outputTokens?: number;
+    readonly costUsd?: number;
+  } = {},
 ): AcpQuotaSummary {
   const tokenLabel = `~${estimatedContextTokens} tokens`;
+  const optionalReported = {
+    ...(reported.usedTokens !== undefined
+      ? { agentReportedUsedTokens: reported.usedTokens }
+      : {}),
+    ...(reported.contextSize !== undefined
+      ? { agentReportedContextSize: reported.contextSize }
+      : {}),
+    ...(reported.cachedTokens !== undefined
+      ? { agentReportedCachedTokens: reported.cachedTokens }
+      : {}),
+    ...(reported.inputTokens !== undefined
+      ? { agentReportedInputTokens: reported.inputTokens }
+      : {}),
+    ...(reported.outputTokens !== undefined
+      ? { agentReportedOutputTokens: reported.outputTokens }
+      : {}),
+    ...(reported.costUsd !== undefined
+      ? { agentReportedCostUsd: reported.costUsd }
+      : {}),
+  };
   if (adapter.deployment === "cloud-subscription") {
     return {
       mode: "subscription-quota",
       displayBadge: `Subscription Quota (${tokenLabel})`,
       estimatedContextTokens,
-      ...(agentReportedUsedTokens !== undefined
-        ? { agentReportedUsedTokens }
-        : {}),
-      ...(agentReportedContextSize !== undefined
-        ? { agentReportedContextSize }
-        : {}),
+      ...optionalReported,
     };
   }
   if (adapter.deployment === "intranet-only") {
@@ -399,24 +424,14 @@ function buildQuotaSummary(
       mode: "intranet-free",
       displayBadge: `$0 (Intranet, ${tokenLabel})`,
       estimatedContextTokens,
-      ...(agentReportedUsedTokens !== undefined
-        ? { agentReportedUsedTokens }
-        : {}),
-      ...(agentReportedContextSize !== undefined
-        ? { agentReportedContextSize }
-        : {}),
+      ...optionalReported,
     };
   }
   return {
     mode: "local-free",
     displayBadge: `$0 (Local, ${tokenLabel})`,
     estimatedContextTokens,
-    ...(agentReportedUsedTokens !== undefined
-      ? { agentReportedUsedTokens }
-      : {}),
-    ...(agentReportedContextSize !== undefined
-      ? { agentReportedContextSize }
-      : {}),
+    ...optionalReported,
   };
 }
 
@@ -884,6 +899,48 @@ export class KveriaAcpClient {
       const response = await Promise.race([promptPromise, interruptionPromise]);
       const assistantText = turnState.assistantChunks.join("");
       const thoughtText = turnState.thoughtChunks.join("");
+      const responseUsage = (
+        response as {
+          readonly usage?: {
+            readonly inputTokens?: number;
+            readonly outputTokens?: number;
+            readonly cachedReadTokens?: number;
+            readonly totalTokens?: number;
+          };
+        }
+      ).usage;
+      if (responseUsage !== undefined) {
+        if (
+          typeof responseUsage.inputTokens === "number" &&
+          Number.isFinite(responseUsage.inputTokens) &&
+          responseUsage.inputTokens >= 0
+        ) {
+          turnState.agentReportedInputTokens = responseUsage.inputTokens;
+        }
+        if (
+          typeof responseUsage.outputTokens === "number" &&
+          Number.isFinite(responseUsage.outputTokens) &&
+          responseUsage.outputTokens >= 0
+        ) {
+          turnState.agentReportedOutputTokens = responseUsage.outputTokens;
+        }
+        if (
+          typeof responseUsage.cachedReadTokens === "number" &&
+          Number.isFinite(responseUsage.cachedReadTokens) &&
+          responseUsage.cachedReadTokens >= 0
+        ) {
+          turnState.agentReportedCachedTokens = responseUsage.cachedReadTokens;
+        }
+        if (
+          turnState.agentReportedUsedTokens === undefined &&
+          typeof responseUsage.totalTokens === "number" &&
+          Number.isFinite(responseUsage.totalTokens) &&
+          responseUsage.totalTokens >= 0
+        ) {
+          turnState.agentReportedUsedTokens = responseUsage.totalTokens;
+        }
+      }
+
       const estimatedContextTokens =
         estimatePromptBlockTokens(promptBlocks) +
         estimateUtf8Tokens(assistantText) +
@@ -896,12 +953,14 @@ export class KveriaAcpClient {
         thoughtText,
         toolCalls: [...turnState.toolCalls.values()],
         plans: [...turnState.plans],
-        quotaSummary: buildQuotaSummary(
-          this.adapter,
-          estimatedContextTokens,
-          turnState.agentReportedUsedTokens,
-          turnState.agentReportedContextSize,
-        ),
+        quotaSummary: buildQuotaSummary(this.adapter, estimatedContextTokens, {
+          usedTokens: turnState.agentReportedUsedTokens,
+          contextSize: turnState.agentReportedContextSize,
+          cachedTokens: turnState.agentReportedCachedTokens,
+          inputTokens: turnState.agentReportedInputTokens,
+          outputTokens: turnState.agentReportedOutputTokens,
+          costUsd: turnState.agentReportedCostUsd,
+        }),
       };
     } catch (error: unknown) {
       if (error instanceof AcpClientError) {
@@ -1267,6 +1326,50 @@ export class KveriaAcpClient {
     } else if (update.sessionUpdate === "usage_update") {
       turn.agentReportedUsedTokens = update.used;
       turn.agentReportedContextSize = update.size;
+      const rawUpdate = update as unknown as Readonly<Record<string, unknown>>;
+      const meta =
+        typeof rawUpdate._meta === "object" && rawUpdate._meta !== null
+          ? (rawUpdate._meta as Readonly<Record<string, unknown>>)
+          : undefined;
+      const rawCached =
+        rawUpdate.cachedTokens ??
+        rawUpdate.cachedReadTokens ??
+        rawUpdate.cached_tokens ??
+        meta?.cachedTokens ??
+        meta?.cachedReadTokens ??
+        meta?.cached_tokens;
+      if (
+        typeof rawCached === "number" &&
+        Number.isFinite(rawCached) &&
+        rawCached >= 0
+      ) {
+        turn.agentReportedCachedTokens = rawCached;
+      }
+      const rawInput = rawUpdate.inputTokens ?? meta?.inputTokens;
+      if (
+        typeof rawInput === "number" &&
+        Number.isFinite(rawInput) &&
+        rawInput >= 0
+      ) {
+        turn.agentReportedInputTokens = rawInput;
+      }
+      const rawOutput = rawUpdate.outputTokens ?? meta?.outputTokens;
+      if (
+        typeof rawOutput === "number" &&
+        Number.isFinite(rawOutput) &&
+        rawOutput >= 0
+      ) {
+        turn.agentReportedOutputTokens = rawOutput;
+      }
+      if (
+        update.cost !== undefined &&
+        update.cost !== null &&
+        update.cost.currency === "USD" &&
+        Number.isFinite(update.cost.amount) &&
+        update.cost.amount >= 0
+      ) {
+        turn.agentReportedCostUsd = update.cost.amount;
+      }
     }
 
     this.emitEvent(

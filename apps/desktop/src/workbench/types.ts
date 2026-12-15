@@ -1388,6 +1388,32 @@ export interface KveriaRendererBridge {
       readonly pendingApprovalIds: readonly string[];
     };
   }>;
+  readonly inspectContextSession?: (request: {
+    readonly vaultId?: string;
+    readonly sessionId: string;
+    readonly redactContent?: boolean;
+    readonly limit?: number;
+  }) => Promise<unknown>;
+  readonly inspectContextSnapshot?: (request: {
+    readonly vaultId?: string;
+    readonly turnId: string;
+    readonly redactContent?: boolean;
+  }) => Promise<unknown>;
+  readonly rollbackPromptRevision?: (request: {
+    readonly vaultId?: string;
+    readonly revisionId: string;
+    readonly applyImmediately?: boolean;
+    readonly sessionId?: string;
+    readonly reason?: string;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly revisionId: string;
+    readonly activeRevisionSha256: string | null;
+    readonly pendingNextBoundaryRevisionSha256: string | null;
+    readonly appliedImmediately: boolean;
+    readonly sessionId?: string;
+    readonly reason?: string;
+  }>;
   readonly onAgentEvent?: (
     listener: (event: AgentRunnerStreamEventUi) => void,
   ) => () => void;

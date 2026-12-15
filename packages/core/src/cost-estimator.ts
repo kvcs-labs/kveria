@@ -58,6 +58,8 @@ export interface MeasuredTurnCostBreakdown {
   readonly cacheWriteUsd: number;
   /** Generated output USD spend. */
   readonly outputUsd: number;
+  /** Measured USD saved by prompt-cache hits relative to uncached input pricing. */
+  readonly cacheHitSavingsUsd: number;
   /** Prompt token count used in cost calculation. */
   readonly promptTokens: number;
   /** Measured cached read token count. */
@@ -434,6 +436,7 @@ export function calculateMeasuredTurnCost(
       cachedReadUsd: 0,
       cacheWriteUsd: 0,
       outputUsd: 0,
+      cacheHitSavingsUsd: 0,
       promptTokens,
       cachedTokens,
       cacheWriteTokens,
@@ -469,12 +472,22 @@ export function calculateMeasuredTurnCost(
       cacheWriteTokens,
       completionTokens,
     );
+    const cachedInputRate =
+      pricing.cachedInputUsdPerMillion ?? pricing.inputUsdPerMillion;
+    const cacheHitSavingsUsd =
+      cachedTokens > 0 && pricing.inputUsdPerMillion > cachedInputRate
+        ? roundUsd(
+            (cachedTokens * (pricing.inputUsdPerMillion - cachedInputRate)) /
+              1_000_000,
+          )
+        : 0;
     return {
       totalUsd: roundUsd(components.inputTotalUsd + components.outputUsd),
       uncachedInputUsd: roundUsd(components.uncachedInputUsd),
       cachedReadUsd: roundUsd(components.cachedReadUsd),
       cacheWriteUsd: roundUsd(components.cacheWriteUsd),
       outputUsd: roundUsd(components.outputUsd),
+      cacheHitSavingsUsd,
       promptTokens,
       cachedTokens,
       cacheWriteTokens,
@@ -507,6 +520,7 @@ export function calculateMeasuredTurnCost(
     cachedReadUsd: 0,
     cacheWriteUsd: 0,
     outputUsd: 0,
+    cacheHitSavingsUsd: 0,
     promptTokens: fallbackPromptTokens,
     cachedTokens: fallbackCachedTokens,
     cacheWriteTokens: fallbackCacheWriteTokens,

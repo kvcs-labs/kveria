@@ -27,6 +27,8 @@ import type {
 import type { HostScopedFetchFn } from "@kveria/plugin-host";
 import type { L0SourceSpan } from "@kveria/retrieval";
 import type {
+  CitedNoteSpan,
+  CompactionAction,
   HarnessBillingMode,
   HarnessDatabase,
   KvcsVaultLedger,
@@ -79,6 +81,28 @@ export type AgentApprovalRequestHandler = (
   signal?: AbortSignal,
 ) => Promise<AgentApprovalDecision> | AgentApprovalDecision;
 
+/** Compiled Three-Zone context telemetry emitted at `turn_start`. */
+export interface TurnStartContextTelemetry {
+  readonly zone1aBytes: number;
+  readonly zone1bBytes: number;
+  readonly zone1Bytes: number;
+  readonly zone2Bytes: number;
+  readonly zone3Bytes: number;
+  readonly zone1BudgetBytes: number | null;
+  readonly zone2BudgetBytes: number | null;
+  readonly zone3BudgetBytes: number | null;
+  readonly zone1Sha256: string | null;
+  readonly pinnedRevisionId: string | null;
+  readonly citedSpans: readonly CitedNoteSpan[];
+  readonly spilledBlobCount: number;
+  readonly compactionAction: CompactionAction;
+  readonly bytesBefore: number;
+  readonly bytesAfter: number;
+  readonly previewBlobSha256: string | null;
+  readonly estimatedInputTokens: number;
+  readonly estimatedCostUsd: number | null;
+}
+
 /** Discriminated union of all 11 structured lifecycle events streamed by `BuiltInAgentRuntime`. */
 export type AgentStreamEvent =
   | {
@@ -89,6 +113,7 @@ export type AgentStreamEvent =
       readonly providerId: string;
       readonly model: string;
       readonly runtimeKind?: "builtin" | "acp";
+      readonly contextTelemetry?: TurnStartContextTelemetry;
       readonly timestamp: string;
     }
   | {
@@ -179,6 +204,12 @@ export type AgentStreamEvent =
       readonly touchedPaths?: readonly string[];
       readonly reconcile?: ReconcileVaultResult;
       readonly handoffContextRef?: ContextRef;
+      readonly cachedTokens?: number;
+      readonly actualCostUsd?: number;
+      readonly cacheHitSavingsUsd?: number;
+      readonly inputTokens?: number;
+      readonly outputTokens?: number;
+      readonly spilledBlobCount?: number;
       readonly timestamp: string;
     }
   | {
@@ -320,6 +351,10 @@ export interface AgentTurnResult {
   readonly reconcile?: ReconcileVaultResult;
   /** Bounded `<= 12 KiB` `ContextRef` runtime handoff used when switching runtimes. */
   readonly handoffContextRef?: ContextRef;
+  /** Measured USD saved across this turn via provider prompt-cache hits. */
+  readonly cacheHitSavingsUsd?: number;
+  /** Persisted `turns.id` anchoring this turn's `context_snapshots` row. */
+  readonly contextSnapshotTurnId?: string;
 }
 
 /** Construction options for `createBuiltInAgentRuntime`. */

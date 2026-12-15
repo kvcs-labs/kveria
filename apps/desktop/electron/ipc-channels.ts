@@ -50,6 +50,9 @@ export const IPC_CHANNELS = {
   agentResolveApproval: "kveria:agent:resolveApproval",
   agentListSessions: "kveria:agent:listSessions",
   agentGetSessionHistory: "kveria:agent:getSessionHistory",
+  contextInspectSession: "kveria:context:inspectSession",
+  contextInspectSnapshot: "kveria:context:inspectSnapshot",
+  contextRollbackRevision: "kveria:context:rollbackRevision",
 } as const;
 
 /** Union of all valid Kveria IPC channel strings. */
