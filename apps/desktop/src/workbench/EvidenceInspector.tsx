@@ -243,6 +243,14 @@ export interface EvidenceInspectorProps {
   }) => Promise<unknown> | void;
   readonly onResetQcceQuery?: () => void;
   readonly onSynthesizeWithAi?: () => void;
+  readonly qcceUnextractedHitCount?: number;
+  readonly qcceExtractHitEstimateBadge?: string | null;
+  readonly qcceExtractHitEstimating?: boolean;
+  readonly qcceExtractHitsLoading?: boolean;
+  readonly qcceExtractPromptDismissed?: boolean;
+  readonly onQcceAnswerNowFromL0?: () => void;
+  readonly onQcceExtractHitDocs?: () => void;
+  readonly onQcceDismissExtractPrompt?: () => void;
 }
 
 /**
@@ -281,6 +289,14 @@ export function EvidenceInspector({
   onRunQcceQuery,
   onResetQcceQuery,
   onSynthesizeWithAi,
+  qcceUnextractedHitCount = 0,
+  qcceExtractHitEstimateBadge = null,
+  qcceExtractHitEstimating = false,
+  qcceExtractHitsLoading = false,
+  qcceExtractPromptDismissed = false,
+  onQcceAnswerNowFromL0,
+  onQcceExtractHitDocs,
+  onQcceDismissExtractPrompt,
 }: EvidenceInspectorProps) {
   const t = getWorkbenchTranslations(locale);
 
@@ -384,6 +400,14 @@ export function EvidenceInspector({
           onSearch={onRunQcceQuery}
           onReset={onResetQcceQuery}
           onSynthesizeWithAi={onSynthesizeWithAi}
+          unextractedHitCount={qcceUnextractedHitCount}
+          extractHitEstimateBadge={qcceExtractHitEstimateBadge}
+          extractHitEstimating={qcceExtractHitEstimating}
+          extractHitsLoading={qcceExtractHitsLoading}
+          extractPromptDismissed={qcceExtractPromptDismissed}
+          onAnswerNowFromL0={onQcceAnswerNowFromL0}
+          onExtractHitDocs={onQcceExtractHitDocs}
+          onDismissExtractPrompt={onQcceDismissExtractPrompt}
         />
       )}
 

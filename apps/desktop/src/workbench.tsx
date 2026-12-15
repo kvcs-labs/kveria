@@ -68,6 +68,7 @@ import {
   IconWindowMaximize,
   IconWindowMinimize,
   IconWindowRestore,
+  L1ExtractionConsentDialog,
   LinkUpdateToastBanner,
   MapFoldersDialog,
   NoteSyncBanner,
@@ -1962,6 +1963,26 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                           onSynthesizeWithAi={() =>
                             state.handoffEvidenceToAgentSynthesis()
                           }
+                          qcceUnextractedHitCount={
+                            state.qcceUnextractedMatchedDocIds.length
+                          }
+                          qcceExtractHitEstimateBadge={
+                            state.l1HitExtractPlan?.displayBadge ?? null
+                          }
+                          qcceExtractHitEstimating={state.l1ExtractHitsLoading}
+                          qcceExtractHitsLoading={state.l1ExtractHitsLoading}
+                          qcceExtractPromptDismissed={
+                            state.l1ExtractPromptDismissed
+                          }
+                          onQcceAnswerNowFromL0={() =>
+                            state.answerQcceHitsFromL0Now()
+                          }
+                          onQcceExtractHitDocs={() => {
+                            void state.extractQcceHitDocs();
+                          }}
+                          onQcceDismissExtractPrompt={() =>
+                            state.dismissQcceExtractPrompt()
+                          }
                         />
                       </>
                     );
@@ -2116,6 +2137,9 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                           state.setSettingsSection("editor");
                           state.setSettingsOpen(true);
                           void state.findUnusedAttachments();
+                        }}
+                        onExtractL1Scope={(scope) => {
+                          void state.openL1ExtractConsent(scope);
                         }}
                       />
                     );
@@ -2438,6 +2462,18 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         onRunQcceQuery={(overrides) => state.runQcceQuery(overrides)}
         onJumpToEvidenceCard={(cardId) => state.jumpToEvidenceCard(cardId)}
         onSynthesizeWithAi={() => state.handoffEvidenceToAgentSynthesis()}
+        qcceUnextractedHitCount={state.qcceUnextractedMatchedDocIds.length}
+        qcceExtractHitEstimateBadge={
+          state.l1HitExtractPlan?.displayBadge ?? null
+        }
+        qcceExtractHitEstimating={state.l1ExtractHitsLoading}
+        qcceExtractHitsLoading={state.l1ExtractHitsLoading}
+        qcceExtractPromptDismissed={state.l1ExtractPromptDismissed}
+        onQcceAnswerNowFromL0={() => state.answerQcceHitsFromL0Now()}
+        onQcceExtractHitDocs={() => {
+          void state.extractQcceHitDocs();
+        }}
+        onQcceDismissExtractPrompt={() => state.dismissQcceExtractPrompt()}
       />
 
       <SettingsDialog
@@ -2541,6 +2577,31 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
           void state.clearMountSourceOverride(sourceRefId);
         }}
         onClose={() => state.closeMapFoldersDialog()}
+      />
+
+      <L1ExtractionConsentDialog
+        open={state.l1ExtractDialogOpen}
+        locale={state.locale}
+        scopeLabel={
+          state.l1ExtractScope?.label ??
+          getWorkbenchTranslations(state.locale).l1ExtractScopeVaultLabel
+        }
+        plan={state.l1ExtractPlan}
+        loading={state.l1ExtractPlanLoading}
+        running={state.l1ExtractRunning}
+        error={state.l1ExtractPlanError ?? state.l1ExtractError}
+        providerConfigured={state.l1ExtractProviderConfigured}
+        autoExtractLocalOnly={state.l1AutoExtractLocalOnly}
+        onAutoExtractLocalOnlyChange={(enabled) =>
+          state.setL1AutoExtractLocalOnly(enabled)
+        }
+        onConfirm={() => {
+          void state.confirmL1Extract();
+        }}
+        onCancel={() => state.closeL1ExtractConsent()}
+        onRetry={() => {
+          void state.retryL1ExtractPlan();
+        }}
       />
 
       <VaultFileOpsDialogs
@@ -2937,6 +2998,18 @@ export function FloatingWindowShell({
             onRunQcceQuery={(overrides) => state.runQcceQuery(overrides)}
             onResetQcceQuery={() => state.resetQcceQuery()}
             onSynthesizeWithAi={() => state.handoffEvidenceToAgentSynthesis()}
+            qcceUnextractedHitCount={state.qcceUnextractedMatchedDocIds.length}
+            qcceExtractHitEstimateBadge={
+              state.l1HitExtractPlan?.displayBadge ?? null
+            }
+            qcceExtractHitEstimating={state.l1ExtractHitsLoading}
+            qcceExtractHitsLoading={state.l1ExtractHitsLoading}
+            qcceExtractPromptDismissed={state.l1ExtractPromptDismissed}
+            onQcceAnswerNowFromL0={() => state.answerQcceHitsFromL0Now()}
+            onQcceExtractHitDocs={() => {
+              void state.extractQcceHitDocs();
+            }}
+            onQcceDismissExtractPrompt={() => state.dismissQcceExtractPrompt()}
           />
         )}
         {params.panel === "terminal" && (

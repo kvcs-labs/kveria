@@ -113,6 +113,8 @@ export interface L1ExtractionBatchPlan {
   readonly documents: readonly L1ExtractionPlanDocument[];
   /** L0-indexed documents excluded from L1 extraction by default policy. */
   readonly excludedDocuments: readonly ExcludedL1Document[];
+  /** Count of L0-indexed documents excluded from this extraction scope. */
+  readonly excludedCount: number;
   /** Total L1-eligible documents scheduled in this plan. */
   readonly totalDocuments: number;
   /** Total L0 chunks across all planned documents. */
@@ -160,8 +162,16 @@ export interface PlanL1ExtractionOptions {
   readonly reconcileResult?: ReconcileVaultResult;
   /** Optional explicit document ID allowlist (e.g. query hit subset for on-demand extraction). */
   readonly docIds?: readonly string[];
-  /** Optional `SourceRef` ID filter for scoped batch extraction. */
+  /** Optional `SourceRef` ID filter for scoped batch extraction (single-source compatibility). */
   readonly sourceRefId?: string;
+  /** Optional multi-`SourceRef` scope filter. */
+  readonly sourceRefIds?: readonly string[];
+  /** Optional folder scope filters (Vault-relative POSIX directory prefixes). */
+  readonly parentDirs?: readonly string[];
+  /** Optional explicit Vault-relative file path allowlist (file groups / selection). */
+  readonly relativePaths?: readonly string[];
+  /** Optional absolute or relative item paths (folders/files) resolved by suffix or relative prefix. */
+  readonly itemPaths?: readonly string[];
   /** Optional L1 eligibility policy overrides. */
   readonly eligibilityPolicy?: L1EligibilityPolicy;
   /** Optional Zone 1 extraction rules used for token estimation. */
@@ -336,8 +346,16 @@ export interface EnqueueL1ExtractionOptions {
   readonly reconcileResult?: ReconcileVaultResult;
   /** Optional explicit document ID subset (e.g. query hit docs for on-demand extraction). */
   readonly docIds?: readonly string[];
-  /** Optional `SourceRef` ID filter. */
+  /** Optional `SourceRef` ID filter (single-source compatibility). */
   readonly sourceRefId?: string;
+  /** Optional multi-`SourceRef` scope filter. */
+  readonly sourceRefIds?: readonly string[];
+  /** Optional folder scope filters (Vault-relative POSIX directory prefixes). */
+  readonly parentDirs?: readonly string[];
+  /** Optional explicit Vault-relative file path allowlist. */
+  readonly relativePaths?: readonly string[];
+  /** Optional absolute or relative item paths (folders/files). */
+  readonly itemPaths?: readonly string[];
   /** Optional L1 eligibility policy overrides. */
   readonly eligibilityPolicy?: L1EligibilityPolicy;
   /** Explicit confirmation flag required for paid/cloud batch or on-demand extraction. */
@@ -523,6 +541,107 @@ export function evaluateAutoExtractPolicy(
   };
 }
 
+function normalizeRelativeScopePath(value: string): string {
+  const posix = value.trim().replace(/\\/g, "/");
+  let start = 0;
+  while (
+    start + 1 < posix.length &&
+    posix[start] === "." &&
+    posix[start + 1] === "/"
+  ) {
+    start += 2;
+  }
+  let end = posix.length;
+  while (end > start && posix[end - 1] === "/") {
+    end -= 1;
+  }
+  return posix.slice(start, end);
+}
+
+function normalizeScopeList(
+  values: readonly string[] | undefined,
+): readonly string[] | null {
+  if (values === undefined) {
+    return null;
+  }
+  const normalized = values
+    .map((value) => normalizeRelativeScopePath(value))
+    .filter((value) => value.length > 0);
+  return normalized.length > 0 ? normalized : null;
+}
+
+function scopeRecordMatches(
+  record: {
+    readonly docId: string;
+    readonly sourceRefId: string;
+    readonly relativePath: string;
+    readonly canonicalPath?: string;
+  },
+  scope: {
+    readonly docIds: ReadonlySet<string> | null;
+    readonly sourceRefIds: ReadonlySet<string> | null;
+    readonly legacySourceRefId: string | undefined;
+    readonly parentDirs: readonly string[] | null;
+    readonly relativePaths: ReadonlySet<string> | null;
+    readonly itemPaths: readonly string[] | null;
+  },
+): boolean {
+  if (scope.docIds !== null && !scope.docIds.has(record.docId)) {
+    return false;
+  }
+  if (
+    scope.legacySourceRefId !== undefined &&
+    record.sourceRefId !== scope.legacySourceRefId
+  ) {
+    return false;
+  }
+  if (
+    scope.sourceRefIds !== null &&
+    !scope.sourceRefIds.has(record.sourceRefId)
+  ) {
+    return false;
+  }
+  const rel = normalizeRelativeScopePath(record.relativePath);
+  const canonical =
+    record.canonicalPath !== undefined
+      ? normalizeRelativeScopePath(record.canonicalPath)
+      : rel;
+  if (scope.parentDirs !== null) {
+    const matchesDir = scope.parentDirs.some(
+      (dir) =>
+        rel === dir ||
+        rel.startsWith(`${dir}/`) ||
+        canonical === dir ||
+        canonical.startsWith(`${dir}/`),
+    );
+    if (!matchesDir) {
+      return false;
+    }
+  }
+  if (scope.relativePaths !== null) {
+    const matchesPath =
+      scope.relativePaths.has(rel) || scope.relativePaths.has(canonical);
+    if (!matchesPath) {
+      return false;
+    }
+  }
+  if (scope.itemPaths !== null) {
+    const matchesItem = scope.itemPaths.some((item) => {
+      if (item === rel || item === canonical) {
+        return true;
+      }
+      if (item.endsWith(`/${rel}`) || item.endsWith(`/${canonical}`)) {
+        return true;
+      }
+      return rel.startsWith(`${item}/`) || canonical.startsWith(`${item}/`);
+    });
+    if (!matchesItem) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Collects L1-eligible documents needing extraction from `reconcileVault`
  * `llmExtractionNeeded` flags and/or unextracted `doc_locators` in `database`.
@@ -560,8 +679,21 @@ export function collectL1ExtractionCandidates(
     }
   }
 
-  const docIdFilter =
-    options.docIds !== undefined ? new Set<string>(options.docIds) : null;
+  const scope = {
+    docIds:
+      options.docIds !== undefined ? new Set<string>(options.docIds) : null,
+    sourceRefIds:
+      options.sourceRefIds !== undefined && options.sourceRefIds.length > 0
+        ? new Set<string>(options.sourceRefIds)
+        : null,
+    legacySourceRefId: options.sourceRefId,
+    parentDirs: normalizeScopeList(options.parentDirs),
+    relativePaths: (() => {
+      const normalized = normalizeScopeList(options.relativePaths);
+      return normalized !== null ? new Set<string>(normalized) : null;
+    })(),
+    itemPaths: normalizeScopeList(options.itemPaths),
+  };
 
   const pendingSet = new Set<string>(coverage.pendingL1DocIds);
   const reasonByDocId = new Map<string, L1ExtractionCandidateReason>();
@@ -603,17 +735,11 @@ export function collectL1ExtractionCandidates(
   for (const [docId, reason] of [...reasonByDocId.entries()].sort(([a], [b]) =>
     compareStrings(a, b),
   )) {
-    if (docIdFilter !== null && !docIdFilter.has(docId)) {
-      continue;
-    }
     const loc = locatorByDocId.get(docId);
     if (loc === undefined) {
       continue;
     }
-    if (
-      options.sourceRefId !== undefined &&
-      loc.sourceRefId !== options.sourceRefId
-    ) {
+    if (!scopeRecordMatches(loc, scope)) {
       continue;
     }
     const chunks = options.database.listDocChunks(docId);
@@ -635,18 +761,9 @@ export function collectL1ExtractionCandidates(
     });
   }
 
-  const excludedDocuments = coverage.excludedDocs.filter((doc) => {
-    if (docIdFilter !== null && !docIdFilter.has(doc.docId)) {
-      return false;
-    }
-    if (
-      options.sourceRefId !== undefined &&
-      doc.sourceRefId !== options.sourceRefId
-    ) {
-      return false;
-    }
-    return true;
-  });
+  const excludedDocuments = coverage.excludedDocs.filter((doc) =>
+    scopeRecordMatches(doc, scope),
+  );
 
   return { candidates, excludedDocuments };
 }
@@ -794,6 +911,7 @@ export function estimateL1ExtractionBatch(
     displayBadge,
     documents,
     excludedDocuments,
+    excludedCount: excludedDocuments.length,
     totalDocuments: documents.length,
     totalChunks,
     totalEstimatedBytes,
@@ -1005,6 +1123,10 @@ export function createL1ExtractionQueue(
         reconcileResult: enqueueOptions.reconcileResult,
         docIds: enqueueOptions.docIds,
         sourceRefId: enqueueOptions.sourceRefId,
+        sourceRefIds: enqueueOptions.sourceRefIds,
+        parentDirs: enqueueOptions.parentDirs,
+        relativePaths: enqueueOptions.relativePaths,
+        itemPaths: enqueueOptions.itemPaths,
         eligibilityPolicy: enqueueOptions.eligibilityPolicy,
       });
 

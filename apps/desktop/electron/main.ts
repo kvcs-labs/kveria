@@ -28,6 +28,7 @@ import {
 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  AgentRuntimeError,
   buildKveriaAnchorUri,
   createDefaultManagedVaultHomeSource,
   createDefaultProfile,
@@ -41,6 +42,8 @@ import {
   resolveKeybindings,
   resolveVaultStoragePaths,
   validateVaultManifest,
+  type AgentProviderConfig,
+  type AgentProviderKind,
   type EnvMap,
   type KveriaPaths,
   type ProfileConfig,
@@ -64,9 +67,13 @@ import {
 } from "@kveria/plugin-host";
 import { validatePluginManifest } from "@kveria/plugin-sdk";
 import {
+  createL1ExtractionQueue,
+  estimateL1ExtractionBatch,
+  evaluateAutoExtractPolicy,
   grepVaultSources,
   runKvcsQcceQuery,
   type KvcsQcceQueryResult,
+  type PlanL1ExtractionOptions,
 } from "@kveria/retrieval";
 import {
   allocateNonCollidingFileName,
@@ -104,6 +111,7 @@ import {
   type VaultTargetErrorCode,
   type VisualAnchorRecord,
 } from "@kveria/storage";
+import { createOpenAiL1DocumentExtractor } from "@kveria/agent";
 import {
   createAgentSessionRunner,
   type AgentSessionRunner,
@@ -157,6 +165,8 @@ import {
   validateVaultCreateRequest,
   validateVaultFindUnusedAttachmentsRequest,
   validateVaultGetMountStatusRequest,
+  validateVaultExtractPlanRequest,
+  validateVaultExtractRunRequest,
   validateVaultGrepRequest,
   validateVaultOpenRequest,
   validateVaultReadNoteRequest,
@@ -219,6 +229,9 @@ import {
   type VaultCreateResult,
   type VaultDetachSourceResult,
   type VaultExternalChangeEvent,
+  type VaultExtractPlanResponse,
+  type VaultExtractRunResponse,
+  type VaultExtractScope,
   type VaultFindUnusedAttachmentsResult,
   type VaultGetMountStatusResult,
   type VaultGrepResponse,
@@ -646,6 +659,223 @@ function resolveQcceAsOfCommitSeq(input: {
     return Math.min(headCommitSeq, Math.max(seqByTimestamp, maxCardOrdinal));
   }
   return headCommitSeq;
+}
+
+function classifyDesktopProviderKind(endpointUrl: string): AgentProviderKind {
+  let parsed: URL;
+  try {
+    parsed = new URL(endpointUrl);
+  } catch {
+    return "cloud";
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "::1" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host === "0.0.0.0"
+  ) {
+    return "local";
+  }
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4 !== null) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    if (
+      a === 10 ||
+      a === 127 ||
+      a === 0 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168)
+    ) {
+      return "intranet";
+    }
+  }
+  return "cloud";
+}
+
+function buildDesktopProviderConfigFromBinding(
+  binding: ProfileConfig["providers"][number],
+): AgentProviderConfig {
+  const kind = classifyDesktopProviderKind(binding.endpointUrl);
+  return {
+    id: binding.id,
+    kind,
+    baseUrl: binding.endpointUrl,
+    model: binding.modelId,
+    credentialKeyRef: binding.credentialKeyRef,
+    featureFlags: {
+      toolCalling: true,
+      structuredJson: false,
+      vision: false,
+      prefixCacheHint: true,
+    },
+    ...(kind === "cloud"
+      ? {
+          pricing: {
+            inputUsdPerMillion: 3.0,
+            cachedInputUsdPerMillion: 0.75,
+            outputUsdPerMillion: 15.0,
+          },
+        }
+      : {}),
+  };
+}
+
+function createDefaultLocalExtractionProvider(): AgentProviderConfig {
+  return {
+    id: "builtin-local",
+    kind: "local",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    model: "qwen2.5-coder",
+    featureFlags: {
+      toolCalling: false,
+      structuredJson: false,
+      vision: false,
+      prefixCacheHint: true,
+    },
+  };
+}
+
+function resolveDesktopExtractionProvider(
+  profile: ProfileConfig | null,
+  requestProvider: AgentProviderConfig | undefined,
+): {
+  readonly provider: AgentProviderConfig;
+  readonly providerConfigured: boolean;
+} {
+  if (requestProvider !== undefined) {
+    return { provider: requestProvider, providerConfigured: true };
+  }
+  if (profile !== null && profile.providers.length > 0) {
+    const binding =
+      profile.providers.find((p) => p.id === profile.activeProviderId) ??
+      profile.providers[0]!;
+    return {
+      provider: buildDesktopProviderConfigFromBinding(binding),
+      providerConfigured: true,
+    };
+  }
+  return {
+    provider: createDefaultLocalExtractionProvider(),
+    providerConfigured: false,
+  };
+}
+
+function resolveDesktopProviderAirGapped(
+  profile: ProfileConfig | null,
+  requestProvider: AgentProviderConfig | undefined,
+): boolean {
+  if (profile?.airGapped === true) {
+    return true;
+  }
+  if (requestProvider !== undefined) {
+    return false;
+  }
+  return false;
+}
+
+function resolveExtractionScopeItemPaths(
+  manifest: VaultManifest,
+  vaultBaseDir: string,
+  env: EnvMap,
+  itemPaths: readonly string[] | undefined,
+): readonly string[] | undefined {
+  if (itemPaths === undefined || itemPaths.length === 0) {
+    return undefined;
+  }
+  const mountReport = resolveVaultMounts({ manifest, vaultBaseDir, env });
+  const sourceById = new Map(manifest.sources.map((src) => [src.id, src]));
+  const roots: Array<{ readonly sourceRefId: string; readonly root: string }> =
+    [];
+  for (const mount of mountReport.sources) {
+    if (
+      mount.state !== "resolved" ||
+      mount.resolvedPath === undefined ||
+      sourceById.get(mount.sourceRefId) === undefined
+    ) {
+      continue;
+    }
+    roots.push({
+      sourceRefId: mount.sourceRefId,
+      root: resolve(mount.resolvedPath),
+    });
+  }
+  const normalized: string[] = [];
+  for (const raw of itemPaths) {
+    const trimmed = raw.trim().replace(/\\/g, "/");
+    if (trimmed.length === 0) {
+      continue;
+    }
+    if (isAbsolute(trimmed)) {
+      const abs = resolve(trimmed);
+      let converted: string | undefined;
+      for (const entry of roots) {
+        const rel = relative(entry.root, abs).replace(/\\/g, "/");
+        if (rel.length > 0 && !rel.startsWith("..") && !isAbsolute(rel)) {
+          converted = rel;
+          break;
+        }
+        if (rel.length === 0) {
+          converted = "";
+          break;
+        }
+      }
+      if (converted !== undefined && converted.length > 0) {
+        normalized.push(converted);
+      }
+      continue;
+    }
+    normalized.push(trimmed.replace(/^\.\/+/, "").replace(/\/+$/, ""));
+  }
+  return normalized.length > 0 ? normalized : undefined;
+}
+
+function buildExtractionScopeOptions(
+  manifest: VaultManifest,
+  vaultBaseDir: string,
+  env: EnvMap,
+  scope: VaultExtractScope | undefined,
+): Pick<
+  PlanL1ExtractionOptions,
+  "sourceRefId" | "parentDirs" | "itemPaths" | "docIds"
+> {
+  if (scope === undefined) {
+    return {};
+  }
+  const itemPaths = resolveExtractionScopeItemPaths(
+    manifest,
+    vaultBaseDir,
+    env,
+    scope.itemPaths,
+  );
+  return {
+    ...(scope.sourceRefId !== undefined
+      ? { sourceRefId: scope.sourceRefId }
+      : {}),
+    ...(scope.parentDir !== undefined && scope.parentDir.trim().length > 0
+      ? { parentDirs: [scope.parentDir] }
+      : {}),
+    ...(scope.docIds !== undefined ? { docIds: scope.docIds } : {}),
+    ...(itemPaths !== undefined ? { itemPaths } : {}),
+  };
+}
+
+function mapExtractionErrorCode(code: string): IpcErrorCode {
+  if (
+    code === "COST_CONFIRMATION_DECLINED" ||
+    code === "AIR_GAP_BLOCKED" ||
+    code === "PROVIDER_NOT_CONFIGURED"
+  ) {
+    return code;
+  }
+  if (code === "BUDGET_CAP_EXCEEDED" || code === "INVALID_CONFIG") {
+    return "INVALID_PAYLOAD";
+  }
+  return "INTERNAL_ERROR";
 }
 
 function buildQcceRendererEvidenceCards(input: {
@@ -4350,6 +4580,27 @@ export function createKveriaMainHost(
           degradedToL0KeywordOnly || qcce.coverage.includesUnextractedHits
             ? qcce.coverage.disclosure.message
             : null;
+        const unextractedMatchedDocIds = [
+          ...qcce.coverage.unextractedMatchedDocIds,
+        ];
+        let l1ExtractPlan = null;
+        if (unextractedMatchedDocIds.length > 0) {
+          try {
+            const profile = readSafeProfileForPlugins("default");
+            const resolvedProvider = resolveDesktopExtractionProvider(
+              profile,
+              undefined,
+            );
+            l1ExtractPlan = estimateL1ExtractionBatch({
+              database,
+              provider: resolvedProvider.provider,
+              ledger,
+              docIds: unextractedMatchedDocIds,
+            });
+          } catch {
+            l1ExtractPlan = null;
+          }
+        }
 
         return {
           vaultId: req.vaultId,
@@ -4363,7 +4614,175 @@ export function createKveriaMainHost(
           asOfCommitSeq,
           headCommitSeq,
           horizon,
+          unextractedMatchedDocIds,
+          l1ExtractPlan,
         };
+      },
+    );
+  };
+
+  const resolveExtractionVaultBaseDir = (manifest: VaultManifest): string =>
+    activeVaultManifest !== null &&
+    activeVaultManifest.id === manifest.id &&
+    activeVaultPath !== null
+      ? dirname(activeVaultPath)
+      : dirname(store.resolveVaultManifestPath(manifest.id));
+
+  const resolveExtractionProviderForRequest = (
+    channel: string,
+    requestProvider: AgentProviderConfig | undefined,
+  ): {
+    readonly provider: AgentProviderConfig;
+    readonly providerConfigured: boolean;
+    readonly airGapped: boolean;
+  } => {
+    const profile = readSafeProfileForPlugins("default");
+    const resolved = resolveDesktopExtractionProvider(profile, requestProvider);
+    const airGapped = resolveDesktopProviderAirGapped(profile, requestProvider);
+    if (resolved.provider.pluginId !== undefined) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "Plugin LLM providers are not supported for L1 extraction yet. Select a built-in or profile provider.",
+        channel,
+      );
+    }
+    if (airGapped && resolved.provider.kind === "cloud") {
+      throw new IpcProtocolError(
+        "AIR_GAP_BLOCKED",
+        `Cloud provider "${resolved.provider.id}" is blocked while Air-Gapped mode is active.`,
+        channel,
+      );
+    }
+    return {
+      provider: resolved.provider,
+      providerConfigured: resolved.providerConfigured,
+      airGapped,
+    };
+  };
+
+  const validateExtractionScopeSources = (
+    manifest: VaultManifest,
+    scope: VaultExtractScope | undefined,
+    channel: string,
+  ): void => {
+    if (
+      scope?.sourceRefId !== undefined &&
+      !manifest.sources.some((src) => src.id === scope.sourceRefId)
+    ) {
+      throw new IpcProtocolError(
+        "SOURCE_NOT_FOUND",
+        `SourceRef "${scope.sourceRefId}" is not declared in Vault "${manifest.id}".`,
+        channel,
+      );
+    }
+  };
+
+  const handleVaultExtractPlan = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<VaultExtractPlanResponse> => {
+    const channel = IPC_CHANNELS.vaultExtractPlan;
+    const req = validateVaultExtractPlanRequest(payload);
+    const manifest = resolveScopedVaultManifest(req.vaultId, channel);
+    validateExtractionScopeSources(manifest, req.scope, channel);
+    const vaultBaseDir = resolveExtractionVaultBaseDir(manifest);
+    const { provider, providerConfigured } =
+      resolveExtractionProviderForRequest(channel, req.provider);
+    const scopeOptions = buildExtractionScopeOptions(
+      manifest,
+      vaultBaseDir,
+      env,
+      req.scope,
+    );
+    return await withVaultResources(
+      manifest.id,
+      env,
+      nowIso,
+      ({ database, ledger }) => {
+        const plan = estimateL1ExtractionBatch({
+          database,
+          provider,
+          ledger,
+          ...scopeOptions,
+        });
+        const autoExtractPolicy = evaluateAutoExtractPolicy(provider, {
+          allowAutoExtractLocalOnly: true,
+        });
+        return {
+          vaultId: manifest.id,
+          plan,
+          providerConfigured,
+          autoExtractPolicy,
+        };
+      },
+    );
+  };
+
+  const handleVaultExtractRun = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<VaultExtractRunResponse> => {
+    const channel = IPC_CHANNELS.vaultExtractRun;
+    const req = validateVaultExtractRunRequest(payload);
+    const manifest = resolveScopedVaultManifest(req.vaultId, channel);
+    validateExtractionScopeSources(manifest, req.scope, channel);
+    const vaultBaseDir = resolveExtractionVaultBaseDir(manifest);
+    const { provider } = resolveExtractionProviderForRequest(
+      channel,
+      req.provider,
+    );
+    const scopeOptions = buildExtractionScopeOptions(
+      manifest,
+      vaultBaseDir,
+      env,
+      req.scope,
+    );
+    return await withVaultResources(
+      manifest.id,
+      env,
+      nowIso,
+      async ({ database, ledger }) => {
+        const extractor = createOpenAiL1DocumentExtractor({
+          provider,
+          ...(nowIso !== undefined ? { nowIso } : {}),
+        });
+        const queue = createL1ExtractionQueue({
+          database,
+          provider,
+          ledger,
+          extractor,
+          ...(nowIso !== undefined ? { nowIso } : {}),
+        });
+        try {
+          const job = await queue.enqueue({
+            trigger: req.trigger ?? "batch",
+            confirmed: req.confirmed === true,
+            ...scopeOptions,
+            ...(req.maxBudgetUsd !== undefined
+              ? { maxBudgetUsd: req.maxBudgetUsd }
+              : {}),
+          });
+          const result = await job.promise;
+          return {
+            vaultId: manifest.id,
+            ...result,
+          };
+        } catch (error: unknown) {
+          if (error instanceof AgentRuntimeError) {
+            throw new IpcProtocolError(
+              mapExtractionErrorCode(error.code),
+              error.message,
+              channel,
+            );
+          }
+          const message =
+            error instanceof Error ? error.message : String(error);
+          throw new IpcProtocolError(
+            "INTERNAL_ERROR",
+            `L1 extraction failed: ${message}`,
+            channel,
+          );
+        }
       },
     );
   };
@@ -5292,6 +5711,8 @@ export function createKveriaMainHost(
     [IPC_CHANNELS.vaultUpdateAttachmentSettings]:
       handleVaultUpdateAttachmentSettings,
     [IPC_CHANNELS.vaultGrep]: handleVaultGrep,
+    [IPC_CHANNELS.vaultExtractPlan]: handleVaultExtractPlan,
+    [IPC_CHANNELS.vaultExtractRun]: handleVaultExtractRun,
     [IPC_CHANNELS.graphProject]: handleGraphProject,
     [IPC_CHANNELS.qcceQuery]: handleQcceQuery,
     [IPC_CHANNELS.doctorRun]: handleDoctorRun,

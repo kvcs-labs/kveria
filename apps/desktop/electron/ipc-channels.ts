@@ -24,6 +24,8 @@ export const IPC_CHANNELS = {
   vaultFindUnusedAttachments: "kveria:vault:findUnusedAttachments",
   vaultUpdateAttachmentSettings: "kveria:vault:updateAttachmentSettings",
   vaultGrep: "kveria:vault:grep",
+  vaultExtractPlan: "kveria:vault:extractPlan",
+  vaultExtractRun: "kveria:vault:extractRun",
   graphProject: "kveria:graph:project",
   qcceQuery: "kveria:qcce:query",
   doctorRun: "kveria:doctor:run",

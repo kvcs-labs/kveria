@@ -140,6 +140,12 @@ import {
   resolveAgentProviderPresets,
 } from "./workbench/agent-chat-helpers.ts";
 import {
+  buildFallbackL1ExtractionPlan,
+  buildVaultExtractScopeRequest,
+  canAutoExtractWithActiveProvider,
+  resolveActiveExtractionProvider,
+} from "./workbench/l1-extraction-helpers.ts";
+import {
   getKveriaBridge,
   type ActivePluginContributionsUi,
   type AgentChatApprovalDecision,
@@ -164,6 +170,7 @@ import {
   type GraphProvenanceTarget,
   type InstalledPluginEntry,
   type KveriaRendererBridge,
+  type L1ExtractionScopeUi,
   type PendingCrossSourceMovePrompt,
   type PendingDetachSourceConfirmation,
   type PendingLinkUpdatePrompt,
@@ -184,6 +191,7 @@ import {
   type VaultSearchTier,
 } from "./workbench/types.ts";
 import { inferExplorerKindFromName } from "./workbench/VaultExplorer.tsx";
+import type { L1ExtractionBatchPlan } from "@kveria/retrieval";
 
 export { DEFAULT_WORKBENCH_DOCUMENT } from "./workbench/demo-data.ts";
 
@@ -290,6 +298,20 @@ export interface WorkbenchState {
   readonly qcceAsOfCommitSeq: number | null;
   readonly qcceHeadCommitSeq: number | null;
   readonly qcceHorizon: string | number | null;
+  readonly qcceUnextractedMatchedDocIds: readonly string[];
+  readonly l1HitExtractPlan: L1ExtractionBatchPlan | null;
+  readonly l1ExtractHitsLoading: boolean;
+  readonly l1ExtractPromptDismissed: boolean;
+  readonly l1ExtractDialogOpen: boolean;
+  readonly l1ExtractScope: L1ExtractionScopeUi | null;
+  readonly l1ExtractPlan: L1ExtractionBatchPlan | null;
+  readonly l1ExtractPlanLoading: boolean;
+  readonly l1ExtractPlanError: string | null;
+  readonly l1ExtractProviderConfigured: boolean;
+  readonly l1ExtractRunning: boolean;
+  readonly l1ExtractError: string | null;
+  readonly l1ExtractNotice: string | null;
+  readonly l1AutoExtractLocalOnly: boolean;
   readonly pendingSynthesisContext: PendingSynthesisContext | null;
   readonly synthesisHandoffNotice: string | null;
   readonly pendingJumpLocation: PendingJumpLocation | null;
@@ -584,6 +606,14 @@ export interface WorkbenchState {
     readonly cardIds?: readonly string[];
   }) => PendingSynthesisContext | null;
   clearPendingSynthesisContext: () => void;
+  openL1ExtractConsent: (scope: L1ExtractionScopeUi) => Promise<void>;
+  closeL1ExtractConsent: () => void;
+  retryL1ExtractPlan: () => Promise<void>;
+  confirmL1Extract: () => Promise<boolean>;
+  setL1AutoExtractLocalOnly: (enabled: boolean) => void;
+  answerQcceHitsFromL0Now: () => void;
+  extractQcceHitDocs: () => Promise<void>;
+  dismissQcceExtractPrompt: () => void;
   toggleAgentTerminal: () => void;
   setPtyCapabilityApproved: (approved: boolean) => void;
   openPtySession: (
@@ -2629,6 +2659,7 @@ export function createWorkbenchStore(
   let latestVaultGrepReqSeq = 0;
   let latestGraphProjectReqSeq = 0;
   let latestQcceQueryReqSeq = 0;
+  let latestL1PlanReqSeq = 0;
   let nextSynthesisSeq = 0;
   let nextAgentSeq = 0;
   let externalChangeQueue: Promise<void> = Promise.resolve();
@@ -3024,6 +3055,72 @@ export function createWorkbenchStore(
   let set!: StoreApi<WorkbenchState>["setState"];
   let get!: StoreApi<WorkbenchState>["getState"];
 
+  const loadL1ExtractionPlanForScope = async (
+    scope: L1ExtractionScopeUi,
+  ): Promise<void> => {
+    const planSeq = ++latestL1PlanReqSeq;
+    const state = get();
+    const airGapped = state.privacyCostSettings.airGapped;
+    const { provider } = resolveActiveExtractionProvider(
+      state.profile,
+      state.activePluginContributions,
+      state.agentSelectedProviderId,
+      airGapped,
+    );
+    set({
+      l1ExtractPlanLoading: true,
+      l1ExtractPlanError: null,
+      l1ExtractPlan: null,
+      l1ExtractProviderConfigured: true,
+    });
+    const bridge = getKveriaBridge();
+    try {
+      if (
+        bridge?.vaultExtractPlan !== undefined &&
+        state.activeVault !== null
+      ) {
+        const scopeRequest = buildVaultExtractScopeRequest(scope);
+        const res = await bridge.vaultExtractPlan({
+          vaultId: state.activeVault.id,
+          ...(scopeRequest !== undefined ? { scope: scopeRequest } : {}),
+          provider,
+        });
+        if (planSeq !== latestL1PlanReqSeq) {
+          return;
+        }
+        set({
+          l1ExtractPlan: res.plan,
+          l1ExtractPlanLoading: false,
+          l1ExtractProviderConfigured: res.providerConfigured,
+        });
+        return;
+      }
+      const fallbackPlan = buildFallbackL1ExtractionPlan({
+        scope,
+        explorerNodes: state.explorerSources,
+        evidenceCards: state.evidenceCards,
+        provider,
+        locale: state.locale,
+      });
+      if (planSeq !== latestL1PlanReqSeq) {
+        return;
+      }
+      set({
+        l1ExtractPlan: fallbackPlan,
+        l1ExtractPlanLoading: false,
+        l1ExtractProviderConfigured: true,
+      });
+    } catch (error: unknown) {
+      if (planSeq !== latestL1PlanReqSeq) {
+        return;
+      }
+      set({
+        l1ExtractPlanLoading: false,
+        l1ExtractPlanError: sanitizeUserErrorMessage(error, get().locale),
+      });
+    }
+  };
+
   return createStore<WorkbenchState>((setFn, getFn) => {
     set = setFn;
     get = getFn;
@@ -3090,6 +3187,20 @@ export function createWorkbenchStore(
       qcceAsOfCommitSeq: null,
       qcceHeadCommitSeq: null,
       qcceHorizon: null,
+      qcceUnextractedMatchedDocIds: [],
+      l1HitExtractPlan: null,
+      l1ExtractHitsLoading: false,
+      l1ExtractPromptDismissed: false,
+      l1ExtractDialogOpen: false,
+      l1ExtractScope: null,
+      l1ExtractPlan: null,
+      l1ExtractPlanLoading: false,
+      l1ExtractPlanError: null,
+      l1ExtractProviderConfigured: true,
+      l1ExtractRunning: false,
+      l1ExtractError: null,
+      l1ExtractNotice: null,
+      l1AutoExtractLocalOnly: false,
       pendingSynthesisContext: null,
       synthesisHandoffNotice: null,
       pendingJumpLocation: null,
@@ -8712,6 +8823,10 @@ export function createWorkbenchStore(
           qcceAsOfCommitSeq: null,
           qcceHeadCommitSeq: null,
           qcceHorizon: null,
+          qcceUnextractedMatchedDocIds: [],
+          l1HitExtractPlan: null,
+          l1ExtractHitsLoading: false,
+          l1ExtractPromptDismissed: false,
           evidenceCards: seededCards,
           groundedCardCount: countGroundedEvidenceCards(seededCards),
         });
@@ -8739,6 +8854,10 @@ export function createWorkbenchStore(
             qcceCoverageTier: null,
             qcceDegradedToL0KeywordOnly: false,
             qcceL0FallbackNotice: null,
+            qcceUnextractedMatchedDocIds: [],
+            l1HitExtractPlan: null,
+            l1ExtractHitsLoading: false,
+            l1ExtractPromptDismissed: false,
           });
           return null;
         }
@@ -8822,6 +8941,37 @@ export function createWorkbenchStore(
                 ? response.horizon
                 : (asOf ?? maxRevealOrdinal ?? null);
 
+            const unextractedIds =
+              response.unextractedMatchedDocIds ??
+              response.qcce?.coverage?.unextractedMatchedDocIds ??
+              [];
+            let hitExtractPlan = response.l1ExtractPlan ?? null;
+            if (
+              unextractedIds.length > 0 &&
+              hitExtractPlan === null &&
+              bridge.vaultExtractPlan !== undefined
+            ) {
+              try {
+                const extractionProvider = resolveActiveExtractionProvider(
+                  state.profile,
+                  state.activePluginContributions,
+                  state.agentSelectedProviderId,
+                  state.privacyCostSettings.airGapped,
+                ).provider;
+                const planRes = await bridge.vaultExtractPlan({
+                  vaultId: state.activeVault.id,
+                  scope: { docIds: [...unextractedIds] },
+                  provider: extractionProvider,
+                });
+                if (reqSeq !== latestQcceQueryReqSeq) {
+                  return null;
+                }
+                hitExtractPlan = planRes.plan;
+              } catch {
+                hitExtractPlan = null;
+              }
+            }
+
             set({
               qcceLoading: false,
               qcceError: null,
@@ -8833,6 +8983,10 @@ export function createWorkbenchStore(
               qcceAsOfCommitSeq: asOfSeq,
               qcceHeadCommitSeq: headSeq,
               qcceHorizon: horizon,
+              qcceUnextractedMatchedDocIds: unextractedIds,
+              l1HitExtractPlan: hitExtractPlan,
+              l1ExtractHitsLoading: false,
+              l1ExtractPromptDismissed: false,
               evidenceCards: mappedCards,
               groundedCardCount: countGroundedEvidenceCards(mappedCards),
             });
@@ -8868,6 +9022,37 @@ export function createWorkbenchStore(
           const fallbackNotice = t.qcceL0FallbackBanner;
           const asOfSeq = maxRevealOrdinal ?? 0;
           const horizon = asOf ?? maxRevealOrdinal ?? null;
+          const fallbackUnextractedIds = [
+            ...new Set(
+              fallbackCards
+                .filter((card) => card.origin === "l0-fts5")
+                .map((card) => card.sourceId),
+            ),
+          ];
+          let fallbackHitPlan: L1ExtractionBatchPlan | null = null;
+          if (fallbackUnextractedIds.length > 0) {
+            try {
+              const extractionProvider = resolveActiveExtractionProvider(
+                state.profile,
+                state.activePluginContributions,
+                state.agentSelectedProviderId,
+                state.privacyCostSettings.airGapped,
+              ).provider;
+              fallbackHitPlan = buildFallbackL1ExtractionPlan({
+                scope: {
+                  kind: "query-hits",
+                  label: fallbackUnextractedIds.length.toString(),
+                  docIds: fallbackUnextractedIds,
+                },
+                explorerNodes: state.explorerSources,
+                evidenceCards: fallbackCards,
+                provider: extractionProvider,
+                locale: state.locale,
+              });
+            } catch {
+              fallbackHitPlan = null;
+            }
+          }
 
           set({
             qcceLoading: false,
@@ -8880,6 +9065,10 @@ export function createWorkbenchStore(
             qcceAsOfCommitSeq: asOfSeq,
             qcceHeadCommitSeq: 0,
             qcceHorizon: horizon,
+            qcceUnextractedMatchedDocIds: fallbackUnextractedIds,
+            l1HitExtractPlan: fallbackHitPlan,
+            l1ExtractHitsLoading: false,
+            l1ExtractPromptDismissed: false,
             evidenceCards: fallbackCards,
             groundedCardCount: countGroundedEvidenceCards(fallbackCards),
           });
@@ -8974,6 +9163,189 @@ export function createWorkbenchStore(
           pendingSynthesisContext: null,
           synthesisHandoffNotice: null,
         });
+      },
+
+      openL1ExtractConsent: async (scope) => {
+        latestL1PlanReqSeq += 1;
+        set({
+          l1ExtractDialogOpen: true,
+          l1ExtractScope: scope,
+          l1ExtractPlan: null,
+          l1ExtractPlanLoading: true,
+          l1ExtractPlanError: null,
+          l1ExtractError: null,
+          l1ExtractNotice: null,
+        });
+        await loadL1ExtractionPlanForScope(scope);
+      },
+
+      closeL1ExtractConsent: () => {
+        if (get().l1ExtractRunning) {
+          return;
+        }
+        latestL1PlanReqSeq += 1;
+        set({
+          l1ExtractDialogOpen: false,
+          l1ExtractScope: null,
+          l1ExtractPlan: null,
+          l1ExtractPlanLoading: false,
+          l1ExtractPlanError: null,
+          l1ExtractError: null,
+        });
+      },
+
+      retryL1ExtractPlan: async () => {
+        const scope = get().l1ExtractScope;
+        if (scope === null) {
+          return;
+        }
+        await loadL1ExtractionPlanForScope(scope);
+      },
+
+      confirmL1Extract: async () => {
+        const state = get();
+        const scope = state.l1ExtractScope;
+        const plan = state.l1ExtractPlan;
+        const t = getWorkbenchTranslations(state.locale);
+        if (
+          scope === null ||
+          plan === null ||
+          state.l1ExtractRunning ||
+          plan.totalDocuments === 0
+        ) {
+          return false;
+        }
+        const bridge = getKveriaBridge();
+        const { provider } = resolveActiveExtractionProvider(
+          state.profile,
+          state.activePluginContributions,
+          state.agentSelectedProviderId,
+          state.privacyCostSettings.airGapped,
+        );
+        set({ l1ExtractRunning: true, l1ExtractError: null });
+        try {
+          if (
+            bridge?.vaultExtractRun !== undefined &&
+            state.activeVault !== null
+          ) {
+            const scopeRequest = buildVaultExtractScopeRequest(scope);
+            const res = await bridge.vaultExtractRun({
+              vaultId: state.activeVault.id,
+              ...(scopeRequest !== undefined ? { scope: scopeRequest } : {}),
+              provider,
+              confirmed: true,
+              trigger:
+                scope.kind === "query-hits" || scope.kind === "docs"
+                  ? "on-demand"
+                  : "batch",
+            });
+            const processedSet = new Set(res.processedDocIds);
+            const notice = t.l1ExtractResultNoticeFormat
+              .replace("{processed}", String(res.processedDocIds.length))
+              .replace("{failed}", String(res.failedDocs.length));
+            set((prev) => {
+              const remaining = prev.qcceUnextractedMatchedDocIds.filter(
+                (docId) => !processedSet.has(docId),
+              );
+              return {
+                l1ExtractRunning: false,
+                l1ExtractDialogOpen: false,
+                l1ExtractScope: null,
+                l1ExtractPlan: null,
+                l1ExtractPlanError: null,
+                l1ExtractNotice: notice,
+                qcceUnextractedMatchedDocIds: remaining,
+                l1HitExtractPlan:
+                  remaining.length === 0 ? null : prev.l1HitExtractPlan,
+                l1ExtractPromptDismissed:
+                  remaining.length === 0
+                    ? false
+                    : prev.l1ExtractPromptDismissed,
+              };
+            });
+            return res.status === "completed" || res.processedDocIds.length > 0;
+          }
+
+          const processedDocIds = plan.documents.map((doc) => doc.docId);
+          const processedSet = new Set(processedDocIds);
+          const notice = t.l1ExtractResultNoticeFormat
+            .replace("{processed}", String(processedDocIds.length))
+            .replace("{failed}", "0");
+          set((prev) => {
+            const remaining = prev.qcceUnextractedMatchedDocIds.filter(
+              (docId) => !processedSet.has(docId),
+            );
+            return {
+              l1ExtractRunning: false,
+              l1ExtractDialogOpen: false,
+              l1ExtractScope: null,
+              l1ExtractPlan: null,
+              l1ExtractPlanError: null,
+              l1ExtractNotice: notice,
+              qcceUnextractedMatchedDocIds: remaining,
+              l1HitExtractPlan:
+                remaining.length === 0 ? null : prev.l1HitExtractPlan,
+              l1ExtractPromptDismissed:
+                remaining.length === 0 ? false : prev.l1ExtractPromptDismissed,
+            };
+          });
+          return true;
+        } catch (error: unknown) {
+          set({
+            l1ExtractRunning: false,
+            l1ExtractError: sanitizeUserErrorMessage(error, get().locale),
+          });
+          return false;
+        }
+      },
+
+      setL1AutoExtractLocalOnly: (enabled) => {
+        const state = get();
+        if (!enabled) {
+          set({ l1AutoExtractLocalOnly: false });
+          return;
+        }
+        const plan = state.l1ExtractPlan ?? state.l1HitExtractPlan;
+        const freeLocal =
+          plan !== null
+            ? plan.isFreeLocalModel
+            : canAutoExtractWithActiveProvider(
+                state.profile,
+                state.activePluginContributions,
+                state.agentSelectedProviderId,
+                state.privacyCostSettings.airGapped,
+              );
+        set({ l1AutoExtractLocalOnly: freeLocal });
+      },
+
+      answerQcceHitsFromL0Now: () => {
+        set({ l1ExtractPromptDismissed: true });
+      },
+
+      extractQcceHitDocs: async () => {
+        const state = get();
+        const ids = state.qcceUnextractedMatchedDocIds;
+        if (ids.length === 0) {
+          return;
+        }
+        const t = getWorkbenchTranslations(state.locale);
+        set({ l1ExtractHitsLoading: true });
+        try {
+          await get().openL1ExtractConsent({
+            kind: "query-hits",
+            label: t.l1ExtractScopeQueryHitsLabel.replace(
+              "{count}",
+              String(ids.length),
+            ),
+            docIds: [...ids],
+          });
+        } finally {
+          set({ l1ExtractHitsLoading: false });
+        }
+      },
+
+      dismissQcceExtractPrompt: () => {
+        set({ l1ExtractPromptDismissed: true });
       },
 
       toggleAgentTerminal: () => {

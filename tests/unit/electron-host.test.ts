@@ -339,6 +339,8 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       "updateProfile",
       "updateVaultAttachmentSettings",
       "updateVaultSettings",
+      "vaultExtractPlan",
+      "vaultExtractRun",
       "vaultGrep",
       "writePty",
     ]);
