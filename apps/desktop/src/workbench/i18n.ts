@@ -630,6 +630,27 @@ export interface WorkbenchTranslationCatalog {
   readonly agentGoalLabel: string;
   readonly agentSkillsLabel: string;
   readonly agentSynthesizeWithPromptButton: string;
+  readonly externalReloadNotice: string;
+  readonly externalRelocatedNotice: string;
+  readonly externalConflictBannerTitle: string;
+  readonly externalConflictBannerBody: string;
+  readonly externalConflictActionDiff: string;
+  readonly externalConflictActionReload: string;
+  readonly externalConflictActionOverwrite: string;
+  readonly externalConflictActionSaveCopy: string;
+  readonly externalConflictDiffRegionLabel: string;
+  readonly externalConflictDiffLocalLabel: string;
+  readonly externalConflictDiffDiskLabel: string;
+  readonly externalConflictDiffUnavailable: string;
+  readonly externalConflictDiffIdentical: string;
+  readonly externalConflictDiffTruncatedNotice: string;
+  readonly externalConflictReloadedNotice: string;
+  readonly externalConflictSavedCopyNotice: string;
+  readonly externalDeletedBannerTitle: string;
+  readonly externalDeletedBannerBody: string;
+  readonly externalDeletedSaveBackButton: string;
+  readonly externalDeletedCloseButton: string;
+  readonly externalDeletedRestoredNotice: string;
 }
 
 /** Explicit `en` / `zh-CN` dictionary with 100% key parity for workbench UX. */
@@ -1341,6 +1362,32 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     agentGoalLabel: "Goal",
     agentSkillsLabel: "Skills",
     agentSynthesizeWithPromptButton: "Send Synthesis",
+    externalReloadNotice: "Reloaded from disk",
+    externalRelocatedNotice: "Note relocated on disk",
+    externalConflictBannerTitle: "External change conflict",
+    externalConflictBannerBody:
+      "This file changed on disk while you have unsaved edits. Auto-save is paused until you resolve it.",
+    externalConflictActionDiff: "Diff",
+    externalConflictActionReload: "Reload from disk",
+    externalConflictActionOverwrite: "Overwrite disk",
+    externalConflictActionSaveCopy: "Save as copy",
+    externalConflictDiffRegionLabel: "Local vs. disk line diff",
+    externalConflictDiffLocalLabel: "Local buffer",
+    externalConflictDiffDiskLabel: "Disk version",
+    externalConflictDiffUnavailable:
+      "Disk preview unavailable until file is readable.",
+    externalConflictDiffIdentical:
+      "Local buffer and disk content are identical.",
+    externalConflictDiffTruncatedNotice:
+      "Showing first {shown} of {total} diff lines.",
+    externalConflictReloadedNotice: "Reloaded latest disk version",
+    externalConflictSavedCopyNotice: "Saved conflict copy",
+    externalDeletedBannerTitle: "File removed on disk",
+    externalDeletedBannerBody:
+      "This note no longer exists on disk. Your in-memory buffer is kept safe and auto-save is paused.",
+    externalDeletedSaveBackButton: "Save back to disk",
+    externalDeletedCloseButton: "Close",
+    externalDeletedRestoredNotice: "Saved note back to disk",
   },
   "zh-CN": {
     explorerSectionLabel: "Vault 源文件与文件夹",
@@ -2023,6 +2070,30 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     agentGoalLabel: "目标",
     agentSkillsLabel: "技能",
     agentSynthesizeWithPromptButton: "发送综合分析",
+    externalReloadNotice: "已从磁盘重新加载",
+    externalRelocatedNotice: "笔记已在磁盘中移动并更新路径",
+    externalConflictBannerTitle: "检测到外部修改冲突",
+    externalConflictBannerBody:
+      "此文件在磁盘上已被外部修改，且当前存在未保存的编辑。自动保存已暂停，请先处理冲突。",
+    externalConflictActionDiff: "查看差异",
+    externalConflictActionReload: "从磁盘重新加载",
+    externalConflictActionOverwrite: "覆盖磁盘文件",
+    externalConflictActionSaveCopy: "另存为副本",
+    externalConflictDiffRegionLabel: "本地与磁盘内容逐行对比",
+    externalConflictDiffLocalLabel: "本地缓冲区",
+    externalConflictDiffDiskLabel: "磁盘版本",
+    externalConflictDiffUnavailable: "暂时无法读取磁盘内容进行对比。",
+    externalConflictDiffIdentical: "本地缓冲区与磁盘文件内容一致。",
+    externalConflictDiffTruncatedNotice:
+      "仅显示前 {shown} 行差异（共 {total} 行）。",
+    externalConflictReloadedNotice: "已重新加载最新磁盘版本",
+    externalConflictSavedCopyNotice: "已保存冲突副本",
+    externalDeletedBannerTitle: "磁盘上的文件已被移除",
+    externalDeletedBannerBody:
+      "此笔记在磁盘上已不存在。当前内存中的内容已安全保留，自动保存已暂停。",
+    externalDeletedSaveBackButton: "重新保存到磁盘",
+    externalDeletedCloseButton: "关闭标签页",
+    externalDeletedRestoredNotice: "已将笔记重新保存到磁盘",
   },
 };
 

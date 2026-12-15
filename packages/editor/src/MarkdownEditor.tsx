@@ -7,7 +7,12 @@ import {
   syntaxHighlighting,
 } from "@codemirror/language";
 import { search, searchKeymap } from "@codemirror/search";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import {
+  Annotation,
+  Compartment,
+  EditorState,
+  type Extension,
+} from "@codemirror/state";
 import { EditorView, keymap, lineNumbers } from "@codemirror/view";
 import type { LocaleId } from "@kveria/core";
 import {
@@ -47,6 +52,7 @@ export interface MarkdownFormatTransaction {
 /** Props accepted by `MarkdownEditor`. */
 export interface MarkdownEditorProps {
   readonly value: string;
+  readonly documentKey?: string | null;
   readonly locale: LocaleId;
   readonly livePreviewEnabled?: boolean;
   readonly vimEnabled?: boolean;
@@ -71,6 +77,39 @@ export interface MarkdownEditorProps {
   readonly onViewReady?: (view: EditorView | null) => void;
   readonly onPasteOrDropAttachment?: EditorPasteOrDropAttachmentHandler;
   readonly resolveImageUrl?: EditorImageUrlResolver;
+}
+
+const externalSyncAnnotation = Annotation.define<boolean>();
+
+function computeMinimalTextChange(
+  previousText: string,
+  nextText: string,
+): { readonly from: number; readonly to: number; readonly insert: string } {
+  const prevLen = previousText.length;
+  const nextLen = nextText.length;
+  const minLen = Math.min(prevLen, nextLen);
+  let prefix = 0;
+  while (
+    prefix < minLen &&
+    previousText.charCodeAt(prefix) === nextText.charCodeAt(prefix)
+  ) {
+    prefix += 1;
+  }
+
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix &&
+    previousText.charCodeAt(prevLen - 1 - suffix) ===
+      nextText.charCodeAt(nextLen - 1 - suffix)
+  ) {
+    suffix += 1;
+  }
+
+  return {
+    from: prefix,
+    to: prevLen - suffix,
+    insert: nextText.slice(prefix, nextLen - suffix),
+  };
 }
 
 const AUTO_PAIR_MAP: Readonly<Record<string, string>> = {
@@ -450,6 +489,7 @@ export function dispatchMarkdownFormat(
  */
 export function MarkdownEditor({
   value,
+  documentKey,
   locale,
   livePreviewEnabled = true,
   vimEnabled = false,
@@ -510,6 +550,7 @@ export function MarkdownEditor({
     onToggleLivePreview !== undefined ? livePreviewEnabled : localLivePreview;
   const [slashMenuOpen, setSlashMenuOpen] = useState(false);
   const slashTriggerPosRef = useRef<number | null>(null);
+  const prevDocumentKeyRef = useRef<string | null | undefined>(documentKey);
   const initialMountConfigRef = useRef({
     value,
     livePreview: effectiveLivePreview,
@@ -661,7 +702,10 @@ export function MarkdownEditor({
           }),
         ),
         EditorView.updateListener.of((update) => {
-          if (update.docChanged) {
+          const isExternalSync = update.transactions.some(
+            (tr) => tr.annotation(externalSyncAnnotation) === true,
+          );
+          if (update.docChanged && !isExternalSync) {
             const nextDoc = update.state.doc.toString();
             callbacksRef.current.onChange?.(nextDoc);
             const head = update.state.selection.main.head;
@@ -709,12 +753,85 @@ export function MarkdownEditor({
     if (view === null) {
       return;
     }
-    if (value !== view.state.doc.toString()) {
+    const isSameDocument = prevDocumentKeyRef.current === documentKey;
+    prevDocumentKeyRef.current = documentKey;
+
+    const currentDoc = view.state.doc.toString();
+    if (value === currentDoc) {
+      return;
+    }
+
+    if (!isSameDocument) {
       view.dispatch({
         changes: { from: 0, to: view.state.doc.length, insert: value },
+        selection: { anchor: 0, head: 0 },
+        annotations: externalSyncAnnotation.of(true),
+      });
+      view.scrollDOM.scrollTop = 0;
+      view.scrollDOM.scrollLeft = 0;
+      return;
+    }
+
+    const prevSelection = view.state.selection.main;
+    const prevScrollTop = view.scrollDOM.scrollTop;
+    const prevScrollLeft = view.scrollDOM.scrollLeft;
+    const ancestorScrolls: Array<{
+      readonly el: HTMLElement;
+      readonly top: number;
+      readonly left: number;
+    }> = [];
+    let cursorEl: HTMLElement | null = hostRef.current?.parentElement ?? null;
+    while (cursorEl !== null) {
+      if (
+        cursorEl.scrollHeight > cursorEl.clientHeight ||
+        cursorEl.scrollTop > 0 ||
+        cursorEl.scrollLeft > 0
+      ) {
+        ancestorScrolls.push({
+          el: cursorEl,
+          top: cursorEl.scrollTop,
+          left: cursorEl.scrollLeft,
+        });
+      }
+      cursorEl = cursorEl.parentElement;
+    }
+
+    const diff = computeMinimalTextChange(currentDoc, value);
+    const nextLength = value.length;
+    const clampedAnchor = Math.max(
+      0,
+      Math.min(nextLength, prevSelection.anchor),
+    );
+    const clampedHead = Math.max(0, Math.min(nextLength, prevSelection.head));
+
+    view.dispatch({
+      changes: diff,
+      selection: { anchor: clampedAnchor, head: clampedHead },
+      scrollIntoView: false,
+      annotations: externalSyncAnnotation.of(true),
+    });
+
+    const restoreScroll = (): void => {
+      view.scrollDOM.scrollTop = prevScrollTop;
+      view.scrollDOM.scrollLeft = prevScrollLeft;
+      for (const snap of ancestorScrolls) {
+        snap.el.scrollTop = snap.top;
+        snap.el.scrollLeft = snap.left;
+      }
+    };
+    const scheduledKey = documentKey;
+    restoreScroll();
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => {
+        if (
+          viewRef.current === view &&
+          prevDocumentKeyRef.current === scheduledKey
+        ) {
+          restoreScroll();
+        }
       });
     }
-  }, [value]);
+  }, [value, documentKey]);
 
   useEffect(() => {
     const view = viewRef.current;

@@ -861,6 +861,71 @@ export interface GraphProjectResponse {
   readonly commits: readonly GraphCommitSummary[];
 }
 
+/** Coalesced filesystem action emitted by `onVaultExternalChange`. */
+export type VaultExternalChangeActionUi = "modified" | "added" | "removed";
+
+/** Coalesced filesystem change item carried inside `VaultExternalChangeEventUi`. */
+export interface VaultExternalChangeItemUi {
+  readonly sourceRefId: string;
+  readonly canonicalPath: string;
+  readonly action: VaultExternalChangeActionUi;
+  readonly osFileId: string | null;
+  readonly firstTimestampMs: number;
+  readonly lastTimestampMs: number;
+}
+
+/** Reconciliation action kind reported inside `VaultExternalChangeReconcileUi`. */
+export type VaultExternalReconcileActionKindUi =
+  | "unchanged"
+  | "added"
+  | "edited"
+  | "relocated"
+  | "moved-and-edited"
+  | "source-offline"
+  | "missing-pending"
+  | "retracted"
+  | "restored";
+
+/** Per-document change entry produced by `reconcileVault` and forwarded over IPC. */
+export interface VaultExternalReconcileChangeItemUi {
+  readonly action: VaultExternalReconcileActionKindUi;
+  readonly docId: string;
+  readonly sourceRefId: string;
+  readonly relativePath: string;
+  readonly previousSourceRefId?: string;
+  readonly previousRelativePath?: string;
+  readonly oldPath?: string;
+  readonly newPath?: string;
+}
+
+/** Explicit relocated path pair summary optionally carried in external-change payloads. */
+export interface VaultExternalRelocationPairUi {
+  readonly oldPath: string;
+  readonly newPath: string;
+  readonly sourceRefId: string;
+  readonly previousSourceRefId?: string;
+  readonly docId: string;
+  readonly movedAndEdited?: boolean;
+}
+
+/** Reconciliation summary attached to `VaultExternalChangeEventUi`. */
+export interface VaultExternalChangeReconcileUi {
+  readonly vaultId?: string;
+  readonly dryRun?: boolean;
+  readonly offlineSourceIds?: readonly string[];
+  readonly changes?: readonly VaultExternalReconcileChangeItemUi[];
+  readonly relocated?: readonly VaultExternalRelocationPairUi[];
+}
+
+/** Push event emitted on `kveria:vault:externalChange` after coalesced watcher reconciliation. */
+export interface VaultExternalChangeEventUi {
+  readonly vaultId: string;
+  readonly events: readonly VaultExternalChangeItemUi[];
+  readonly affectedSourceRefIds: readonly string[];
+  readonly reconcile?: VaultExternalChangeReconcileUi;
+  readonly timestamp: string;
+}
+
 /** Structural subset of the Electron preload bridge accessed safely in browser code. */
 export interface KveriaRendererBridge {
   readonly resolvePaths?: () => Promise<{
@@ -1572,19 +1637,7 @@ export interface KveriaRendererBridge {
     listener: (event: { readonly maximized: boolean }) => void,
   ) => () => void;
   readonly onVaultExternalChange?: (
-    listener: (event: {
-      readonly vaultId: string;
-      readonly events: readonly {
-        readonly sourceRefId: string;
-        readonly canonicalPath: string;
-        readonly action: "modified" | "added" | "removed";
-        readonly osFileId: string | null;
-        readonly firstTimestampMs: number;
-        readonly lastTimestampMs: number;
-      }[];
-      readonly affectedSourceRefIds: readonly string[];
-      readonly timestamp: string;
-    }) => void,
+    listener: (event: VaultExternalChangeEventUi) => void,
   ) => () => void;
   readonly onVaultWatcherStatus?: (
     listener: (event: {

@@ -2606,4 +2606,576 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });
+
+  test("13. KVR-0059: external clean hot-reload preserves CodeMirror cursor/scroll, dirty 4-action conflict banner, and deleted-tab Save back / Close", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page);
+
+    await page.addInitScript(() => {
+      const extListeners = new Set<(event: Record<string, unknown>) => void>();
+      const initialLines = Array.from(
+        { length: 60 },
+        (_, idx) => `Line ${idx + 1}: Quickstart deterministic scroll anchor`,
+      ).join("\n");
+      const files = new Map<string, { content: string; sha256: string }>([
+        [
+          "/mock-vault/notes/quickstart-note.md",
+          {
+            content: `# Quickstart Note\n${initialLines}\n`,
+            sha256: "sha-v1",
+          },
+        ],
+        [
+          "/mock-vault/notes/second-note.md",
+          {
+            content: "# Second Note\nSibling tab content.\n",
+            sha256: "sha-second-1",
+          },
+        ],
+      ]);
+
+      let shaSeq = 1;
+      const nextSha = (tag: string): string => {
+        shaSeq += 1;
+        return `sha-${tag}-${shaSeq}`;
+      };
+
+      const host = window as unknown as {
+        kveria?: Record<string, unknown>;
+        __kveriaExternalSim?: {
+          setDiskFile: (path: string, content: string) => string;
+          deleteDiskFile: (path: string) => void;
+          emitExternalChange: (event: Record<string, unknown>) => void;
+          readDiskFile: (path: string) => string | null;
+        };
+      };
+      const bridge = host.kveria;
+      if (bridge === undefined) {
+        return;
+      }
+
+      const quickstartManifest = {
+        schemaVersion: 1,
+        id: "quickstart",
+        name: "Quickstart Vault",
+        createdAt: "2026-12-15T08:00:00.000Z",
+        relocationHint: "prompt",
+        sources: [
+          {
+            id: "notes",
+            label: "Notes",
+            rootUri: "/mock-vault/notes",
+            access: "read-write",
+            includeGlobs: ["**/*.md"],
+            excludeGlobs: [],
+          },
+        ],
+      };
+
+      bridge.completeOnboarding = (input: {
+        readonly locale: "en" | "zh-CN";
+        readonly theme: "system" | "light" | "dark";
+        readonly createQuickstart: boolean;
+      }) =>
+        Promise.resolve({
+          paths: { profilesDir: "/mock-config/profiles" },
+          profile: {
+            schemaVersion: 1,
+            id: "default",
+            locale: input.locale,
+            theme: input.theme,
+            vimPreviewEnabled: false,
+            recentVaultIds: input.createQuickstart ? ["quickstart"] : [],
+            providers: [],
+            keymapOverrides: {},
+          },
+          quickstartVault: input.createQuickstart ? quickstartManifest : null,
+        });
+
+      bridge.createQuickstartVault = () =>
+        Promise.resolve({
+          manifest: quickstartManifest,
+          manifestPath: "/mock-vault/quickstart.vault.jsonc",
+        });
+
+      bridge.scanVaultTree = () => {
+        const children = [...files.keys()].sort().map((filePath) => {
+          const name = filePath.split("/").pop() ?? "note.md";
+          return {
+            id: `node:notes:${name}`,
+            parentId: "source:notes",
+            name,
+            path: filePath,
+            kind: "note",
+            status: "synced",
+            sourceRefId: "notes",
+            access: "read-write",
+          };
+        });
+        return Promise.resolve({
+          vaultId: "quickstart",
+          nodes: [
+            {
+              id: "source:notes",
+              parentId: null,
+              name: "Notes",
+              path: "/mock-vault/notes",
+              kind: "folder",
+              status: "synced",
+              sourceRefId: "notes",
+              access: "read-write",
+              expanded: true,
+              children,
+            },
+          ],
+        });
+      };
+
+      bridge.readNote = (req: { readonly filePath: string }) => {
+        const entry = files.get(req.filePath);
+        if (entry === undefined) {
+          return Promise.reject(
+            Object.assign(new Error(`Note not found: ${req.filePath}`), {
+              code: "FILE_NOT_FOUND",
+            }),
+          );
+        }
+        return Promise.resolve({
+          vaultId: "quickstart",
+          filePath: req.filePath,
+          content: entry.content,
+          byteSize: entry.content.length,
+          mtimeMs: Date.now(),
+          sha256: entry.sha256,
+        });
+      };
+
+      bridge.saveNote = (req: {
+        readonly filePath: string;
+        readonly content: string;
+        readonly expectedSha256?: string;
+      }) => {
+        const existing = files.get(req.filePath);
+        if (req.expectedSha256 !== undefined) {
+          if (existing === undefined) {
+            return Promise.resolve({
+              ok: false,
+              conflict: true,
+              code: "SAVE_CONFLICT",
+              reason: "file_missing",
+              vaultId: "quickstart",
+              filePath: req.filePath,
+              currentSha256: null,
+              diskExists: false,
+              reconciled: false,
+            });
+          }
+          if (existing.sha256 !== req.expectedSha256) {
+            return Promise.resolve({
+              ok: false,
+              conflict: true,
+              code: "SAVE_CONFLICT",
+              reason: "hash_mismatch",
+              vaultId: "quickstart",
+              filePath: req.filePath,
+              currentSha256: existing.sha256,
+              diskExists: true,
+              reconciled: false,
+            });
+          }
+        }
+        const sha = nextSha("save");
+        files.set(req.filePath, { content: req.content, sha256: sha });
+        return Promise.resolve({
+          ok: true,
+          conflict: false,
+          vaultId: "quickstart",
+          filePath: req.filePath,
+          byteSize: req.content.length,
+          sha256: sha,
+          reconciled: true,
+        });
+      };
+
+      bridge.createNote = (req: {
+        readonly parentDir?: string;
+        readonly fileName: string;
+        readonly content?: string;
+      }) => {
+        const dir = req.parentDir ?? "/mock-vault/notes";
+        const filePath = `${dir}/${req.fileName}`;
+        const content = req.content ?? "";
+        files.set(filePath, { content, sha256: nextSha("create") });
+        return Promise.resolve({
+          vaultId: "quickstart",
+          filePath,
+          sourceRefId: "notes",
+          relativePath: req.fileName,
+        });
+      };
+
+      bridge.onVaultExternalChange = (
+        listener: (event: Record<string, unknown>) => void,
+      ) => {
+        extListeners.add(listener);
+        return () => {
+          extListeners.delete(listener);
+        };
+      };
+
+      host.__kveriaExternalSim = {
+        setDiskFile(path, content) {
+          const sha = nextSha("ext");
+          files.set(path, { content, sha256: sha });
+          return sha;
+        },
+        deleteDiskFile(path) {
+          files.delete(path);
+        },
+        emitExternalChange(event) {
+          for (const listener of extListeners) {
+            listener(event);
+          }
+        },
+        readDiskFile(path) {
+          return files.get(path)?.content ?? null;
+        },
+      };
+    });
+
+    await completeOnboardingToQuickstart(page);
+
+    // 1) Move cursor mid-document and scroll editor down, then trigger clean external reload.
+    const cmContent = page.locator(".kveria-editor-viewport .cm-content");
+    await cmContent.click();
+    await cmContent.press("Control+Home");
+    for (let i = 0; i < 8; i += 1) {
+      await cmContent.press("ArrowDown");
+    }
+    for (let i = 0; i < 5; i += 1) {
+      await cmContent.press("ArrowRight");
+    }
+    const cursorOffsetBefore = await page
+      .getByTestId("kveria-k5-offset")
+      .innerText();
+    expect(cursorOffsetBefore).not.toMatch(/:\s*0$/);
+
+    const beforeMetrics = await page.evaluate(() => {
+      const viewport = document.querySelector(".kveria-editor-viewport");
+      let scroller: HTMLElement | null = viewport?.parentElement ?? null;
+      while (
+        scroller !== null &&
+        scroller.scrollHeight <= scroller.clientHeight
+      ) {
+        scroller = scroller.parentElement;
+      }
+      if (scroller === null) {
+        throw new Error("Missing scrollable container around MarkdownEditor");
+      }
+      scroller.scrollTop = 120;
+      return {
+        scrollTop: scroller.scrollTop,
+      };
+    });
+    expect(beforeMetrics.scrollTop).toBeGreaterThan(0);
+
+    await page.evaluate(() => {
+      const sim = (
+        window as unknown as {
+          __kveriaExternalSim?: {
+            setDiskFile: (path: string, content: string) => string;
+            emitExternalChange: (event: Record<string, unknown>) => void;
+          };
+        }
+      ).__kveriaExternalSim;
+      if (!sim) {
+        throw new Error("Missing __kveriaExternalSim");
+      }
+      const lines = Array.from(
+        { length: 60 },
+        (_, idx) => `Line ${idx + 1}: Quickstart deterministic scroll anchor`,
+      );
+      lines[55] = "Line 56: Appended externally from disk";
+      sim.setDiskFile(
+        "/mock-vault/notes/quickstart-note.md",
+        `# Quickstart Note\n${lines.join("\n")}\n`,
+      );
+      sim.emitExternalChange({
+        vaultId: "quickstart",
+        events: [
+          {
+            sourceRefId: "notes",
+            canonicalPath: "quickstart-note.md",
+            action: "modified",
+            osFileId: null,
+            firstTimestampMs: 1,
+            lastTimestampMs: 1,
+          },
+        ],
+        affectedSourceRefIds: ["notes"],
+        timestamp: "2026-12-15T08:05:00.000Z",
+      });
+    });
+
+    await expect(page.getByTestId("kveria-note-sync-notice")).toContainText(
+      "Reloaded from disk",
+    );
+    await expect(page.getByTestId("kveria-header-save-note")).toHaveAttribute(
+      "data-dirty",
+      "false",
+    );
+    const afterReloadMetrics = await page.evaluate(() => {
+      const viewport = document.querySelector(".kveria-editor-viewport");
+      const root = viewport?.shadowRoot ?? viewport;
+      let scroller: HTMLElement | null = viewport?.parentElement ?? null;
+      while (
+        scroller !== null &&
+        scroller.scrollHeight <= scroller.clientHeight
+      ) {
+        scroller = scroller.parentElement;
+      }
+      const docText = root?.querySelector(".cm-content")?.textContent ?? "";
+      return {
+        scrollTop: scroller?.scrollTop ?? 0,
+        hasExternalLine: docText.includes(
+          "Line 56: Appended externally from disk",
+        ),
+      };
+    });
+    expect(afterReloadMetrics.hasExternalLine).toBe(true);
+    expect(afterReloadMetrics.scrollTop).toBeGreaterThanOrEqual(80);
+    await expect(page.getByTestId("kveria-k5-offset")).toHaveText(
+      cursorOffsetBefore,
+    );
+
+    // 2) Dirty edit + external change -> 4-action conflict banner (Diff, Save as copy, Overwrite, Reload).
+    await cmContent.press("End");
+    await cmContent.type(" LOCAL-EDIT");
+    await expect(page.getByTestId("kveria-header-save-note")).toHaveAttribute(
+      "data-dirty",
+      "true",
+    );
+
+    await page.evaluate(() => {
+      const sim = (
+        window as unknown as {
+          __kveriaExternalSim: {
+            setDiskFile: (path: string, content: string) => string;
+            emitExternalChange: (event: Record<string, unknown>) => void;
+          };
+        }
+      ).__kveriaExternalSim;
+      sim.setDiskFile(
+        "/mock-vault/notes/quickstart-note.md",
+        "# Quickstart Note\nDisk conflicting content\n",
+      );
+      sim.emitExternalChange({
+        vaultId: "quickstart",
+        events: [
+          {
+            sourceRefId: "notes",
+            canonicalPath: "quickstart-note.md",
+            action: "modified",
+            osFileId: null,
+            firstTimestampMs: 2,
+            lastTimestampMs: 2,
+          },
+        ],
+        affectedSourceRefIds: ["notes"],
+        timestamp: "2026-12-15T08:06:00.000Z",
+      });
+    });
+
+    const conflictBanner = page.getByTestId("kveria-note-conflict-banner");
+    await expect(conflictBanner).toBeVisible();
+    await conflictBanner.getByTestId("kveria-conflict-action-diff").click();
+    const diffView = conflictBanner.getByTestId("kveria-conflict-diff-view");
+    await expect(diffView).toBeVisible();
+    await expect(diffView).toContainText("Disk conflicting content");
+
+    // Test Save as copy -> creates quickstart-note.conflict.md cleanly.
+    await conflictBanner
+      .getByTestId("kveria-conflict-action-save-copy")
+      .click();
+    await expect(page.getByTestId("kveria-note-sync-notice")).toContainText(
+      "quickstart-note.conflict.md",
+    );
+
+    // Trigger another dirty conflict on quickstart-note.md -> test Overwrite disk, then another -> Reload from disk.
+    await page
+      .getByTestId("kveria-vault-explorer")
+      .getByText("quickstart-note.md")
+      .first()
+      .click();
+    await cmContent.click();
+    await cmContent.type(" OVERWRITE-ME");
+    await page.evaluate(() => {
+      const sim = (
+        window as unknown as {
+          __kveriaExternalSim: {
+            setDiskFile: (path: string, content: string) => string;
+            emitExternalChange: (event: Record<string, unknown>) => void;
+          };
+        }
+      ).__kveriaExternalSim;
+      sim.setDiskFile(
+        "/mock-vault/notes/quickstart-note.md",
+        "# Quickstart Note\nDisk before overwrite\n",
+      );
+      sim.emitExternalChange({
+        vaultId: "quickstart",
+        events: [
+          {
+            sourceRefId: "notes",
+            canonicalPath: "quickstart-note.md",
+            action: "modified",
+            osFileId: null,
+            firstTimestampMs: 3,
+            lastTimestampMs: 3,
+          },
+        ],
+        affectedSourceRefIds: ["notes"],
+        timestamp: "2026-12-15T08:07:00.000Z",
+      });
+    });
+    await expect(conflictBanner).toBeVisible();
+    await conflictBanner
+      .getByTestId("kveria-conflict-action-overwrite")
+      .click();
+    await expect(conflictBanner).toHaveCount(0);
+    const savedDiskText = await page.evaluate(() =>
+      (
+        window as unknown as {
+          __kveriaExternalSim: {
+            readDiskFile: (path: string) => string | null;
+          };
+        }
+      ).__kveriaExternalSim.readDiskFile(
+        "/mock-vault/notes/quickstart-note.md",
+      ),
+    );
+    expect(savedDiskText).toContain("OVERWRITE-ME");
+
+    // Trigger dirty conflict and resolve via Reload from disk.
+    await cmContent.click();
+    await cmContent.type(" DISCARD-ON-RELOAD");
+    await page.evaluate(() => {
+      const sim = (
+        window as unknown as {
+          __kveriaExternalSim: {
+            setDiskFile: (path: string, content: string) => string;
+            emitExternalChange: (event: Record<string, unknown>) => void;
+          };
+        }
+      ).__kveriaExternalSim;
+      sim.setDiskFile(
+        "/mock-vault/notes/quickstart-note.md",
+        "# Quickstart Note\nReloaded OVERWRITE-ME baseline\n",
+      );
+      sim.emitExternalChange({
+        vaultId: "quickstart",
+        events: [
+          {
+            sourceRefId: "notes",
+            canonicalPath: "quickstart-note.md",
+            action: "modified",
+            osFileId: null,
+            firstTimestampMs: 4,
+            lastTimestampMs: 4,
+          },
+        ],
+        affectedSourceRefIds: ["notes"],
+        timestamp: "2026-12-15T08:07:30.000Z",
+      });
+    });
+    await expect(conflictBanner).toBeVisible();
+    await conflictBanner.getByTestId("kveria-conflict-action-reload").click();
+    await expect(conflictBanner).toHaveCount(0);
+    await expect(page.getByTestId("kveria-header-save-note")).toHaveAttribute(
+      "data-dirty",
+      "false",
+    );
+    await expect(cmContent).toContainText("Reloaded OVERWRITE-ME baseline");
+
+    // 3) External deletion -> keeps tab alive with [Save back to disk] and [Close].
+    await page.evaluate(() => {
+      const sim = (
+        window as unknown as {
+          __kveriaExternalSim: {
+            deleteDiskFile: (path: string) => void;
+            emitExternalChange: (event: Record<string, unknown>) => void;
+          };
+        }
+      ).__kveriaExternalSim;
+      sim.deleteDiskFile("/mock-vault/notes/quickstart-note.md");
+      sim.emitExternalChange({
+        vaultId: "quickstart",
+        events: [
+          {
+            sourceRefId: "notes",
+            canonicalPath: "quickstart-note.md",
+            action: "removed",
+            osFileId: null,
+            firstTimestampMs: 4,
+            lastTimestampMs: 4,
+          },
+        ],
+        affectedSourceRefIds: ["notes"],
+        timestamp: "2026-12-15T08:08:00.000Z",
+      });
+    });
+
+    const deletedBanner = page.getByTestId("kveria-note-deleted-banner");
+    await expect(deletedBanner).toBeVisible();
+    await deletedBanner.getByTestId("kveria-note-deleted-save-back").click();
+    await expect(deletedBanner).toHaveCount(0);
+    const restoredDiskText = await page.evaluate(() =>
+      (
+        window as unknown as {
+          __kveriaExternalSim: {
+            readDiskFile: (path: string) => string | null;
+          };
+        }
+      ).__kveriaExternalSim.readDiskFile(
+        "/mock-vault/notes/quickstart-note.md",
+      ),
+    );
+    expect(restoredDiskText).toContain("OVERWRITE-ME");
+
+    // Delete again and click [Close].
+    await page.evaluate(() => {
+      const sim = (
+        window as unknown as {
+          __kveriaExternalSim: {
+            deleteDiskFile: (path: string) => void;
+            emitExternalChange: (event: Record<string, unknown>) => void;
+          };
+        }
+      ).__kveriaExternalSim;
+      sim.deleteDiskFile("/mock-vault/notes/quickstart-note.md");
+      sim.emitExternalChange({
+        vaultId: "quickstart",
+        events: [
+          {
+            sourceRefId: "notes",
+            canonicalPath: "quickstart-note.md",
+            action: "removed",
+            osFileId: null,
+            firstTimestampMs: 5,
+            lastTimestampMs: 5,
+          },
+        ],
+        affectedSourceRefIds: ["notes"],
+        timestamp: "2026-12-15T08:09:00.000Z",
+      });
+    });
+    await expect(deletedBanner).toBeVisible();
+    await deletedBanner.getByTestId("kveria-note-deleted-close").click();
+    await expect(deletedBanner).toHaveCount(0);
+
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
 });

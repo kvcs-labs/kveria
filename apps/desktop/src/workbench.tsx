@@ -70,6 +70,7 @@ import {
   IconWindowRestore,
   LinkUpdateToastBanner,
   MapFoldersDialog,
+  NoteSyncBanner,
   ProfileAvatarBadge,
   RecoveryBar,
   SettingsDialog,
@@ -307,6 +308,9 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
     const unsubAgentEvent = bridge.onAgentEvent?.((event) => {
       stateActionsRef.current.handleAgentStreamEvent(event);
     });
+    const unsubVaultExternalChange = bridge.onVaultExternalChange?.((event) => {
+      void stateActionsRef.current.handleVaultExternalChange(event);
+    });
     const unsubDockBack = bridge.onPanelDockedBack?.((event) => {
       const current = stateActionsRef.current;
       if (event.restoreToLayout) {
@@ -341,6 +345,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
       unsubData?.();
       unsubExit?.();
       unsubAgentEvent?.();
+      unsubVaultExternalChange?.();
       unsubDockBack?.();
     };
   }, []);
@@ -760,10 +765,16 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
           : edT.vimModeNormal;
 
   useEffect(() => {
+    const activeBuffer =
+      state.activeNotePath !== null
+        ? state.noteBuffersByPath[state.activeNotePath]
+        : undefined;
     if (
       !state.editorBehavior.autoSave ||
       !state.noteDirty ||
       state.activeVault === null ||
+      activeBuffer?.externalConflict !== undefined ||
+      activeBuffer?.deletedOnDisk === true ||
       getKveriaBridge()?.saveNote === undefined
     ) {
       return;
@@ -778,6 +789,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
     state.activeDocumentText,
     state.activeNotePath,
     state.activeVault,
+    state.noteBuffersByPath,
   ]);
 
   const handleEmptyFolderAction = async (): Promise<void> => {
@@ -1608,8 +1620,54 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                       tab.notePath?.split(/[\\/]/).pop() ?? activeNoteTitle;
                     const isReadingMode =
                       state.editorBehavior.defaultViewMode === "reading";
+                    const syncBanner =
+                      resolvedNotePath !== null ? (
+                        <NoteSyncBanner
+                          locale={state.locale}
+                          noteTitle={
+                            resolvedTitle ??
+                            resolvedNotePath.split(/[\\/]/).pop() ??
+                            "Note"
+                          }
+                          deletedOnDisk={tabBuffer?.deletedOnDisk === true}
+                          conflict={tabBuffer?.externalConflict}
+                          localText={tabDocumentText}
+                          saving={state.savingNote}
+                          onToggleDiff={() => {
+                            void state.toggleNoteConflictDiff(resolvedNotePath);
+                          }}
+                          onReloadFromDisk={() => {
+                            void state.resolveNoteConflictReloadFromDisk(
+                              resolvedNotePath,
+                            );
+                          }}
+                          onOverwriteDisk={() => {
+                            void state.resolveNoteConflictOverwriteDisk(
+                              resolvedNotePath,
+                            );
+                          }}
+                          onSaveAsCopy={() => {
+                            void state.resolveNoteConflictSaveAsCopy(
+                              resolvedNotePath,
+                            );
+                          }}
+                          onSaveDeletedBack={() => {
+                            void state.saveDeletedNoteBackToDisk(
+                              resolvedNotePath,
+                            );
+                          }}
+                          onCloseDeletedTab={() => {
+                            state.closeDeletedNoteTab(
+                              resolvedNotePath,
+                              tab.key,
+                              hostId,
+                            );
+                          }}
+                        />
+                      ) : null;
                     return (
                       <div className="flex min-h-0 flex-1 flex-col">
+                        {syncBanner}
                         {isReadingMode ? (
                           <>
                             <div
@@ -1682,6 +1740,9 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                             </div>
                             <MarkdownEditor
                               value={tabDocumentText}
+                              documentKey={
+                                tabBuffer?.bufferId ?? resolvedNotePath
+                              }
                               locale={state.locale}
                               livePreviewEnabled={state.livePreviewEnabled}
                               vimEnabled={state.vimPreviewEnabled}
@@ -2258,6 +2319,18 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
             {vimBadgeText}
           </button>
 
+          {state.activeVault !== null && state.noteSaveNotice !== null && (
+            <span
+              role="status"
+              aria-live="polite"
+              data-testid="kveria-note-sync-notice"
+              className="kveria-statusbar-item"
+              style={{ color: "var(--accent-primary)" }}
+            >
+              {state.noteSaveNotice}
+            </span>
+          )}
+
           {state.activeVault !== null && (
             <button
               type="button"
@@ -2517,15 +2590,28 @@ export function FloatingWindowShell({
   ]);
 
   useEffect(() => {
-    if (typeof window === "undefined" || params.panel !== "agents") {
+    if (typeof window === "undefined") {
       return;
     }
     const bridge = getKveriaBridge();
-    const unsubAgent = bridge?.onAgentEvent?.((event) => {
-      floatingStateRef.current.handleAgentStreamEvent(event);
-    });
+    if (bridge === undefined) {
+      return;
+    }
+    const unsubAgent =
+      params.panel === "agents"
+        ? bridge.onAgentEvent?.((event) => {
+            floatingStateRef.current.handleAgentStreamEvent(event);
+          })
+        : undefined;
+    const unsubExternal =
+      params.panel === "notes"
+        ? bridge.onVaultExternalChange?.((event) => {
+            void floatingStateRef.current.handleVaultExternalChange(event);
+          })
+        : undefined;
     return () => {
       unsubAgent?.();
+      unsubExternal?.();
     };
   }, [params.panel]);
 
@@ -2557,13 +2643,19 @@ export function FloatingWindowShell({
   };
 
   const floatingNotePath = params.notePath ?? state.activeNotePath;
+  const floatingBuffer =
+    floatingNotePath !== null
+      ? state.noteBuffersByPath[floatingNotePath]
+      : undefined;
   const floatingBufferText =
     floatingNotePath !== null
-      ? (state.noteBuffersByPath[floatingNotePath]?.text ??
+      ? (floatingBuffer?.text ??
         findExplorerNodeByPath(state.explorerSources, floatingNotePath)
           ?.documentText ??
         state.activeDocumentText)
       : state.activeDocumentText;
+  const floatingNoteTitle =
+    params.notePath?.split(/[\\/]/).pop() ?? params.title;
 
   return (
     <div
@@ -2620,53 +2712,89 @@ export function FloatingWindowShell({
             : "flex min-h-0 flex-1 flex-col p-4"
         }
       >
-        {params.panel === "notes" &&
-          (state.editorBehavior.defaultViewMode === "reading" ? (
-            <StreamdownMathView
-              markdown={floatingBufferText}
-              locale={state.locale}
-              theme={state.theme}
-              noteTitle={params.notePath?.split(/[\\/]/).pop() ?? params.title}
-              showInlineTitle={state.editorBehavior.showInlineTitle}
-              resolveImageUrl={(rawSrc) =>
-                state.resolveEditorImageUrl(floatingNotePath, rawSrc)
-              }
-            />
-          ) : (
-            <MarkdownEditor
-              value={floatingBufferText}
-              locale={state.locale}
-              livePreviewEnabled={state.livePreviewEnabled}
-              vimEnabled={state.vimPreviewEnabled}
-              showLineNumbers={state.editorBehavior.showLineNumbers}
-              spellcheck={state.editorBehavior.spellcheck}
-              autoPairBrackets={state.editorBehavior.autoPairBrackets}
-              tabSize={state.editorBehavior.tabSize}
-              showInlineTitle={state.editorBehavior.showInlineTitle}
-              noteTitle={params.notePath?.split(/[\\/]/).pop() ?? params.title}
-              activeCitation={state.activeCitationSpan}
-              compressOversizedImages={state.compressOversizedImages}
-              onPasteOrDropAttachment={(attachment) =>
-                state.savePastedOrDroppedAttachment(
-                  floatingNotePath,
-                  attachment,
-                )
-              }
-              resolveImageUrl={(rawSrc) =>
-                state.resolveEditorImageUrl(floatingNotePath, rawSrc)
-              }
-              onChange={(nextText) =>
-                state.setNoteBufferText(floatingNotePath, nextText)
-              }
-              onToggleLivePreview={(enabled) =>
-                state.setLivePreviewEnabled(enabled)
-              }
-              onToggleVim={(enabled) => state.setVimPreviewEnabled(enabled)}
-              onCursorUtf8OffsetChange={(offset) =>
-                state.setCursorUtf8Offset(offset)
-              }
-            />
-          ))}
+        {params.panel === "notes" && (
+          <>
+            {floatingNotePath !== null && (
+              <NoteSyncBanner
+                locale={state.locale}
+                noteTitle={floatingNoteTitle}
+                deletedOnDisk={floatingBuffer?.deletedOnDisk === true}
+                conflict={floatingBuffer?.externalConflict}
+                localText={floatingBufferText}
+                saving={state.savingNote}
+                onToggleDiff={() => {
+                  void state.toggleNoteConflictDiff(floatingNotePath);
+                }}
+                onReloadFromDisk={() => {
+                  void state.resolveNoteConflictReloadFromDisk(
+                    floatingNotePath,
+                  );
+                }}
+                onOverwriteDisk={() => {
+                  void state.resolveNoteConflictOverwriteDisk(floatingNotePath);
+                }}
+                onSaveAsCopy={() => {
+                  void state.resolveNoteConflictSaveAsCopy(floatingNotePath);
+                }}
+                onSaveDeletedBack={() => {
+                  void state.saveDeletedNoteBackToDisk(floatingNotePath);
+                }}
+                onCloseDeletedTab={() => {
+                  state.closeDeletedNoteTab(floatingNotePath);
+                }}
+              />
+            )}
+            {state.editorBehavior.defaultViewMode === "reading" ? (
+              <StreamdownMathView
+                markdown={floatingBufferText}
+                locale={state.locale}
+                theme={state.theme}
+                noteTitle={floatingNoteTitle}
+                showInlineTitle={state.editorBehavior.showInlineTitle}
+                resolveImageUrl={(rawSrc) =>
+                  state.resolveEditorImageUrl(floatingNotePath, rawSrc)
+                }
+              />
+            ) : (
+              <MarkdownEditor
+                value={floatingBufferText}
+                documentKey={floatingBuffer?.bufferId ?? floatingNotePath}
+                locale={state.locale}
+                livePreviewEnabled={state.livePreviewEnabled}
+                vimEnabled={state.vimPreviewEnabled}
+                showLineNumbers={state.editorBehavior.showLineNumbers}
+                spellcheck={state.editorBehavior.spellcheck}
+                autoPairBrackets={state.editorBehavior.autoPairBrackets}
+                tabSize={state.editorBehavior.tabSize}
+                showInlineTitle={state.editorBehavior.showInlineTitle}
+                noteTitle={
+                  params.notePath?.split(/[\\/]/).pop() ?? params.title
+                }
+                activeCitation={state.activeCitationSpan}
+                compressOversizedImages={state.compressOversizedImages}
+                onPasteOrDropAttachment={(attachment) =>
+                  state.savePastedOrDroppedAttachment(
+                    floatingNotePath,
+                    attachment,
+                  )
+                }
+                resolveImageUrl={(rawSrc) =>
+                  state.resolveEditorImageUrl(floatingNotePath, rawSrc)
+                }
+                onChange={(nextText) =>
+                  state.setNoteBufferText(floatingNotePath, nextText)
+                }
+                onToggleLivePreview={(enabled) =>
+                  state.setLivePreviewEnabled(enabled)
+                }
+                onToggleVim={(enabled) => state.setVimPreviewEnabled(enabled)}
+                onCursorUtf8OffsetChange={(offset) =>
+                  state.setCursorUtf8Offset(offset)
+                }
+              />
+            )}
+          </>
+        )}
         {params.panel === "graph" && (
           <VaultGraphView
             locale={state.locale}

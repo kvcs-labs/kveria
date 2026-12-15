@@ -140,6 +140,14 @@ export {
   formatManifestRootHint,
   type MapFoldersDialogProps,
 } from "./MapFoldersDialog.tsx";
+export {
+  MAX_RENDERED_DIFF_LINES,
+  NoteSyncBanner,
+  computeLineDiff,
+  type ConflictDiffLineEntry,
+  type ConflictDiffLineKind,
+  type NoteSyncBannerProps,
+} from "./NoteSyncBanner.tsx";
 export { RecoveryBar, type RecoveryBarProps } from "./RecoveryBar.tsx";
 export {
   PluginConsentDialog,
@@ -219,6 +227,13 @@ export type {
   SettingsSectionId,
   VaultCreationViewKindUi,
   VaultExplorerNode,
+  VaultExternalChangeActionUi,
+  VaultExternalChangeEventUi,
+  VaultExternalChangeItemUi,
+  VaultExternalChangeReconcileUi,
+  VaultExternalReconcileActionKindUi,
+  VaultExternalReconcileChangeItemUi,
+  VaultExternalRelocationPairUi,
   VaultLinkUpdateToast,
   VaultMountOriginKind,
   VaultMountState,
