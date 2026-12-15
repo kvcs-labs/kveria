@@ -80,6 +80,7 @@ import {
   type DockZone,
   type DragHistoryState,
   type FloatingPanelEntry,
+  type LayoutNode,
   type PanelKind,
   type PanelTabItem,
   type SplitAxis,
@@ -132,7 +133,21 @@ import {
   parseVisualAnchorTarget,
 } from "./workbench/qcce-helpers.ts";
 import {
+  buildAgentProviderConfigFromPreset,
+  normalizeStreamCitations,
+  parseAgentSlashCommand,
+  resolveAgentProviderPresets,
+} from "./workbench/agent-chat-helpers.ts";
+import {
   getKveriaBridge,
+  type AgentChatApprovalDecision,
+  type AgentChatApprovalItem,
+  type AgentChatCitationItem,
+  type AgentChatSessionState,
+  type AgentChatToolCallItem,
+  type AgentChatTurnMessage,
+  type AgentRunnerStreamEventUi,
+  type AgentSessionSummaryItem,
   type BridgePluginListItem,
   type CreateVaultFolderOptions,
   type CreateVaultNoteOptions,
@@ -267,6 +282,13 @@ export interface WorkbenchState {
   readonly activePtySessionId: string | null;
   readonly ptyNotice: string | null;
   readonly ptyError: string | null;
+  readonly agentSessions: readonly AgentSessionSummaryItem[];
+  readonly agentSessionStatesById: Readonly<
+    Record<string, AgentChatSessionState>
+  >;
+  readonly activeAgentSessionId: string;
+  readonly agentSelectedProviderId: string;
+  readonly agentProviderCustomized: boolean;
   readonly groundedCardCount: number;
   readonly readerPages: readonly ReaderPageItem[];
   readonly readerAnchors: readonly ReaderVisualAnchor[];
@@ -306,7 +328,10 @@ export interface WorkbenchState {
   readonly pendingConsentPluginId: string | null;
   readonly pluginNotice: string | null;
   readonly pluginError: string | null;
-  hydrateFromBridge: (preferredNotePath?: string) => Promise<void>;
+  hydrateFromBridge: (
+    preferredNotePath?: string,
+    preferredAgentSessionId?: string,
+  ) => Promise<void>;
   selectLocale: (locale: LocaleId) => void;
   selectTheme: (theme: ThemeMode) => void;
   updateAppearance: (patch: Partial<ProfileAppearanceConfig>) => void;
@@ -582,6 +607,53 @@ export interface WorkbenchState {
   retryPlugin: (pluginId: string) => Promise<boolean>;
   importLocalKvpkgPlugin: (bundlePathOrName: string) => Promise<boolean>;
   dismissPluginBanner: () => void;
+  selectAgentProvider: (providerId: string, targetSessionId?: string) => void;
+  selectAgentSession: (
+    sessionId: string,
+    options?: { readonly targetLeafId?: string },
+  ) => Promise<void>;
+  createNewAgentSession: (options?: {
+    readonly title?: string;
+    readonly openInNewTab?: boolean;
+    readonly targetLeafId?: string;
+  }) => string;
+  forkAgentSession: (
+    sourceSessionId?: string,
+    options?: {
+      readonly turnIndex?: number;
+      readonly title?: string;
+      readonly openSplit?: boolean;
+      readonly targetLeafId?: string;
+      readonly selectForked?: boolean;
+    },
+  ) => string;
+  rewindAgentSession: (sessionId: string, turnTarget: string) => boolean;
+  compactAgentSession: (sessionId: string) => boolean;
+  setAgentSessionGoal: (sessionId: string, goalText: string | null) => void;
+  toggleAgentSessionSkill: (
+    sessionId: string,
+    skillName: string,
+    active: boolean,
+  ) => void;
+  refreshAgentSessionsFromBridge: () => Promise<void>;
+  loadAgentSessionHistory: (sessionId: string) => Promise<void>;
+  handleAgentStreamEvent: (event: AgentRunnerStreamEventUi) => void;
+  sendAgentPrompt: (
+    question: string,
+    options?: {
+      readonly sessionId?: string;
+      readonly targetLeafId?: string;
+      readonly includeSynthesisContext?: boolean;
+    },
+  ) => Promise<void>;
+  cancelAgentRun: (sessionId?: string) => Promise<void>;
+  resolveAgentApproval: (
+    sessionId: string,
+    runId: string,
+    approvalId: string,
+    decision: AgentChatApprovalDecision,
+  ) => Promise<void>;
+  jumpToAgentCitation: (citation: AgentChatCitationItem) => void;
 }
 
 /** Initialization options accepted when instantiating a desktop store. */
@@ -1806,6 +1878,127 @@ export function createWorkbenchStore(
   let latestGraphProjectReqSeq = 0;
   let latestQcceQueryReqSeq = 0;
   let nextSynthesisSeq = 0;
+  let nextAgentSeq = 0;
+  const cancelledAgentRunIds = new Set<string>();
+
+  const createAgentId = (prefix: string): string => {
+    nextAgentSeq += 1;
+    if (
+      typeof crypto !== "undefined" &&
+      typeof crypto.randomUUID === "function"
+    ) {
+      return `${prefix}-${crypto.randomUUID().slice(0, 8)}-${nextAgentSeq}`;
+    }
+    return `${prefix}-${Date.now().toString(36)}-${nextAgentSeq}`;
+  };
+
+  const DEFAULT_AGENT_SESSION_ID = "sess-main";
+  const defaultAgentSessionTitle = (loc: LocaleId): string =>
+    loc === "zh-CN" ? "主会话" : "Primary Session";
+
+  const makeEmptyAgentSessionState = (
+    sessionId: string,
+    title = defaultAgentSessionTitle(locale),
+    overrides: Partial<AgentChatSessionState> = {},
+  ): AgentChatSessionState => {
+    const now = new Date().toISOString();
+    return {
+      sessionId,
+      title,
+      runtimeKind: "built-in",
+      providerId: "builtin-local",
+      model: "qwen2.5-coder",
+      status: "idle",
+      activeRunId: null,
+      messages: [],
+      activeSkills: [],
+      cumulativeSessionUsd: 0,
+      lastError: null,
+      createdAt: now,
+      updatedAt: now,
+      ...overrides,
+    };
+  };
+
+  const rebindPinnedAgentTabInLayout = (
+    root: LayoutNode,
+    targetLeafId: string | undefined,
+    focusedLeafId: string,
+    nextSessionId: string,
+    nextTitle?: string,
+  ): LayoutNode => {
+    const resolvedLeafId =
+      targetLeafId !== undefined && findLeafById(root, targetLeafId) !== null
+        ? targetLeafId
+        : focusedLeafId;
+    const visit = (node: LayoutNode): LayoutNode => {
+      if (node.type === "leaf") {
+        if (node.id !== resolvedLeafId) {
+          return node;
+        }
+        let changed = false;
+        const nextTabs = node.tabs.map((tab) => {
+          if (
+            tab.key === node.activeTabKey &&
+            tab.kind === "agents" &&
+            tab.agentSessionId !== undefined
+          ) {
+            changed = true;
+            return {
+              ...tab,
+              agentSessionId: nextSessionId,
+              ...(nextTitle !== undefined ? { title: nextTitle } : {}),
+            };
+          }
+          return tab;
+        });
+        return changed ? { ...node, tabs: nextTabs } : node;
+      }
+      const nextFirst = visit(node.first);
+      const nextSecond = visit(node.second);
+      if (nextFirst === node.first && nextSecond === node.second) {
+        return node;
+      }
+      return { ...node, first: nextFirst, second: nextSecond };
+    };
+    return visit(root);
+  };
+
+  const upsertAgentSessionSummary = (
+    list: readonly AgentSessionSummaryItem[],
+    session: AgentChatSessionState,
+  ): readonly AgentSessionSummaryItem[] => {
+    const summary: AgentSessionSummaryItem = {
+      id: session.sessionId,
+      title: session.title,
+      runtimeKind: session.runtimeKind,
+      ...(session.parentSessionId !== undefined
+        ? { parentSessionId: session.parentSessionId }
+        : {}),
+      ...(session.forkedAtTurnIndex !== undefined
+        ? { forkedAtTurnIndex: session.forkedAtTurnIndex }
+        : {}),
+      createdAt: session.createdAt,
+      updatedAt: session.updatedAt,
+      ...(session.activeRunId !== null
+        ? { activeRunId: session.activeRunId }
+        : {}),
+      ...(session.status === "running" || session.status === "awaiting_approval"
+        ? { activeRunStatus: session.status }
+        : {}),
+      turnCount: session.messages.length,
+    };
+    const idx = list.findIndex((item) => item.id === session.sessionId);
+    if (idx < 0) {
+      return [summary, ...list];
+    }
+    return list.map((item, i) => (i === idx ? summary : item));
+  };
+
+  const initialDefaultAgentSession = makeEmptyAgentSessionState(
+    DEFAULT_AGENT_SESSION_ID,
+    defaultAgentSessionTitle(locale),
+  );
 
   const clearedGraphState = () => {
     latestGraphProjectReqSeq += 1;
@@ -2099,6 +2292,22 @@ export function createWorkbenchStore(
       activePtySessionId: initial.ptySessions?.[0]?.sessionId ?? null,
       ptyNotice: null,
       ptyError: null,
+      agentSessions: [
+        {
+          id: initialDefaultAgentSession.sessionId,
+          title: initialDefaultAgentSession.title,
+          runtimeKind: initialDefaultAgentSession.runtimeKind,
+          createdAt: initialDefaultAgentSession.createdAt,
+          updatedAt: initialDefaultAgentSession.updatedAt,
+          turnCount: 0,
+        },
+      ],
+      agentSessionStatesById: {
+        [initialDefaultAgentSession.sessionId]: initialDefaultAgentSession,
+      },
+      activeAgentSessionId: initialDefaultAgentSession.sessionId,
+      agentSelectedProviderId: "builtin-local",
+      agentProviderCustomized: false,
       groundedCardCount:
         initial.groundedCardCount ??
         countGroundedEvidenceCards(initialEvidenceCards),
@@ -2143,12 +2352,15 @@ export function createWorkbenchStore(
       pluginNotice: null,
       pluginError: null,
 
-      hydrateFromBridge: async (preferredNotePath) => {
+      hydrateFromBridge: async (preferredNotePath, preferredAgentSessionId) => {
         const bridge = getKveriaBridge();
         if (bridge === undefined) {
           set({ hydrated: true });
           if (preferredNotePath !== undefined) {
             await get().loadNotePathIntoBuffer(preferredNotePath);
+          }
+          if (preferredAgentSessionId !== undefined) {
+            await get().selectAgentSession(preferredAgentSessionId);
           }
           return;
         }
@@ -2165,6 +2377,9 @@ export function createWorkbenchStore(
             set({ hydrated: true });
             if (preferredNotePath !== undefined) {
               await get().loadNotePathIntoBuffer(preferredNotePath);
+            }
+            if (preferredAgentSessionId !== undefined) {
+              await get().selectAgentSession(preferredAgentSessionId);
             }
             return;
           }
@@ -2255,6 +2470,14 @@ export function createWorkbenchStore(
             ) {
               await get().loadNotePathIntoBuffer(preferredNotePath);
             }
+            if (bridge.listAgentSessions !== undefined) {
+              void get().refreshAgentSessionsFromBridge();
+            }
+            if (preferredAgentSessionId !== undefined) {
+              await get().selectAgentSession(preferredAgentSessionId);
+            }
+          } else if (preferredAgentSessionId !== undefined) {
+            await get().selectAgentSession(preferredAgentSessionId);
           }
           if (bridge.listPlugins !== undefined) {
             await get().refreshPluginsFromBridge();
@@ -2992,6 +3215,9 @@ export function createWorkbenchStore(
               title: targetTab.title,
               ...(targetTab.notePath !== undefined
                 ? { notePath: targetTab.notePath }
+                : {}),
+              ...(targetTab.agentSessionId !== undefined
+                ? { agentSessionId: targetTab.agentSessionId }
                 : {}),
               width: 760,
               height: 560,
@@ -7594,6 +7820,1819 @@ export function createWorkbenchStore(
 
       dismissPluginBanner: () => {
         set({ pluginNotice: null, pluginError: null });
+      },
+
+      selectAgentProvider: (providerId, targetSessionId) => {
+        const state = get();
+        const presets = resolveAgentProviderPresets(state.profile);
+        const match = presets.find((p) => p.id === providerId);
+        if (match === undefined) {
+          return;
+        }
+        set((prev) => {
+          const resolvedId = targetSessionId ?? prev.activeAgentSessionId;
+          const currentSession =
+            prev.agentSessionStatesById[resolvedId] ??
+            makeEmptyAgentSessionState(resolvedId);
+          const isPrimary = resolvedId === prev.activeAgentSessionId;
+          return {
+            ...(isPrimary
+              ? {
+                  agentSelectedProviderId: match.id,
+                  agentProviderCustomized: true,
+                  privacyCostSettings: {
+                    ...prev.privacyCostSettings,
+                    agentRuntime: match.runtime,
+                  },
+                }
+              : {}),
+            agentSessionStatesById: {
+              ...prev.agentSessionStatesById,
+              [resolvedId]: {
+                ...currentSession,
+                providerId: match.id,
+                model: match.model,
+                runtimeKind: match.runtime,
+                providerCustomized: true,
+              },
+            },
+          };
+        });
+      },
+
+      selectAgentSession: async (sessionId, options = {}) => {
+        const state = get();
+        const existing = state.agentSessionStatesById[sessionId];
+        if (existing === undefined) {
+          const summary = state.agentSessions.find((s) => s.id === sessionId);
+          const seeded = makeEmptyAgentSessionState(
+            sessionId,
+            summary?.title ?? sessionId,
+            {
+              runtimeKind: summary?.runtimeKind ?? "built-in",
+              createdAt: summary?.createdAt ?? new Date().toISOString(),
+              updatedAt: summary?.updatedAt ?? new Date().toISOString(),
+              ...(summary?.activeRunId !== undefined
+                ? {
+                    activeRunId: summary.activeRunId,
+                    status: summary.activeRunStatus ?? "running",
+                  }
+                : {}),
+            },
+          );
+          set((prev) => ({
+            activeAgentSessionId: sessionId,
+            workspaceLayout: {
+              ...prev.workspaceLayout,
+              root: rebindPinnedAgentTabInLayout(
+                prev.workspaceLayout.root,
+                options.targetLeafId,
+                prev.workspaceLayout.focusedLeafId,
+                sessionId,
+                seeded.title,
+              ),
+            },
+            agentSessionStatesById: {
+              ...prev.agentSessionStatesById,
+              [sessionId]: seeded,
+            },
+            agentSessions: upsertAgentSessionSummary(
+              prev.agentSessions,
+              seeded,
+            ),
+          }));
+        } else {
+          set((prev) => ({
+            activeAgentSessionId: sessionId,
+            workspaceLayout: {
+              ...prev.workspaceLayout,
+              root: rebindPinnedAgentTabInLayout(
+                prev.workspaceLayout.root,
+                options.targetLeafId,
+                prev.workspaceLayout.focusedLeafId,
+                sessionId,
+                existing.title,
+              ),
+            },
+          }));
+        }
+
+        const after = get().agentSessionStatesById[sessionId];
+        if (
+          after !== undefined &&
+          after.messages.length === 0 &&
+          getKveriaBridge()?.getAgentSessionHistory !== undefined &&
+          get().activeVault !== null
+        ) {
+          await get().loadAgentSessionHistory(sessionId);
+        }
+      },
+
+      createNewAgentSession: (options = {}) => {
+        const state = get();
+        const sessionId = createAgentId("sess");
+        const presets = resolveAgentProviderPresets(state.profile);
+        const preset =
+          presets.find((p) => p.id === state.agentSelectedProviderId) ??
+          presets[0]!;
+        const title =
+          options.title?.trim() ||
+          (state.locale === "zh-CN"
+            ? `会话 ${state.agentSessions.length + 1}`
+            : `Session ${state.agentSessions.length + 1}`);
+        const nextSession = makeEmptyAgentSessionState(sessionId, title, {
+          providerId: preset.id,
+          model: preset.model,
+          runtimeKind: state.privacyCostSettings.agentRuntime,
+        });
+
+        set((prev) => ({
+          activeAgentSessionId: sessionId,
+          ...(!options.openInNewTab
+            ? {
+                workspaceLayout: {
+                  ...prev.workspaceLayout,
+                  root: rebindPinnedAgentTabInLayout(
+                    prev.workspaceLayout.root,
+                    options.targetLeafId,
+                    prev.workspaceLayout.focusedLeafId,
+                    sessionId,
+                    title,
+                  ),
+                },
+              }
+            : {}),
+          agentSessionStatesById: {
+            ...prev.agentSessionStatesById,
+            [sessionId]: nextSession,
+          },
+          agentSessions: upsertAgentSessionSummary(
+            prev.agentSessions,
+            nextSession,
+          ),
+        }));
+
+        if (options.openInNewTab) {
+          const leafId =
+            options.targetLeafId !== undefined &&
+            findLeafById(get().workspaceLayout.root, options.targetLeafId) !==
+              null
+              ? options.targetLeafId
+              : get().workspaceLayout.focusedLeafId;
+          get().dockTabIntoWorkspaceLeaf(
+            leafId,
+            {
+              key: `tab-agents-${sessionId}`,
+              kind: "agents",
+              title,
+              agentSessionId: sessionId,
+              closable: true,
+            },
+            "center",
+          );
+        }
+
+        return sessionId;
+      },
+
+      forkAgentSession: (sourceSessionId, options = {}) => {
+        const state = get();
+        const resolvedSourceId = sourceSessionId ?? state.activeAgentSessionId;
+        const source =
+          state.agentSessionStatesById[resolvedSourceId] ??
+          makeEmptyAgentSessionState(resolvedSourceId);
+
+        let copiedMessages = [...source.messages];
+        let forkedAtTurnIndex = source.messages.length;
+        if (
+          options.turnIndex !== undefined &&
+          Number.isFinite(options.turnIndex)
+        ) {
+          const clamped = Math.max(0, Math.trunc(options.turnIndex));
+          if (clamped === 0) {
+            copiedMessages = [];
+            forkedAtTurnIndex = 0;
+          } else {
+            const byTurnId = source.messages.findIndex(
+              (m) => m.turnId === clamped && m.role === "assistant",
+            );
+            const sliceEnd =
+              byTurnId >= 0
+                ? byTurnId + 1
+                : Math.min(source.messages.length, clamped * 2);
+            copiedMessages = source.messages.slice(0, sliceEnd);
+            forkedAtTurnIndex = clamped;
+          }
+        }
+
+        const forkedId = createAgentId("fork");
+        const forkedTitle = options.title?.trim() || `${source.title} (Fork)`;
+        const now = new Date().toISOString();
+        const systemNotice: AgentChatTurnMessage = {
+          id: createAgentId("sys"),
+          turnId: copiedMessages.length + 1,
+          role: "system",
+          content:
+            state.locale === "zh-CN"
+              ? `已从「${source.title}」创建零拷贝分支（保留 ${copiedMessages.length} 条上下文）。`
+              : `Forked zero-copy branch from "${source.title}" (${copiedMessages.length} context message(s) inherited).`,
+          streaming: false,
+          toolCalls: [],
+          approvals: [],
+          citations: [],
+          timestamp: now,
+        };
+        const forkedSession: AgentChatSessionState = {
+          ...source,
+          sessionId: forkedId,
+          title: forkedTitle,
+          parentSessionId: source.sessionId,
+          forkedAtTurnIndex,
+          status: "idle",
+          activeRunId: null,
+          messages: [
+            ...copiedMessages.map((msg) => ({
+              ...msg,
+              streaming: false,
+              approvals: msg.approvals.map((ap) =>
+                ap.status === "pending"
+                  ? {
+                      ...ap,
+                      status: "resolved" as const,
+                      decision: "deny" as const,
+                    }
+                  : ap,
+              ),
+            })),
+            systemNotice,
+          ],
+          lastError: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+
+        const shouldSelect = options.selectForked !== false;
+        const targetLeafId =
+          options.targetLeafId !== undefined &&
+          findLeafById(state.workspaceLayout.root, options.targetLeafId) !==
+            null
+            ? options.targetLeafId
+            : state.workspaceLayout.focusedLeafId;
+
+        const pinUnboundAgentTabInNode = (node: LayoutNode): LayoutNode => {
+          if (node.type === "leaf") {
+            if (node.id !== targetLeafId) {
+              return node;
+            }
+            return {
+              ...node,
+              tabs: node.tabs.map((tab) =>
+                tab.kind === "agents" && tab.agentSessionId === undefined
+                  ? { ...tab, agentSessionId: resolvedSourceId }
+                  : tab,
+              ),
+            };
+          }
+          return {
+            ...node,
+            first: pinUnboundAgentTabInNode(node.first),
+            second: pinUnboundAgentTabInNode(node.second),
+          };
+        };
+
+        set((prev) => ({
+          ...(shouldSelect ? { activeAgentSessionId: forkedId } : {}),
+          ...(options.openSplit !== false
+            ? {
+                workspaceLayout: {
+                  ...prev.workspaceLayout,
+                  root: pinUnboundAgentTabInNode(prev.workspaceLayout.root),
+                },
+              }
+            : {}),
+          agentSessionStatesById: {
+            ...prev.agentSessionStatesById,
+            [forkedId]: forkedSession,
+          },
+          agentSessions: upsertAgentSessionSummary(
+            prev.agentSessions,
+            forkedSession,
+          ),
+        }));
+
+        if (options.openSplit !== false) {
+          get().splitWorkspaceLeaf(
+            targetLeafId,
+            "horizontal",
+            {
+              key: `tab-agents-${forkedId}`,
+              kind: "agents",
+              title: forkedTitle,
+              agentSessionId: forkedId,
+              closable: true,
+            },
+            "after",
+          );
+          set({ activeTabId: "agents" });
+        }
+
+        return forkedId;
+      },
+
+      rewindAgentSession: (sessionId, turnTarget) => {
+        const state = get();
+        const session = state.agentSessionStatesById[sessionId];
+        if (session === undefined) {
+          return false;
+        }
+        const trimmed = turnTarget.trim();
+        const parsedIdx = Number.parseInt(trimmed, 10);
+        let nextMessages: AgentChatTurnMessage[];
+        if (Number.isInteger(parsedIdx) && parsedIdx >= 0) {
+          if (parsedIdx === 0) {
+            nextMessages = [];
+          } else {
+            const matchIdx = session.messages.findIndex(
+              (m) => m.turnId === parsedIdx && m.role === "assistant",
+            );
+            const sliceEnd =
+              matchIdx >= 0
+                ? matchIdx + 1
+                : Math.min(session.messages.length, parsedIdx * 2);
+            nextMessages = session.messages.slice(0, sliceEnd);
+          }
+        } else {
+          const idIdx = session.messages.findIndex((m) => m.id === trimmed);
+          if (idIdx < 0) {
+            return false;
+          }
+          nextMessages = session.messages.slice(0, idIdx + 1);
+        }
+
+        const now = new Date().toISOString();
+        const noticeMsg: AgentChatTurnMessage = {
+          id: createAgentId("sys"),
+          turnId: nextMessages.length + 1,
+          role: "system",
+          content:
+            state.locale === "zh-CN"
+              ? "对话上下文指针已回退。磁盘文件与 KVCS 提交记录均未被修改。"
+              : "Dialogue context pointer moved only. No files on disk or KVCS commits were modified or rolled back.",
+          streaming: false,
+          toolCalls: [],
+          approvals: [],
+          citations: [],
+          timestamp: now,
+        };
+        const updated: AgentChatSessionState = {
+          ...session,
+          messages: [...nextMessages, noticeMsg],
+          updatedAt: now,
+        };
+        set((prev) => ({
+          agentSessionStatesById: {
+            ...prev.agentSessionStatesById,
+            [sessionId]: updated,
+          },
+          agentSessions: upsertAgentSessionSummary(prev.agentSessions, updated),
+        }));
+        return true;
+      },
+
+      compactAgentSession: (sessionId) => {
+        const state = get();
+        const session = state.agentSessionStatesById[sessionId];
+        if (session === undefined) {
+          return false;
+        }
+        const nonSystem = session.messages.filter((m) => m.role !== "system");
+        const keepTail = nonSystem.slice(-4);
+        const droppedCount = Math.max(0, nonSystem.length - keepTail.length);
+        const now = new Date().toISOString();
+        const noticeText =
+          droppedCount > 0
+            ? state.locale === "zh-CN"
+              ? `已压缩较早的 ${droppedCount} 条对话轮次，保留最近上下文。`
+              : `Compacted ${droppedCount} older dialogue turn(s) while preserving recent context.`
+            : state.locale === "zh-CN"
+              ? "当前对话体积已在预算内，无需截断历史轮次。"
+              : "Dialogue fits within Zone 3 budget; no turns truncated.";
+        const noticeMsg: AgentChatTurnMessage = {
+          id: createAgentId("sys"),
+          turnId: keepTail.length + 1,
+          role: "system",
+          content: noticeText,
+          streaming: false,
+          toolCalls: [],
+          approvals: [],
+          citations: [],
+          timestamp: now,
+        };
+        const updated: AgentChatSessionState = {
+          ...session,
+          messages: [...keepTail, noticeMsg],
+          compactedNotice: noticeText,
+          updatedAt: now,
+        };
+        set((prev) => ({
+          agentSessionStatesById: {
+            ...prev.agentSessionStatesById,
+            [sessionId]: updated,
+          },
+          agentSessions: upsertAgentSessionSummary(prev.agentSessions, updated),
+        }));
+        return true;
+      },
+
+      setAgentSessionGoal: (sessionId, goalText) => {
+        set((prev) => {
+          const session =
+            prev.agentSessionStatesById[sessionId] ??
+            makeEmptyAgentSessionState(sessionId);
+          const now = new Date().toISOString();
+          const cleanGoal = goalText?.trim() || undefined;
+          const noticeMsg: AgentChatTurnMessage = {
+            id: createAgentId("sys"),
+            turnId: session.messages.length + 1,
+            role: "system",
+            content:
+              cleanGoal !== undefined
+                ? prev.locale === "zh-CN"
+                  ? `已设置会话目标：${cleanGoal}`
+                  : `Session goal updated: ${cleanGoal}`
+                : prev.locale === "zh-CN"
+                  ? "已清除会话目标。"
+                  : "Session goal cleared.",
+            streaming: false,
+            toolCalls: [],
+            approvals: [],
+            citations: [],
+            timestamp: now,
+          };
+          const updated: AgentChatSessionState = {
+            ...session,
+            activeGoal: cleanGoal,
+            messages: [...session.messages, noticeMsg],
+            updatedAt: now,
+          };
+          return {
+            agentSessionStatesById: {
+              ...prev.agentSessionStatesById,
+              [sessionId]: updated,
+            },
+            agentSessions: upsertAgentSessionSummary(
+              prev.agentSessions,
+              updated,
+            ),
+          };
+        });
+      },
+
+      toggleAgentSessionSkill: (sessionId, skillName, active) => {
+        const trimmed = skillName.trim();
+        if (trimmed.length === 0) {
+          return;
+        }
+        set((prev) => {
+          const session =
+            prev.agentSessionStatesById[sessionId] ??
+            makeEmptyAgentSessionState(sessionId);
+          const nextSkills = active
+            ? session.activeSkills.includes(trimmed)
+              ? session.activeSkills
+              : [...session.activeSkills, trimmed]
+            : session.activeSkills.filter((s) => s !== trimmed);
+          const updated: AgentChatSessionState = {
+            ...session,
+            activeSkills: nextSkills,
+            updatedAt: new Date().toISOString(),
+          };
+          return {
+            agentSessionStatesById: {
+              ...prev.agentSessionStatesById,
+              [sessionId]: updated,
+            },
+          };
+        });
+      },
+
+      refreshAgentSessionsFromBridge: async () => {
+        const state = get();
+        const bridge = getKveriaBridge();
+        if (
+          bridge?.listAgentSessions === undefined ||
+          state.activeVault === null
+        ) {
+          return;
+        }
+        try {
+          const res = await bridge.listAgentSessions({
+            vaultId: state.activeVault.id,
+          });
+          set((prev) => {
+            const nextMap = { ...prev.agentSessionStatesById };
+            let nextSummaries: readonly AgentSessionSummaryItem[] = [
+              ...prev.agentSessions,
+            ];
+            for (const item of res.sessions) {
+              const existing = nextMap[item.id];
+              const merged: AgentChatSessionState =
+                existing !== undefined
+                  ? {
+                      ...existing,
+                      title: item.title || existing.title,
+                      runtimeKind: item.runtimeKind,
+                      updatedAt: item.updatedAt,
+                      ...(item.activeRunId !== undefined
+                        ? {
+                            activeRunId: item.activeRunId,
+                            status: item.activeRunStatus ?? "running",
+                          }
+                        : {}),
+                    }
+                  : makeEmptyAgentSessionState(item.id, item.title || item.id, {
+                      runtimeKind: item.runtimeKind,
+                      createdAt: item.createdAt,
+                      updatedAt: item.updatedAt,
+                      ...(item.activeRunId !== undefined
+                        ? {
+                            activeRunId: item.activeRunId,
+                            status: item.activeRunStatus ?? "running",
+                          }
+                        : {}),
+                    });
+              nextMap[item.id] = merged;
+              nextSummaries = upsertAgentSessionSummary(nextSummaries, merged);
+            }
+            return {
+              agentSessionStatesById: nextMap,
+              agentSessions: nextSummaries,
+            };
+          });
+        } catch {
+          // Keep local session list intact if host list query fails.
+        }
+      },
+
+      loadAgentSessionHistory: async (sessionId) => {
+        const state = get();
+        const bridge = getKveriaBridge();
+        if (
+          bridge?.getAgentSessionHistory === undefined ||
+          state.activeVault === null
+        ) {
+          return;
+        }
+        try {
+          const history = await bridge.getAgentSessionHistory({
+            vaultId: state.activeVault.id,
+            sessionId,
+          });
+          const mappedToolCallsByTurn = new Map<
+            string,
+            AgentChatToolCallItem[]
+          >();
+          for (const tc of history.toolCalls) {
+            const arr = mappedToolCallsByTurn.get(tc.turnId) ?? [];
+            arr.push({
+              toolCallId: tc.callId,
+              toolName: tc.toolName,
+              step: arr.length + 1,
+              argumentsJson: "{}",
+              status: tc.status,
+              outputPreview: tc.outputPreview,
+              durationMs: tc.durationMs,
+            });
+            mappedToolCallsByTurn.set(tc.turnId, arr);
+          }
+          const messages: AgentChatTurnMessage[] = history.turns.map(
+            (turn, index) => ({
+              id: turn.id,
+              turnId: index + 1,
+              role: turn.role,
+              content: turn.contentPreview,
+              streaming: false,
+              toolCalls: mappedToolCallsByTurn.get(turn.id) ?? [],
+              approvals: [],
+              citations: [],
+              timestamp: turn.createdAt,
+            }),
+          );
+          set((prev) => {
+            const base =
+              prev.agentSessionStatesById[sessionId] ??
+              makeEmptyAgentSessionState(
+                sessionId,
+                history.session.title || sessionId,
+              );
+            const updated: AgentChatSessionState = {
+              ...base,
+              title: history.session.title || base.title,
+              runtimeKind: history.session.runtimeKind,
+              messages: messages.length > 0 ? messages : base.messages,
+              activeRunId: history.activeRun?.runId ?? null,
+              status: history.activeRun?.status ?? "idle",
+              updatedAt: history.session.updatedAt,
+            };
+            return {
+              agentSessionStatesById: {
+                ...prev.agentSessionStatesById,
+                [sessionId]: updated,
+              },
+              agentSessions: upsertAgentSessionSummary(
+                prev.agentSessions,
+                updated,
+              ),
+            };
+          });
+        } catch {
+          // Session may be local-only prior to its first backend run.
+        }
+      },
+
+      handleAgentStreamEvent: (event) => {
+        if (
+          event.type !== "turn_start" &&
+          cancelledAgentRunIds.has(event.runId)
+        ) {
+          return;
+        }
+        set((prev) => {
+          const session =
+            prev.agentSessionStatesById[event.sessionId] ??
+            makeEmptyAgentSessionState(event.sessionId, event.sessionId);
+
+          const expectedMsgId = `asst-${event.runId}-${event.turnId}`;
+          const exactRunMsgIdx = session.messages.findIndex(
+            (m) =>
+              m.role === "assistant" &&
+              (m.id === expectedMsgId ||
+                (m.runId === event.runId && m.turnId === event.turnId)),
+          );
+
+          // Ignore stale non-turn_start events from superseded runs when another run is active.
+          if (
+            exactRunMsgIdx < 0 &&
+            event.type !== "turn_start" &&
+            session.activeRunId !== null &&
+            session.activeRunId !== event.runId &&
+            !session.messages.some((m) => m.runId === event.runId)
+          ) {
+            return prev;
+          }
+
+          const targetMsgIndex = (() => {
+            if (exactRunMsgIdx >= 0) {
+              return exactRunMsgIdx;
+            }
+            // Match optimistic pending assistant bubble created in `sendAgentPrompt`.
+            for (let i = session.messages.length - 1; i >= 0; i -= 1) {
+              const candidate = session.messages[i]!;
+              if (
+                candidate.role === "assistant" &&
+                candidate.streaming &&
+                candidate.turnId < 0 &&
+                (candidate.runId === undefined ||
+                  candidate.runId === event.runId)
+              ) {
+                return i;
+              }
+            }
+            return -1;
+          })();
+
+          const ensureAssistantMsg = (): {
+            readonly messages: AgentChatTurnMessage[];
+            readonly index: number;
+          } => {
+            if (targetMsgIndex >= 0) {
+              return {
+                messages: [...session.messages],
+                index: targetMsgIndex,
+              };
+            }
+            const created: AgentChatTurnMessage = {
+              id: expectedMsgId,
+              runId: event.runId,
+              turnId: event.turnId,
+              role: "assistant",
+              content: "",
+              streaming: true,
+              toolCalls: [],
+              approvals: [],
+              citations: [],
+              timestamp: event.timestamp,
+            };
+            return {
+              messages: [...session.messages, created],
+              index: session.messages.length,
+            };
+          };
+
+          const { messages, index } = ensureAssistantMsg();
+          const currentMsg = messages[index]!;
+          let nextMsg: AgentChatTurnMessage = {
+            ...currentMsg,
+            id: expectedMsgId,
+            runId: event.runId,
+            turnId: event.turnId,
+          };
+          let nextSessionStatus = session.status;
+          let nextActiveRunId: string | null = session.activeRunId;
+          let nextProviderId = session.providerId;
+          let nextModel = session.model;
+          let nextCumulativeUsd = session.cumulativeSessionUsd;
+          let nextLastError = session.lastError;
+
+          switch (event.type) {
+            case "turn_start": {
+              nextSessionStatus = "running";
+              nextActiveRunId = event.runId;
+              nextProviderId = event.providerId;
+              nextModel = event.model;
+              nextLastError = null;
+              nextMsg = {
+                ...nextMsg,
+                streaming: true,
+              };
+              break;
+            }
+            case "cost_estimate": {
+              nextMsg = {
+                ...nextMsg,
+                costEstimate: event.costEstimate,
+              };
+              break;
+            }
+            case "thinking_delta": {
+              nextMsg = {
+                ...nextMsg,
+                thinkingText: `${nextMsg.thinkingText ?? ""}${event.delta}`,
+              };
+              break;
+            }
+            case "text_delta": {
+              nextMsg = {
+                ...nextMsg,
+                content: `${nextMsg.content}${event.delta}`,
+              };
+              break;
+            }
+            case "tool_call": {
+              const existingTcIdx = nextMsg.toolCalls.findIndex(
+                (tc) => tc.toolCallId === event.toolCall.id,
+              );
+              const nextTc: AgentChatToolCallItem = {
+                toolCallId: event.toolCall.id,
+                toolName: event.toolCall.name,
+                step: event.step,
+                argumentsJson: event.toolCall.argumentsJson,
+                status: "running",
+              };
+              nextMsg = {
+                ...nextMsg,
+                toolCalls:
+                  existingTcIdx >= 0
+                    ? nextMsg.toolCalls.map((tc, i) =>
+                        i === existingTcIdx ? nextTc : tc,
+                      )
+                    : [...nextMsg.toolCalls, nextTc],
+              };
+              break;
+            }
+            case "approval_required": {
+              nextSessionStatus = "awaiting_approval";
+              nextActiveRunId = event.runId;
+              const existingApIdx = nextMsg.approvals.findIndex(
+                (ap) => ap.approvalId === event.approval.approvalId,
+              );
+              const nextAp: AgentChatApprovalItem = {
+                approvalId: event.approval.approvalId,
+                runId: event.runId,
+                turnId: event.turnId,
+                operationKind: event.approval.operationKind,
+                capability: event.approval.capability,
+                ...(event.approval.toolCallId !== undefined
+                  ? { toolCallId: event.approval.toolCallId }
+                  : {}),
+                ...(event.approval.toolName !== undefined
+                  ? { toolName: event.approval.toolName }
+                  : {}),
+                summary: event.approval.summary,
+                ...(event.approval.target !== undefined
+                  ? { target: event.approval.target }
+                  : {}),
+                ...(event.approval.argumentsPreview !== undefined
+                  ? { argumentsPreview: event.approval.argumentsPreview }
+                  : {}),
+                status: "pending",
+              };
+              nextMsg = {
+                ...nextMsg,
+                approvals:
+                  existingApIdx >= 0
+                    ? nextMsg.approvals.map((ap, i) =>
+                        i === existingApIdx ? nextAp : ap,
+                      )
+                    : [...nextMsg.approvals, nextAp],
+              };
+              break;
+            }
+            case "tool_result": {
+              const existingTcIdx = nextMsg.toolCalls.findIndex(
+                (tc) => tc.toolCallId === event.toolCallId,
+              );
+              if (existingTcIdx >= 0) {
+                nextMsg = {
+                  ...nextMsg,
+                  toolCalls: nextMsg.toolCalls.map((tc, i) =>
+                    i === existingTcIdx
+                      ? {
+                          ...tc,
+                          status: event.status,
+                          outputPreview: event.outputPreview,
+                          durationMs: event.durationMs,
+                        }
+                      : tc,
+                  ),
+                };
+              } else {
+                nextMsg = {
+                  ...nextMsg,
+                  toolCalls: [
+                    ...nextMsg.toolCalls,
+                    {
+                      toolCallId: event.toolCallId,
+                      toolName: event.toolName,
+                      step: nextMsg.toolCalls.length + 1,
+                      argumentsJson: "{}",
+                      status: event.status,
+                      outputPreview: event.outputPreview,
+                      durationMs: event.durationMs,
+                    },
+                  ],
+                };
+              }
+              break;
+            }
+            case "citations": {
+              const normalized = normalizeStreamCitations(
+                {
+                  evidenceCards: event.evidenceCards,
+                  l0Spans: event.l0Spans,
+                },
+                prev.evidenceCards,
+              );
+              const existingIds = new Set(nextMsg.citations.map((c) => c.id));
+              const mergedCitations = [
+                ...nextMsg.citations,
+                ...normalized.filter((c) => !existingIds.has(c.id)),
+              ];
+              nextMsg = {
+                ...nextMsg,
+                citations: mergedCitations,
+              };
+              break;
+            }
+            case "usage_actual": {
+              nextCumulativeUsd = event.cumulativeSessionUsd;
+              nextMsg = {
+                ...nextMsg,
+                usageActual: {
+                  ...(event.usage !== undefined
+                    ? {
+                        promptTokens: event.usage.promptTokens,
+                        completionTokens: event.usage.completionTokens,
+                        totalTokens: event.usage.totalTokens,
+                      }
+                    : {}),
+                  ...(event.cachedTokens !== undefined
+                    ? { cachedTokens: event.cachedTokens }
+                    : {}),
+                  ...(event.cacheReadRatio !== undefined
+                    ? { cacheReadRatio: event.cacheReadRatio }
+                    : {}),
+                  estimatedActualUsd: event.estimatedActualUsd,
+                  cumulativeSessionUsd: event.cumulativeSessionUsd,
+                },
+              };
+              break;
+            }
+            case "turn_end": {
+              nextSessionStatus = "idle";
+              nextActiveRunId = null;
+              nextMsg = {
+                ...nextMsg,
+                streaming: false,
+                content:
+                  nextMsg.content.trim().length > 0
+                    ? nextMsg.content
+                    : event.answer,
+                degradedToL0Fts5: event.degradedToL0Fts5,
+                ...(event.fallbackReason !== undefined
+                  ? { fallbackReason: event.fallbackReason }
+                  : {}),
+                ...(event.statusBanner !== undefined
+                  ? { statusBanner: event.statusBanner }
+                  : {}),
+              };
+              break;
+            }
+            case "error": {
+              nextSessionStatus = event.aborted ? "idle" : "error";
+              nextActiveRunId = null;
+              nextLastError = event.aborted ? null : event.message;
+              nextMsg = {
+                ...nextMsg,
+                streaming: false,
+                errorMessage: event.message,
+              };
+              break;
+            }
+          }
+
+          messages[index] = nextMsg;
+          const updatedSession: AgentChatSessionState = {
+            ...session,
+            providerId: nextProviderId,
+            model: nextModel,
+            status: nextSessionStatus,
+            activeRunId: nextActiveRunId,
+            messages,
+            cumulativeSessionUsd: nextCumulativeUsd,
+            lastError: nextLastError,
+            updatedAt: event.timestamp,
+          };
+
+          return {
+            agentSessionStatesById: {
+              ...prev.agentSessionStatesById,
+              [event.sessionId]: updatedSession,
+            },
+            agentSessions: upsertAgentSessionSummary(
+              prev.agentSessions,
+              updatedSession,
+            ),
+          };
+        });
+      },
+
+      sendAgentPrompt: async (question, options = {}) => {
+        const state = get();
+        const sessionId = options.sessionId ?? state.activeAgentSessionId;
+        const trimmed = question.trim();
+        const synthesisCtx =
+          options.includeSynthesisContext !== false
+            ? state.pendingSynthesisContext
+            : null;
+
+        if (trimmed.length === 0 && synthesisCtx === null) {
+          return;
+        }
+
+        // Handle slash commands directly without firing an LLM turn.
+        if (trimmed.startsWith("/")) {
+          const parsed = parseAgentSlashCommand(trimmed);
+          if (parsed !== null) {
+            if (parsed.command === "fork") {
+              const turnArg =
+                typeof parsed.flags.turn === "string"
+                  ? parsed.flags.turn
+                  : parsed.positional[0];
+              const turnIndex =
+                turnArg !== undefined && /^\d+$/.test(turnArg)
+                  ? Number.parseInt(turnArg, 10)
+                  : undefined;
+              const title =
+                typeof parsed.flags.title === "string"
+                  ? parsed.flags.title
+                  : undefined;
+              get().forkAgentSession(sessionId, {
+                ...(turnIndex !== undefined ? { turnIndex } : {}),
+                ...(title !== undefined ? { title } : {}),
+                openSplit: true,
+                targetLeafId: options.targetLeafId,
+                selectForked: parsed.flags.select !== false,
+              });
+              return;
+            }
+            if (parsed.command === "rewind") {
+              const target =
+                typeof parsed.flags.turn === "string"
+                  ? parsed.flags.turn
+                  : (parsed.positional[0] ?? "0");
+              get().rewindAgentSession(sessionId, target);
+              return;
+            }
+            if (parsed.command === "compact") {
+              get().compactAgentSession(sessionId);
+              return;
+            }
+            if (parsed.command === "session") {
+              const sub = (parsed.subcommand ?? "list").toLowerCase();
+              if (sub === "create") {
+                const title =
+                  typeof parsed.flags.title === "string"
+                    ? parsed.flags.title
+                    : parsed.positional[1];
+                get().createNewAgentSession({
+                  title,
+                  targetLeafId: options.targetLeafId,
+                });
+                return;
+              }
+              if (sub === "switch" || sub === "resume") {
+                const targetId =
+                  typeof parsed.flags.session === "string"
+                    ? parsed.flags.session
+                    : (parsed.positional[1] ??
+                      get().agentSessions[0]?.id ??
+                      sessionId);
+                await get().selectAgentSession(targetId, {
+                  targetLeafId: options.targetLeafId,
+                });
+                return;
+              }
+              if (sub === "rename") {
+                const nextTitle =
+                  typeof parsed.flags.title === "string"
+                    ? parsed.flags.title
+                    : parsed.positional.slice(1).join(" ");
+                if (nextTitle.trim().length > 0) {
+                  set((prev) => {
+                    const cur = prev.agentSessionStatesById[sessionId];
+                    if (cur === undefined) {
+                      return prev;
+                    }
+                    const updated = { ...cur, title: nextTitle.trim() };
+                    return {
+                      agentSessionStatesById: {
+                        ...prev.agentSessionStatesById,
+                        [sessionId]: updated,
+                      },
+                      agentSessions: upsertAgentSessionSummary(
+                        prev.agentSessions,
+                        updated,
+                      ),
+                    };
+                  });
+                }
+                return;
+              }
+              // Default: list sessions as a calm system message.
+              const curState = get();
+              const sessionLines = curState.agentSessions
+                .map(
+                  (s) =>
+                    `- **${s.title}** (\`${s.id}\`)${s.id === sessionId ? (curState.locale === "zh-CN" ? " *(当前)*" : " *(active)*") : ""}`,
+                )
+                .join("\n");
+              set((prev) => {
+                const cur =
+                  prev.agentSessionStatesById[sessionId] ??
+                  makeEmptyAgentSessionState(sessionId);
+                const now = new Date().toISOString();
+                const sysMsg: AgentChatTurnMessage = {
+                  id: createAgentId("sys"),
+                  turnId: cur.messages.length + 1,
+                  role: "system",
+                  content:
+                    prev.locale === "zh-CN"
+                      ? `可用会话列表：\n${sessionLines}`
+                      : `Available sessions:\n${sessionLines}`,
+                  streaming: false,
+                  toolCalls: [],
+                  approvals: [],
+                  citations: [],
+                  timestamp: now,
+                };
+                return {
+                  agentSessionStatesById: {
+                    ...prev.agentSessionStatesById,
+                    [sessionId]: {
+                      ...cur,
+                      messages: [...cur.messages, sysMsg],
+                      updatedAt: now,
+                    },
+                  },
+                };
+              });
+              return;
+            }
+            if (parsed.command === "goal") {
+              const sub = (parsed.subcommand ?? "status").toLowerCase();
+              if (sub === "set") {
+                const objective = parsed.positional.slice(1).join(" ");
+                get().setAgentSessionGoal(sessionId, objective || null);
+                return;
+              }
+              if (sub === "cancel") {
+                get().setAgentSessionGoal(sessionId, null);
+                return;
+              }
+              const cur = get().agentSessionStatesById[sessionId];
+              set((prev) => {
+                const target =
+                  prev.agentSessionStatesById[sessionId] ??
+                  makeEmptyAgentSessionState(sessionId);
+                const now = new Date().toISOString();
+                const sysMsg: AgentChatTurnMessage = {
+                  id: createAgentId("sys"),
+                  turnId: target.messages.length + 1,
+                  role: "system",
+                  content:
+                    cur?.activeGoal !== undefined
+                      ? prev.locale === "zh-CN"
+                        ? `当前目标 (${sub})：${cur.activeGoal}`
+                        : `Current goal (${sub}): ${cur.activeGoal}`
+                      : prev.locale === "zh-CN"
+                        ? "当前会话未设置目标。可使用 `/goal set <目标内容>` 设置。"
+                        : "No active goal set for this session. Use `/goal set <objective>`.",
+                  streaming: false,
+                  toolCalls: [],
+                  approvals: [],
+                  citations: [],
+                  timestamp: now,
+                };
+                return {
+                  agentSessionStatesById: {
+                    ...prev.agentSessionStatesById,
+                    [sessionId]: {
+                      ...target,
+                      messages: [...target.messages, sysMsg],
+                      updatedAt: now,
+                    },
+                  },
+                };
+              });
+              return;
+            }
+            if (parsed.command === "skills") {
+              const sub = (parsed.subcommand ?? "list").toLowerCase();
+              if (sub === "use" && parsed.positional[1] !== undefined) {
+                get().toggleAgentSessionSkill(
+                  sessionId,
+                  parsed.positional[1],
+                  true,
+                );
+                return;
+              }
+              if (sub === "clear") {
+                if (parsed.positional[1] !== undefined) {
+                  get().toggleAgentSessionSkill(
+                    sessionId,
+                    parsed.positional[1],
+                    false,
+                  );
+                } else {
+                  set((prev) => {
+                    const target = prev.agentSessionStatesById[sessionId];
+                    if (target === undefined) {
+                      return prev;
+                    }
+                    return {
+                      agentSessionStatesById: {
+                        ...prev.agentSessionStatesById,
+                        [sessionId]: { ...target, activeSkills: [] },
+                      },
+                    };
+                  });
+                }
+                return;
+              }
+              const cur = get().agentSessionStatesById[sessionId];
+              set((prev) => {
+                const target =
+                  prev.agentSessionStatesById[sessionId] ??
+                  makeEmptyAgentSessionState(sessionId);
+                const now = new Date().toISOString();
+                const skillSummary =
+                  cur !== undefined && cur.activeSkills.length > 0
+                    ? prev.locale === "zh-CN"
+                      ? `已启用技能：${cur.activeSkills.join("、")}`
+                      : `Active skills: ${cur.activeSkills.join(", ")}`
+                    : prev.locale === "zh-CN"
+                      ? "当前未绑定技能。可使用 `/skills use <name>` 启用 SKILL.md 工作流。"
+                      : "No active skills pinned. Use `/skills use <name>` to attach a SKILL.md workflow.";
+                const sysMsg: AgentChatTurnMessage = {
+                  id: createAgentId("sys"),
+                  turnId: target.messages.length + 1,
+                  role: "system",
+                  content: skillSummary,
+                  streaming: false,
+                  toolCalls: [],
+                  approvals: [],
+                  citations: [],
+                  timestamp: now,
+                };
+                return {
+                  agentSessionStatesById: {
+                    ...prev.agentSessionStatesById,
+                    [sessionId]: {
+                      ...target,
+                      messages: [...target.messages, sysMsg],
+                      updatedAt: now,
+                    },
+                  },
+                };
+              });
+              return;
+            }
+            if (parsed.command === "mcp") {
+              set((prev) => {
+                const target =
+                  prev.agentSessionStatesById[sessionId] ??
+                  makeEmptyAgentSessionState(sessionId);
+                const now = new Date().toISOString();
+                const mcpPlugins = prev.installedPlugins.filter(
+                  (p) => p.runtime === "mcp",
+                );
+                const summary =
+                  mcpPlugins.length > 0
+                    ? prev.locale === "zh-CN"
+                      ? `MCP 插件：${mcpPlugins.map((p) => `${p.name} (${p.enabled ? "已启用" : "已禁用"})`).join("、")}`
+                      : `MCP plugins: ${mcpPlugins.map((p) => `${p.name} (${p.enabled ? "enabled" : "disabled"})`).join(", ")}`
+                    : prev.locale === "zh-CN"
+                      ? "内置 Vault MCP 工具已就绪（`vault_search`、`vault_read_note`、`vault_write_note`）。"
+                      : "Built-in Vault MCP tools ready (`vault_search`, `vault_read_note`, `vault_write_note`).";
+                const sysMsg: AgentChatTurnMessage = {
+                  id: createAgentId("sys"),
+                  turnId: target.messages.length + 1,
+                  role: "system",
+                  content: summary,
+                  streaming: false,
+                  toolCalls: [],
+                  approvals: [],
+                  citations: [],
+                  timestamp: now,
+                };
+                return {
+                  agentSessionStatesById: {
+                    ...prev.agentSessionStatesById,
+                    [sessionId]: {
+                      ...target,
+                      messages: [...target.messages, sysMsg],
+                      updatedAt: now,
+                    },
+                  },
+                };
+              });
+              return;
+            }
+          }
+        }
+
+        const currentSession =
+          state.agentSessionStatesById[sessionId] ??
+          makeEmptyAgentSessionState(sessionId);
+        if (
+          currentSession.activeRunId !== null ||
+          currentSession.status === "running" ||
+          currentSession.status === "awaiting_approval"
+        ) {
+          return;
+        }
+
+        const effectiveQuestion =
+          synthesisCtx !== null
+            ? trimmed.length > 0
+              ? `${trimmed}\n\n${synthesisCtx.promptPreview}`
+              : synthesisCtx.promptPreview
+            : trimmed;
+        const displayUserText =
+          trimmed.length > 0
+            ? trimmed
+            : synthesisCtx?.query ||
+              (state.locale === "zh-CN"
+                ? "综合分析已引用证据"
+                : "Synthesize grounded evidence");
+
+        if (synthesisCtx !== null) {
+          get().clearPendingSynthesisContext();
+        }
+
+        const presets = resolveAgentProviderPresets(state.profile);
+        const activePreset =
+          presets.find(
+            (p) =>
+              p.id ===
+              (currentSession.providerId || state.agentSelectedProviderId),
+          ) ?? presets[0]!;
+        const providerConfig = buildAgentProviderConfigFromPreset(
+          activePreset,
+          state.privacyCostSettings.airGapped,
+        );
+        const now = new Date().toISOString();
+
+        const pendingTurnToken = -1 - currentSession.messages.length;
+        const userMsg: AgentChatTurnMessage = {
+          id: createAgentId("user"),
+          turnId: currentSession.messages.length + 1,
+          role: "user",
+          content: displayUserText,
+          streaming: false,
+          toolCalls: [],
+          approvals: [],
+          citations:
+            synthesisCtx !== null
+              ? synthesisCtx.cards.map((card) => ({
+                  id: card.id,
+                  title: card.title,
+                  sourcePath: card.sourcePath,
+                  quote: card.quote,
+                  quoteSha256: card.quoteSha256,
+                  ...(card.k5Span !== undefined
+                    ? {
+                        charStart: card.k5Span.charStart,
+                        charEnd: card.k5Span.charEnd,
+                        docId: card.k5Span.docId,
+                        blockId: card.k5Span.blockId,
+                      }
+                    : {}),
+                  evidenceCardId: card.id,
+                }))
+              : [],
+          timestamp: now,
+        };
+        const assistantPlaceholder: AgentChatTurnMessage = {
+          id: createAgentId("asst"),
+          turnId: pendingTurnToken,
+          role: "assistant",
+          content: "",
+          streaming: true,
+          toolCalls: [],
+          approvals: [],
+          citations: [],
+          timestamp: now,
+        };
+
+        const optimisticSession: AgentChatSessionState = {
+          ...currentSession,
+          providerId: providerConfig.id,
+          model: providerConfig.model,
+          status: "running",
+          messages: [...currentSession.messages, userMsg, assistantPlaceholder],
+          lastError: null,
+          updatedAt: now,
+        };
+
+        set((prev) => ({
+          agentSessionStatesById: {
+            ...prev.agentSessionStatesById,
+            [sessionId]: optimisticSession,
+          },
+          agentSessions: upsertAgentSessionSummary(
+            prev.agentSessions,
+            optimisticSession,
+          ),
+        }));
+
+        const bridge = getKveriaBridge();
+        if (bridge?.startAgentRun !== undefined) {
+          const hasProfileProvider =
+            state.profile?.providers.some((p) => p.id === activePreset.id) ??
+            false;
+          const shouldSendExplicitProvider =
+            Boolean(currentSession.providerCustomized) ||
+            state.agentProviderCustomized ||
+            hasProfileProvider;
+          try {
+            const started = await bridge.startAgentRun({
+              ...(state.activeVault !== null
+                ? { vaultId: state.activeVault.id }
+                : {}),
+              sessionId,
+              title: currentSession.title,
+              question: effectiveQuestion,
+              ...(shouldSendExplicitProvider
+                ? { provider: providerConfig }
+                : {}),
+              stream: true,
+              locale: state.locale,
+              ...(currentSession.activeSkills.length > 0
+                ? { activeSkillNames: currentSession.activeSkills }
+                : {}),
+            });
+            set((prev) => {
+              const latest = prev.agentSessionStatesById[sessionId];
+              if (latest === undefined) {
+                return prev;
+              }
+              // Only set activeRunId if the run is still streaming/awaiting approval.
+              const stillActive = latest.messages.some((m) => m.streaming);
+              if (!stillActive) {
+                return prev;
+              }
+              const patched: AgentChatSessionState = {
+                ...latest,
+                activeRunId: started.runId,
+                messages: latest.messages.map((m) =>
+                  m.id === assistantPlaceholder.id
+                    ? { ...m, runId: started.runId }
+                    : m,
+                ),
+              };
+              return {
+                agentSessionStatesById: {
+                  ...prev.agentSessionStatesById,
+                  [sessionId]: patched,
+                },
+                agentSessions: upsertAgentSessionSummary(
+                  prev.agentSessions,
+                  patched,
+                ),
+              };
+            });
+          } catch (err: unknown) {
+            const msgText = sanitizeUserErrorMessage(err, get().locale);
+            set((prev) => {
+              const latest = prev.agentSessionStatesById[sessionId];
+              if (latest === undefined) {
+                return prev;
+              }
+              const updatedMsgs = latest.messages.map((m) =>
+                m.id === assistantPlaceholder.id
+                  ? { ...m, streaming: false, errorMessage: msgText }
+                  : m,
+              );
+              const patched: AgentChatSessionState = {
+                ...latest,
+                status: "error",
+                activeRunId: null,
+                lastError: msgText,
+                messages: updatedMsgs,
+              };
+              return {
+                agentSessionStatesById: {
+                  ...prev.agentSessionStatesById,
+                  [sessionId]: patched,
+                },
+                agentSessions: upsertAgentSessionSummary(
+                  prev.agentSessions,
+                  patched,
+                ),
+              };
+            });
+          }
+          return;
+        }
+
+        // Pure in-memory fallback when running outside Electron host (browser demo / offline preview).
+        const matchingCards = (
+          synthesisCtx?.cards ??
+          state.evidenceCards.filter((card) =>
+            `${card.title} ${card.quote} ${card.sourcePath}`
+              .toLowerCase()
+              .includes(displayUserText.toLowerCase().split(/\s+/)[0] ?? ""),
+          )
+        ).slice(0, 3);
+        const fallbackCitations: AgentChatCitationItem[] = matchingCards.map(
+          (card) => ({
+            id: card.id,
+            title: card.title,
+            sourcePath: card.sourcePath,
+            quote: card.quote,
+            quoteSha256: card.quoteSha256,
+            ...(card.k5Span !== undefined
+              ? {
+                  charStart: card.k5Span.charStart,
+                  charEnd: card.k5Span.charEnd,
+                  docId: card.k5Span.docId,
+                  blockId: card.k5Span.blockId,
+                }
+              : {}),
+            evidenceCardId: card.id,
+          }),
+        );
+        const fallbackBody =
+          fallbackCitations.length > 0
+            ? `Grounded synthesis for **${displayUserText}** using ${fallbackCitations.length} Vault citation(s):\n\n` +
+              fallbackCitations
+                .map((c, idx) => `- **[${idx + 1}] ${c.title}**: "${c.quote}"`)
+                .join("\n")
+            : `Local preview response for **${displayUserText}**. Connect an OpenAI-compatible or local provider in Settings to stream live runs.`;
+
+        set((prev) => {
+          const latest = prev.agentSessionStatesById[sessionId];
+          if (latest === undefined) {
+            return prev;
+          }
+          const updatedMsgs = latest.messages.map((m) =>
+            m.id === assistantPlaceholder.id
+              ? {
+                  ...m,
+                  turnId: latest.messages.length,
+                  streaming: false,
+                  content: fallbackBody,
+                  citations: fallbackCitations,
+                  degradedToL0Fts5: true,
+                  costEstimate: {
+                    tier: "local-free" as const,
+                    displayBadge: "$0.00 (Local / Intranet)",
+                    estimatedInputTokens: 256,
+                    estimatedOutputTokens: 128,
+                    estimatedMinUsd: 0,
+                    estimatedWorstCaseUsd: 0,
+                  },
+                }
+              : m,
+          );
+          const patched: AgentChatSessionState = {
+            ...latest,
+            status: "idle",
+            activeRunId: null,
+            messages: updatedMsgs,
+            updatedAt: new Date().toISOString(),
+          };
+          return {
+            agentSessionStatesById: {
+              ...prev.agentSessionStatesById,
+              [sessionId]: patched,
+            },
+            agentSessions: upsertAgentSessionSummary(
+              prev.agentSessions,
+              patched,
+            ),
+          };
+        });
+      },
+
+      cancelAgentRun: async (sessionId) => {
+        const state = get();
+        const targetId = sessionId ?? state.activeAgentSessionId;
+        const session = state.agentSessionStatesById[targetId];
+        if (session === undefined || session.activeRunId === null) {
+          return;
+        }
+        const runId = session.activeRunId;
+        cancelledAgentRunIds.add(runId);
+        if (cancelledAgentRunIds.size > 100) {
+          const oldest = cancelledAgentRunIds.values().next().value;
+          if (oldest !== undefined) {
+            cancelledAgentRunIds.delete(oldest);
+          }
+        }
+        const bridge = getKveriaBridge();
+        if (bridge?.cancelAgentRun !== undefined) {
+          try {
+            await bridge.cancelAgentRun({ runId });
+          } catch {
+            // Finalize UI status cleanly even if run already exited.
+          }
+        }
+        set((prev) => {
+          const cur = prev.agentSessionStatesById[targetId];
+          if (cur === undefined) {
+            return prev;
+          }
+          const patched: AgentChatSessionState = {
+            ...cur,
+            status: "idle",
+            activeRunId: null,
+            messages: cur.messages.map((m) =>
+              m.streaming ? { ...m, streaming: false } : m,
+            ),
+            updatedAt: new Date().toISOString(),
+          };
+          return {
+            agentSessionStatesById: {
+              ...prev.agentSessionStatesById,
+              [targetId]: patched,
+            },
+            agentSessions: upsertAgentSessionSummary(
+              prev.agentSessions,
+              patched,
+            ),
+          };
+        });
+      },
+
+      resolveAgentApproval: async (sessionId, runId, approvalId, decision) => {
+        set((prev) => {
+          const cur = prev.agentSessionStatesById[sessionId];
+          if (cur === undefined) {
+            return prev;
+          }
+          return {
+            agentSessionStatesById: {
+              ...prev.agentSessionStatesById,
+              [sessionId]: {
+                ...cur,
+                messages: cur.messages.map((m) => ({
+                  ...m,
+                  approvals: m.approvals.map((ap) =>
+                    ap.approvalId === approvalId
+                      ? { ...ap, resolving: true, error: undefined }
+                      : ap,
+                  ),
+                })),
+              },
+            },
+          };
+        });
+
+        const bridge = getKveriaBridge();
+        try {
+          if (bridge?.resolveAgentApproval !== undefined) {
+            await bridge.resolveAgentApproval({
+              runId,
+              approvalId,
+              decision,
+            });
+          }
+          set((prev) => {
+            const cur = prev.agentSessionStatesById[sessionId];
+            if (cur === undefined) {
+              return prev;
+            }
+            const nextMsgs = cur.messages.map((m) => ({
+              ...m,
+              approvals: m.approvals.map((ap) =>
+                ap.approvalId === approvalId
+                  ? {
+                      ...ap,
+                      status: "resolved" as const,
+                      decision,
+                      resolving: false,
+                    }
+                  : ap,
+              ),
+            }));
+            const hasMorePending = nextMsgs.some((m) =>
+              m.approvals.some((ap) => ap.status === "pending"),
+            );
+            const patched: AgentChatSessionState = {
+              ...cur,
+              status: hasMorePending
+                ? "awaiting_approval"
+                : cur.activeRunId !== null
+                  ? "running"
+                  : "idle",
+              messages: nextMsgs,
+            };
+            return {
+              agentSessionStatesById: {
+                ...prev.agentSessionStatesById,
+                [sessionId]: patched,
+              },
+              agentSessions: upsertAgentSessionSummary(
+                prev.agentSessions,
+                patched,
+              ),
+            };
+          });
+        } catch (err: unknown) {
+          const errorMsg = sanitizeUserErrorMessage(err, get().locale);
+          set((prev) => {
+            const cur = prev.agentSessionStatesById[sessionId];
+            if (cur === undefined) {
+              return prev;
+            }
+            return {
+              agentSessionStatesById: {
+                ...prev.agentSessionStatesById,
+                [sessionId]: {
+                  ...cur,
+                  messages: cur.messages.map((m) => ({
+                    ...m,
+                    approvals: m.approvals.map((ap) =>
+                      ap.approvalId === approvalId
+                        ? { ...ap, resolving: false, error: errorMsg }
+                        : ap,
+                    ),
+                  })),
+                },
+              },
+            };
+          });
+        }
+      },
+
+      jumpToAgentCitation: (citation) => {
+        const state = get();
+        const existingCard =
+          citation.evidenceCardId !== undefined
+            ? state.evidenceCards.find((c) => c.id === citation.evidenceCardId)
+            : state.evidenceCards.find(
+                (c) =>
+                  c.quoteSha256 === citation.quoteSha256 ||
+                  (citation.charStart === undefined &&
+                    (c.sourcePath === citation.sourcePath ||
+                      c.sourcePath.endsWith(`/${citation.sourcePath}`))),
+              );
+        if (existingCard !== undefined) {
+          state.jumpToEvidenceCard(existingCard.id);
+          return;
+        }
+
+        const cleanTarget = citation.sourcePath.replace(/\\/g, "/");
+        const matchNodeByPath = (
+          nodes: readonly VaultExplorerNode[],
+        ): VaultExplorerNode | null => {
+          for (const node of nodes) {
+            if (node.kind !== "folder") {
+              const cleanNode = node.path.replace(/\\/g, "/");
+              if (
+                cleanNode === cleanTarget ||
+                cleanNode.endsWith(`/${cleanTarget}`) ||
+                cleanTarget.endsWith(`/${node.name}`)
+              ) {
+                return node;
+              }
+            }
+            if (node.children !== undefined) {
+              const found = matchNodeByPath(node.children);
+              if (found !== null) {
+                return found;
+              }
+            }
+          }
+          return null;
+        };
+
+        const matchedNode = matchNodeByPath(state.explorerSources);
+        const targetPath = matchedNode?.path ?? citation.sourcePath;
+        const fileName =
+          matchedNode?.name ??
+          targetPath.split(/[\\/]/).pop() ??
+          citation.title;
+        const existingBuffer = state.noteBuffersByPath[targetPath];
+        const targetText =
+          existingBuffer?.text ??
+          matchedNode?.documentText ??
+          (targetPath === state.activeNotePath
+            ? state.activeDocumentText
+            : undefined);
+        const charStart = citation.charStart ?? 0;
+        const charEnd = citation.charEnd ?? charStart + citation.quote.length;
+
+        const span: K5CitationSpan = {
+          charStart,
+          charEnd,
+          quote: citation.quote,
+          quoteSha256: citation.quoteSha256,
+          docId: citation.docId ?? matchedNode?.id ?? citation.id,
+          blockId: citation.blockId ?? null,
+        };
+
+        const switchingNote =
+          targetPath.length > 0 && targetPath !== state.activeNotePath;
+
+        set((prev) => {
+          const nextLayout = ensurePanelVisible(
+            prev.workspaceLayout,
+            "notes",
+            switchingNote
+              ? {
+                  title: fileName,
+                  notePath: targetPath,
+                }
+              : undefined,
+          );
+          return {
+            vaultGrepOpen: false,
+            activeTabId: "notes",
+            activeCitationSpan: span,
+            cursorUtf8Offset: charStart,
+            pendingJumpLocation: {
+              notePath: targetPath,
+              line: 1,
+              utf8ByteOffset: charStart,
+              matchLength: citation.quote.length,
+              seq: ++nextJumpSeq,
+            },
+            ...(switchingNote ? { activeNotePath: targetPath } : {}),
+            ...(matchedNode !== null
+              ? { activeExplorerNodeId: matchedNode.id }
+              : {}),
+            ...(switchingNote && targetText !== undefined
+              ? {
+                  activeDocumentText: targetText,
+                  lastSavedDocumentText:
+                    existingBuffer?.lastSavedText ?? targetText,
+                  noteDirty: existingBuffer?.dirty ?? false,
+                  noteBuffersByPath: {
+                    ...prev.noteBuffersByPath,
+                    [targetPath]: {
+                      text: targetText,
+                      lastSavedText:
+                        existingBuffer?.lastSavedText ?? targetText,
+                      dirty: existingBuffer?.dirty ?? false,
+                    },
+                  },
+                }
+              : {}),
+            workspaceLayout: nextLayout,
+            layoutHistory: { ...prev.layoutHistory, present: nextLayout },
+          };
+        });
+        if (
+          switchingNote &&
+          existingBuffer === undefined &&
+          getKveriaBridge()?.readNote !== undefined
+        ) {
+          void get().loadNotePathIntoBuffer(targetPath);
+        }
       },
     };
   });

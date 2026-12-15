@@ -38,8 +38,9 @@ import {
 } from "./layout/index.ts";
 import { MultimodalReader } from "@kveria/reader";
 import type { WorkbenchState } from "./store.ts";
-import { AgentTerminalDrawer, getTerminalTranslations } from "@kveria/terminal";
+import { AgentTerminalDrawer } from "@kveria/terminal";
 import {
+  AgentChatPanel,
   CommandPaletteDialog,
   ContextInspectorPanel,
   EvidenceInspector,
@@ -246,7 +247,6 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
   const t = createTranslator(state.locale);
   const uxT = getWorkbenchTranslations(state.locale);
   const edT = getEditorTranslations(state.locale);
-  const termT = getTerminalTranslations(state.locale);
 
   const [windowMaximized, setWindowMaximized] = useState(false);
   const [vimStatus, setVimStatus] = useState<VimPreviewState>(() =>
@@ -302,6 +302,9 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         event.signal,
       );
     });
+    const unsubAgentEvent = bridge.onAgentEvent?.((event) => {
+      stateActionsRef.current.handleAgentStreamEvent(event);
+    });
     const unsubDockBack = bridge.onPanelDockedBack?.((event) => {
       const current = stateActionsRef.current;
       if (event.restoreToLayout) {
@@ -313,11 +316,16 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
             key:
               event.notePath !== undefined
                 ? `note:${event.notePath}`
-                : `tab-${event.panel}`,
+                : event.agentSessionId !== undefined
+                  ? `agents:${event.agentSessionId}`
+                  : `tab-${event.panel}`,
             kind: event.panel,
             title: event.title,
             ...(event.notePath !== undefined
               ? { notePath: event.notePath }
+              : {}),
+            ...(event.agentSessionId !== undefined
+              ? { agentSessionId: event.agentSessionId }
               : {}),
             closable: true,
           },
@@ -330,6 +338,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
       unsubMax?.();
       unsubData?.();
       unsubExit?.();
+      unsubAgentEvent?.();
       unsubDockBack?.();
     };
   }, []);
@@ -1564,7 +1573,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                   state.recallWorkspaceScratchpadTab(tabKey, targetLeafId, zone)
                 }
                 onUndoLayout={() => state.undoWorkspaceLayout()}
-                renderPanel={(tab: PanelTabItem): ReactNode => {
+                renderPanel={(tab: PanelTabItem, hostId: string): ReactNode => {
                   if (tab.kind === "notes") {
                     const resolvedNotePath =
                       tab.notePath ?? state.activeNotePath;
@@ -2026,146 +2035,11 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                     );
                   }
                   return (
-                    <section
-                      aria-label={uxT.agentsTabTitle}
-                      data-testid="kveria-agents-panel"
-                      className="space-y-3 p-4 text-xs"
-                    >
-                      <h1 className="sr-only">{uxT.agentsTabTitle}</h1>
-                      <h2 className="text-base font-bold">
-                        {uxT.agentsTabTitle}
-                      </h2>
-                      <p style={{ color: "var(--text-muted)" }}>
-                        {uxT.agentsTabBody}
-                      </p>
-                      <div className="flex flex-wrap gap-2">
-                        <span
-                          className="rounded-lg border px-2.5 py-1 font-medium"
-                          style={{
-                            backgroundColor: "var(--surface-panel)",
-                            borderColor: "var(--border-subtle)",
-                          }}
-                        >
-                          {uxT.agentsRuntimeLabel}:{" "}
-                          {state.privacyCostSettings.agentRuntime === "built-in"
-                            ? uxT.settingsRuntimeBuiltIn
-                            : uxT.settingsRuntimeExternalAcp}{" "}
-                          ({state.privacyCostSettings.agentRuntime})
-                        </span>
-                        <span
-                          className="rounded-lg border px-2.5 py-1 font-medium"
-                          style={{
-                            backgroundColor: "var(--surface-panel)",
-                            borderColor: "var(--border-subtle)",
-                          }}
-                        >
-                          {state.privacyCostSettings.airGapped
-                            ? uxT.agentsAirGapStatusOn
-                            : uxT.agentsAirGapStatusOff}
-                        </span>
-                        <span
-                          className="rounded-lg border px-2.5 py-1 font-medium"
-                          style={{
-                            backgroundColor: "var(--surface-panel)",
-                            borderColor: "var(--border-subtle)",
-                          }}
-                        >
-                          {state.ptyCapabilityApproved
-                            ? termT.capabilityPostureUnlocked
-                            : termT.capabilityPostureLocked}
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2 pt-1">
-                        <button
-                          type="button"
-                          aria-expanded={state.agentTerminalOpen}
-                          onClick={() => state.toggleAgentTerminal()}
-                          className="kveria-btn min-h-6 min-w-6 px-2.5 py-1 font-medium"
-                        >
-                          {t("workbenchAgentTerminalToggle")}
-                        </button>
-                      </div>
-                      {state.pendingSynthesisContext !== null && (
-                        <section
-                          aria-label={uxT.agentsSynthesisQueueTitle}
-                          data-testid="kveria-agents-synthesis-queue"
-                          className="kveria-card space-y-2 p-3 text-xs"
-                          style={{
-                            backgroundColor: "var(--surface-panel)",
-                            borderColor: "var(--accent-primary)",
-                          }}
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div>
-                              <h3 className="text-xs font-bold">
-                                {uxT.agentsSynthesisQueueTitle}
-                              </h3>
-                              <p
-                                className="text-[11px]"
-                                style={{ color: "var(--text-muted)" }}
-                              >
-                                {state.synthesisHandoffNotice ??
-                                  uxT.agentsSynthesisQueueSubtitle}
-                              </p>
-                            </div>
-                            <button
-                              type="button"
-                              data-testid="kveria-agents-synthesis-dismiss"
-                              onClick={() =>
-                                state.clearPendingSynthesisContext()
-                              }
-                              className="kveria-btn px-2 py-1 text-[11px]"
-                            >
-                              {uxT.agentsSynthesisQueueDismiss}
-                            </button>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                            <span
-                              className="rounded-full border px-2 py-0.5 font-semibold"
-                              style={{
-                                borderColor: "var(--status-success)",
-                                color: "var(--status-success)",
-                              }}
-                            >
-                              {state.pendingSynthesisContext.isLocalProvider
-                                ? uxT.qcceSynthesizeLocalEstimate.replace(
-                                    "{tokens}",
-                                    String(
-                                      state.pendingSynthesisContext
-                                        .estimatedTokens,
-                                    ),
-                                  )
-                                : uxT.qcceSynthesizeCloudEstimate
-                                    .replace(
-                                      "{tokens}",
-                                      String(
-                                        state.pendingSynthesisContext
-                                          .estimatedTokens,
-                                      ),
-                                    )
-                                    .replace(
-                                      "{cost}",
-                                      state.pendingSynthesisContext.estimatedCostUsd.toFixed(
-                                        4,
-                                      ),
-                                    )}
-                            </span>
-                            <span style={{ color: "var(--text-muted)" }}>
-                              {uxT.agentsSynthesisQueueManualNote}
-                            </span>
-                          </div>
-                          <pre
-                            className="max-h-48 overflow-auto whitespace-pre-wrap rounded border p-2 font-mono text-[11px]"
-                            style={{
-                              backgroundColor: "var(--surface-canvas)",
-                              borderColor: "var(--border-subtle)",
-                            }}
-                          >
-                            {state.pendingSynthesisContext.promptPreview}
-                          </pre>
-                        </section>
-                      )}
-                    </section>
+                    <AgentChatPanel
+                      state={state}
+                      sessionId={tab.agentSessionId}
+                      leafId={hostId}
+                    />
                   );
                 }}
               />
@@ -2566,9 +2440,10 @@ export function FloatingWindowShell({
   params,
 }: FloatingWindowShellProps) {
   const uxT = getWorkbenchTranslations(state.locale);
-  const t = createTranslator(state.locale);
 
   const loadNotePathIntoBuffer = state.loadNotePathIntoBuffer;
+  const floatingStateRef = useRef(state);
+  floatingStateRef.current = state;
 
   useEffect(() => {
     if (params.panel === "notes" && params.notePath !== undefined) {
@@ -2582,6 +2457,19 @@ export function FloatingWindowShell({
     loadNotePathIntoBuffer,
   ]);
 
+  useEffect(() => {
+    if (typeof window === "undefined" || params.panel !== "agents") {
+      return;
+    }
+    const bridge = getKveriaBridge();
+    const unsubAgent = bridge?.onAgentEvent?.((event) => {
+      floatingStateRef.current.handleAgentStreamEvent(event);
+    });
+    return () => {
+      unsubAgent?.();
+    };
+  }, [params.panel]);
+
   const notifyMainAndClose = async (
     restoreToLayout: boolean,
   ): Promise<void> => {
@@ -2594,6 +2482,9 @@ export function FloatingWindowShell({
           title: params.title,
           ...(params.notePath !== undefined
             ? { notePath: params.notePath }
+            : {}),
+          ...(params.agentSessionId !== undefined
+            ? { agentSessionId: params.agentSessionId }
             : {}),
           restoreToLayout,
         });
@@ -2663,7 +2554,13 @@ export function FloatingWindowShell({
         </div>
       </header>
 
-      <main className="flex min-h-0 flex-1 flex-col p-4">
+      <main
+        className={
+          params.panel === "agents"
+            ? "flex min-h-0 flex-1 flex-col overflow-hidden"
+            : "flex min-h-0 flex-1 flex-col p-4"
+        }
+      >
         {params.panel === "notes" &&
           (state.editorBehavior.defaultViewMode === "reading" ? (
             <StreamdownMathView
@@ -2834,18 +2731,7 @@ export function FloatingWindowShell({
           />
         )}
         {params.panel === "agents" && (
-          <section
-            aria-label={uxT.agentsTabTitle}
-            data-testid="kveria-agents-panel"
-            className="kveria-card space-y-3 p-4 text-xs"
-          >
-            <h2 className="text-base font-bold">{uxT.agentsTabTitle}</h2>
-            <p style={{ color: "var(--text-muted)" }}>{uxT.agentsTabBody}</p>
-            <p className="font-medium">
-              {t("workbenchTabAgents")}:{" "}
-              {state.privacyCostSettings.agentRuntime}
-            </p>
-          </section>
+          <AgentChatPanel state={state} sessionId={params.agentSessionId} />
         )}
         {params.panel === "inspector" && (
           <ContextInspectorPanel

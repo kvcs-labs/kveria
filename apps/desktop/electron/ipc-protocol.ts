@@ -552,6 +552,7 @@ export interface WindowPopoutPanelRequest {
   readonly panel: PopoutPanelKind;
   readonly title: string;
   readonly notePath?: string;
+  readonly agentSessionId?: string;
   readonly width?: number;
   readonly height?: number;
 }
@@ -568,6 +569,7 @@ export interface WindowDockBackPanelRequest {
   readonly panel: PopoutPanelKind;
   readonly title: string;
   readonly notePath?: string;
+  readonly agentSessionId?: string;
   readonly restoreToLayout?: boolean;
 }
 
@@ -583,6 +585,7 @@ export interface WindowPanelDockedBackEvent {
   readonly panel: PopoutPanelKind;
   readonly title: string;
   readonly notePath?: string;
+  readonly agentSessionId?: string;
   readonly restoreToLayout: boolean;
 }
 
@@ -3591,12 +3594,28 @@ export function validateWindowPopoutPanelRequest(
       channel,
     );
   }
+  const agentSessionId = optionalNonEmptyString(
+    record,
+    "agentSessionId",
+    channel,
+  );
+  if (
+    agentSessionId !== undefined &&
+    !AGENT_SESSION_ID_RE.test(agentSessionId)
+  ) {
+    throw new IpcProtocolError(
+      "INVALID_IDENTIFIER",
+      `Invalid agentSessionId: "${agentSessionId}".`,
+      channel,
+    );
+  }
   const width = optionalBoundedInt(record, "width", 320, 3840, channel);
   const height = optionalBoundedInt(record, "height", 240, 2160, channel);
   return {
     panel: panel as PopoutPanelKind,
     title,
     ...(notePath !== undefined ? { notePath } : {}),
+    ...(agentSessionId !== undefined ? { agentSessionId } : {}),
     ...(width !== undefined ? { width } : {}),
     ...(height !== undefined ? { height } : {}),
   };
@@ -3648,12 +3667,28 @@ export function validateWindowDockBackPanelRequest(
       channel,
     );
   }
+  const agentSessionId = optionalNonEmptyString(
+    record,
+    "agentSessionId",
+    channel,
+  );
+  if (
+    agentSessionId !== undefined &&
+    !AGENT_SESSION_ID_RE.test(agentSessionId)
+  ) {
+    throw new IpcProtocolError(
+      "INVALID_IDENTIFIER",
+      `Invalid agentSessionId: "${agentSessionId}".`,
+      channel,
+    );
+  }
   const restoreToLayout = optionalBoolean(record, "restoreToLayout", channel);
   return {
     windowId,
     panel: panel as PopoutPanelKind,
     title,
     ...(notePath !== undefined ? { notePath } : {}),
+    ...(agentSessionId !== undefined ? { agentSessionId } : {}),
     ...(restoreToLayout !== undefined ? { restoreToLayout } : {}),
   };
 }

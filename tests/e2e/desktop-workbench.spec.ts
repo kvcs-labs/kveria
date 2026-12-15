@@ -2007,4 +2007,335 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });
+
+  test("11. KVR-0061: Panel-WM Agent Chat streams TeX, resolves inline approvals, jumps to citations, branches via /fork, hands off QCCE, and pops out", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page);
+
+    await page.addInitScript(() => {
+      const listeners = new Set<(event: Record<string, unknown>) => void>();
+      const resolvedApprovals: Array<Record<string, unknown>> = [];
+      let runSeq = 0;
+
+      const hostWindow = window as unknown as {
+        kveria?: Record<string, unknown>;
+        __kveriaAgentApprovals?: Array<Record<string, unknown>>;
+      };
+      hostWindow.__kveriaAgentApprovals = resolvedApprovals;
+      const bridge = hostWindow.kveria;
+      if (bridge === undefined) {
+        return;
+      }
+
+      bridge.onAgentEvent = (
+        listener: (event: Record<string, unknown>) => void,
+      ) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      };
+
+      const emit = (event: Record<string, unknown>): void => {
+        for (const fn of listeners) {
+          fn(event);
+        }
+      };
+
+      bridge.listAgentSessions = () =>
+        Promise.resolve({
+          vaultId: "quickstart",
+          sessions: [],
+        });
+
+      bridge.startAgentRun = (req: {
+        readonly sessionId?: string;
+        readonly question: string;
+      }) => {
+        runSeq += 1;
+        const runId = `run-e2e-${runSeq}`;
+        const sessionId = req.sessionId ?? "sess-main";
+        const now = "2026-12-15T06:30:00.000Z";
+
+        queueMicrotask(() => {
+          emit({
+            type: "turn_start",
+            runId,
+            vaultId: "quickstart",
+            sessionId,
+            turnId: 1,
+            questionPreview: req.question.slice(0, 64),
+            providerId: "builtin-local",
+            model: "qwen2.5-coder",
+            timestamp: now,
+          });
+          emit({
+            type: "cost_estimate",
+            runId,
+            vaultId: "quickstart",
+            sessionId,
+            turnId: 1,
+            costEstimate: {
+              tier: "local-free",
+              displayBadge: "$0.00 (Local / Intranet)",
+              estimatedInputTokens: 320,
+              estimatedOutputTokens: 1024,
+              estimatedMinUsd: 0,
+              estimatedWorstCaseUsd: 0,
+            },
+            timestamp: now,
+          });
+          emit({
+            type: "thinking_delta",
+            runId,
+            vaultId: "quickstart",
+            sessionId,
+            turnId: 1,
+            delta: "Verifying K-5 span before proposing note update.",
+            ephemeral: true,
+            timestamp: now,
+          });
+          emit({
+            type: "tool_call",
+            runId,
+            vaultId: "quickstart",
+            sessionId,
+            turnId: 1,
+            toolCall: {
+              id: `tc-${runSeq}`,
+              name: "vault_write_note",
+              argumentsJson: '{"relativePath":"notes/summary.md"}',
+            },
+            step: 1,
+            timestamp: now,
+          });
+          emit({
+            type: "approval_required",
+            runId,
+            vaultId: "quickstart",
+            sessionId,
+            turnId: 1,
+            approval: {
+              approvalId: `apr-${runSeq}`,
+              turnId: 1,
+              operationKind: "vault_write",
+              capability: "vault:write",
+              toolCallId: `tc-${runSeq}`,
+              toolName: "vault_write_note",
+              summary: "Write synthesis summary to notes/summary.md",
+              target: "notes/summary.md",
+            },
+            timestamp: now,
+          });
+        });
+
+        return Promise.resolve({
+          runId,
+          sessionId,
+          vaultId: "quickstart",
+          status: "running",
+          startedAt: now,
+        });
+      };
+
+      bridge.resolveAgentApproval = (req: {
+        readonly runId: string;
+        readonly approvalId: string;
+        readonly decision: string;
+      }) => {
+        resolvedApprovals.push(req);
+        const now = "2026-12-15T06:30:02.000Z";
+        const sessionId = "sess-main";
+        const tcId = req.approvalId.replace("apr-", "tc-");
+        queueMicrotask(() => {
+          emit({
+            type: "tool_result",
+            runId: req.runId,
+            vaultId: "quickstart",
+            sessionId,
+            turnId: 1,
+            toolCallId: tcId,
+            toolName: "vault_write_note",
+            status: "ok",
+            outputPreview: "Wrote notes/summary.md",
+            durationMs: 7,
+            timestamp: now,
+          });
+          emit({
+            type: "text_delta",
+            runId: req.runId,
+            vaultId: "quickstart",
+            sessionId,
+            turnId: 1,
+            delta: "Verified exact K-5 offsets and quadratic bound $E = mc^2$.",
+            timestamp: now,
+          });
+          emit({
+            type: "citations",
+            runId: req.runId,
+            vaultId: "quickstart",
+            sessionId,
+            turnId: 1,
+            evidenceCards: [
+              {
+                id: "ev-note-grounded-1",
+                sourceId:
+                  "$KVERIA_VAULT_PATH/quickstart/notes/quickstart-note.md",
+                commitSeq: 1,
+                startOffset: 48,
+                endOffset: 67,
+                quoteHash: "",
+                excerpt: "exact UTF-8 offsets",
+                score: 1,
+                viaNeighborExpansion: false,
+              },
+            ],
+            timestamp: now,
+          });
+          emit({
+            type: "usage_actual",
+            runId: req.runId,
+            vaultId: "quickstart",
+            sessionId,
+            turnId: 1,
+            usage: {
+              promptTokens: 310,
+              completionTokens: 48,
+              totalTokens: 358,
+            },
+            estimatedActualUsd: 0,
+            cumulativeSessionUsd: 0,
+            timestamp: now,
+          });
+          emit({
+            type: "turn_end",
+            runId: req.runId,
+            vaultId: "quickstart",
+            sessionId,
+            turnId: 1,
+            answer:
+              "Verified exact K-5 offsets and quadratic bound $E = mc^2$.",
+            degradedToL0Fts5: false,
+            toolLoopSteps: 1,
+            zone1Sha256: "e2e-sha",
+            zone1CacheHit: true,
+            timestamp: now,
+          });
+        });
+        return Promise.resolve({
+          runId: req.runId,
+          approvalId: req.approvalId,
+          decision: req.decision,
+          resolved: true,
+        });
+      };
+
+      bridge.cancelAgentRun = (req: { readonly runId: string }) =>
+        Promise.resolve({ runId: req.runId, cancelled: true });
+    });
+
+    await completeOnboardingToQuickstart(page);
+
+    // 1) Hand off from Evidence Inspector -> Agent Chat Panel with synthesis context chips.
+    await page.getByTestId("kveria-header-qcce-badge").click();
+    const evidenceInspector = page.getByTestId("kveria-evidence-inspector");
+    await expect(evidenceInspector).toBeVisible();
+    await evidenceInspector
+      .getByTestId("kveria-qcce-synthesize-button")
+      .click();
+
+    const agentPanel = page.getByTestId("kveria-agents-panel").first();
+    await expect(agentPanel).toBeVisible();
+    await expect(
+      agentPanel.getByTestId("kveria-agents-synthesis-queue"),
+    ).toBeVisible();
+    await expect(
+      agentPanel.getByTestId("kveria-agent-composer-cost"),
+    ).toContainText("Est.");
+
+    // 2) Send prompt -> synthesis context clears, approval_required renders inline.
+    const composer = agentPanel.getByTestId("kveria-agent-composer-input");
+    await composer.fill("Summarize grounded offsets");
+    await agentPanel.getByTestId("kveria-agent-send-button").click();
+    await expect(
+      agentPanel.getByTestId("kveria-agents-synthesis-queue"),
+    ).toHaveCount(0);
+
+    const approvalCard = agentPanel.getByTestId("kveria-agent-approval-apr-1");
+    await expect(approvalCard).toBeVisible();
+    await agentPanel
+      .getByTestId("kveria-agent-approval-approve-once-apr-1")
+      .click();
+
+    await expect(
+      agentPanel.getByTestId("kveria-agent-approval-resolved-apr-1"),
+    ).toBeVisible();
+    await expect(agentPanel.getByTestId("kveria-agent-thinking")).toBeVisible();
+    await expect(
+      agentPanel.getByTestId("kveria-agent-tool-call-tc-1"),
+    ).toContainText("Done");
+    await expect(agentPanel.getByTestId("kveria-tex-inline-img")).toBeVisible();
+    await expect(
+      agentPanel.getByTestId("kveria-agent-turn-usage-actual"),
+    ).toContainText("358");
+
+    // 3) Click citation jump -> switches to Notes and highlights K-5 span.
+    await agentPanel
+      .getByTestId("kveria-agent-citation-jump-ev-note-grounded-1")
+      .click();
+    await expect(
+      page.locator(".kveria-editor-viewport .cm-kv-k5-highlight"),
+    ).toHaveCount(1);
+
+    // 4) Return to Agents via Command Palette, type `/` -> navigate to `/fork` -> Enter branches side-by-side!
+    await page.keyboard.press("Control+Shift+P");
+    const palette = page.getByTestId("kveria-command-palette");
+    await expect(palette).toBeVisible();
+    await palette.getByRole("searchbox").fill("Agent Multiplexer");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("kveria-agents-panel")).toHaveCount(1);
+
+    const activeComposer = page
+      .getByTestId("kveria-agents-panel")
+      .first()
+      .getByTestId("kveria-agent-composer-input");
+    await activeComposer.click();
+    await activeComposer.fill("/");
+    const slashMenu = page.getByTestId("kveria-agent-slash-menu");
+    await expect(slashMenu).toBeVisible();
+    // `/session` is index 0; ArrowDown moves to `/fork` (index 1); Enter executes `/fork`!
+    await activeComposer.press("ArrowDown");
+    await expect(
+      slashMenu.getByTestId("kveria-agent-slash-option-fork"),
+    ).toHaveAttribute("aria-selected", "true");
+    await activeComposer.press("Enter");
+
+    // Side-by-side split now renders 2 Agent Chat panels!
+    await expect(page.getByTestId("kveria-agents-panel")).toHaveCount(2);
+    await expect(page.getByTestId("kveria-agent-forked-badge")).toBeVisible();
+
+    // 5) Pop out a Panel-WM leaf containing Agent Chat into an in-app floating window preserving transcript.
+    const popoutBtn = page
+      .locator('[data-testid^="kveria-wm-popout-"]')
+      .first();
+    await popoutBtn.click();
+    const floatingWindow = page.getByTestId("kveria-floating-window");
+    await expect(floatingWindow).toBeVisible();
+    await expect(
+      floatingWindow.getByTestId("kveria-agents-panel"),
+    ).toBeVisible();
+
+    const approvalsCount = await page.evaluate(() => {
+      const win = window as unknown as {
+        readonly __kveriaAgentApprovals?: ReadonlyArray<unknown>;
+      };
+      return win.__kveriaAgentApprovals?.length ?? 0;
+    });
+    expect(approvalsCount).toBe(1);
+
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
 });

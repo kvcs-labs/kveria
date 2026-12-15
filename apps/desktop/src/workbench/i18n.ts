@@ -555,6 +555,41 @@ export interface WorkbenchTranslationCatalog {
   readonly statusGpuOn: string;
   readonly statusGpuOff: string;
   readonly statusLocalMode: string;
+  readonly agentChatTitle: string;
+  readonly agentProviderLabel: string;
+  readonly agentSessionLabel: string;
+  readonly agentNewSessionButton: string;
+  readonly agentForkSessionButton: string;
+  readonly agentHistoryRefreshButton: string;
+  readonly agentCancelRunButton: string;
+  readonly agentSendButton: string;
+  readonly agentComposerLabel: string;
+  readonly agentComposerPlaceholder: string;
+  readonly agentComposerCostFormat: string;
+  readonly agentSlashMenuLabel: string;
+  readonly agentEmptyTitle: string;
+  readonly agentEmptyHint: string;
+  readonly agentUserBadge: string;
+  readonly agentAssistantBadge: string;
+  readonly agentSystemBadge: string;
+  readonly agentStreamingBadge: string;
+  readonly agentThinkingLabel: string;
+  readonly agentToolStatusRunning: string;
+  readonly agentToolStatusOk: string;
+  readonly agentToolStatusError: string;
+  readonly agentToolStatusDenied: string;
+  readonly agentApprovalTitle: string;
+  readonly agentApprovalApproveOnce: string;
+  readonly agentApprovalAllowSession: string;
+  readonly agentApprovalDeny: string;
+  readonly agentApprovalResolvedPrefix: string;
+  readonly agentCitationsHeading: string;
+  readonly agentCitationJumpButton: string;
+  readonly agentUsageActualFormat: string;
+  readonly agentForkedBadge: string;
+  readonly agentGoalLabel: string;
+  readonly agentSkillsLabel: string;
+  readonly agentSynthesizeWithPromptButton: string;
 }
 
 /** Explicit `en` / `zh-CN` dictionary with 100% key parity for workbench UX. */
@@ -1176,6 +1211,43 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     statusGpuOn: "GPU On",
     statusGpuOff: "Software",
     statusLocalMode: "Local",
+    agentChatTitle: "Agent Chat",
+    agentProviderLabel: "Provider",
+    agentSessionLabel: "Session",
+    agentNewSessionButton: "New Session",
+    agentForkSessionButton: "Fork",
+    agentHistoryRefreshButton: "Sync History",
+    agentCancelRunButton: "Cancel",
+    agentSendButton: "Send",
+    agentComposerLabel: "Message or slash command",
+    agentComposerPlaceholder:
+      "Ask about your Vault, or type / for commands (/fork, /rewind, /compact, /skills, /goal)...",
+    agentComposerCostFormat: "Est. ~{tokens} tokens · {badge}",
+    agentSlashMenuLabel: "Agent slash commands",
+    agentEmptyTitle: "Start a grounded Vault conversation",
+    agentEmptyHint:
+      "Responses cite verified K-5 note spans and render Markdown + LaTeX math. Use /fork to branch side-by-side.",
+    agentUserBadge: "You",
+    agentAssistantBadge: "Assistant",
+    agentSystemBadge: "System",
+    agentStreamingBadge: "Streaming",
+    agentThinkingLabel: "Reasoning trace (ephemeral)",
+    agentToolStatusRunning: "Running",
+    agentToolStatusOk: "Done",
+    agentToolStatusError: "Error",
+    agentToolStatusDenied: "Denied",
+    agentApprovalTitle: "Permission Request",
+    agentApprovalApproveOnce: "Approve Once",
+    agentApprovalAllowSession: "Allow Session",
+    agentApprovalDeny: "Deny",
+    agentApprovalResolvedPrefix: "Resolved",
+    agentCitationsHeading: "Cited Sources ({count})",
+    agentCitationJumpButton: "Jump to Quote",
+    agentUsageActualFormat: "Actual: {tokens} tokens · ${cost}",
+    agentForkedBadge: "Forked branch",
+    agentGoalLabel: "Goal",
+    agentSkillsLabel: "Skills",
+    agentSynthesizeWithPromptButton: "Send Synthesis",
   },
   "zh-CN": {
     explorerSectionLabel: "Vault 源文件与文件夹",
@@ -1771,6 +1843,43 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     statusGpuOn: "GPU 已加速",
     statusGpuOff: "软件渲染",
     statusLocalMode: "本地",
+    agentChatTitle: "Agent 对话",
+    agentProviderLabel: "模型提供方",
+    agentSessionLabel: "会话",
+    agentNewSessionButton: "新建会话",
+    agentForkSessionButton: "分支分屏",
+    agentHistoryRefreshButton: "同步历史",
+    agentCancelRunButton: "取消运行",
+    agentSendButton: "发送",
+    agentComposerLabel: "输入问题或斜杠命令",
+    agentComposerPlaceholder:
+      "围绕 Vault 提问，或输入 / 呼出命令菜单（/fork、/rewind、/compact、/skills、/goal）...",
+    agentComposerCostFormat: "预计 ~{tokens} tokens · {badge}",
+    agentSlashMenuLabel: "Agent 斜杠命令菜单",
+    agentEmptyTitle: "开始基于 Vault 证据的对话",
+    agentEmptyHint:
+      "回答将附带可点击的 K-5 证据引用，并流式渲染 Markdown 与 LaTeX 公式。输入 /fork 可并排创建分支。",
+    agentUserBadge: "你",
+    agentAssistantBadge: "助手",
+    agentSystemBadge: "系统",
+    agentStreamingBadge: "流式输出中",
+    agentThinkingLabel: "思考过程（临时显示）",
+    agentToolStatusRunning: "执行中",
+    agentToolStatusOk: "已完成",
+    agentToolStatusError: "失败",
+    agentToolStatusDenied: "已拒绝",
+    agentApprovalTitle: "权限请求",
+    agentApprovalApproveOnce: "允许本次",
+    agentApprovalAllowSession: "本会话始终允许",
+    agentApprovalDeny: "拒绝",
+    agentApprovalResolvedPrefix: "已处理",
+    agentCitationsHeading: "引用来源 ({count})",
+    agentCitationJumpButton: "跳转到原文",
+    agentUsageActualFormat: "实际消耗: {tokens} tokens · ${cost}",
+    agentForkedBadge: "分支会话",
+    agentGoalLabel: "目标",
+    agentSkillsLabel: "技能",
+    agentSynthesizeWithPromptButton: "发送综合分析",
   },
 };
 
