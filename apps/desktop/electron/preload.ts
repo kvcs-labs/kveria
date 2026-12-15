@@ -31,12 +31,16 @@ import type {
   PluginDisableResult,
   PluginEnableRequest,
   PluginEnableResult,
+  PluginGetContributionsRequest,
+  PluginGetContributionsResult,
   PluginGrantCapabilitiesRequest,
   PluginGrantCapabilitiesResult,
   PluginInstallLocalRequest,
   PluginInstallLocalResult,
   PluginListRequest,
   PluginListResult,
+  PluginRenderFileViewerRequest,
+  PluginRenderFileViewerResult,
   PluginRetryRequest,
   PluginRetryResult,
   ProfileGetRequest,
@@ -193,6 +197,12 @@ export interface KveriaPreloadApi {
     request: PluginGrantCapabilitiesRequest,
   ): Promise<PluginGrantCapabilitiesResult>;
   retryPlugin(request: PluginRetryRequest): Promise<PluginRetryResult>;
+  getActivePluginContributions(
+    request?: PluginGetContributionsRequest,
+  ): Promise<PluginGetContributionsResult>;
+  renderPluginFileViewer(
+    request: PluginRenderFileViewerRequest,
+  ): Promise<PluginRenderFileViewerResult>;
   openDialogPath(request: DialogOpenPathRequest): Promise<DialogOpenPathResult>;
   getProfile(request?: ProfileGetRequest): Promise<ProfileGetResult>;
   updateProfile(request: ProfileUpdateRequest): Promise<ProfileUpdateResult>;
@@ -413,6 +423,16 @@ export function createKveriaPreloadApi(
       ),
     retryPlugin: (request) =>
       invokeChannel<PluginRetryResult>(IPC_CHANNELS.pluginRetry, request),
+    getActivePluginContributions: (request) =>
+      invokeChannel<PluginGetContributionsResult>(
+        IPC_CHANNELS.pluginGetContributions,
+        request,
+      ),
+    renderPluginFileViewer: (request) =>
+      invokeChannel<PluginRenderFileViewerResult>(
+        IPC_CHANNELS.pluginRenderFileViewer,
+        request,
+      ),
     openDialogPath: (request) =>
       invokeChannel<DialogOpenPathResult>(IPC_CHANNELS.dialogOpenPath, request),
     getProfile: (request) =>

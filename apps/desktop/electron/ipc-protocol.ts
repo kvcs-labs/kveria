@@ -74,6 +74,7 @@ import {
   type WorkspaceWmConfig,
 } from "@kveria/core";
 import type {
+  ActivePluginContributionsCatalog,
   CapabilityConsentSummaryItem,
   KvpkgLockRecord,
   KvpkgTrustLevel,
@@ -81,6 +82,8 @@ import type {
   PluginLifecycleState,
   PluginRuntimeHealth,
   PluginRuntimeKind,
+  PluginViewerAvailabilityHint,
+  PluginViewerRenderPayload,
 } from "@kveria/plugin-host";
 import type { KvcsQcceQueryResult, VaultCoverageTier } from "@kveria/retrieval";
 import type {
@@ -960,6 +963,38 @@ export type PluginGrantCapabilitiesResult = PluginLifecycleActionResult;
 export interface PluginRetryRequest {
   readonly pluginId: string;
   readonly profileId?: string;
+}
+
+/** Request payload accepted by `kveria:plugin:getContributions`. */
+export interface PluginGetContributionsRequest {
+  readonly vaultId?: string;
+  readonly extension?: string;
+  readonly sourceRefId?: string;
+}
+
+/** Response returned by `kveria:plugin:getContributions`. */
+export interface PluginGetContributionsResult {
+  readonly vaultId?: string;
+  readonly catalog: ActivePluginContributionsCatalog;
+  readonly viewerHints: readonly PluginViewerAvailabilityHint[];
+}
+
+/** Request payload accepted by `kveria:plugin:renderFileViewer`. */
+export interface PluginRenderFileViewerRequest {
+  readonly pluginId: string;
+  readonly viewerId: string;
+  readonly filePath: string;
+  readonly vaultId?: string;
+  readonly sourceRefId?: string;
+  readonly timeoutMs?: number;
+}
+
+/** Response returned by `kveria:plugin:renderFileViewer`. */
+export interface PluginRenderFileViewerResult {
+  readonly pluginId: string;
+  readonly viewerId: string;
+  readonly panelKind: "file-viewer" | "custom-panel";
+  readonly payload: PluginViewerRenderPayload;
 }
 
 /** Response returned by `kveria:plugin:retry`. */
@@ -2003,6 +2038,8 @@ export function validatePluginGrantCapabilitiesRequest(
   };
 }
 
+const PLUGIN_CONTRIBUTION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+
 /**
  * Validates payload for `kveria:plugin:retry`.
  *
@@ -2020,6 +2057,86 @@ export function validatePluginRetryRequest(
   return {
     pluginId,
     ...(profileId !== undefined ? { profileId } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:plugin:getContributions`.
+ *
+ * @param payload Optional IPC request payload.
+ * @returns Validated `PluginGetContributionsRequest`.
+ * @throws {IpcProtocolError} On invalid `vaultId`, `extension`, or `sourceRefId`.
+ */
+export function validatePluginGetContributionsRequest(
+  payload: unknown,
+): PluginGetContributionsRequest {
+  const channel = IPC_CHANNELS.pluginGetContributions;
+  if (payload === undefined || payload === null) {
+    return {};
+  }
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const extension = optionalNonEmptyString(record, "extension", channel);
+  if (
+    extension !== undefined &&
+    !/^\.?[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/.test(extension)
+  ) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Invalid extension filter: "${extension}".`,
+      channel,
+    );
+  }
+  const sourceRefId = optionalNonEmptyString(record, "sourceRefId", channel);
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    ...(extension !== undefined ? { extension } : {}),
+    ...(sourceRefId !== undefined ? { sourceRefId } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:plugin:renderFileViewer`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `PluginRenderFileViewerRequest`.
+ * @throws {IpcProtocolError} If `pluginId`, `viewerId`, `filePath`, or bounds are invalid.
+ */
+export function validatePluginRenderFileViewerRequest(
+  payload: unknown,
+): PluginRenderFileViewerRequest {
+  const channel = IPC_CHANNELS.pluginRenderFileViewer;
+  const record = assertPlainObject(payload, channel);
+  const pluginId = requirePluginId(record, channel);
+  const viewerId = requireScopedIdentifier(
+    record,
+    "viewerId",
+    PLUGIN_CONTRIBUTION_ID_RE,
+    channel,
+  );
+  const filePath = requireNonEmptyString(record, "filePath", channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const sourceRefId = optionalNonEmptyString(record, "sourceRefId", channel);
+  const timeoutMs = optionalBoundedInt(
+    record,
+    "timeoutMs",
+    100,
+    120_000,
+    channel,
+  );
+  return {
+    pluginId,
+    viewerId,
+    filePath,
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    ...(sourceRefId !== undefined ? { sourceRefId } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
   };
 }
 
@@ -4372,6 +4489,36 @@ function validateAgentProviderConfig(
       : undefined;
   const apiKeyHeader = optionalNonEmptyString(rec, "apiKeyHeader", channel);
   const timeoutMs = optionalBoundedInt(rec, "timeoutMs", 100, 600_000, channel);
+  const pluginId = optionalNonEmptyString(rec, "pluginId", channel);
+  if (pluginId !== undefined && !PLUGIN_ID_RE.test(pluginId)) {
+    throw new IpcProtocolError(
+      "INVALID_IDENTIFIER",
+      `Invalid provider.pluginId: "${pluginId}".`,
+      channel,
+    );
+  }
+  const pluginProviderId = optionalNonEmptyString(
+    rec,
+    "pluginProviderId",
+    channel,
+  );
+  if (
+    pluginProviderId !== undefined &&
+    !PLUGIN_CONTRIBUTION_ID_RE.test(pluginProviderId)
+  ) {
+    throw new IpcProtocolError(
+      "INVALID_IDENTIFIER",
+      `Invalid provider.pluginProviderId: "${pluginProviderId}".`,
+      channel,
+    );
+  }
+  if ((pluginId !== undefined) !== (pluginProviderId !== undefined)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "provider.pluginId and provider.pluginProviderId must be provided together.",
+      channel,
+    );
+  }
 
   return {
     id,
@@ -4384,6 +4531,8 @@ function validateAgentProviderConfig(
     ...(credentials !== undefined ? { credentials } : {}),
     ...(apiKeyHeader !== undefined ? { apiKeyHeader } : {}),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(pluginId !== undefined ? { pluginId } : {}),
+    ...(pluginProviderId !== undefined ? { pluginProviderId } : {}),
   };
 }
 

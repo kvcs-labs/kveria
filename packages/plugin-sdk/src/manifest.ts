@@ -1,4 +1,5 @@
 import { ALL_CAPABILITY_NAMES, type CapabilityName } from "./capabilities.ts";
+import type { PluginContributes } from "./extensions.ts";
 
 /** Supported plugin runtime roles within Kveria. */
 export type PluginKind =
@@ -50,6 +51,10 @@ export interface PluginManifest {
   readonly license: string;
   readonly capabilities: readonly CapabilityName[];
   readonly networkAllow?: readonly string[];
+  /** Optional structured v0.1.0 extension contributions (`llmProviders`, `fileViewers`, `ingestors`, `tools`). */
+  readonly contributes?: PluginContributes;
+  /** Optional backwards-compatible alias of `contributes`. */
+  readonly extensions?: PluginContributes;
 }
 
 /** Validation report for a candidate `PluginManifest`. */
@@ -87,6 +92,67 @@ const VALID_PLATFORMS: ReadonlySet<string> = new Set<PluginPlatform>(
 const VALID_CAPABILITIES: ReadonlySet<string> = new Set<CapabilityName>(
   ALL_CAPABILITY_NAMES,
 );
+
+const CONTRIBUTION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+const FILE_EXTENSION_RE = /^\.[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/;
+const FORBIDDEN_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
+const VALID_PANEL_KINDS: ReadonlySet<string> = new Set([
+  "file-viewer",
+  "custom-panel",
+]);
+const VALID_PROVIDER_DEPLOY_KINDS: ReadonlySet<string> = new Set([
+  "local",
+  "intranet",
+  "cloud",
+]);
+const VALID_TOOL_OPERATION_KINDS: ReadonlySet<string> = new Set([
+  "vault_read",
+  "vault_write",
+  "prompt_proposal",
+  "process_spawn",
+  "external_network",
+]);
+
+/**
+ * Normalizes and merges optional `contributes` and `extensions` sections from
+ * a plugin manifest into a single deterministic `PluginContributes` descriptor.
+ *
+ * Time Complexity: O(C), where C is total declared contributions.
+ * Space Complexity: O(C).
+ *
+ * @param manifest Partial plugin manifest containing `contributes` or `extensions`.
+ * @returns Merged `PluginContributes` descriptor with arrays when non-empty.
+ */
+export function resolvePluginContributes(
+  manifest: Pick<PluginManifest, "contributes" | "extensions">,
+): PluginContributes {
+  const primary = manifest.contributes;
+  const legacy = manifest.extensions;
+  const llmProviders = [
+    ...(primary?.llmProviders ?? []),
+    ...(legacy?.llmProviders ?? []),
+  ];
+  const fileViewers = [
+    ...(primary?.fileViewers ?? []),
+    ...(legacy?.fileViewers ?? []),
+  ];
+  const ingestors = [
+    ...(primary?.ingestors ?? []),
+    ...(legacy?.ingestors ?? []),
+  ];
+  const tools = [...(primary?.tools ?? []), ...(legacy?.tools ?? [])];
+
+  return {
+    ...(llmProviders.length > 0 ? { llmProviders } : {}),
+    ...(fileViewers.length > 0 ? { fileViewers } : {}),
+    ...(ingestors.length > 0 ? { ingestors } : {}),
+    ...(tools.length > 0 ? { tools } : {}),
+  };
+}
 
 /**
  * Resolves the effective execution runtime for a manifest, defaulting to
@@ -319,6 +385,338 @@ function validateRuntimeInvariants(
   }
 }
 
+function hasForbiddenObjectKeys(value: unknown, depth = 0): boolean {
+  if (depth > 12) {
+    return true;
+  }
+  if (value === null || typeof value !== "object") {
+    return false;
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => hasForbiddenObjectKeys(item, depth + 1));
+  }
+  for (const [key, child] of Object.entries(value)) {
+    if (FORBIDDEN_OBJECT_KEYS.has(key)) {
+      return true;
+    }
+    if (hasForbiddenObjectKeys(child, depth + 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function validateExtensionList(
+  extensions: readonly string[] | undefined,
+  label: string,
+  errors: string[],
+  allowEmpty = false,
+): void {
+  if (!Array.isArray(extensions)) {
+    errors.push(`${label} must be an array of file extensions.`);
+    return;
+  }
+  if (!allowEmpty && extensions.length === 0) {
+    errors.push(`${label} must specify at least one file extension.`);
+    return;
+  }
+  const seen = new Set<string>();
+  for (const rawExt of extensions) {
+    if (typeof rawExt !== "string" || !FILE_EXTENSION_RE.test(rawExt)) {
+      errors.push(
+        `${label} contains invalid file extension: ${String(rawExt)}`,
+      );
+      continue;
+    }
+    const lower = rawExt.toLowerCase();
+    if (seen.has(lower)) {
+      errors.push(`${label} contains duplicate extension: ${lower}`);
+      continue;
+    }
+    seen.add(lower);
+  }
+}
+
+function validateContributesSection(
+  contributes: PluginContributes | undefined,
+  fieldName: "contributes" | "extensions",
+  declaredCapabilities: ReadonlySet<string>,
+  errors: string[],
+): void {
+  if (contributes === undefined) {
+    return;
+  }
+  if (
+    typeof contributes !== "object" ||
+    contributes === null ||
+    Array.isArray(contributes)
+  ) {
+    errors.push(`${fieldName} must be an object when present.`);
+    return;
+  }
+  if (hasForbiddenObjectKeys(contributes)) {
+    errors.push(`${fieldName} contains forbidden prototype key.`);
+    return;
+  }
+
+  if (contributes.llmProviders !== undefined) {
+    const rawProviders: unknown = contributes.llmProviders;
+    if (!Array.isArray(rawProviders)) {
+      errors.push(`${fieldName}.llmProviders must be an array.`);
+    } else {
+      const seenIds = new Set<string>();
+      for (const item of rawProviders as readonly unknown[]) {
+        if (typeof item !== "object" || item === null || Array.isArray(item)) {
+          errors.push(
+            `${fieldName}.llmProviders entries must be plain objects.`,
+          );
+          continue;
+        }
+        const provider = item as Record<string, unknown>;
+        const providerId = provider.id;
+        const providerLabel = provider.label;
+        const providerModels = provider.models;
+        const providerKind = provider.kind;
+        if (
+          typeof providerId !== "string" ||
+          !CONTRIBUTION_ID_RE.test(providerId)
+        ) {
+          errors.push(
+            `Invalid ${fieldName}.llmProviders id: ${typeof providerId === "string" ? providerId : typeof providerId}`,
+          );
+        } else if (seenIds.has(providerId)) {
+          errors.push(`Duplicate ${fieldName}.llmProviders id: ${providerId}`);
+        } else {
+          seenIds.add(providerId);
+        }
+        const safeIdLabel =
+          typeof providerId === "string" ? providerId : "unknown";
+        if (
+          typeof providerLabel !== "string" ||
+          providerLabel.trim().length === 0
+        ) {
+          errors.push(
+            `${fieldName}.llmProviders "${safeIdLabel}" label must be non-empty.`,
+          );
+        }
+        if (
+          !Array.isArray(providerModels) ||
+          providerModels.length === 0 ||
+          (providerModels as readonly unknown[]).some(
+            (m) => typeof m !== "string" || m.trim().length === 0,
+          )
+        ) {
+          errors.push(
+            `${fieldName}.llmProviders "${safeIdLabel}" must declare at least one non-empty model.`,
+          );
+        }
+        if (
+          providerKind !== undefined &&
+          (typeof providerKind !== "string" ||
+            !VALID_PROVIDER_DEPLOY_KINDS.has(providerKind))
+        ) {
+          errors.push(
+            `Unsupported ${fieldName}.llmProviders kind "${typeof providerKind === "string" ? providerKind : typeof providerKind}" for "${safeIdLabel}".`,
+          );
+        }
+      }
+    }
+  }
+
+  if (contributes.fileViewers !== undefined) {
+    const rawViewers: unknown = contributes.fileViewers;
+    if (!Array.isArray(rawViewers)) {
+      errors.push(`${fieldName}.fileViewers must be an array.`);
+    } else {
+      const seenIds = new Set<string>();
+      for (const item of rawViewers as readonly unknown[]) {
+        if (typeof item !== "object" || item === null || Array.isArray(item)) {
+          errors.push(
+            `${fieldName}.fileViewers entries must be plain objects.`,
+          );
+          continue;
+        }
+        const viewer = item as Record<string, unknown>;
+        const viewerId = viewer.id;
+        const viewerLabel = viewer.label;
+        const viewerPanelKind = viewer.panelKind;
+        if (
+          typeof viewerId !== "string" ||
+          !CONTRIBUTION_ID_RE.test(viewerId)
+        ) {
+          errors.push(
+            `Invalid ${fieldName}.fileViewers id: ${typeof viewerId === "string" ? viewerId : typeof viewerId}`,
+          );
+        } else if (seenIds.has(viewerId)) {
+          errors.push(`Duplicate ${fieldName}.fileViewers id: ${viewerId}`);
+        } else {
+          seenIds.add(viewerId);
+        }
+        const safeIdLabel = typeof viewerId === "string" ? viewerId : "unknown";
+        if (
+          typeof viewerLabel !== "string" ||
+          viewerLabel.trim().length === 0
+        ) {
+          errors.push(
+            `${fieldName}.fileViewers "${safeIdLabel}" label must be non-empty.`,
+          );
+        }
+        if (
+          typeof viewerPanelKind !== "string" ||
+          !VALID_PANEL_KINDS.has(viewerPanelKind)
+        ) {
+          errors.push(
+            `Unsupported ${fieldName}.fileViewers panelKind "${typeof viewerPanelKind === "string" ? viewerPanelKind : typeof viewerPanelKind}" for "${safeIdLabel}".`,
+          );
+        }
+        validateExtensionList(
+          viewer.extensions as readonly string[] | undefined,
+          `${fieldName}.fileViewers["${safeIdLabel}"].extensions`,
+          errors,
+        );
+      }
+    }
+  }
+
+  if (contributes.ingestors !== undefined) {
+    const rawIngestors: unknown = contributes.ingestors;
+    if (!Array.isArray(rawIngestors)) {
+      errors.push(`${fieldName}.ingestors must be an array.`);
+    } else {
+      const seenIds = new Set<string>();
+      for (const item of rawIngestors as readonly unknown[]) {
+        if (typeof item !== "object" || item === null || Array.isArray(item)) {
+          errors.push(`${fieldName}.ingestors entries must be plain objects.`);
+          continue;
+        }
+        const ingestor = item as Record<string, unknown>;
+        const ingestorId = ingestor.id;
+        const ingestorExtensions = ingestor.extensions;
+        const ingestorMediaTypes = ingestor.mediaTypes;
+        if (
+          typeof ingestorId !== "string" ||
+          !CONTRIBUTION_ID_RE.test(ingestorId)
+        ) {
+          errors.push(
+            `Invalid ${fieldName}.ingestors id: ${typeof ingestorId === "string" ? ingestorId : typeof ingestorId}`,
+          );
+        } else if (seenIds.has(ingestorId)) {
+          errors.push(`Duplicate ${fieldName}.ingestors id: ${ingestorId}`);
+        } else {
+          seenIds.add(ingestorId);
+        }
+        const safeIdLabel =
+          typeof ingestorId === "string" ? ingestorId : "unknown";
+        const hasExt =
+          Array.isArray(ingestorExtensions) && ingestorExtensions.length > 0;
+        const hasMime =
+          Array.isArray(ingestorMediaTypes) && ingestorMediaTypes.length > 0;
+        if (!hasExt && !hasMime) {
+          errors.push(
+            `${fieldName}.ingestors "${safeIdLabel}" must declare at least one extension or mediaType.`,
+          );
+        }
+        if (ingestorExtensions !== undefined) {
+          validateExtensionList(
+            ingestorExtensions as readonly string[] | undefined,
+            `${fieldName}.ingestors["${safeIdLabel}"].extensions`,
+            errors,
+            true,
+          );
+        }
+        if (
+          !Array.isArray(ingestorMediaTypes) ||
+          (ingestorMediaTypes as readonly unknown[]).some(
+            (m) => typeof m !== "string" || m.trim().length === 0,
+          )
+        ) {
+          errors.push(
+            `${fieldName}.ingestors "${safeIdLabel}" mediaTypes must be an array of non-empty strings.`,
+          );
+        }
+      }
+    }
+  }
+
+  if (contributes.tools !== undefined) {
+    const rawTools: unknown = contributes.tools;
+    if (!Array.isArray(rawTools)) {
+      errors.push(`${fieldName}.tools must be an array.`);
+    } else {
+      const seenNames = new Set<string>();
+      for (const item of rawTools as readonly unknown[]) {
+        if (typeof item !== "object" || item === null || Array.isArray(item)) {
+          errors.push(`${fieldName}.tools entries must be plain objects.`);
+          continue;
+        }
+        const tool = item as Record<string, unknown>;
+        const toolName = tool.name;
+        const toolDescription = tool.description;
+        const toolInputSchema = tool.inputSchema;
+        const toolOpKind = tool.operationKind;
+        const toolCaps = tool.requiredCapabilities;
+        if (
+          typeof toolName !== "string" ||
+          !CONTRIBUTION_ID_RE.test(toolName)
+        ) {
+          errors.push(
+            `Invalid ${fieldName}.tools name: ${typeof toolName === "string" ? toolName : typeof toolName}`,
+          );
+        } else if (seenNames.has(toolName)) {
+          errors.push(`Duplicate ${fieldName}.tools name: ${toolName}`);
+        } else {
+          seenNames.add(toolName);
+        }
+        const safeNameLabel =
+          typeof toolName === "string" ? toolName : "unknown";
+        if (
+          typeof toolDescription !== "string" ||
+          toolDescription.trim().length === 0
+        ) {
+          errors.push(
+            `${fieldName}.tools "${safeNameLabel}" description must be non-empty.`,
+          );
+        }
+        if (
+          typeof toolInputSchema !== "object" ||
+          toolInputSchema === null ||
+          Array.isArray(toolInputSchema)
+        ) {
+          errors.push(
+            `${fieldName}.tools "${safeNameLabel}" inputSchema must be a plain object.`,
+          );
+        }
+        if (
+          toolOpKind !== undefined &&
+          (typeof toolOpKind !== "string" ||
+            !VALID_TOOL_OPERATION_KINDS.has(toolOpKind))
+        ) {
+          errors.push(
+            `Unsupported ${fieldName}.tools operationKind "${typeof toolOpKind === "string" ? toolOpKind : typeof toolOpKind}" for "${safeNameLabel}".`,
+          );
+        }
+        if (!Array.isArray(toolCaps)) {
+          errors.push(
+            `${fieldName}.tools "${safeNameLabel}" requiredCapabilities must be an array.`,
+          );
+        } else {
+          for (const cap of toolCaps as readonly unknown[]) {
+            if (typeof cap !== "string" || !VALID_CAPABILITIES.has(cap)) {
+              errors.push(
+                `Unknown capability "${typeof cap === "string" ? cap : typeof cap}" in ${fieldName}.tools "${safeNameLabel}".`,
+              );
+            } else if (!declaredCapabilities.has(cap)) {
+              errors.push(
+                `${fieldName}.tools "${safeNameLabel}" requires undeclared capability "${cap}" missing from manifest.capabilities.`,
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 function validateNetworkAllow(
   networkAllow: readonly string[] | undefined,
   declaredCapabilities: ReadonlySet<string>,
@@ -411,6 +809,53 @@ export function validatePluginManifest(
     errors,
   );
   validateNetworkAllow(manifest.networkAllow, declaredCapabilities, errors);
+  validateContributesSection(
+    manifest.contributes,
+    "contributes",
+    declaredCapabilities,
+    errors,
+  );
+  validateContributesSection(
+    manifest.extensions,
+    "extensions",
+    declaredCapabilities,
+    errors,
+  );
+
+  if (manifest.contributes !== undefined && manifest.extensions !== undefined) {
+    const merged = resolvePluginContributes(manifest);
+    const checkMergedDupes = (
+      items: readonly { readonly id: string }[] | undefined,
+      label: string,
+    ): void => {
+      if (items === undefined) {
+        return;
+      }
+      const seen = new Set<string>();
+      for (const item of items) {
+        if (seen.has(item.id)) {
+          errors.push(
+            `Duplicate ${label} id "${item.id}" across contributes and extensions.`,
+          );
+        }
+        seen.add(item.id);
+      }
+    };
+    checkMergedDupes(merged.llmProviders, "llmProviders");
+    checkMergedDupes(merged.fileViewers, "fileViewers");
+    checkMergedDupes(merged.ingestors, "ingestors");
+    if (merged.tools !== undefined) {
+      const seenTools = new Set<string>();
+      for (const tool of merged.tools) {
+        if (seenTools.has(tool.name)) {
+          errors.push(
+            `Duplicate tools name "${tool.name}" across contributes and extensions.`,
+          );
+        }
+        seenTools.add(tool.name);
+      }
+    }
+  }
 
   return {
     valid: errors.length === 0,

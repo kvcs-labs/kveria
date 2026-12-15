@@ -1713,32 +1713,65 @@ export function createBuiltInAgentRuntime(
             );
           }
 
-          const completion = await invokeOpenAiCompatibleChat({
-            provider: options.provider,
-            messages: wireMessages,
-            tools: canUseTools ? request.tools : undefined,
-            responseFormat: request.responseFormat,
-            maxOutputTokens: effectiveMaxOutputTokens,
-            temperature: request.temperature,
-            signal: turnSignal,
-            stream: request.stream,
-            onTextDelta: async (delta) => {
-              await emitEvent({
-                type: "text_delta",
-                turnId: nextTurnId,
-                ...(effectiveSessionId !== undefined
-                  ? { sessionId: effectiveSessionId }
-                  : {}),
-                delta,
-                timestamp: nowTimestamp(),
-              });
-            },
-            onThinkingDelta: async (delta) => {
-              await emitThinking(delta);
-            },
-            fetchFn: options.fetchFn,
-            hostScopedFetch: options.hostScopedFetch,
-          });
+          let completion;
+          if (options.provider.pluginId !== undefined) {
+            if (options.invokePluginProvider === undefined) {
+              throw new AgentRuntimeError(
+                "INVALID_CONFIG",
+                `Plugin LLM provider "${options.provider.pluginId}" requires an active plugin runtime invoker.`,
+              );
+            }
+            completion = await options.invokePluginProvider({
+              provider: options.provider,
+              messages: wireMessages,
+              tools: canUseTools ? request.tools : undefined,
+              maxOutputTokens: effectiveMaxOutputTokens,
+              temperature: request.temperature,
+              signal: turnSignal,
+              stream: request.stream,
+              onTextDelta: async (delta) => {
+                await emitEvent({
+                  type: "text_delta",
+                  turnId: nextTurnId,
+                  ...(effectiveSessionId !== undefined
+                    ? { sessionId: effectiveSessionId }
+                    : {}),
+                  delta,
+                  timestamp: nowTimestamp(),
+                });
+              },
+              onThinkingDelta: async (delta) => {
+                await emitThinking(delta);
+              },
+            });
+          } else {
+            completion = await invokeOpenAiCompatibleChat({
+              provider: options.provider,
+              messages: wireMessages,
+              tools: canUseTools ? request.tools : undefined,
+              responseFormat: request.responseFormat,
+              maxOutputTokens: effectiveMaxOutputTokens,
+              temperature: request.temperature,
+              signal: turnSignal,
+              stream: request.stream,
+              onTextDelta: async (delta) => {
+                await emitEvent({
+                  type: "text_delta",
+                  turnId: nextTurnId,
+                  ...(effectiveSessionId !== undefined
+                    ? { sessionId: effectiveSessionId }
+                    : {}),
+                  delta,
+                  timestamp: nowTimestamp(),
+                });
+              },
+              onThinkingDelta: async (delta) => {
+                await emitThinking(delta);
+              },
+              fetchFn: options.fetchFn,
+              hostScopedFetch: options.hostScopedFetch,
+            });
+          }
           completedRemoteCalls += 1;
           lastStepUsage = completion.usage;
           accumulatedUsage = mergeUsage(accumulatedUsage, completion.usage);

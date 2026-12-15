@@ -8,9 +8,10 @@ import {
   statSync,
   type Stats,
 } from "node:fs";
-import { isAbsolute, join, posix, relative, sep } from "node:path";
+import { isAbsolute, join, posix, relative, sep, extname } from "node:path";
 import {
   classifyL1Eligibility,
+  computeQuoteHash,
   getSourceRefRespectGitignore,
   type EnvMap,
   matchesVaultGlob,
@@ -193,6 +194,43 @@ export interface ReconcileVaultOptions {
   readonly caseInsensitive?: boolean;
   readonly nowIso?: () => string;
   readonly idGenerator?: () => string;
+}
+
+/** Grounded K-5 evidence span returned by a plugin ingestor hook. */
+export interface PluginIngestorSpanInput {
+  readonly sourceId: string;
+  readonly startOffset: number;
+  readonly endOffset: number;
+  readonly quoteHash: string;
+  readonly excerpt: string;
+  readonly tags: readonly string[];
+}
+
+/** Async hook invoked by `reconcileVaultWithPlugins` to ingest non-core files via active plugins. */
+export type ReconcilePluginIngestorHook = (input: {
+  readonly vaultId: string;
+  readonly sourceRefId: string;
+  readonly relativePath: string;
+  readonly extension: string;
+  readonly mediaType: string;
+  readonly mediaKind: DocMediaKind;
+  readonly rawBytes: Uint8Array;
+  readonly textContent?: string;
+}) =>
+  | Promise<readonly PluginIngestorSpanInput[] | undefined>
+  | readonly PluginIngestorSpanInput[]
+  | undefined;
+
+/** Options accepted by `reconcileVaultWithPlugins`. */
+export interface ReconcileVaultWithPluginsOptions extends ReconcileVaultOptions {
+  readonly pluginIngestor?: ReconcilePluginIngestorHook;
+  readonly shouldIngestFile?: (input: {
+    readonly sourceRefId: string;
+    readonly relativePath: string;
+    readonly extension: string;
+    readonly mediaType: string;
+    readonly mediaKind: DocMediaKind;
+  }) => boolean;
 }
 
 /** Options accepted by `reconcileTargetedRenameOrMove`. */
@@ -3293,4 +3331,280 @@ export function reconcileVault(
         }
       : {}),
   };
+}
+
+const KNOWN_PLUGIN_MEDIA_TYPES: Readonly<Record<string, string>> = {
+  ".excalidraw": "application/vnd.excalidraw+json",
+  ".xmind": "application/vnd.xmind.workbook",
+  ".docx":
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ".pptx":
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  ".pdf": "application/pdf",
+  ".cbz": "application/vnd.comicbook+zip",
+  ".cbr": "application/vnd.comicbook-rar",
+  ".epub": "application/epub+zip",
+  ".md": "text/markdown",
+  ".txt": "text/plain",
+};
+
+function inferPluginMediaTypeFromExtension(ext: string): string {
+  return (
+    KNOWN_PLUGIN_MEDIA_TYPES[ext.toLowerCase()] ?? "application/octet-stream"
+  );
+}
+
+function validateAndConvertPluginSpans(
+  sourceKey: string,
+  spans: readonly PluginIngestorSpanInput[],
+): {
+  readonly chunks: readonly SourceChunkInput[];
+  readonly chunkHashes: readonly string[];
+} | null {
+  if (spans.length === 0) {
+    return null;
+  }
+  const chunks: SourceChunkInput[] = [];
+  const chunkHashes: string[] = [];
+  for (let i = 0; i < spans.length; i += 1) {
+    const span = spans[i]!;
+    if (
+      typeof span.sourceId !== "string" ||
+      span.sourceId.trim() !== sourceKey ||
+      !Number.isInteger(span.startOffset) ||
+      !Number.isInteger(span.endOffset) ||
+      span.startOffset < 0 ||
+      span.endOffset <= span.startOffset ||
+      typeof span.excerpt !== "string" ||
+      span.excerpt.length === 0
+    ) {
+      return null;
+    }
+    const expectedHash = computeQuoteHash(span.excerpt);
+    if (span.quoteHash.trim().toLowerCase() !== expectedHash) {
+      return null;
+    }
+    chunks.push({
+      chunkId: `${sourceKey}#${i}`,
+      chunkIndex: i,
+      startOffset: span.startOffset,
+      endOffset: span.endOffset,
+      quoteSha256: expectedHash,
+      content: span.excerpt,
+      tags: [...span.tags],
+    });
+    chunkHashes.push(expectedHash);
+  }
+  return { chunks, chunkHashes };
+}
+
+/**
+ * Asynchronous wrapper around `reconcileVault` that invokes active `Ingestor`
+ * plugins for non-core or custom-format files, validates returned spans
+ * strictly against KVCS K-5 (`quoteHash === computeQuoteHash(...)` and valid
+ * `[startOffset, endOffset)`), and commits grounded chunks into `source_chunks`
+ * and `source_chunks_fts`.
+ *
+ * Complexity: Time `O(F * B + F * L)` plus plugin ingestor execution latency,
+ * Space `O(F * C)`.
+ *
+ * @param options Reconciliation options plus optional `pluginIngestor` hook.
+ * @returns Deterministic `ReconcileVaultResult`.
+ */
+export async function reconcileVaultWithPlugins(
+  options: ReconcileVaultWithPluginsOptions,
+): Promise<ReconcileVaultResult> {
+  if (options.pluginIngestor === undefined) {
+    return reconcileVault(options);
+  }
+
+  const rootResolver = options.rootResolver ?? ((uri: string) => uri);
+  const nowIso = options.nowIso ?? (() => new Date().toISOString());
+  const mountLookup =
+    options.rootResolver === undefined && options.vaultBaseDir !== undefined
+      ? new Map(
+          resolveVaultMounts({
+            manifest: options.manifest,
+            vaultBaseDir: options.vaultBaseDir,
+            env: options.env,
+            mountsFilePath: options.mountsFilePath,
+          }).sources.map((item) => [item.sourceRefId, item] as const),
+        )
+      : undefined;
+
+  const scannedSources: Record<string, SourceScanResult> = {};
+  const backfilledChunksByKey = new Map<
+    string,
+    {
+      readonly chunks: readonly SourceChunkInput[];
+      readonly chunkHashes: readonly string[];
+    }
+  >();
+
+  for (const source of options.manifest.sources) {
+    const preScanned = options.scannedSources?.[source.id];
+    let scan: SourceScanResult;
+    if (preScanned !== undefined) {
+      scan = preScanned;
+    } else if (mountLookup !== undefined) {
+      const mount = mountLookup.get(source.id);
+      if (mount?.state === "resolved" && mount.resolvedPath !== undefined) {
+        scan = scanVaultSourceRoot(source, mount.resolvedPath);
+      } else {
+        scan = {
+          sourceRefId: source.id,
+          rootDir: mount?.resolvedPath ?? "",
+          online: false,
+          files: [],
+        };
+      }
+    } else {
+      scan = scanVaultSourceRoot(source, rootResolver(source.rootUri));
+    }
+
+    if (!scan.online) {
+      scannedSources[source.id] = scan;
+      continue;
+    }
+
+    const existingByPath = new Map<string, DocLocatorRecord>();
+    for (const loc of options.database.listLocatorsBySource(source.id)) {
+      if (loc.status !== "retracted") {
+        existingByPath.set(loc.canonicalPath, loc);
+      }
+    }
+
+    const enrichedFiles: ScannedFileEntry[] = [];
+    for (const file of scan.files) {
+      const ext = extname(file.relativePath).toLowerCase();
+      const mediaType = inferPluginMediaTypeFromExtension(ext);
+      const existingLoc = existingByPath.get(
+        normalizeCanonicalPath(file.relativePath),
+      );
+      const alreadyIndexedSameHash =
+        existingLoc !== undefined &&
+        existingLoc.contentSha256 === file.contentSha256 &&
+        existingLoc.chunkHashes.length > 0;
+      const eligible =
+        options.shouldIngestFile !== undefined
+          ? options.shouldIngestFile({
+              sourceRefId: source.id,
+              relativePath: file.relativePath,
+              extension: ext,
+              mediaType,
+              mediaKind: file.mediaKind,
+            })
+          : file.chunks === undefined || file.chunks.length === 0;
+
+      if (!eligible || alreadyIndexedSameHash) {
+        enrichedFiles.push(file);
+        continue;
+      }
+
+      let rawBytes: Uint8Array = new Uint8Array(0);
+      if (scan.rootDir.length > 0) {
+        const candidatePath = join(scan.rootDir, file.relativePath);
+        try {
+          const st = lstatSync(candidatePath);
+          if (!st.isSymbolicLink() && st.isFile()) {
+            const realRoot = realpathSync(scan.rootDir);
+            const realFile = realpathSync(candidatePath);
+            if (isPathInsideRealRoot(realRoot, realFile)) {
+              rawBytes = new Uint8Array(readFileSync(realFile));
+            }
+          }
+        } catch {
+          rawBytes = new Uint8Array(0);
+        }
+      } else if (file.textContent !== undefined) {
+        rawBytes = new TextEncoder().encode(file.textContent);
+      }
+
+      try {
+        const spans = await options.pluginIngestor({
+          vaultId: options.manifest.id,
+          sourceRefId: source.id,
+          relativePath: file.relativePath,
+          extension: ext,
+          mediaType,
+          mediaKind: file.mediaKind,
+          rawBytes,
+          ...(file.textContent !== undefined
+            ? { textContent: file.textContent }
+            : {}),
+        });
+        if (spans !== undefined && spans.length > 0) {
+          const converted = validateAndConvertPluginSpans(
+            `${source.id}:${file.relativePath}`,
+            spans,
+          );
+          if (converted !== null) {
+            if (
+              existingLoc !== undefined &&
+              existingLoc.contentSha256 === file.contentSha256 &&
+              existingLoc.chunkHashes.length === 0
+            ) {
+              backfilledChunksByKey.set(
+                `${source.id}:${normalizeCanonicalPath(file.relativePath)}`,
+                converted,
+              );
+            }
+            enrichedFiles.push({
+              ...file,
+              chunks: converted.chunks,
+              chunkHashes: converted.chunkHashes,
+            });
+            continue;
+          }
+        }
+      } catch {
+        // Isolate per-file ingestor faults so reconciliation completes cleanly.
+      }
+      enrichedFiles.push(file);
+    }
+
+    scannedSources[source.id] = {
+      ...scan,
+      files: enrichedFiles,
+    };
+  }
+
+  const result = reconcileVault({
+    ...options,
+    scannedSources,
+  });
+
+  if (options.dryRun !== true && backfilledChunksByKey.size > 0) {
+    const now = nowIso();
+    const commitSeq =
+      options.ledger !== undefined ? options.ledger.getHeadCommitSeq() : 0;
+    options.database.adapter.transaction(() => {
+      for (const change of result.changes) {
+        if (change.action !== "unchanged") {
+          continue;
+        }
+        const key = `${change.sourceRefId}:${normalizeCanonicalPath(change.relativePath)}`;
+        const backfilled = backfilledChunksByKey.get(key);
+        if (backfilled === undefined) {
+          continue;
+        }
+        const loc = options.database.getLocatorByDocId(change.docId);
+        if (loc === undefined) {
+          continue;
+        }
+        options.database.upsertLocator({
+          ...loc,
+          chunkHashes: backfilled.chunkHashes,
+          updatedAt: now,
+        });
+        options.database.replaceDocChunks(
+          change.docId,
+          toDocChunks(change.docId, backfilled.chunks, commitSeq, now),
+        );
+      }
+    });
+  }
+
+  return result;
 }

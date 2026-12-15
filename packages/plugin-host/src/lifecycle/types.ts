@@ -12,7 +12,11 @@ import type {
   HostScopedFetchFn,
   PluginCredentialHandle,
   PluginHostDispatcherOptions,
+  PluginHostFileViewerContribution,
+  PluginHostIngestorContribution,
+  PluginHostLlmProviderContribution,
   PluginHostManifest,
+  PluginHostToolContribution,
   PluginRuntimeHealth,
   PluginRuntimeKind,
 } from "../host/types.ts";
@@ -345,4 +349,158 @@ export interface ApprovePluginConsentOptions {
   readonly expectedManifestSha256?: string;
   /** Whether to immediately activate the plugin after recording consent (defaults to `true`). */
   readonly autoActivate?: boolean;
+}
+
+/** Active `LlmProvider` contribution bound to a running `"active"` plugin. */
+export interface ActivePluginLlmProviderEntry {
+  /** Owning reverse-DNS plugin identifier. */
+  readonly pluginId: string;
+  /** Human-readable plugin name. */
+  readonly pluginName: string;
+  /** Active semantic version of the owning plugin. */
+  readonly pluginVersion: string;
+  /** Isolated runtime kind executing the plugin. */
+  readonly runtime: PluginRuntimeKind;
+  /** Contributed LLM provider descriptor. */
+  readonly provider: PluginHostLlmProviderContribution;
+  /** Whether outbound network calls are blocked by offline/air-gapped policy. */
+  readonly offlineMode: boolean;
+}
+
+/** Active `FileViewer / CustomPanel` contribution bound to a running `"active"` plugin. */
+export interface ActivePluginFileViewerEntry {
+  /** Owning reverse-DNS plugin identifier. */
+  readonly pluginId: string;
+  /** Human-readable plugin name. */
+  readonly pluginName: string;
+  /** Active semantic version of the owning plugin. */
+  readonly pluginVersion: string;
+  /** Isolated runtime kind executing the plugin. */
+  readonly runtime: PluginRuntimeKind;
+  /** Contributed file-viewer descriptor. */
+  readonly viewer: PluginHostFileViewerContribution;
+  /** Effective `SourceRef` allowlist confining file reads/renders (`undefined` means unrestricted). */
+  readonly allowedSourceRefIds?: readonly string[];
+}
+
+/** Active `Ingestor` contribution bound to a running `"active"` plugin. */
+export interface ActivePluginIngestorEntry {
+  /** Owning reverse-DNS plugin identifier. */
+  readonly pluginId: string;
+  /** Human-readable plugin name. */
+  readonly pluginName: string;
+  /** Active semantic version of the owning plugin. */
+  readonly pluginVersion: string;
+  /** Isolated runtime kind executing the plugin. */
+  readonly runtime: PluginRuntimeKind;
+  /** Contributed ingestor descriptor. */
+  readonly ingestor: PluginHostIngestorContribution;
+  /** Effective `SourceRef` allowlist confining ingestion (`undefined` means unrestricted). */
+  readonly allowedSourceRefIds?: readonly string[];
+}
+
+/** Active `Tool` contribution bound to a running `"active"` plugin. */
+export interface ActivePluginToolEntry {
+  /** Owning reverse-DNS plugin identifier. */
+  readonly pluginId: string;
+  /** Human-readable plugin name. */
+  readonly pluginName: string;
+  /** Active semantic version of the owning plugin. */
+  readonly pluginVersion: string;
+  /** Isolated runtime kind executing the plugin. */
+  readonly runtime: PluginRuntimeKind;
+  /** Contributed tool descriptor and required capabilities. */
+  readonly tool: PluginHostToolContribution;
+  /** Capability names currently granted `"allow"` under the intersected policy. */
+  readonly grantedCapabilities: readonly string[];
+  /** Effective `SourceRef` allowlist confining tool file operations (`undefined` means unrestricted). */
+  readonly allowedSourceRefIds?: readonly string[];
+}
+
+/** Snapshot catalog of all active extension contributions across `"active"` plugins. */
+export interface ActivePluginContributionsCatalog {
+  readonly llmProviders: readonly ActivePluginLlmProviderEntry[];
+  readonly fileViewers: readonly ActivePluginFileViewerEntry[];
+  readonly ingestors: readonly ActivePluginIngestorEntry[];
+  readonly tools: readonly ActivePluginToolEntry[];
+}
+
+/** Hint describing an installed but currently unavailable file-viewer plugin for an extension. */
+export interface PluginViewerAvailabilityHint {
+  readonly pluginId: string;
+  readonly pluginName: string;
+  readonly viewerId: string;
+  readonly viewerLabel: string;
+  readonly extensions: readonly string[];
+  readonly state: PluginLifecycleState;
+  readonly reason: "disabled" | "pending-consent" | "error" | "source-confined";
+  readonly errorMessage?: string;
+}
+
+/** Request forwarded to `PluginLifecycleManager.invokeLlmProvider`. */
+export interface PluginLlmInvokeInput {
+  readonly modelId: string;
+  readonly messages: readonly {
+    readonly role: "system" | "user" | "assistant" | "tool";
+    readonly content: string;
+  }[];
+  readonly temperature?: number;
+  readonly maxTokens?: number;
+  readonly tools?: readonly {
+    readonly name: string;
+    readonly description: string;
+    readonly parametersSchema: Record<string, unknown>;
+  }[];
+  readonly stream?: boolean;
+  readonly vaultId?: string;
+  readonly timeoutMs?: number;
+}
+
+/** Structured completion result returned by `PluginLifecycleManager.invokeLlmProvider`. */
+export interface PluginLlmInvokeOutput {
+  readonly modelId: string;
+  readonly content: string;
+  readonly finishReason: "stop" | "length" | "aborted" | "error" | "tool_calls";
+  readonly chunks?: readonly string[];
+  readonly toolCalls?: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly argumentsJson: string;
+  }[];
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly cachedTokens?: number;
+}
+
+/** Request forwarded to `PluginLifecycleManager.renderFileViewer`. */
+export interface PluginFileViewerRenderInput {
+  readonly filePath: string;
+  readonly contentText?: string;
+  readonly contentBase64?: string;
+  readonly extension: string;
+  readonly mimeType?: string;
+  readonly vaultId?: string;
+  readonly sourceRefId?: string;
+  readonly timeoutMs?: number;
+}
+
+/** Document input forwarded to `PluginLifecycleManager.runIngestor`. */
+export interface PluginIngestorDocumentInput {
+  readonly sourceId: string;
+  readonly mediaType: string;
+  readonly content: string;
+  readonly contentBase64?: string;
+  readonly vaultId?: string;
+  readonly sourceRefId?: string;
+  readonly ingestorId?: string;
+  readonly timeoutMs?: number;
+}
+
+/** Execution context forwarded to `PluginLifecycleManager.invokePluginTool`. */
+export interface PluginToolInvokeContext {
+  readonly vaultId?: string;
+  readonly sessionId?: string;
+  readonly sourceRefId?: string;
+  readonly approvedCapabilities?: readonly string[];
+  readonly timeoutMs?: number;
 }

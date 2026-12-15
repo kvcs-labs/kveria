@@ -264,6 +264,19 @@ export interface WorkbenchTranslationCatalog {
   readonly settingsPluginErrorPrefix: string;
   readonly settingsPluginActivatedNotice: string;
   readonly settingsPluginDisabledNotice: string;
+  readonly settingsPluginContributesLabel: string;
+  readonly unsupportedFormatTitle: string;
+  readonly unsupportedFormatDescription: string;
+  readonly unsupportedFormatOpenExternallyHint: string;
+  readonly unsupportedFormatPluginHintPrefix: string;
+  readonly unsupportedFormatOpenPluginManager: string;
+  readonly unsupportedFormatSourceConfined: string;
+  readonly pluginViewerLoading: string;
+  readonly pluginViewerErrorTitle: string;
+  readonly pluginViewerRetryButton: string;
+  readonly pluginViewerPanelBadge: string;
+  readonly pluginViewerEmptyTree: string;
+  readonly agentProviderPluginBadge: string;
   readonly pluginConsentDialogTitle: string;
   readonly pluginConsentEscalationTitle: string;
   readonly pluginConsentInitialBanner: string;
@@ -962,6 +975,22 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsPluginErrorPrefix: "Activation error",
     settingsPluginActivatedNotice: "Plugin activated in isolated runtime.",
     settingsPluginDisabledNotice: "Plugin disabled and runtime torn down.",
+    settingsPluginContributesLabel: "Extensions",
+    unsupportedFormatTitle: "Unsupported Core File Format",
+    unsupportedFormatDescription:
+      "This file format is handled by optional plugins rather than the core Markdown and PDF/media workbench.",
+    unsupportedFormatOpenExternallyHint:
+      "Install or enable an optional FileViewer / CustomPanel plugin (.kvpkg) to preview this format inside Kveria.",
+    unsupportedFormatPluginHintPrefix: "Available plugin viewer",
+    unsupportedFormatOpenPluginManager: "Open Plugin Manager",
+    unsupportedFormatSourceConfined:
+      "This viewer plugin is active, but restricted from accessing this SourceRef.",
+    pluginViewerLoading: "Rendering plugin panel...",
+    pluginViewerErrorTitle: "Plugin Viewer Fault",
+    pluginViewerRetryButton: "Retry Viewer",
+    pluginViewerPanelBadge: "Plugin Viewer",
+    pluginViewerEmptyTree: "No structured elements reported.",
+    agentProviderPluginBadge: "Plugin",
     pluginConsentDialogTitle: "Review Plugin Permissions",
     pluginConsentEscalationTitle: "Permission Upgrade Paused",
     pluginConsentInitialBanner:
@@ -1684,6 +1713,22 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsPluginErrorPrefix: "启用异常",
     settingsPluginActivatedNotice: "插件已在隔离运行时中启用。",
     settingsPluginDisabledNotice: "插件已停用，运行时已立即卸载。",
+    settingsPluginContributesLabel: "扩展能力",
+    unsupportedFormatTitle: "暂不支持的核心文件格式",
+    unsupportedFormatDescription:
+      "该文件格式由可选插件提供支持，核心工作台仅内置 Markdown、纯文本与基础媒体/PDF 阅读器。",
+    unsupportedFormatOpenExternallyHint:
+      "安装或启用支持此格式的可选 FileViewer / CustomPanel 插件（.kvpkg），即可在工作台内安全预览。",
+    unsupportedFormatPluginHintPrefix: "检测到可用插件视图",
+    unsupportedFormatOpenPluginManager: "打开插件管理器",
+    unsupportedFormatSourceConfined:
+      "该视图插件已启用，但当前被限制访问此 SourceRef 根目录。",
+    pluginViewerLoading: "正在渲染插件视图...",
+    pluginViewerErrorTitle: "插件视图异常",
+    pluginViewerRetryButton: "重试渲染",
+    pluginViewerPanelBadge: "插件视图",
+    pluginViewerEmptyTree: "插件未返回结构化节点。",
+    agentProviderPluginBadge: "插件",
     pluginConsentDialogTitle: "审核插件权限",
     pluginConsentEscalationTitle: "权限升级已暂停",
     pluginConsentInitialBanner: "启用该插件前，请先审核以下通俗权限说明。",

@@ -21,6 +21,8 @@ import {
   detectKvpkgCompression,
   type KvpkgCompressionKind,
 } from "./codec.ts";
+import { parsePluginContributesField } from "./contributes-parser.ts";
+import type { PluginHostContributes } from "../host/types.ts";
 import { KvpkgError, type KvpkgErrorCode } from "./errors.ts";
 import {
   encodePosixTar,
@@ -126,6 +128,10 @@ export interface KvpkgManifestData {
   readonly capabilities: readonly KvpkgCapabilityName[];
   /** Optional outbound network allowlist for `network:outbound` plugins. */
   readonly networkAllow?: readonly string[];
+  /** Optional v0.1.0 extension contributions (`llmProviders`, `fileViewers`, `ingestors`, `tools`). */
+  readonly contributes?: PluginHostContributes;
+  /** Optional backwards-compatible alias of `contributes`. */
+  readonly extensions?: PluginHostContributes;
 }
 
 /** Custom manifest validator hook compatible with `@kveria/plugin-sdk`'s `validatePluginManifest`. */
@@ -441,6 +447,13 @@ function parseAndValidateManifest(
         'networkAllow must be a string array and requires the "network:outbound" capability.',
       );
     }
+  }
+
+  if (record.contributes !== undefined) {
+    parsePluginContributesField(record.contributes, "contributes");
+  }
+  if (record.extensions !== undefined) {
+    parsePluginContributesField(record.extensions, "extensions");
   }
 
   if (errors.length > 0) {

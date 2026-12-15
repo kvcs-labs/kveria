@@ -11,7 +11,10 @@ import type {
   StratifiedCostEstimate,
   VaultManifest,
 } from "@kveria/core";
-import type { HostScopedFetchFn } from "@kveria/plugin-host";
+import type {
+  HostScopedFetchFn,
+  PluginLifecycleManager,
+} from "@kveria/plugin-host";
 import type {
   CompactionLogRecord,
   ContextRefRecord,
@@ -470,6 +473,8 @@ export interface AgentSessionRunnerOptions {
     readonly targetedManifest: VaultManifest;
     readonly touchedSourceRefIds: readonly string[];
   }) => Promise<ReconcileVaultResult> | ReconcileVaultResult;
+  /** Optional lifecycle manager wiring active `LlmProvider` and `Tool` plugin contributions. */
+  readonly pluginManager?: PluginLifecycleManager;
 }
 
 /** Shared Core Session Runner backed by per-Vault `harness.sqlite` (`v5`). */

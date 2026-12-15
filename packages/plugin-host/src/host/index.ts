@@ -1,4 +1,5 @@
 export * from "./types.ts";
+export * from "./contributes.ts";
 export * from "./confinement.ts";
 export * from "./js-utility-runtime.ts";
 export * from "./wasm-runtime.ts";

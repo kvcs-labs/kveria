@@ -15,6 +15,7 @@ export interface IngestorInputDocument {
   readonly sourceId: string;
   readonly mediaType: string;
   readonly content: string;
+  readonly contentBase64?: string;
 }
 
 /** Contract implemented by optional format ingestor plugins (Office, PDF, Media). */

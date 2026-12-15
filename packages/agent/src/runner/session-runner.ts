@@ -11,15 +11,19 @@ import {
   resolveVaultStoragePaths,
   scrubContextTextK10,
   truncateUtf8OnCharBoundary,
+  AgentRuntimeError,
   type AgentBudgetPolicy,
   type AgentProviderConfig,
   type AgentToolCall,
+  type AgentToolDefinition,
+  type AgentToolOperationKind,
   type CapabilityAccessDecision,
   type CapabilityGrantMode,
   type ContextRef,
   type DialogueEntry,
   type VaultManifest,
 } from "@kveria/core";
+import { PluginHostError } from "@kveria/plugin-host";
 import {
   createEpisodicMemoryStore,
   createVaultBlobStore,
@@ -102,6 +106,7 @@ import {
 import {
   buildVaultTools,
   collectTouchedWritableSourceIds,
+  resolveVaultScopedRoots,
   retrieveVaultFallbackEvidence,
 } from "./vault-tools.ts";
 
@@ -111,8 +116,20 @@ const AGENT_CAPABILITIES: readonly string[] = [
   "vault:write",
   "prompt:propose",
   "process:spawn",
+  "pty:spawn",
   "network:outbound",
+  "llm:complete",
+  "llm:embed",
+  "ui:panel",
 ];
+const BUILTIN_AGENT_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "vault_search",
+  "vault_read_note",
+  "vault_write_note",
+  "propose_prompt_revision",
+  "spawn_command",
+  "external_fetch",
+]);
 const AGENT_MANIFEST_SHA256 = computeManifestSha256(
   JSON.stringify({
     id: AGENT_PLUGIN_ID,
@@ -293,7 +310,9 @@ function areProviderConfigsEqual(
     a.model !== b.model ||
     a.credentialKeyRef !== b.credentialKeyRef ||
     a.apiKeyHeader !== b.apiKeyHeader ||
-    a.timeoutMs !== b.timeoutMs
+    a.timeoutMs !== b.timeoutMs ||
+    a.pluginId !== b.pluginId ||
+    a.pluginProviderId !== b.pluginProviderId
   ) {
     return false;
   }
@@ -619,9 +638,14 @@ export function createAgentSessionRunner(
       case "prompt:propose":
         return policy?.promptPropose ?? "prompt";
       case "process:spawn":
+      case "pty:spawn":
         return policy?.processSpawn ?? "prompt";
       case "network:outbound":
         return policy?.networkOutbound ?? "prompt";
+      case "llm:complete":
+      case "llm:embed":
+      case "ui:panel":
+        return "allow";
       default:
         return "deny";
     }
@@ -714,6 +738,176 @@ export function createAgentSessionRunner(
       initialApprovedCapabilities: [...sessionCaps],
       redactPersistedText: (text) => redactTextK10(text, knownSecrets),
       persistUserTurnEarly: true,
+      ...(options.pluginManager !== undefined
+        ? {
+            invokePluginProvider: async (input) => {
+              const pluginId = input.provider.pluginId;
+              const pluginProviderId = input.provider.pluginProviderId;
+              if (pluginId === undefined || pluginProviderId === undefined) {
+                throw new AgentRuntimeError(
+                  "INVALID_CONFIG",
+                  `Provider "${input.provider.id}" is missing pluginId or pluginProviderId.`,
+                );
+              }
+              try {
+                const res = await options.pluginManager!.invokeLlmProvider(
+                  pluginId,
+                  pluginProviderId,
+                  {
+                    modelId: input.provider.model,
+                    messages: input.messages.map((m) => ({
+                      role: m.role,
+                      content: m.content ?? "",
+                    })),
+                    ...(input.temperature !== undefined
+                      ? { temperature: input.temperature }
+                      : {}),
+                    ...(input.maxOutputTokens !== undefined
+                      ? { maxTokens: input.maxOutputTokens }
+                      : {}),
+                    ...(input.tools !== undefined
+                      ? {
+                          tools: input.tools.map((t) => ({
+                            name: t.name,
+                            description: t.description,
+                            parametersSchema: t.parametersSchema,
+                          })),
+                        }
+                      : {}),
+                    ...(input.stream !== undefined
+                      ? { stream: input.stream }
+                      : {}),
+                    vaultId,
+                  },
+                );
+                let streamedDeltas = false;
+                if (
+                  res.chunks !== undefined &&
+                  res.chunks.length > 0 &&
+                  input.onTextDelta !== undefined
+                ) {
+                  streamedDeltas = true;
+                  for (const chunk of res.chunks) {
+                    if (input.signal?.aborted) {
+                      throw new DOMException(
+                        "The operation was aborted.",
+                        "AbortError",
+                      );
+                    }
+                    await input.onTextDelta(chunk);
+                  }
+                }
+                const toolCalls: AgentToolCall[] = (res.toolCalls ?? []).map(
+                  (tc) => {
+                    let parsedArguments: Record<string, unknown> | undefined;
+                    try {
+                      const parsed: unknown = JSON.parse(tc.argumentsJson);
+                      if (
+                        typeof parsed === "object" &&
+                        parsed !== null &&
+                        !Array.isArray(parsed)
+                      ) {
+                        parsedArguments = parsed as Record<string, unknown>;
+                      }
+                    } catch {
+                      parsedArguments = undefined;
+                    }
+                    return {
+                      id: tc.id,
+                      name: tc.name,
+                      argumentsJson: tc.argumentsJson,
+                      ...(parsedArguments !== undefined
+                        ? { parsedArguments }
+                        : {}),
+                    };
+                  },
+                );
+                const rawToolCalls = toolCalls.map((tc) => ({
+                  id: tc.id,
+                  type: "function" as const,
+                  function: {
+                    name: tc.name,
+                    arguments: tc.argumentsJson,
+                  },
+                }));
+                const hasUsage =
+                  res.inputTokens !== undefined ||
+                  res.outputTokens !== undefined ||
+                  res.cachedTokens !== undefined;
+                const promptTokens = res.inputTokens;
+                const completionTokens = res.outputTokens;
+                const cachedPromptTokens = res.cachedTokens;
+                const totalTokens =
+                  promptTokens !== undefined || completionTokens !== undefined
+                    ? (promptTokens ?? 0) + (completionTokens ?? 0)
+                    : undefined;
+                return {
+                  content: res.content,
+                  toolCalls,
+                  rawToolCalls,
+                  finishReason: res.finishReason,
+                  ...(hasUsage
+                    ? {
+                        usage: {
+                          ...(promptTokens !== undefined
+                            ? { promptTokens }
+                            : {}),
+                          ...(completionTokens !== undefined
+                            ? { completionTokens }
+                            : {}),
+                          ...(totalTokens !== undefined ? { totalTokens } : {}),
+                          ...(cachedPromptTokens !== undefined
+                            ? { cachedPromptTokens }
+                            : {}),
+                        },
+                      }
+                    : {}),
+                  streamedDeltas,
+                };
+              } catch (err: unknown) {
+                if (
+                  err instanceof AgentRuntimeError ||
+                  (err instanceof Error && err.name === "AbortError")
+                ) {
+                  throw err;
+                }
+                const safeMsg = redactTextK10(
+                  err instanceof Error ? err.message : String(err),
+                  knownSecrets,
+                );
+                if (err instanceof PluginHostError) {
+                  if (err.code === "NETWORK_NOT_ALLOWED") {
+                    throw new AgentRuntimeError(
+                      "PROVIDER_NETWORK_OFFLINE",
+                      safeMsg,
+                      { fallbackReason: "network-offline", retryable: false },
+                    );
+                  }
+                  if (err.code === "RUNTIME_TIMEOUT") {
+                    throw new AgentRuntimeError("PROVIDER_TIMEOUT", safeMsg, {
+                      fallbackReason: "timeout",
+                      retryable: false,
+                    });
+                  }
+                  if (
+                    err.code === "CAPABILITY_DENIED" ||
+                    err.code === "CAPABILITY_APPROVAL_REQUIRED" ||
+                    err.code === "PLUGIN_NOT_FOUND" ||
+                    err.code === "INVALID_PLUGIN_CONFIG"
+                  ) {
+                    throw new AgentRuntimeError("INVALID_CONFIG", safeMsg, {
+                      retryable: false,
+                    });
+                  }
+                }
+                throw new AgentRuntimeError("PROVIDER_ERROR", safeMsg, {
+                  fallbackReason: "provider-error",
+                  retryable: false,
+                });
+              }
+            },
+          }
+        : {}),
     });
     sessionRuntimes.set(cacheKey, runtime);
     return runtime;
@@ -1912,6 +2106,29 @@ export function createAgentSessionRunner(
       );
     }
 
+    if (provider.pluginId !== undefined) {
+      if (options.pluginManager === undefined) {
+        throw createRunnerError(
+          "INVALID_PAYLOAD",
+          `Plugin LLM provider "${provider.pluginId}" requires an active pluginManager.`,
+          channel,
+        );
+      }
+      const contributions = options.pluginManager.getActiveContributions();
+      const matchedPluginProvider = contributions.llmProviders.find(
+        (entry) =>
+          entry.pluginId === provider.pluginId &&
+          entry.provider.id === provider.pluginProviderId,
+      );
+      if (matchedPluginProvider === undefined) {
+        throw createRunnerError(
+          "AGENT_CAPABILITY_DENIED",
+          `Plugin LLM provider "${provider.pluginId}/${String(provider.pluginProviderId)}" is not active in Vault "${vaultId}".`,
+          channel,
+        );
+      }
+    }
+
     if (provider.kind === "cloud") {
       const netDecision = checkLatticeCapability(
         vaultId,
@@ -1992,41 +2209,6 @@ export function createAgentSessionRunner(
       sessionCaps,
       handoffContextRef,
     );
-    const tools =
-      request.enableBuiltInTools === false
-        ? options.extraTools
-        : buildVaultTools({
-            vault,
-            revisionManager: resources.revisionManager,
-            sessionCaps,
-            sessionId,
-            env,
-            store: options.store,
-            nowIso,
-            knownSecrets,
-            checkLatticeCapability,
-            isAirGapped,
-            ptyManager: options.ptyManager,
-            processSpawnExecutor: options.processSpawnExecutor,
-            externalFetchExecutor: options.externalFetchExecutor,
-            fetchFn: options.externalFetchFn ?? options.hostScopedFetch,
-            extraTools: options.extraTools,
-          });
-
-    const resolvedActiveSkills: SkillDescriptor[] = [];
-    if (
-      request.activeSkillNames !== undefined &&
-      request.activeSkillNames.length > 0 &&
-      options.skillCatalog !== undefined
-    ) {
-      for (const skillName of request.activeSkillNames) {
-        const descriptor = options.skillCatalog.get(skillName);
-        if (descriptor !== undefined) {
-          resolvedActiveSkills.push(descriptor);
-        }
-      }
-    }
-
     const runId = `run-${randomUUID()}`;
     const startedAt = nowIso();
     const abortController = new AbortController();
@@ -2043,6 +2225,225 @@ export function createAgentSessionRunner(
         undefined as unknown as AgentTurnResult,
       ),
     };
+
+    const pluginToolDefinitions: AgentToolDefinition[] = [];
+    if (options.pluginManager !== undefined) {
+      const scopedRoots = resolveVaultScopedRoots(
+        vault.manifest,
+        vault.manifestPath,
+        options.store,
+        env,
+      ).roots;
+      const activePluginTools =
+        options.pluginManager.getActiveContributions().tools;
+      for (const entry of activePluginTools) {
+        if (BUILTIN_AGENT_TOOL_NAMES.has(entry.tool.name)) {
+          continue;
+        }
+        const caps = entry.tool.requiredCapabilities;
+        const primaryOpKind: AgentToolOperationKind =
+          entry.tool.operationKind ??
+          (caps.includes("process:spawn") || caps.includes("pty:spawn")
+            ? "process_spawn"
+            : caps.includes("network:outbound")
+              ? "external_network"
+              : caps.includes("vault:write")
+                ? "vault_write"
+                : "vault_read");
+        const primaryCap =
+          primaryOpKind === "process_spawn"
+            ? caps.includes("pty:spawn") && !caps.includes("process:spawn")
+              ? "pty:spawn"
+              : "process:spawn"
+            : primaryOpKind === "external_network"
+              ? "network:outbound"
+              : primaryOpKind === "vault_write"
+                ? "vault:write"
+                : (caps[0] ?? "vault:read");
+        const requiresApproval =
+          entry.tool.requiresApproval === true ||
+          primaryOpKind !== "vault_read" ||
+          caps.some((cap) => cap !== "vault:read");
+        pluginToolDefinitions.push({
+          name: entry.tool.name,
+          description: entry.tool.description,
+          parametersSchema: entry.tool.inputSchema,
+          operationKind: primaryOpKind,
+          capability: primaryCap,
+          requiresApproval,
+          async execute(args) {
+            const turnApprovedCaps = new Set<string>(sessionCaps);
+            if (requiresApproval) {
+              const primaryLattice = checkLatticeCapability(
+                vaultId,
+                primaryCap,
+                sessionCaps,
+              );
+              if (primaryLattice.verdict === "deny") {
+                return {
+                  error: "CAPABILITY_DENIED",
+                  capability: primaryCap,
+                  reasonCode: primaryLattice.reasonCode,
+                };
+              }
+              turnApprovedCaps.add(primaryCap);
+            }
+            for (const cap of caps) {
+              if (turnApprovedCaps.has(cap)) {
+                continue;
+              }
+              const decision = checkLatticeCapability(
+                vaultId,
+                cap,
+                turnApprovedCaps,
+              );
+              if (decision.verdict === "deny") {
+                return {
+                  error: "CAPABILITY_DENIED",
+                  capability: cap,
+                  reasonCode: decision.reasonCode,
+                };
+              }
+              if (decision.verdict === "prompt") {
+                const extraOpKind: AgentToolOperationKind =
+                  cap === "process:spawn" || cap === "pty:spawn"
+                    ? "process_spawn"
+                    : cap === "network:outbound"
+                      ? "external_network"
+                      : "vault_write";
+                const extraDecision = await requestRunApproval(
+                  activeRun,
+                  vaultId,
+                  sessionCaps,
+                  {
+                    approvalId: `apr-${randomUUID()}`,
+                    sessionId,
+                    turnId: 0,
+                    operationKind: extraOpKind,
+                    capability: cap,
+                    toolName: entry.tool.name,
+                    summary: `Approve ${cap} for plugin tool "${entry.tool.name}".`,
+                    argumentsPreview: args,
+                  },
+                  abortController.signal,
+                );
+                if (extraDecision === "deny") {
+                  return {
+                    error: "APPROVAL_DENIED",
+                    capability: cap,
+                  };
+                }
+                turnApprovedCaps.add(cap);
+                if (extraDecision === "allow_session") {
+                  sessionCaps.add(cap);
+                }
+              } else {
+                turnApprovedCaps.add(cap);
+              }
+            }
+            let resolvedSourceRefId =
+              typeof args.sourceRefId === "string" &&
+              args.sourceRefId.trim().length > 0
+                ? args.sourceRefId.trim()
+                : undefined;
+            if (resolvedSourceRefId === undefined) {
+              const rawPath =
+                typeof args.filePath === "string"
+                  ? args.filePath.trim()
+                  : typeof args.targetPath === "string"
+                    ? args.targetPath.trim()
+                    : typeof args.path === "string"
+                      ? args.path.trim()
+                      : "";
+              if (rawPath.length > 0) {
+                const matchesRootBoundary = (
+                  candidate: string,
+                  root: string,
+                ): boolean => {
+                  const trimmedRoot = root.replace(/[\\/]+$/, "");
+                  if (trimmedRoot.length === 0) {
+                    return candidate.startsWith("/");
+                  }
+                  return (
+                    candidate === trimmedRoot ||
+                    candidate.startsWith(`${trimmedRoot}/`) ||
+                    candidate.startsWith(`${trimmedRoot}\\`)
+                  );
+                };
+                const matchedRoot = scopedRoots.find(
+                  (r) =>
+                    matchesRootBoundary(rawPath, r.canonicalRoot) ||
+                    matchesRootBoundary(rawPath, r.rawDir),
+                );
+                if (matchedRoot !== undefined) {
+                  resolvedSourceRefId = matchedRoot.sourceRef.id;
+                }
+              }
+            }
+            const rawOut = await options.pluginManager!.invokePluginTool(
+              entry.pluginId,
+              entry.tool.name,
+              args,
+              {
+                vaultId,
+                sessionId,
+                ...(resolvedSourceRefId !== undefined
+                  ? { sourceRefId: resolvedSourceRefId }
+                  : {}),
+                approvedCapabilities: [...turnApprovedCaps],
+              },
+            );
+            if (
+              typeof rawOut === "string" ||
+              (typeof rawOut === "object" &&
+                rawOut !== null &&
+                !Array.isArray(rawOut))
+            ) {
+              return rawOut as string | Record<string, unknown>;
+            }
+            return { result: rawOut };
+          },
+        });
+      }
+    }
+    const combinedExtraTools = [
+      ...(options.extraTools ?? []),
+      ...pluginToolDefinitions,
+    ];
+    const tools =
+      request.enableBuiltInTools === false
+        ? combinedExtraTools
+        : buildVaultTools({
+            vault,
+            revisionManager: resources.revisionManager,
+            sessionCaps,
+            sessionId,
+            env,
+            store: options.store,
+            nowIso,
+            knownSecrets,
+            checkLatticeCapability,
+            isAirGapped,
+            ptyManager: options.ptyManager,
+            processSpawnExecutor: options.processSpawnExecutor,
+            externalFetchExecutor: options.externalFetchExecutor,
+            fetchFn: options.externalFetchFn ?? options.hostScopedFetch,
+            extraTools: combinedExtraTools,
+          });
+
+    const resolvedActiveSkills: SkillDescriptor[] = [];
+    if (
+      request.activeSkillNames !== undefined &&
+      request.activeSkillNames.length > 0 &&
+      options.skillCatalog !== undefined
+    ) {
+      for (const skillName of request.activeSkillNames) {
+        const descriptor = options.skillCatalog.get(skillName);
+        if (descriptor !== undefined) {
+          resolvedActiveSkills.push(descriptor);
+        }
+      }
+    }
 
     const executeRun = async (): Promise<AgentTurnResult> => {
       try {

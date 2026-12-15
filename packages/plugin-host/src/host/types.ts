@@ -82,6 +82,111 @@ export type PluginRuntimeKind = "js-utility" | "wasm" | "sidecar" | "remote";
 export type PluginHostKind =
   "provider" | "ingestor" | "retriever" | "workbench-panel";
 
+/** Canonical capability identifiers recognized by the plugin host. */
+export type PluginHostCapabilityName =
+  | "vault:read"
+  | "vault:write"
+  | "llm:complete"
+  | "llm:embed"
+  | "network:outbound"
+  | "pty:spawn"
+  | "ui:panel"
+  | "process:spawn";
+
+/** Custom LLM provider contribution declared in a plugin manifest. */
+export interface PluginHostLlmProviderContribution {
+  /** Stable provider identifier unique within the plugin manifest. */
+  readonly id: string;
+  /** Human-readable provider display label. */
+  readonly label: string;
+  /** Supported model identifiers. */
+  readonly models: readonly string[];
+  /** Optional `ProviderFeatureFlags` capability bitmask. */
+  readonly capabilities?: number;
+  /** Optional structured feature flags. */
+  readonly featureFlags?: {
+    readonly streaming?: boolean;
+    readonly toolCalling?: boolean;
+    readonly structuredJson?: boolean;
+    readonly embeddings?: boolean;
+    readonly rerank?: boolean;
+    readonly vision?: boolean;
+  };
+  /** Deployment boundary (`"local"`, `"intranet"`, or `"cloud"`). */
+  readonly kind?: "local" | "intranet" | "cloud";
+  /** Optional display or remote base URL. */
+  readonly baseUrl?: string;
+  /** Optional runtime RPC method override (defaults to `"llm.complete"`). */
+  readonly method?: string;
+}
+
+/** Custom file-viewer or workbench panel contribution declared in a plugin manifest. */
+export interface PluginHostFileViewerContribution {
+  /** Stable viewer identifier unique within the plugin manifest. */
+  readonly id: string;
+  /** Human-readable viewer display label. */
+  readonly label: string;
+  /** Dot-prefixed file extensions handled (e.g. `[".excalidraw", ".xmind"]`). */
+  readonly extensions: readonly string[];
+  /** Optional MIME media types handled. */
+  readonly mediaTypes?: readonly string[];
+  /** Workbench presentation mode (`"file-viewer"` or `"custom-panel"`). */
+  readonly panelKind: "file-viewer" | "custom-panel";
+  /** Whether the viewer renders read-only previews. */
+  readonly readOnly?: boolean;
+  /** Optional runtime RPC method override (defaults to `"viewer.render"`). */
+  readonly method?: string;
+}
+
+/** Document format ingestor contribution declared in a plugin manifest. */
+export interface PluginHostIngestorContribution {
+  /** Stable ingestor identifier unique within the plugin manifest. */
+  readonly id: string;
+  /** Optional human-readable ingestor display label. */
+  readonly label?: string;
+  /** Dot-prefixed file extensions supported. */
+  readonly extensions: readonly string[];
+  /** MIME media types supported. */
+  readonly mediaTypes: readonly string[];
+  /** Optional runtime RPC method override (defaults to `"ingestor.ingest"`). */
+  readonly method?: string;
+}
+
+/** Agent tool contribution declared in a plugin manifest. */
+export interface PluginHostToolContribution {
+  /** Unique function name exposed to the agent tool loop. */
+  readonly name: string;
+  /** Concise description guiding model invocation. */
+  readonly description: string;
+  /** JSON Schema object describing accepted arguments. */
+  readonly inputSchema: Record<string, unknown>;
+  /** Required capabilities enforced against plugin grants and Option 3A approvals. */
+  readonly requiredCapabilities: readonly PluginHostCapabilityName[];
+  /** Optional Option 3A operation kind hint. */
+  readonly operationKind?:
+    | "vault_read"
+    | "vault_write"
+    | "prompt_proposal"
+    | "process_spawn"
+    | "external_network";
+  /** Optional explicit flag requiring interactive user approval. */
+  readonly requiresApproval?: boolean;
+  /** Optional runtime RPC method override (defaults to `"tool.execute"`). */
+  readonly method?: string;
+}
+
+/** Optional v0.1.0 extension point contributions declared by a plugin manifest. */
+export interface PluginHostContributes {
+  /** Contributed custom LLM providers (`LlmProvider`). */
+  readonly llmProviders?: readonly PluginHostLlmProviderContribution[];
+  /** Contributed custom file viewers and workbench panels (`FileViewer / CustomPanel`). */
+  readonly fileViewers?: readonly PluginHostFileViewerContribution[];
+  /** Contributed Vault document format ingestors (`Ingestor`). */
+  readonly ingestors?: readonly PluginHostIngestorContribution[];
+  /** Contributed capability-scoped agent tools (`Tool`). */
+  readonly tools?: readonly PluginHostToolContribution[];
+}
+
 /**
  * Self-contained manifest schema matching `KvpkgManifestData` without
  * importing `@kveria/plugin-sdk` inside `@kveria/core`.
@@ -109,6 +214,10 @@ export interface PluginHostManifest {
   readonly capabilities: readonly string[];
   /** Outbound network allowlist for `network:outbound` / `remote` plugins. */
   readonly networkAllow?: readonly string[];
+  /** Optional structured v0.1.0 extension contributions. */
+  readonly contributes?: PluginHostContributes;
+  /** Optional backwards-compatible alias of `contributes`. */
+  readonly extensions?: PluginHostContributes;
 }
 
 /**

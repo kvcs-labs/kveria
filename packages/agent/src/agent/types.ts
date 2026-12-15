@@ -440,6 +440,41 @@ export interface BuiltInAgentRuntimeOptions {
    * can link to `turns(id)` while keeping `CompactionLog` and `ContextRef` intact.
    */
   readonly persistUserTurnEarly?: boolean;
+  /** Optional sandboxed plugin LLM provider invoker when `provider.pluginId` is set. */
+  readonly invokePluginProvider?: (input: {
+    readonly provider: AgentProviderConfig;
+    readonly messages: readonly {
+      readonly role: "system" | "user" | "assistant" | "tool";
+      readonly content: string | null;
+      readonly tool_calls?: readonly {
+        readonly id: string;
+        readonly type: "function";
+        readonly function: {
+          readonly name: string;
+          readonly arguments: string;
+        };
+      }[];
+      readonly tool_call_id?: string;
+    }[];
+    readonly tools?: readonly AgentToolDefinition[];
+    readonly maxOutputTokens?: number;
+    readonly temperature?: number;
+    readonly signal?: AbortSignal;
+    readonly stream?: boolean;
+    readonly onTextDelta?: (delta: string) => void | Promise<void>;
+    readonly onThinkingDelta?: (delta: string) => void | Promise<void>;
+  }) => Promise<{
+    readonly content: string;
+    readonly toolCalls: readonly AgentToolCall[];
+    readonly rawToolCalls: readonly {
+      readonly id: string;
+      readonly type: "function";
+      readonly function: { readonly name: string; readonly arguments: string };
+    }[];
+    readonly finishReason: string;
+    readonly usage?: AgentTurnUsage;
+    readonly streamedDeltas?: boolean;
+  }>;
 }
 
 /** Alias of `BuiltInAgentRuntimeOptions` for callers referencing `AgentRuntimeOptions`. */
