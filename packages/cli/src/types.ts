@@ -3,4 +3,5 @@ export interface CliExecutionResult {
   readonly exitCode: number;
   readonly stdout: string;
   readonly stderr: string;
+  readonly alreadyFlushed?: boolean;
 }

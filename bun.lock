@@ -76,6 +76,7 @@
         "kveria": "./dist/index.js",
       },
       "dependencies": {
+        "@kveria/agent": "workspace:*",
         "@kveria/core": "workspace:*",
         "@kveria/mcp": "workspace:*",
         "@kveria/plugin-host": "workspace:*",

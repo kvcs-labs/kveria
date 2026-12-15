@@ -10,6 +10,9 @@ import {
   type EnvMap,
 } from "@kveria/core";
 import type { CliExecutionResult } from "./types.ts";
+import { type CliAgentHooks } from "./agent-helpers.ts";
+import { runAskCommand } from "./ask-command.ts";
+import { runChatCommand } from "./chat-command.ts";
 import { runMcpCommand } from "./mcp-commands.ts";
 import { runPluginCommand } from "./plugin-commands.ts";
 import {
@@ -24,6 +27,12 @@ import {
 import { runVaultMountsCommand } from "./vault-mount-commands.ts";
 
 export type { CliExecutionResult } from "./types.ts";
+export {
+  type CliAgentHooks,
+  type CliCitationSummary,
+} from "./agent-helpers.ts";
+export { runAskCommand, type AskCliJsonReport } from "./ask-command.ts";
+export { runChatCommand } from "./chat-command.ts";
 export {
   runMcpCommand,
   runMcpServeCommand,
@@ -85,6 +94,10 @@ const HELP_TEXT = [
   "                                 Manage non-synced local mount overrides in vault-mounts.json",
   '  kveria query <vault> "<question>" [--as-of <YYYY-MM-DD>] [--horizon <int>] [--max-cards <int>] [--json]',
   "                                 Query grounded KVCS QCCE evidence and FTS5 chunks",
+  '  kveria ask <vault> "<prompt>" [--session <id>] [--runtime <builtin|acp>] [--adapter <id>] [--provider <id>] [--model <id>] [--base-url <url>] [--air-gapped] [--approve-writes] [--yes] [--show-reasoning] [--json]',
+  "                                 Run a grounded one-shot agent turn or slash command over a Vault",
+  "  kveria chat [<vault>] [--vault <vault>] [--session <id>] [--runtime <builtin|acp>] [--adapter <id>] [--provider <id>] [--model <id>] [--base-url <url>] [--air-gapped] [--approve-writes] [--yes] [--show-reasoning]",
+  "                                 Start an interactive or piped Kveria agent REPL sharing harness.sqlite",
   "  kveria mcp serve --vault <vault> [--horizon <int>] [--as-of <YYYY-MM-DD>] [--read-only] [--source-id <id>] [--check] [--json]",
   "                                 Serve the scoped Kveria Local MCP Server over stdio",
   "  kveria plugin pack [dir] [-o|--output <file.kvpkg>] [--json]",
@@ -198,7 +211,9 @@ export function runCli(
     command === "vault" ||
     command === "query" ||
     command === "plugin" ||
-    command === "mcp"
+    command === "mcp" ||
+    command === "ask" ||
+    command === "chat"
   ) {
     return {
       exitCode: 1,
@@ -223,14 +238,24 @@ export function runCli(
  * @param argv CLI arguments excluding `bun` and script name.
  * @param env Environment variable overrides (defaults to `process.env`).
  * @param cwd Working directory used to resolve relative CLI paths (defaults to `process.cwd()`).
+ * @param hooks Optional injectable I/O, network, and ACP runtime hooks for embedding or tests.
  * @returns Exit code alongside captured `stdout` and `stderr`.
  */
 export async function runCliAsync(
   argv: readonly string[],
   env: EnvMap = process.env,
   cwd: string = process.cwd(),
+  hooks?: CliAgentHooks,
 ): Promise<CliExecutionResult> {
   const command = argv[0];
+
+  if (command === "ask") {
+    return runAskCommand(argv.slice(1), env, cwd, hooks);
+  }
+
+  if (command === "chat") {
+    return runChatCommand(argv.slice(1), env, cwd, hooks);
+  }
 
   if (command === "mcp") {
     return runMcpCommand(argv.slice(1), env);
@@ -289,12 +314,21 @@ export async function runCliAsync(
 }
 
 if (import.meta.main) {
-  const result = await runCliAsync(Bun.argv.slice(2));
-  if (result.stdout.length > 0) {
-    process.stdout.write(result.stdout);
-  }
-  if (result.stderr.length > 0) {
-    process.stderr.write(result.stderr);
+  const result = await runCliAsync(
+    Bun.argv.slice(2),
+    process.env,
+    process.cwd(),
+    {
+      streamLive: true,
+    },
+  );
+  if (!result.alreadyFlushed) {
+    if (result.stdout.length > 0) {
+      process.stdout.write(result.stdout);
+    }
+    if (result.stderr.length > 0) {
+      process.stderr.write(result.stderr);
+    }
   }
   process.exit(result.exitCode);
 }
