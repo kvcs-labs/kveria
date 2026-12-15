@@ -27,6 +27,10 @@ import type {
   WorkspaceWmConfig,
 } from "@kveria/core";
 import type { K5CitationSpan } from "@kveria/editor";
+import type {
+  L1ExtractionBatchPlan,
+  L1ExtractionJobResult,
+} from "@kveria/retrieval";
 
 /** Kind of node rendered inside the Vault Explorer tree. */
 export type ExplorerNodeKind = "folder" | "note" | "media";
@@ -1067,6 +1071,59 @@ export interface VaultExternalChangeEventUi {
   readonly timestamp: string;
 }
 
+/** UI scope descriptor for scoped/batch L1 semantic extraction flows. */
+export interface L1ExtractionScopeUi {
+  readonly kind:
+    "vault" | "source" | "folder" | "group" | "docs" | "query-hits";
+  readonly label: string;
+  readonly sourceRefId?: string;
+  readonly parentDir?: string;
+  readonly itemPaths?: readonly string[];
+  readonly docIds?: readonly string[];
+}
+
+/** IPC scope filter accepted by `kveria:vault:extractPlan` and `kveria:vault:extractRun`. */
+export interface VaultExtractScopeRequestUi {
+  readonly sourceRefId?: string;
+  readonly parentDir?: string;
+  readonly itemPaths?: readonly string[];
+  readonly docIds?: readonly string[];
+}
+
+/** Request payload for `kveria:vault:extractPlan`. */
+export interface VaultExtractPlanRequestUi {
+  readonly vaultId: string;
+  readonly scope?: VaultExtractScopeRequestUi;
+  readonly provider?: AgentProviderConfig;
+}
+
+/** Response returned by `kveria:vault:extractPlan`. */
+export interface VaultExtractPlanResponseUi {
+  readonly vaultId: string;
+  readonly plan: L1ExtractionBatchPlan;
+  readonly providerConfigured: boolean;
+  readonly autoExtractPolicy: {
+    readonly allowed: boolean;
+    readonly reason:
+      | "allowed_local_free"
+      | "disabled_by_policy"
+      | "blocked_paid_or_cloud_provider";
+    readonly isFreeLocalModel: boolean;
+  };
+}
+
+/** Request payload for `kveria:vault:extractRun`. */
+export interface VaultExtractRunRequestUi extends VaultExtractPlanRequestUi {
+  readonly confirmed: boolean;
+  readonly trigger?: "batch" | "on-demand";
+  readonly maxBudgetUsd?: number;
+}
+
+/** Response returned by `kveria:vault:extractRun`. */
+export interface VaultExtractRunResponseUi extends L1ExtractionJobResult {
+  readonly vaultId: string;
+}
+
 /** Structural subset of the Electron preload bridge accessed safely in browser code. */
 export interface KveriaRendererBridge {
   readonly resolvePaths?: () => Promise<{
@@ -1367,6 +1424,12 @@ export interface KveriaRendererBridge {
     readonly skippedBinaryFiles: number;
     readonly skippedOversizeFiles: number;
   }>;
+  readonly vaultExtractPlan?: (
+    request: VaultExtractPlanRequestUi,
+  ) => Promise<VaultExtractPlanResponseUi>;
+  readonly vaultExtractRun?: (
+    request: VaultExtractRunRequestUi,
+  ) => Promise<VaultExtractRunResponseUi>;
   readonly projectGraph?: (
     request?: GraphProjectRequest,
   ) => Promise<GraphProjectResponse>;
@@ -1410,6 +1473,7 @@ export interface KveriaRendererBridge {
       readonly coverage?: {
         readonly tier: VaultCoverageTier;
         readonly includesUnextractedHits?: boolean;
+        readonly unextractedMatchedDocIds?: readonly string[];
         readonly disclosure?: { readonly message?: string };
       };
     };
@@ -1429,6 +1493,8 @@ export interface KveriaRendererBridge {
     readonly asOfCommitSeq?: number;
     readonly headCommitSeq?: number;
     readonly horizon?: string | number | null;
+    readonly unextractedMatchedDocIds?: readonly string[];
+    readonly l1ExtractPlan?: L1ExtractionBatchPlan | null;
   }>;
   readonly openDialogPath?: (request: {
     readonly mode: "open-folder" | "open-files" | "open-vault" | "open-kvpkg";

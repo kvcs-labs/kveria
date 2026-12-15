@@ -13,6 +13,7 @@ import type { CliExecutionResult } from "./types.ts";
 import { type CliAgentHooks } from "./agent-helpers.ts";
 import { runAskCommand } from "./ask-command.ts";
 import { runChatCommand } from "./chat-command.ts";
+import { runVaultExtractCommand } from "./extract-command.ts";
 import { runMcpCommand } from "./mcp-commands.ts";
 import { runPluginCommand } from "./plugin-commands.ts";
 import {
@@ -33,6 +34,12 @@ export {
 } from "./agent-helpers.ts";
 export { runAskCommand, type AskCliJsonReport } from "./ask-command.ts";
 export { runChatCommand } from "./chat-command.ts";
+export {
+  runVaultExtractCommand,
+  type VaultExtractCliDryRunReport,
+  type VaultExtractCliErrorReport,
+  type VaultExtractCliRunReport,
+} from "./extract-command.ts";
 export {
   runMcpCommand,
   runMcpServeCommand,
@@ -86,6 +93,8 @@ const HELP_TEXT = [
   "                                 Export Vault sources with strict K-9 machine-private exclusion",
   "  kveria vault reconcile <vault> [--dry-run] [--confirm-missing] [--json]",
   "                                 Reconcile Vault sources against SQLite & KVCS ledger",
+  "  kveria vault extract <vault> [--dry-run] [--yes] [--source-id <id>] [--parent-dir <dir>] [--group <id|name>] [--doc-id <id>] [--provider <id>] [--model <id>] [--base-url <url>] [--air-gapped] [--max-budget-usd <usd>] [--json]",
+  "                                 Plan or run upfront-costed L1 semantic extraction for a scoped Vault subset",
   '  kveria vault grep <vault> "<pattern>" [--regex] [--case-sensitive] [--source-id <id>] [--max <n>] [--json]',
   "                                 Search confined Vault source files by literal text or bounded regex",
   "  kveria vault mounts <vault> [--json]",
@@ -279,6 +288,9 @@ export async function runCliAsync(
     if (subcommand === "reconcile") {
       return runVaultReconcileCommand(argv.slice(2), env);
     }
+    if (subcommand === "extract") {
+      return runVaultExtractCommand(argv.slice(2), env, cwd, hooks);
+    }
     if (subcommand === "grep") {
       return runVaultGrepCommand(argv.slice(2), env);
     }
@@ -294,6 +306,7 @@ export async function runCliAsync(
         "       kveria vault create-note <vault> <fileName> [--source-id <id>] [--parent-dir <dir>] [--content <text>] [--generic] [--auto-rename] [--json]",
         "       kveria vault export <vault> --publication [--output <dir>] [--source-id <id>] [--dry-run] [--overwrite] [--no-manifest] [--audit] [--json]",
         "       kveria vault reconcile <vault> [--dry-run] [--confirm-missing] [--json]",
+        "       kveria vault extract <vault> [--dry-run] [--yes] [--source-id <id>] [--parent-dir <dir>] [--group <id|name>] [--doc-id <id>] [--provider <id>] [--model <id>] [--base-url <url>] [--air-gapped] [--max-budget-usd <usd>] [--json]",
         '       kveria vault grep <vault> "<pattern>" [--regex] [--case-sensitive] [--source-id <id>] [--max <n>] [--json]',
         "       kveria vault mounts <vault> [--json]",
         "       kveria vault mounts set <vault> --source <id> (--path <dir> | --offline | --clear) [--update-manifest] [--json]",

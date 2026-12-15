@@ -395,6 +395,43 @@ export interface WorkbenchTranslationCatalog {
   readonly qcceEmptyQueryResult: string;
   readonly qcceEmptyQueryHint: string;
   readonly qcceMetaSummaryFormat: string;
+  readonly l1ExtractDialogTitle: string;
+  readonly l1ExtractDialogDescription: string;
+  readonly l1ExtractScopeLabel: string;
+  readonly l1ExtractEligibleCountLabel: string;
+  readonly l1ExtractExcludedCountLabel: string;
+  readonly l1ExtractExcludedHeading: string;
+  readonly l1ExtractExcludedEmpty: string;
+  readonly l1ExtractExcludedReasonCode: string;
+  readonly l1ExtractExcludedReasonSpreadsheet: string;
+  readonly l1ExtractExcludedReasonOther: string;
+  readonly l1ExtractEstimateLabel: string;
+  readonly l1ExtractProviderLabel: string;
+  readonly l1ExtractCostLocalNote: string;
+  readonly l1ExtractCostPaidNote: string;
+  readonly l1ExtractAutoToggleLabel: string;
+  readonly l1ExtractAutoToggleDescription: string;
+  readonly l1ExtractAutoDisabledPaidNote: string;
+  readonly l1ExtractCancelButton: string;
+  readonly l1ExtractConfirmButton: string;
+  readonly l1ExtractConfirmCountFormat: string;
+  readonly l1ExtractRunningLabel: string;
+  readonly l1ExtractEmptyPlanNote: string;
+  readonly l1ExtractNoProviderNote: string;
+  readonly l1ExtractScopeVaultLabel: string;
+  readonly l1ExtractScopeQueryHitsLabel: string;
+  readonly l1ExtractPromptTitleFormat: string;
+  readonly l1ExtractPromptBody: string;
+  readonly l1ExtractPromptAnswerNowButton: string;
+  readonly l1ExtractPromptExtractButton: string;
+  readonly l1ExtractPromptEstimatingLabel: string;
+  readonly l1ExtractPromptDismissLabel: string;
+  readonly l1ExtractResultNoticeFormat: string;
+  readonly l1ExtractErrorNoticeFormat: string;
+  readonly l1ExtractLocalFreeBadge: string;
+  readonly l1ExtractPaidBadgeFormat: string;
+  readonly l1ExtractRetryButton: string;
+  readonly l1ExtractContextAction: string;
   readonly commandCmdQcceSearch: string;
   readonly agentsSynthesisQueueTitle: string;
   readonly agentsSynthesisQueueSubtitle: string;
@@ -1123,6 +1160,52 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     qcceEmptyQueryHint:
       "Try fewer keywords, clear the point-in-time filter, or switch to Exact Text.",
     qcceMetaSummaryFormat: "{count} evidence cards · Point #{seq}",
+    l1ExtractDialogTitle: "Review L1 Semantic Extraction",
+    l1ExtractDialogDescription:
+      "No model runs until you confirm. Raw code and spreadsheet files stay L0-indexed and are excluded by default.",
+    l1ExtractScopeLabel: "Scope",
+    l1ExtractEligibleCountLabel: "Eligible documents",
+    l1ExtractExcludedCountLabel: "Excluded documents",
+    l1ExtractExcludedHeading: "Excluded from L1 extraction",
+    l1ExtractExcludedEmpty: "No documents are excluded in this scope.",
+    l1ExtractExcludedReasonCode: "Raw code file (L0 only)",
+    l1ExtractExcludedReasonSpreadsheet: "Spreadsheet (L0 only)",
+    l1ExtractExcludedReasonOther: "Excluded by policy (L0 only)",
+    l1ExtractEstimateLabel: "Upfront cost estimate",
+    l1ExtractProviderLabel: "Provider",
+    l1ExtractCostLocalNote: "Free local/intranet model — $0 estimated spend.",
+    l1ExtractCostPaidNote:
+      "Metered provider — spend occurs only after you confirm below.",
+    l1ExtractAutoToggleLabel: "Auto-extract new files",
+    l1ExtractAutoToggleDescription:
+      "Only available for free local/intranet models. Paid cloud extraction is never started automatically on file drop.",
+    l1ExtractAutoDisabledPaidNote:
+      "Disabled because the active provider is a paid or cloud model.",
+    l1ExtractCancelButton: "Cancel",
+    l1ExtractConfirmButton: "Extract documents",
+    l1ExtractConfirmCountFormat: "Extract {count} documents",
+    l1ExtractRunningLabel: "Extracting...",
+    l1ExtractEmptyPlanNote:
+      "No eligible documents are pending extraction in this scope.",
+    l1ExtractNoProviderNote:
+      "No LLM provider is configured. Configure a provider before running paid extraction.",
+    l1ExtractScopeVaultLabel: "Entire Vault",
+    l1ExtractScopeQueryHitsLabel: "{count} query hit documents",
+    l1ExtractPromptTitleFormat:
+      "{count} matching documents are not L1-extracted yet",
+    l1ExtractPromptBody:
+      "Answer now from bounded L0 text spans at $0, or extract these hit documents first.",
+    l1ExtractPromptAnswerNowButton: "Answer now from L0 text spans ($0)",
+    l1ExtractPromptExtractButton: "Extract {count} hit docs (est. {estimate})",
+    l1ExtractPromptEstimatingLabel: "Estimating...",
+    l1ExtractPromptDismissLabel: "Dismiss",
+    l1ExtractResultNoticeFormat:
+      "L1 extraction finished: {processed} processed, {failed} failed.",
+    l1ExtractErrorNoticeFormat: "L1 extraction failed: {message}",
+    l1ExtractLocalFreeBadge: "$0 (Local / Intranet)",
+    l1ExtractPaidBadgeFormat: "~${min}–${max}",
+    l1ExtractRetryButton: "Retry",
+    l1ExtractContextAction: "Extract L1 (Semantic)...",
     commandCmdQcceSearch: "Search: Ask Vault (Evidence Search)",
     agentsSynthesisQueueTitle: "Prepared Evidence Synthesis Prompt",
     agentsSynthesisQueueSubtitle:
@@ -1855,6 +1938,48 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     qcceEmptyQueryHint:
       "请尝试减少关键词、清除时间点筛选，或切换到精确文本搜索。",
     qcceMetaSummaryFormat: "{count} 条证据卡片 · 时间点 #{seq}",
+    l1ExtractDialogTitle: "确认 L1 语义抽取",
+    l1ExtractDialogDescription:
+      "在您确认前不会调用任何模型。代码与表格文件仍仅建立 L0 索引，默认不参与抽取。",
+    l1ExtractScopeLabel: "范围",
+    l1ExtractEligibleCountLabel: "可抽取文档",
+    l1ExtractExcludedCountLabel: "已排除文档",
+    l1ExtractExcludedHeading: "不参与 L1 抽取的文档",
+    l1ExtractExcludedEmpty: "当前范围内没有被排除的文档。",
+    l1ExtractExcludedReasonCode: "代码文件（仅 L0 索引）",
+    l1ExtractExcludedReasonSpreadsheet: "表格文件（仅 L0 索引）",
+    l1ExtractExcludedReasonOther: "按策略排除（仅 L0 索引）",
+    l1ExtractEstimateLabel: "预估费用",
+    l1ExtractProviderLabel: "模型提供方",
+    l1ExtractCostLocalNote: "本地/内网免费模型——预计费用 $0。",
+    l1ExtractCostPaidNote: "计费模型——仅在您确认后才会产生费用。",
+    l1ExtractAutoToggleLabel: "自动抽取新文件",
+    l1ExtractAutoToggleDescription:
+      "仅对本地/内网免费模型可用。文件放入时绝不会自动启动付费云端抽取。",
+    l1ExtractAutoDisabledPaidNote:
+      "当前模型属于付费或云端模型，已禁用自动抽取。",
+    l1ExtractCancelButton: "取消",
+    l1ExtractConfirmButton: "开始抽取",
+    l1ExtractConfirmCountFormat: "抽取 {count} 篇文档",
+    l1ExtractRunningLabel: "抽取中...",
+    l1ExtractEmptyPlanNote: "当前范围内没有待抽取的可抽取文档。",
+    l1ExtractNoProviderNote: "尚未配置 LLM 提供方，请先配置后再运行付费抽取。",
+    l1ExtractScopeVaultLabel: "整个 Vault",
+    l1ExtractScopeQueryHitsLabel: "{count} 篇命中查询的文档",
+    l1ExtractPromptTitleFormat: "有 {count} 篇命中文档尚未完成 L1 抽取",
+    l1ExtractPromptBody:
+      "可立即使用 L0 原文片段以 $0 回答，或先抽取这些命中文档。",
+    l1ExtractPromptAnswerNowButton: "立即基于 L0 原文片段回答（$0）",
+    l1ExtractPromptExtractButton: "抽取 {count} 篇命中文档（预计 {estimate}）",
+    l1ExtractPromptEstimatingLabel: "正在估算...",
+    l1ExtractPromptDismissLabel: "忽略",
+    l1ExtractResultNoticeFormat:
+      "L1 抽取完成：已处理 {processed} 篇，失败 {failed} 篇。",
+    l1ExtractErrorNoticeFormat: "L1 抽取失败：{message}",
+    l1ExtractLocalFreeBadge: "$0（本地 / 内网）",
+    l1ExtractPaidBadgeFormat: "约 ${min}–${max}",
+    l1ExtractRetryButton: "重试",
+    l1ExtractContextAction: "抽取 L1 语义...",
     commandCmdQcceSearch: "搜索：向 Vault 提问（证据检索）",
     agentsSynthesisQueueTitle: "待确认的证据综合提示词",
     agentsSynthesisQueueSubtitle: "请在调用模型前检查以下可信证据上下文。",

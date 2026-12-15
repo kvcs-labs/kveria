@@ -85,7 +85,13 @@ import type {
   PluginViewerAvailabilityHint,
   PluginViewerRenderPayload,
 } from "@kveria/plugin-host";
-import type { KvcsQcceQueryResult, VaultCoverageTier } from "@kveria/retrieval";
+import type {
+  AutoExtractPolicyDecision,
+  KvcsQcceQueryResult,
+  L1ExtractionBatchPlan,
+  L1ExtractionJobResult,
+  VaultCoverageTier,
+} from "@kveria/retrieval";
 import type {
   CoalescedFilesystemEvent,
   DoctorReport,
@@ -153,6 +159,8 @@ export type IpcErrorCode =
   | "AGENT_APPROVAL_REQUIRED"
   | "AGENT_CONFLICT"
   | "AIR_GAP_BLOCKED"
+  | "PROVIDER_NOT_CONFIGURED"
+  | "COST_CONFIRMATION_DECLINED"
   | "INTERNAL_ERROR";
 
 /** Typed error thrown when IPC payload validation or host execution fails. */
@@ -820,6 +828,43 @@ export interface QcceQueryResponse {
   readonly asOfCommitSeq: number;
   readonly headCommitSeq: number;
   readonly horizon: string | number | null;
+  readonly unextractedMatchedDocIds?: readonly string[];
+  readonly l1ExtractPlan?: L1ExtractionBatchPlan | null;
+}
+
+/** Scoped document filter accepted by L1 extraction IPC handlers. */
+export interface VaultExtractScope {
+  readonly sourceRefId?: string;
+  readonly parentDir?: string;
+  readonly itemPaths?: readonly string[];
+  readonly docIds?: readonly string[];
+}
+
+/** Request payload accepted by `kveria:vault:extractPlan`. */
+export interface VaultExtractPlanRequest {
+  readonly vaultId: string;
+  readonly scope?: VaultExtractScope;
+  readonly provider?: AgentProviderConfig;
+}
+
+/** Response returned by `kveria:vault:extractPlan`. */
+export interface VaultExtractPlanResponse {
+  readonly vaultId: string;
+  readonly plan: L1ExtractionBatchPlan;
+  readonly providerConfigured: boolean;
+  readonly autoExtractPolicy: AutoExtractPolicyDecision;
+}
+
+/** Request payload accepted by `kveria:vault:extractRun`. */
+export interface VaultExtractRunRequest extends VaultExtractPlanRequest {
+  readonly confirmed?: boolean;
+  readonly trigger?: "batch" | "on-demand";
+  readonly maxBudgetUsd?: number;
+}
+
+/** Response returned by `kveria:vault:extractRun`. */
+export interface VaultExtractRunResponse extends L1ExtractionJobResult {
+  readonly vaultId: string;
 }
 
 /** Request payload accepted by `kveria:doctor:run`. */
@@ -1701,6 +1746,167 @@ export function validateQcceQueryRequest(payload: unknown): QcceQueryRequest {
     ...(includeReviewFlagged !== undefined ? { includeReviewFlagged } : {}),
     ...(ftsLimit !== undefined ? { ftsLimit } : {}),
     ...(locale !== undefined ? { locale } : {}),
+  };
+}
+
+function optionalStringArrayField(
+  record: Record<string, unknown>,
+  field: string,
+  maxItems: number,
+  maxLength: number,
+  channel: string,
+): readonly string[] | undefined {
+  const raw = record[field];
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(raw)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${field} must be an array of strings.`,
+      channel,
+    );
+  }
+  if (raw.length > maxItems) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${field} exceeds maximum length of ${maxItems}.`,
+      channel,
+    );
+  }
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${field} entries must be strings.`,
+        channel,
+      );
+    }
+    assertNoControlOrNul(item, field, channel);
+    const trimmed = item.trim();
+    if (trimmed.length === 0 || trimmed.length > maxLength) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${field} entries must be non-empty and ${maxLength} characters or fewer.`,
+        channel,
+      );
+    }
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function validateVaultExtractScope(
+  rawScope: unknown,
+  channel: string,
+): VaultExtractScope | undefined {
+  if (rawScope === undefined) {
+    return undefined;
+  }
+  const scope = assertPlainObject(rawScope, channel);
+  const sourceRefId =
+    scope.sourceRefId !== undefined
+      ? requireSourceRefId(scope, "sourceRefId", channel)
+      : undefined;
+  let parentDir: string | undefined;
+  if (scope.parentDir !== undefined) {
+    parentDir = requireNonEmptyString(scope, "parentDir", channel);
+    assertNoControlOrNul(parentDir, "parentDir", channel);
+    if (parentDir.length > 1024) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "parentDir must be 1024 characters or fewer.",
+        channel,
+      );
+    }
+  }
+  const itemPaths = optionalStringArrayField(
+    scope,
+    "itemPaths",
+    5000,
+    2048,
+    channel,
+  );
+  const docIds = optionalStringArrayField(scope, "docIds", 5000, 512, channel);
+  return {
+    ...(sourceRefId !== undefined ? { sourceRefId } : {}),
+    ...(parentDir !== undefined ? { parentDir } : {}),
+    ...(itemPaths !== undefined ? { itemPaths } : {}),
+    ...(docIds !== undefined ? { docIds } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:extractPlan`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultExtractPlanRequest`.
+ * @throws {IpcProtocolError} If vault, scope, or provider fields are invalid.
+ */
+export function validateVaultExtractPlanRequest(
+  payload: unknown,
+): VaultExtractPlanRequest {
+  const channel = IPC_CHANNELS.vaultExtractPlan;
+  const record = assertPlainObject(payload, channel);
+  const vaultId = requireVaultId(record, "vaultId", channel);
+  const scope = validateVaultExtractScope(record.scope, channel);
+  const provider =
+    record.provider !== undefined
+      ? validateAgentProviderConfig(record.provider, channel)
+      : undefined;
+  return {
+    vaultId,
+    ...(scope !== undefined ? { scope } : {}),
+    ...(provider !== undefined ? { provider } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:extractRun`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultExtractRunRequest`.
+ * @throws {IpcProtocolError} If vault, scope, provider, trigger, or budget fields are invalid.
+ */
+export function validateVaultExtractRunRequest(
+  payload: unknown,
+): VaultExtractRunRequest {
+  const channel = IPC_CHANNELS.vaultExtractRun;
+  const record = assertPlainObject(payload, channel);
+  const planReq = validateVaultExtractPlanRequest(payload);
+  const confirmed = optionalBoolean(record, "confirmed", channel);
+  let trigger: "batch" | "on-demand" | undefined;
+  if (record.trigger !== undefined) {
+    if (record.trigger !== "batch" && record.trigger !== "on-demand") {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        'trigger must be "batch" or "on-demand".',
+        channel,
+      );
+    }
+    trigger = record.trigger;
+  }
+  let maxBudgetUsd: number | undefined;
+  if (record.maxBudgetUsd !== undefined) {
+    if (
+      typeof record.maxBudgetUsd !== "number" ||
+      !Number.isFinite(record.maxBudgetUsd) ||
+      record.maxBudgetUsd < 0
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "maxBudgetUsd must be a finite non-negative number.",
+        channel,
+      );
+    }
+    maxBudgetUsd = record.maxBudgetUsd;
+  }
+  return {
+    ...planReq,
+    ...(confirmed !== undefined ? { confirmed } : {}),
+    ...(trigger !== undefined ? { trigger } : {}),
+    ...(maxBudgetUsd !== undefined ? { maxBudgetUsd } : {}),
   };
 }
 

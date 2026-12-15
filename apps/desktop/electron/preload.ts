@@ -77,6 +77,10 @@ import type {
   VaultFindUnusedAttachmentsResult,
   VaultGetMountStatusRequest,
   VaultGetMountStatusResult,
+  VaultExtractPlanRequest,
+  VaultExtractPlanResponse,
+  VaultExtractRunRequest,
+  VaultExtractRunResponse,
   VaultGrepRequest,
   VaultGrepResponse,
   VaultMoveItemRequest,
@@ -186,6 +190,12 @@ export interface KveriaPreloadApi {
   vaultGrep(request: VaultGrepRequest): Promise<VaultGrepResponse>;
   projectGraph(request?: GraphProjectRequest): Promise<GraphProjectResponse>;
   queryQcce(request: QcceQueryRequest): Promise<QcceQueryResponse>;
+  vaultExtractPlan(
+    request: VaultExtractPlanRequest,
+  ): Promise<VaultExtractPlanResponse>;
+  vaultExtractRun(
+    request: VaultExtractRunRequest,
+  ): Promise<VaultExtractRunResponse>;
   runDoctor(request: DoctorRunRequest): Promise<DoctorRunResponse>;
   installLocalPlugin(
     request: PluginInstallLocalRequest,
@@ -403,6 +413,16 @@ export function createKveriaPreloadApi(
       invokeChannel<GraphProjectResponse>(IPC_CHANNELS.graphProject, request),
     queryQcce: (request) =>
       invokeChannel<QcceQueryResponse>(IPC_CHANNELS.qcceQuery, request),
+    vaultExtractPlan: (request) =>
+      invokeChannel<VaultExtractPlanResponse>(
+        IPC_CHANNELS.vaultExtractPlan,
+        request,
+      ),
+    vaultExtractRun: (request) =>
+      invokeChannel<VaultExtractRunResponse>(
+        IPC_CHANNELS.vaultExtractRun,
+        request,
+      ),
     runDoctor: (request) =>
       invokeChannel<DoctorRunResponse>(IPC_CHANNELS.doctorRun, request),
     installLocalPlugin: (request) =>

@@ -69,6 +69,20 @@ export {
   type QcceEvidenceControlsProps,
 } from "./QcceEvidenceControls.tsx";
 export {
+  L1ExtractionConsentDialog,
+  type L1ExtractionConsentDialogProps,
+} from "./L1ExtractionConsentDialog.tsx";
+export {
+  InlineL1ExtractionPrompt,
+  type InlineL1ExtractionPromptProps,
+} from "./InlineL1ExtractionPrompt.tsx";
+export {
+  buildFallbackL1ExtractionPlan,
+  buildVaultExtractScopeRequest,
+  canAutoExtractWithActiveProvider,
+  resolveActiveExtractionProvider,
+} from "./l1-extraction-helpers.ts";
+export {
   DEFAULT_QCCE_MAX_CARDS,
   MAX_QCCE_MAX_CARDS,
   MIN_QCCE_MAX_CARDS,

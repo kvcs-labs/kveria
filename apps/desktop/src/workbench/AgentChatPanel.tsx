@@ -18,6 +18,7 @@ import {
   type AgentSlashCommandEntry,
 } from "./agent-chat-helpers.ts";
 import { getWorkbenchTranslations } from "./i18n.ts";
+import { InlineL1ExtractionPrompt } from "./InlineL1ExtractionPrompt.tsx";
 import {
   IconCheck,
   IconChevronRight,
@@ -1071,6 +1072,20 @@ export function AgentChatPanel({
             </div>
           </section>
         )}
+
+        <InlineL1ExtractionPrompt
+          locale={state.locale}
+          hitDocCount={state.qcceUnextractedMatchedDocIds.length}
+          estimateBadge={state.l1HitExtractPlan?.displayBadge ?? null}
+          estimating={state.l1ExtractHitsLoading}
+          extracting={state.l1ExtractHitsLoading}
+          dismissed={state.l1ExtractPromptDismissed}
+          onAnswerNow={() => state.answerQcceHitsFromL0Now()}
+          onExtractHits={() => {
+            void state.extractQcceHitDocs();
+          }}
+          onDismiss={() => state.dismissQcceExtractPrompt()}
+        />
 
         {slashMenuOpen && (
           <div
