@@ -172,6 +172,7 @@ export function createDemoExplorerSources(
           sourceRefId: "visual-media",
           readerPageIndex: 0,
           readerAnchorId: DEMO_READER_ANCHORS[0]?.id,
+          docId: "doc:demo:kvcs-chronicles-ch1",
         },
       ],
     },

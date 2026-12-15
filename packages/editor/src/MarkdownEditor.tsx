@@ -21,6 +21,7 @@ import {
   type EditorImageUrlResolver,
   type EditorPasteOrDropAttachmentHandler,
 } from "./attachments.ts";
+import type { AnchorPreviewResolver } from "./AnchorLinkPreview.tsx";
 import { getEditorTranslations } from "./i18n.ts";
 import { utf16OffsetToUtf8, type K5CitationSpan } from "./k5-offsets.ts";
 import {
@@ -77,6 +78,8 @@ export interface MarkdownEditorProps {
   readonly onViewReady?: (view: EditorView | null) => void;
   readonly onPasteOrDropAttachment?: EditorPasteOrDropAttachmentHandler;
   readonly resolveImageUrl?: EditorImageUrlResolver;
+  readonly resolveAnchorPreview?: AnchorPreviewResolver;
+  readonly onJumpToAnchor?: (uri: string) => void;
 }
 
 const externalSyncAnnotation = Annotation.define<boolean>();
@@ -511,6 +514,8 @@ export function MarkdownEditor({
   onViewReady,
   onPasteOrDropAttachment,
   resolveImageUrl,
+  resolveAnchorPreview,
+  onJumpToAnchor,
 }: MarkdownEditorProps) {
   const t = getEditorTranslations(locale);
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -530,6 +535,9 @@ export function MarkdownEditor({
     onViewReady,
     onPasteOrDropAttachment,
     resolveImageUrl,
+    resolveAnchorPreview,
+    onJumpToAnchor,
+    locale,
     compressOversizedImages,
     imageCompressionThresholdBytes,
   });
@@ -541,6 +549,9 @@ export function MarkdownEditor({
     onViewReady,
     onPasteOrDropAttachment,
     resolveImageUrl,
+    resolveAnchorPreview,
+    onJumpToAnchor,
+    locale,
     compressOversizedImages,
     imageCompressionThresholdBytes,
   };
@@ -683,10 +694,18 @@ export function MarkdownEditor({
         livePreviewCompartment.of(
           markdownLivePreviewExtension({
             enabled: initialConfig.livePreview,
+            locale: callbacksRef.current.locale,
             resolveImageUrl: (rawSrc) =>
               callbacksRef.current.resolveImageUrl !== undefined
                 ? callbacksRef.current.resolveImageUrl(rawSrc)
                 : rawSrc,
+            resolveAnchorPreview: (uri) =>
+              callbacksRef.current.resolveAnchorPreview !== undefined
+                ? callbacksRef.current.resolveAnchorPreview(uri)
+                : null,
+            onJumpToAnchor: (uri) => {
+              callbacksRef.current.onJumpToAnchor?.(uri);
+            },
           }),
         ),
         k5CitationHighlightExtension,
@@ -842,14 +861,22 @@ export function MarkdownEditor({
       effects: livePreviewCompartmentRef.current.reconfigure(
         markdownLivePreviewExtension({
           enabled: effectiveLivePreview,
+          locale: callbacksRef.current.locale,
           resolveImageUrl: (rawSrc) =>
             callbacksRef.current.resolveImageUrl !== undefined
               ? callbacksRef.current.resolveImageUrl(rawSrc)
               : rawSrc,
+          resolveAnchorPreview: (uri) =>
+            callbacksRef.current.resolveAnchorPreview !== undefined
+              ? callbacksRef.current.resolveAnchorPreview(uri)
+              : null,
+          onJumpToAnchor: (uri) => {
+            callbacksRef.current.onJumpToAnchor?.(uri);
+          },
         }),
       ),
     });
-  }, [effectiveLivePreview, resolveImageUrl]);
+  }, [effectiveLivePreview, resolveImageUrl, locale]);
 
   useEffect(() => {
     const view = viewRef.current;

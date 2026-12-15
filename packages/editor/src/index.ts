@@ -35,6 +35,14 @@ export {
   type WebpCompressionResult,
 } from "./attachments.ts";
 export {
+  AnchorLinkPreview,
+  computeAnchorCropLayout,
+  parseSafeAnchorHref,
+  type AnchorCropLayout,
+  type AnchorLinkPreviewProps,
+  type AnchorPreviewResolver,
+} from "./AnchorLinkPreview.tsx";
+export {
   computeLivePreviewDecorations,
   jumpToK5CitationSpan,
   k5CitationHighlightExtension,

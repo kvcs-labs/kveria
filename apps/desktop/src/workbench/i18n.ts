@@ -413,6 +413,12 @@ export interface WorkbenchTranslationCatalog {
   readonly editorReadingModeBadge: string;
   readonly commandCmdSwitchNotes: string;
   readonly commandCmdSwitchReader: string;
+  readonly readerCompanionNoteExported: string;
+  readonly readerCompanionNoteExportFailed: string;
+  readonly readerAnnotationSaveFailed: string;
+  readonly readerAnchorLinkCopied: string;
+  readonly readerAnchorJumpFailed: string;
+  readonly readerVisualDocumentLoadFailed: string;
   readonly commandCmdSwitchEvidence: string;
   readonly commandCmdSwitchAgents: string;
   readonly commandCmdNewNote: string;
@@ -1143,6 +1149,12 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     editorReadingModeBadge: "Reading Mode",
     commandCmdSwitchNotes: "Switch to Knowledge View",
     commandCmdSwitchReader: "Switch to Multimodal Reader",
+    readerCompanionNoteExported: "Companion note exported to {path}",
+    readerCompanionNoteExportFailed: "Unable to export the companion note.",
+    readerAnnotationSaveFailed: "Unable to save portable visual annotation.",
+    readerAnchorLinkCopied: "Anchor link copied to clipboard.",
+    readerAnchorJumpFailed: "Unable to jump to the visual anchor.",
+    readerVisualDocumentLoadFailed: "Unable to load the visual document.",
     commandCmdSwitchEvidence: "Switch to QCCE Evidence",
     commandCmdSwitchAgents: "Switch to Agent Multiplexer",
     commandCmdNewNote: "Create New Note",
@@ -1874,6 +1886,12 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     editorReadingModeBadge: "阅读视图",
     commandCmdSwitchNotes: "切换到知识视图",
     commandCmdSwitchReader: "切换到多模态阅读器",
+    readerCompanionNoteExported: "伴随笔记已导出至 {path}",
+    readerCompanionNoteExportFailed: "无法导出伴随笔记。",
+    readerAnnotationSaveFailed: "无法保存可移植视觉标注。",
+    readerAnchorLinkCopied: "已复制定位链接到剪贴板。",
+    readerAnchorJumpFailed: "无法跳转到视觉定位锚点。",
+    readerVisualDocumentLoadFailed: "无法加载视觉文档。",
     commandCmdSwitchEvidence: "切换到 QCCE 证据链",
     commandCmdSwitchAgents: "切换到 Agent 终端监控",
     commandCmdNewNote: "新建笔记",

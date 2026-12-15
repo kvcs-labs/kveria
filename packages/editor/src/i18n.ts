@@ -22,6 +22,11 @@ export interface EditorTranslationCatalog {
   readonly vimModeCommand: string;
   readonly editorReadingModeEmpty: string;
   readonly editorMathRenderError: string;
+  readonly anchorLinkLabel: string;
+  readonly anchorPreviewLoading: string;
+  readonly anchorPreviewUnavailable: string;
+  readonly anchorPdfBadge: string;
+  readonly anchorOpenReader: string;
 }
 
 /** Explicit `en` / `zh-CN` dictionary for the Kveria Markdown editor surface. */
@@ -49,6 +54,11 @@ export const EDITOR_I18N_DICTIONARY: Readonly<
     vimModeCommand: "VIM COMMAND",
     editorReadingModeEmpty: "This note is empty.",
     editorMathRenderError: "TeX formula fallback",
+    anchorLinkLabel: "Visual anchor",
+    anchorPreviewLoading: "Loading preview...",
+    anchorPreviewUnavailable: "Preview unavailable",
+    anchorPdfBadge: "PDF page {page}",
+    anchorOpenReader: "Open in Reader",
   },
   "zh-CN": {
     editorAriaLabel: "Kveria Markdown 编辑器",
@@ -71,6 +81,11 @@ export const EDITOR_I18N_DICTIONARY: Readonly<
     vimModeCommand: "VIM 命令模式",
     editorReadingModeEmpty: "当前笔记为空。",
     editorMathRenderError: "TeX 公式降级显示",
+    anchorLinkLabel: "视觉定位锚点",
+    anchorPreviewLoading: "正在加载预览...",
+    anchorPreviewUnavailable: "预览不可用",
+    anchorPdfBadge: "PDF 第 {page} 页",
+    anchorOpenReader: "在阅读器中打开",
   },
 };
 

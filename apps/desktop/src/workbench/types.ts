@@ -24,9 +24,14 @@ import type {
   VaultLinkUpdatePolicy,
   VaultManifest,
   VaultNewFilePlacement,
+  VisualAnchorPreview,
+  VisualAnnotationEntry,
+  VisualAnnotationInput,
+  VisualAnnotationSidecar,
   WorkspaceWmConfig,
 } from "@kveria/core";
 import type { K5CitationSpan } from "@kveria/editor";
+import type { ReaderPageItem, ReadingDirection } from "@kveria/reader";
 
 /** Kind of node rendered inside the Vault Explorer tree. */
 export type ExplorerNodeKind = "folder" | "note" | "media";
@@ -93,6 +98,7 @@ export interface VaultExplorerNode {
   readonly documentText?: string;
   readonly readerPageIndex?: number;
   readonly readerAnchorId?: string;
+  readonly docId?: string;
   readonly children?: readonly VaultExplorerNode[];
 }
 
@@ -1348,6 +1354,112 @@ export interface KveriaRendererBridge {
     readonly manifest: VaultManifest;
     readonly manifestPath: string;
   }>;
+  readonly readVisualDocument?: (request: {
+    readonly vaultId?: string;
+    readonly docId?: string;
+    readonly filePath?: string;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly docId: string;
+    readonly sourceRefId: string;
+    readonly relativePath: string;
+    readonly filePath: string;
+    readonly title: string;
+    readonly mediaKind: DocMediaKind;
+    readonly annotations: readonly VisualAnnotationEntry[];
+    readonly sidecar: VisualAnnotationSidecar;
+    readonly pages: readonly ReaderPageItem[];
+    readonly readingDirection?: ReadingDirection;
+    readonly errorMessage?: string;
+  }>;
+  readonly readAnnotations?: (request: {
+    readonly vaultId?: string;
+    readonly docId: string;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly docId: string;
+    readonly exists: boolean;
+    readonly sidecar: VisualAnnotationSidecar;
+    readonly annotations: readonly VisualAnnotationEntry[];
+  }>;
+  readonly upsertAnnotation?: (request: {
+    readonly vaultId?: string;
+    readonly docId: string;
+    readonly annotation: VisualAnnotationInput;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly docId: string;
+    readonly sidecar: VisualAnnotationSidecar;
+    readonly annotations: readonly VisualAnnotationEntry[];
+  }>;
+  readonly applyUserOcrCorrection?: (request: {
+    readonly vaultId?: string;
+    readonly docId: string;
+    readonly anchorId: string;
+    readonly userCorrectedText: string;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly docId: string;
+    readonly sidecar: VisualAnnotationSidecar;
+    readonly annotations: readonly VisualAnnotationEntry[];
+  }>;
+  readonly applyMachineOcr?: (request: {
+    readonly vaultId?: string;
+    readonly docId: string;
+    readonly anchorId: string;
+    readonly machineOcrText: string;
+    readonly cropSha256?: string;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly docId: string;
+    readonly sidecar: VisualAnnotationSidecar;
+    readonly annotations: readonly VisualAnnotationEntry[];
+  }>;
+  readonly deleteAnnotation?: (request: {
+    readonly vaultId?: string;
+    readonly docId: string;
+    readonly anchorId: string;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly docId: string;
+    readonly sidecar: VisualAnnotationSidecar;
+    readonly annotations: readonly VisualAnnotationEntry[];
+  }>;
+  readonly exportCompanionNote?: (request: {
+    readonly vaultId?: string;
+    readonly docId: string;
+    readonly title?: string;
+    readonly sourcePath?: string;
+    readonly fileName?: string;
+    readonly activePath?: string;
+    readonly activeSourceRefId?: string;
+    readonly parentDir?: string;
+    readonly sourceRefId?: string;
+    readonly placement?: VaultNewFilePlacement;
+    readonly overwrite?: boolean;
+    readonly autoRenameOnCollision?: boolean;
+    readonly includeMachineOcrWhenVerified?: boolean;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly docId: string;
+    readonly sourceRefId: string;
+    readonly relativePath: string;
+    readonly filePath: string;
+    readonly fileName: string;
+    readonly sha256: string;
+    readonly byteSize: number;
+    readonly content: string;
+    readonly annotationCount: number;
+    readonly collided: boolean;
+    readonly fellBackToDefault: boolean;
+    readonly fallbackReason: VaultTargetFallbackReasonUi;
+    readonly hiddenByGlob: boolean;
+    readonly globWarning?: string;
+  }>;
+  readonly resolveAnchorPreview?: (request: {
+    readonly vaultId?: string;
+    readonly uri: string;
+  }) => Promise<VisualAnchorPreview>;
   readonly vaultGrep?: (request: {
     readonly vaultId?: string;
     readonly pattern: string;
