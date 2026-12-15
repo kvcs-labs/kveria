@@ -47,6 +47,7 @@ import {
   type VaultGrepMatch,
   type VaultGrepMode,
   type VaultItemCustomization,
+  type VaultLinkUpdatePolicy,
   type VaultManifest,
   type VaultNewFilePlacement,
   type WorkspaceWmConfig,
@@ -454,6 +455,7 @@ export interface VaultUpdateSettingsRequest {
   readonly vaultId?: string;
   readonly newFilePlacement?: VaultNewFilePlacement;
   readonly defaultTargetSourceId?: string;
+  readonly linkUpdatePolicy?: VaultLinkUpdatePolicy;
 }
 
 /** Response returned by `kveria:vault:updateSettings`. */
@@ -462,15 +464,36 @@ export interface VaultUpdateSettingsResult {
   readonly manifestPath: string;
 }
 
+/** Request payload accepted by `kveria:vault:detachSource`. */
+export interface VaultDetachSourceRequest {
+  readonly vaultId?: string;
+  readonly sourceRefId: string;
+}
+
+/** Response returned by `kveria:vault:detachSource`. */
+export interface VaultDetachSourceResult {
+  readonly manifest: VaultManifest;
+  readonly manifestPath: string;
+  readonly detachedSourceId: string;
+  readonly detachedRootPath?: string;
+  readonly remainingSourceCount: number;
+}
+
 /** Request payload accepted by `kveria:vault:renameItem`. */
 export interface VaultRenameItemRequest {
   readonly vaultId?: string;
   readonly itemPath: string;
   readonly newName: string;
+  readonly linkPolicy?: "always" | "never";
 }
 
 /** Response returned by `kveria:vault:renameItem`. */
 export interface VaultRenameItemResult {
+  readonly ok?: boolean;
+  readonly requiresConfirmation?: boolean;
+  readonly reason?: "link_update_prompt";
+  readonly pendingFileCount?: number;
+  readonly pendingLinkCount?: number;
   readonly vaultId: string;
   readonly oldPath: string;
   readonly newPath: string;
@@ -478,6 +501,65 @@ export interface VaultRenameItemResult {
   readonly relativePath: string;
   readonly isDirectory: boolean;
   readonly rewrittenLinksCount: number;
+  readonly rewrittenFiles: number;
+  readonly skippedReadOnlyCount: number;
+  readonly hiddenByGlob?: boolean;
+  readonly globWarning?: string;
+}
+
+/** Request payload accepted by `kveria:vault:trashItem`. */
+export interface VaultTrashItemRequest {
+  readonly vaultId?: string;
+  readonly itemPath: string;
+  readonly confirmedNonEmpty?: boolean;
+  readonly allowPermanentDeleteFallback?: boolean;
+}
+
+/** Response returned by `kveria:vault:trashItem`. */
+export interface VaultTrashItemResult {
+  readonly ok: boolean;
+  readonly vaultId: string;
+  readonly itemPath: string;
+  readonly sourceRefId?: string;
+  readonly relativePath?: string;
+  readonly isDirectory: boolean;
+  readonly trashed: boolean;
+  readonly permanentlyDeleted: boolean;
+  readonly requiresConfirmation?: boolean;
+  readonly reason?: "non_empty_folder" | "trash_unavailable";
+  readonly entryCount?: number;
+  readonly errorMessage?: string;
+}
+
+/** Request payload accepted by `kveria:vault:moveItem`. */
+export interface VaultMoveItemRequest {
+  readonly vaultId?: string;
+  readonly itemPath: string;
+  readonly targetDirPath?: string;
+  readonly targetSourceRefId?: string;
+  readonly targetFileName?: string;
+  readonly mode: "move" | "copy";
+  readonly linkPolicy?: "always" | "never";
+}
+
+/** Response returned by `kveria:vault:moveItem`. */
+export interface VaultMoveItemResult {
+  readonly ok?: boolean;
+  readonly requiresConfirmation?: boolean;
+  readonly reason?: "link_update_prompt";
+  readonly pendingFileCount?: number;
+  readonly pendingLinkCount?: number;
+  readonly vaultId: string;
+  readonly mode: "move" | "copy";
+  readonly oldPath: string;
+  readonly newPath: string;
+  readonly oldSourceRefId: string;
+  readonly sourceRefId: string;
+  readonly relativePath: string;
+  readonly isDirectory: boolean;
+  readonly rewrittenFileCount: number;
+  readonly rewrittenLinkCount: number;
+  readonly skippedReadOnlyCount: number;
   readonly hiddenByGlob?: boolean;
   readonly globWarning?: string;
 }
@@ -3439,10 +3521,34 @@ export function validateVaultUpdateSettingsRequest(
     record.defaultTargetSourceId !== undefined
       ? requireSourceRefId(record, "defaultTargetSourceId", channel)
       : undefined;
-  if (newFilePlacement === undefined && defaultTargetSourceId === undefined) {
+  let linkUpdatePolicy: VaultLinkUpdatePolicy | undefined;
+  if (record.linkUpdatePolicy !== undefined) {
+    const rawPolicy = requireNonEmptyString(
+      record,
+      "linkUpdatePolicy",
+      channel,
+    );
+    if (
+      rawPolicy !== "always" &&
+      rawPolicy !== "ask" &&
+      rawPolicy !== "never"
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `linkUpdatePolicy must be "always", "ask", or "never", received "${rawPolicy}".`,
+        channel,
+      );
+    }
+    linkUpdatePolicy = rawPolicy;
+  }
+  if (
+    newFilePlacement === undefined &&
+    defaultTargetSourceId === undefined &&
+    linkUpdatePolicy === undefined
+  ) {
     throw new IpcProtocolError(
       "INVALID_PAYLOAD",
-      "At least one of newFilePlacement or defaultTargetSourceId must be specified.",
+      "At least one of newFilePlacement, defaultTargetSourceId, or linkUpdatePolicy must be specified.",
       channel,
     );
   }
@@ -3451,6 +3557,30 @@ export function validateVaultUpdateSettingsRequest(
     ...(vaultId !== undefined ? { vaultId } : {}),
     ...(newFilePlacement !== undefined ? { newFilePlacement } : {}),
     ...(defaultTargetSourceId !== undefined ? { defaultTargetSourceId } : {}),
+    ...(linkUpdatePolicy !== undefined ? { linkUpdatePolicy } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:detachSource`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultDetachSourceRequest`.
+ * @throws {IpcProtocolError} If `sourceRefId` or `vaultId` is invalid.
+ */
+export function validateVaultDetachSourceRequest(
+  payload: unknown,
+): VaultDetachSourceRequest {
+  const channel = IPC_CHANNELS.vaultDetachSource;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const sourceRefId = requireSourceRefId(record, "sourceRefId", channel);
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    sourceRefId,
   };
 }
 
@@ -3459,7 +3589,7 @@ export function validateVaultUpdateSettingsRequest(
  *
  * @param payload Raw IPC request payload.
  * @returns Validated `VaultRenameItemRequest`.
- * @throws {IpcProtocolError} If `itemPath` or `newName` is invalid.
+ * @throws {IpcProtocolError} If `itemPath`, `newName`, or `linkPolicy` is invalid.
  */
 export function validateVaultRenameItemRequest(
   payload: unknown,
@@ -3483,11 +3613,157 @@ export function validateVaultRenameItemRequest(
     "newName",
     channel,
   );
+  let linkPolicy: "always" | "never" | undefined;
+  if (record.linkPolicy !== undefined) {
+    const rawPolicy = requireNonEmptyString(record, "linkPolicy", channel);
+    if (rawPolicy !== "always" && rawPolicy !== "never") {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `linkPolicy must be "always" or "never", received "${rawPolicy}".`,
+        channel,
+      );
+    }
+    linkPolicy = rawPolicy;
+  }
 
   return {
     ...(vaultId !== undefined ? { vaultId } : {}),
     itemPath,
     newName,
+    ...(linkPolicy !== undefined ? { linkPolicy } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:trashItem`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultTrashItemRequest`.
+ * @throws {IpcProtocolError} If `itemPath` or boolean flags are invalid.
+ */
+export function validateVaultTrashItemRequest(
+  payload: unknown,
+): VaultTrashItemRequest {
+  const channel = IPC_CHANNELS.vaultTrashItem;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const itemPath = requireNonEmptyString(record, "itemPath", channel);
+  if (!isAbsolute(itemPath) || hasParentTraversalSegment(itemPath)) {
+    throw new IpcProtocolError(
+      "VAULT_SCOPE_VIOLATION",
+      `itemPath must be an absolute path without '..' traversal: "${itemPath}".`,
+      channel,
+    );
+  }
+  const confirmedNonEmpty = optionalBoolean(
+    record,
+    "confirmedNonEmpty",
+    channel,
+  );
+  const allowPermanentDeleteFallback = optionalBoolean(
+    record,
+    "allowPermanentDeleteFallback",
+    channel,
+  );
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    itemPath,
+    ...(confirmedNonEmpty !== undefined ? { confirmedNonEmpty } : {}),
+    ...(allowPermanentDeleteFallback !== undefined
+      ? { allowPermanentDeleteFallback }
+      : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:moveItem`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultMoveItemRequest`.
+ * @throws {IpcProtocolError} If `itemPath`, target directory/source, `mode`, or `linkPolicy` is invalid.
+ */
+export function validateVaultMoveItemRequest(
+  payload: unknown,
+): VaultMoveItemRequest {
+  const channel = IPC_CHANNELS.vaultMoveItem;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const itemPath = requireNonEmptyString(record, "itemPath", channel);
+  if (!isAbsolute(itemPath) || hasParentTraversalSegment(itemPath)) {
+    throw new IpcProtocolError(
+      "VAULT_SCOPE_VIOLATION",
+      `itemPath must be an absolute path without '..' traversal: "${itemPath}".`,
+      channel,
+    );
+  }
+  const targetDirPath = optionalNonEmptyString(
+    record,
+    "targetDirPath",
+    channel,
+  );
+  if (
+    targetDirPath !== undefined &&
+    (!isAbsolute(targetDirPath) || hasParentTraversalSegment(targetDirPath))
+  ) {
+    throw new IpcProtocolError(
+      "VAULT_SCOPE_VIOLATION",
+      `targetDirPath must be an absolute path without '..' traversal: "${targetDirPath}".`,
+      channel,
+    );
+  }
+  const targetSourceRefId =
+    record.targetSourceRefId !== undefined
+      ? requireSourceRefId(record, "targetSourceRefId", channel)
+      : undefined;
+  if (targetDirPath === undefined && targetSourceRefId === undefined) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "Either targetDirPath or targetSourceRefId must be specified.",
+      channel,
+    );
+  }
+  const targetFileName =
+    record.targetFileName !== undefined
+      ? validateSafeSingleSegmentName(
+          requireNonEmptyString(record, "targetFileName", channel),
+          "targetFileName",
+          channel,
+        )
+      : undefined;
+  const modeRaw = requireNonEmptyString(record, "mode", channel);
+  if (modeRaw !== "move" && modeRaw !== "copy") {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `mode must be "move" or "copy", received "${modeRaw}".`,
+      channel,
+    );
+  }
+  let linkPolicy: "always" | "never" | undefined;
+  if (record.linkPolicy !== undefined) {
+    const rawPolicy = requireNonEmptyString(record, "linkPolicy", channel);
+    if (rawPolicy !== "always" && rawPolicy !== "never") {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `linkPolicy must be "always" or "never", received "${rawPolicy}".`,
+        channel,
+      );
+    }
+    linkPolicy = rawPolicy;
+  }
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    itemPath,
+    ...(targetDirPath !== undefined ? { targetDirPath } : {}),
+    ...(targetSourceRefId !== undefined ? { targetSourceRefId } : {}),
+    ...(targetFileName !== undefined ? { targetFileName } : {}),
+    mode: modeRaw,
+    ...(linkPolicy !== undefined ? { linkPolicy } : {}),
   };
 }
 

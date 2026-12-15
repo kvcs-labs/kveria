@@ -2338,4 +2338,272 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });
+
+  test("12. KVR-0057: distinct Explorer removal verbs (Ungroup vs Detach vs Trash), Cross-SourceRef Move/Copy dialog, link-update policy, and link-update toast", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page);
+    await completeOnboardingToQuickstart(page);
+
+    const explorer = page.getByTestId("kveria-vault-explorer");
+
+    // 1) Create notes & a non-empty folder, plus attach a second RW source and a RO source.
+    await explorer.getByTestId("kveria-explorer-new-note").click();
+    await explorer
+      .getByTestId("kveria-explorer-create-form")
+      .getByLabel("New note file name")
+      .fill("alpha.md");
+    await explorer
+      .getByTestId("kveria-explorer-create-form")
+      .getByRole("button", { name: "Create" })
+      .click();
+    await expect(
+      explorer.getByRole("button", { name: "alpha.md" }),
+    ).toBeVisible();
+
+    await explorer.getByTestId("kveria-explorer-new-note").click();
+    await explorer
+      .getByTestId("kveria-explorer-create-form")
+      .getByLabel("New note file name")
+      .fill("beta.md");
+    await explorer
+      .getByTestId("kveria-explorer-create-form")
+      .getByRole("button", { name: "Create" })
+      .click();
+    await expect(
+      explorer.getByRole("button", { name: "beta.md" }),
+    ).toBeVisible();
+
+    // Attach external Read-Write folder ("projects") and Read-Only folder ("archive-ro")
+    await explorer.getByTestId("kveria-explorer-add-source").click();
+    const attachForm = explorer.getByTestId("kveria-explorer-manual-form");
+    await attachForm
+      .getByLabel("Folder or file path to link")
+      .fill("$KVERIA_VAULT_PATH/projects/");
+    await attachForm.getByRole("button", { name: "Link to Vault" }).click();
+    await expect(
+      explorer.getByTestId("kveria-explorer-row-src-projects"),
+    ).toBeVisible();
+
+    await explorer.getByTestId("kveria-explorer-add-source").click();
+    await attachForm.getByTestId("kveria-attach-access-read-only").check();
+    await attachForm
+      .getByLabel("Folder or file path to link")
+      .fill("$KVERIA_VAULT_PATH/archive-ro/");
+    await attachForm.getByRole("button", { name: "Link to Vault" }).click();
+    await expect(
+      explorer.getByTestId("kveria-explorer-row-src-archive-ro"),
+    ).toBeVisible();
+
+    // 2) Root SourceRef folder context menu shows "Detach Folder from Vault" (NOT Move to Trash).
+    await explorer.getByTestId("kveria-explorer-more-src-archive-ro").click();
+    const ctxMenu = explorer.getByTestId("kveria-explorer-context-menu");
+    await expect(ctxMenu).toBeVisible();
+    await expect(
+      ctxMenu.getByTestId("kveria-context-action-detach"),
+    ).toBeVisible();
+    await expect(
+      ctxMenu.getByTestId("kveria-context-action-trash"),
+    ).toHaveCount(0);
+    await ctxMenu.getByTestId("kveria-context-action-detach").click();
+
+    const detachDialog = page.getByTestId("kveria-detach-confirm-dialog");
+    await expect(detachDialog).toBeVisible();
+    await expect(detachDialog).toContainText("remain completely untouched");
+    await detachDialog.getByTestId("kveria-detach-confirm-btn").click();
+    await expect(detachDialog).toHaveCount(0);
+    await expect(
+      explorer.getByTestId("kveria-explorer-row-src-archive-ro"),
+    ).toHaveCount(0);
+
+    // 3) Virtual File Group view shows "Remove from File Group" without deleting file from Tree.
+    await explorer.getByTestId("kveria-explorer-mode-clusters").click();
+    await explorer.getByTestId("kveria-clusters-new-group").click();
+    await explorer.getByTestId("kveria-clusters-name-input").fill("Reading");
+    await explorer.getByTestId("kveria-clusters-create-submit").click();
+    const readingGroup = explorer.getByTestId("kveria-cluster-group-reading");
+    await expect(readingGroup).toBeVisible();
+
+    const assignSelect = explorer.getByLabel("Assign to group: alpha.md");
+    await assignSelect.selectOption("reading");
+    await expect(readingGroup).toContainText("alpha.md");
+
+    // Right-click member in File Group -> "Remove from File Group"
+    await readingGroup
+      .getByRole("button", { name: "alpha.md", exact: true })
+      .click({ button: "right" });
+    await expect(ctxMenu).toBeVisible();
+    await expect(
+      ctxMenu.getByTestId("kveria-context-action-ungroup"),
+    ).toBeVisible();
+    await expect(
+      ctxMenu.getByTestId("kveria-context-action-trash"),
+    ).toHaveCount(0);
+    await ctxMenu.getByTestId("kveria-context-action-ungroup").click();
+    await expect(readingGroup).not.toContainText("alpha.md");
+
+    // alpha.md is still in Tree view!
+    await explorer.getByTestId("kveria-explorer-mode-tree").click();
+    await expect(
+      explorer.getByTestId("kveria-explorer-clusters-panel"),
+    ).toHaveCount(0);
+    const alphaBtn = explorer.getByRole("button", {
+      name: "alpha.md",
+      exact: true,
+    });
+    await expect(alphaBtn).toBeVisible();
+
+    // 4) Move to Trash removes tracked file from Tree.
+    const alphaNodeId = await alphaBtn.getAttribute("data-explorer-node-id");
+    expect(alphaNodeId).toBeTruthy();
+    await explorer.getByTestId(`kveria-explorer-more-${alphaNodeId}`).click();
+    await expect(
+      ctxMenu.getByTestId("kveria-context-action-trash"),
+    ).toBeEnabled();
+    await ctxMenu.getByTestId("kveria-context-action-trash").click();
+    await expect(
+      explorer.getByRole("button", { name: "alpha.md" }),
+    ).toHaveCount(0);
+
+    // 5) Non-empty folder triggers confirmation dialog before Trash.
+    await explorer.getByTestId("kveria-explorer-new-folder").click();
+    await explorer
+      .getByTestId("kveria-explorer-create-form")
+      .getByLabel("New folder name")
+      .fill("pack");
+    await explorer
+      .getByTestId("kveria-explorer-create-form")
+      .getByRole("button", { name: "Create" })
+      .click();
+    const packBtn = explorer.getByRole("button", { name: "pack", exact: true });
+    await expect(packBtn).toBeVisible();
+    const packNodeId = await packBtn.getAttribute("data-explorer-node-id");
+    await packBtn.click();
+    await explorer.getByTestId("kveria-explorer-new-note").click();
+    await explorer
+      .getByTestId("kveria-explorer-create-form")
+      .getByLabel("New note file name")
+      .fill("inside-pack.md");
+    await explorer
+      .getByTestId("kveria-explorer-create-form")
+      .getByRole("button", { name: "Create" })
+      .click();
+    await expect(
+      explorer.getByRole("button", { name: "inside-pack.md" }),
+    ).toBeVisible();
+
+    await explorer.getByTestId(`kveria-explorer-more-${packNodeId}`).click();
+    await ctxMenu.getByTestId("kveria-context-action-trash").click();
+    const trashDialog = page.getByTestId("kveria-trash-confirm-dialog");
+    await expect(trashDialog).toBeVisible();
+    await expect(trashDialog).toContainText("1 item(s)");
+    await trashDialog.getByTestId("kveria-trash-confirm-btn").click();
+    await expect(trashDialog).toHaveCount(0);
+    await expect(
+      explorer.getByRole("button", { name: "pack", exact: true }),
+    ).toHaveCount(0);
+
+    // 6) Cross-SourceRef Drag-and-Drop opens Move / Copy / Cancel dialog.
+    const betaBtn = explorer.getByRole("button", {
+      name: "beta.md",
+      exact: true,
+    });
+    const projectsRow = explorer.getByTestId(
+      "kveria-explorer-row-src-projects",
+    );
+    await betaBtn.dragTo(projectsRow);
+    const crossMoveDialog = page.getByTestId("kveria-cross-source-move-dialog");
+    await expect(crossMoveDialog).toBeVisible();
+    await expect(
+      crossMoveDialog.getByTestId("kveria-cross-source-move-btn"),
+    ).toBeEnabled();
+    await crossMoveDialog.getByTestId("kveria-cross-source-copy-btn").click();
+    await expect(crossMoveDialog).toHaveCount(0);
+    // Copied beta.md now appears twice (in Quickstart source and in Projects source)!
+    await expect(
+      explorer.getByRole("button", { name: "beta.md", exact: true }),
+    ).toHaveCount(2);
+
+    // 7) Settings -> Editor & Files exposes linkUpdatePolicy selector.
+    await page.getByTestId("kveria-ribbon-settings").click();
+    const settingsDialog = page.getByTestId("kveria-settings-dialog");
+    await settingsDialog.getByTestId("kveria-settings-nav-editor").click();
+    const linkPolicySelect = settingsDialog.getByTestId(
+      "kveria-settings-link-policy-select",
+    );
+    await expect(linkPolicySelect).toHaveValue("always");
+    await linkPolicySelect.selectOption("ask");
+    await expect(linkPolicySelect).toHaveValue("ask");
+    await page.keyboard.press("Escape");
+
+    // 8) Link-update toast renders updated file/link summary + read-only skip notice and closes cleanly.
+    await page.evaluate(() => {
+      const w = window as unknown as { kveria?: Record<string, unknown> };
+      w.kveria = {
+        ...(w.kveria ?? {}),
+        renameVaultItem: (req: {
+          readonly itemPath: string;
+          readonly newName: string;
+        }) =>
+          Promise.resolve({
+            ok: true,
+            vaultId: "quickstart",
+            oldPath: req.itemPath,
+            newPath: req.itemPath.replace(/[^/\\]+$/, req.newName),
+            sourceRefId: "primary-notes",
+            relativePath: req.newName,
+            isDirectory: false,
+            rewrittenLinksCount: 3,
+            rewrittenFiles: 2,
+            skippedReadOnlyCount: 1,
+          }),
+      };
+    });
+    const firstBetaBtn = explorer
+      .getByRole("button", { name: "beta.md", exact: true })
+      .first();
+    const firstBetaId = await firstBetaBtn.getAttribute(
+      "data-explorer-node-id",
+    );
+    await explorer.getByTestId(`kveria-explorer-more-${firstBetaId}`).click();
+    await ctxMenu.getByTestId("kveria-context-action-rename").click();
+    const inlineInput = explorer.getByTestId(
+      "kveria-explorer-inline-rename-input",
+    );
+    await inlineInput.fill("beta-renamed.md");
+    await inlineInput.press("Enter");
+
+    const toast = page.getByTestId("kveria-link-update-toast");
+    await expect(toast).toBeVisible();
+    await expect(toast).toContainText(
+      "Updated 3 incoming link(s) across 2 file(s).",
+    );
+    await expect(
+      toast.getByTestId("kveria-link-update-toast-readonly"),
+    ).toContainText("1 link(s) inside Read-Only folders");
+    await page.keyboard.press("Escape");
+    await expect(toast).toHaveCount(0);
+
+    // Trigger another toast from the copied beta.md to verify explicit close button dismissal.
+    const secondBetaBtn = explorer
+      .getByRole("button", { name: "beta.md", exact: true })
+      .last();
+    const secondBetaId = await secondBetaBtn.getAttribute(
+      "data-explorer-node-id",
+    );
+    await explorer.getByTestId(`kveria-explorer-more-${secondBetaId}`).click();
+    await ctxMenu.getByTestId("kveria-context-action-rename").click();
+    const secondRenameInput = explorer.getByTestId(
+      "kveria-explorer-inline-rename-input",
+    );
+    await secondRenameInput.fill("beta-closed.md");
+    await secondRenameInput.press("Enter");
+    await expect(toast).toBeVisible();
+    await toast.getByTestId("kveria-link-update-toast-close").click();
+    await expect(toast).toHaveCount(0);
+
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
 });

@@ -21,6 +21,7 @@ import type {
   VaultGrepMatch,
   VaultGrepMode,
   VaultItemCustomization,
+  VaultLinkUpdatePolicy,
   VaultManifest,
   VaultNewFilePlacement,
   WorkspaceWmConfig,
@@ -137,6 +138,59 @@ export interface CreationWarningBanner {
   readonly relativePath: string;
   readonly filePath: string;
   readonly detail?: string;
+}
+
+/** Calm status toast summarizing incoming-link updates after rename or move. */
+export interface VaultLinkUpdateToast {
+  readonly id: string;
+  readonly action: "rename" | "move" | "copy";
+  readonly itemName: string;
+  readonly rewrittenFileCount: number;
+  readonly rewrittenLinkCount: number;
+  readonly skippedReadOnlyCount: number;
+}
+
+/** Pending confirmation state when trashing a non-empty folder or falling back when OS Trash is unavailable. */
+export interface PendingTrashConfirmation {
+  readonly itemPath: string;
+  readonly itemName: string;
+  readonly isDirectory: boolean;
+  readonly reason: "non_empty_folder" | "trash_unavailable";
+  readonly entryCount?: number;
+  readonly confirmedNonEmpty?: boolean;
+  readonly errorMessage?: string;
+}
+
+/** Pending confirmation state before detaching a `SourceRef` folder from the Vault manifest. */
+export interface PendingDetachSourceConfirmation {
+  readonly sourceRefId: string;
+  readonly label: string;
+  readonly rootPath: string;
+}
+
+/** Pending Move / Copy / Cancel prompt when dragging an item onto a folder in a different `SourceRef`. */
+export interface PendingCrossSourceMovePrompt {
+  readonly itemPath: string;
+  readonly itemName: string;
+  readonly isDirectory: boolean;
+  readonly originSourceRefId: string;
+  readonly originReadOnly: boolean;
+  readonly targetDirPath: string;
+  readonly targetFolderName: string;
+  readonly targetSourceRefId: string;
+}
+
+/** Pending prompt when `linkUpdatePolicy === "ask"` and incoming links exist for a rename or move. */
+export interface PendingLinkUpdatePrompt {
+  readonly action: "rename" | "move";
+  readonly itemPath: string;
+  readonly itemName: string;
+  readonly newName?: string;
+  readonly targetDirPath?: string;
+  readonly targetSourceRefId?: string;
+  readonly pendingFileCount: number;
+  readonly pendingLinkCount: number;
+  readonly skippedReadOnlyCount: number;
 }
 
 /** Verification status of an `EvidenceCard`. */
@@ -959,10 +1013,21 @@ export interface KveriaRendererBridge {
     readonly source: SourceRef;
     readonly homeSourceCreated?: boolean;
   }>;
+  readonly detachVaultSource?: (request: {
+    readonly vaultId?: string;
+    readonly sourceRefId: string;
+  }) => Promise<{
+    readonly manifest: VaultManifest;
+    readonly manifestPath: string;
+    readonly detachedSourceId: string;
+    readonly detachedRootPath?: string;
+    readonly remainingSourceCount: number;
+  }>;
   readonly updateVaultSettings?: (request: {
     readonly vaultId?: string;
     readonly newFilePlacement?: VaultNewFilePlacement;
     readonly defaultTargetSourceId?: string;
+    readonly linkUpdatePolicy?: VaultLinkUpdatePolicy;
   }) => Promise<{
     readonly manifest: VaultManifest;
     readonly manifestPath: string;
@@ -971,7 +1036,13 @@ export interface KveriaRendererBridge {
     readonly vaultId?: string;
     readonly itemPath: string;
     readonly newName: string;
+    readonly linkPolicy?: "always" | "never";
   }) => Promise<{
+    readonly ok?: boolean;
+    readonly requiresConfirmation?: boolean;
+    readonly reason?: "link_update_prompt";
+    readonly pendingFileCount?: number;
+    readonly pendingLinkCount?: number;
     readonly vaultId: string;
     readonly oldPath: string;
     readonly newPath: string;
@@ -979,6 +1050,55 @@ export interface KveriaRendererBridge {
     readonly relativePath: string;
     readonly isDirectory: boolean;
     readonly rewrittenLinksCount: number;
+    readonly rewrittenFiles?: number;
+    readonly skippedReadOnlyCount?: number;
+    readonly hiddenByGlob?: boolean;
+    readonly globWarning?: string;
+  }>;
+  readonly trashVaultItem?: (request: {
+    readonly vaultId?: string;
+    readonly itemPath: string;
+    readonly confirmedNonEmpty?: boolean;
+    readonly allowPermanentDeleteFallback?: boolean;
+  }) => Promise<{
+    readonly ok: boolean;
+    readonly vaultId: string;
+    readonly itemPath: string;
+    readonly sourceRefId?: string;
+    readonly relativePath?: string;
+    readonly isDirectory: boolean;
+    readonly trashed: boolean;
+    readonly permanentlyDeleted: boolean;
+    readonly requiresConfirmation?: boolean;
+    readonly reason?: "non_empty_folder" | "trash_unavailable";
+    readonly entryCount?: number;
+    readonly errorMessage?: string;
+  }>;
+  readonly moveVaultItem?: (request: {
+    readonly vaultId?: string;
+    readonly itemPath: string;
+    readonly targetDirPath?: string;
+    readonly targetSourceRefId?: string;
+    readonly targetFileName?: string;
+    readonly mode: "move" | "copy";
+    readonly linkPolicy?: "always" | "never";
+  }) => Promise<{
+    readonly ok?: boolean;
+    readonly requiresConfirmation?: boolean;
+    readonly reason?: "link_update_prompt";
+    readonly pendingFileCount?: number;
+    readonly pendingLinkCount?: number;
+    readonly vaultId: string;
+    readonly mode: "move" | "copy";
+    readonly oldPath: string;
+    readonly newPath: string;
+    readonly oldSourceRefId: string;
+    readonly sourceRefId: string;
+    readonly relativePath: string;
+    readonly isDirectory: boolean;
+    readonly rewrittenFileCount: number;
+    readonly rewrittenLinkCount: number;
+    readonly skippedReadOnlyCount: number;
     readonly hiddenByGlob?: boolean;
     readonly globWarning?: string;
   }>;

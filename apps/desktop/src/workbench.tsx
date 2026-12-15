@@ -68,11 +68,13 @@ import {
   IconWindowMaximize,
   IconWindowMinimize,
   IconWindowRestore,
+  LinkUpdateToastBanner,
   MapFoldersDialog,
   ProfileAvatarBadge,
   RecoveryBar,
   SettingsDialog,
   VaultExplorer,
+  VaultFileOpsDialogs,
   VaultGraphView,
   VaultGrepDialog,
   computeNoteStatistics,
@@ -1316,6 +1318,14 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                   onRenameItem={(oldPath, newName) =>
                     state.renameVaultItem(oldPath, newName)
                   }
+                  onTrashItem={(itemPath) => state.trashVaultItem(itemPath)}
+                  onDetachSource={(sourceRefId) =>
+                    state.requestDetachVaultSource(sourceRefId)
+                  }
+                  onMoveOrCopyItem={(input) => state.moveOrCopyVaultItem(input)}
+                  onPromptCrossSourceMove={(prompt) =>
+                    state.requestCrossSourceMovePrompt(prompt)
+                  }
                   onAttachFolder={(input) => state.attachExternalFolder(input)}
                   onChangeNewFilePlacement={(placement) => {
                     void state.updateVaultSettings({
@@ -1968,6 +1978,18 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                         onRenameItem={(oldPath, newName) =>
                           state.renameVaultItem(oldPath, newName)
                         }
+                        onTrashItem={(itemPath) =>
+                          state.trashVaultItem(itemPath)
+                        }
+                        onDetachSource={(sourceRefId) =>
+                          state.requestDetachVaultSource(sourceRefId)
+                        }
+                        onMoveOrCopyItem={(input) =>
+                          state.moveOrCopyVaultItem(input)
+                        }
+                        onPromptCrossSourceMove={(prompt) =>
+                          state.requestCrossSourceMovePrompt(prompt)
+                        }
                         onAttachFolder={(input) =>
                           state.attachExternalFolder(input)
                         }
@@ -2341,6 +2363,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
           state.activeVault?.newFilePlacement ?? "active-folder"
         }
         defaultTargetSourceId={state.activeVault?.defaultTargetSourceId ?? null}
+        linkUpdatePolicy={state.activeVault?.linkUpdatePolicy ?? "always"}
         pendingConsentPluginId={state.pendingConsentPluginId}
         pluginNotice={state.pluginNotice}
         pluginError={state.pluginError}
@@ -2417,6 +2440,42 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
           void state.clearMountSourceOverride(sourceRefId);
         }}
         onClose={() => state.closeMapFoldersDialog()}
+      />
+
+      <VaultFileOpsDialogs
+        locale={state.locale}
+        pendingTrash={state.pendingTrashConfirmation}
+        pendingDetach={state.pendingDetachConfirmation}
+        pendingCrossMove={state.pendingCrossSourceMovePrompt}
+        pendingLinkPrompt={state.pendingLinkUpdatePrompt}
+        onResolveTrash={(confirmed) => {
+          void state.resolvePendingTrashConfirmation(confirmed);
+        }}
+        onResolveDetach={(confirmed) => {
+          void state.resolvePendingDetachConfirmation(confirmed);
+        }}
+        onResolveCrossMove={(decision) => {
+          void state.resolvePendingCrossSourceMove(decision);
+        }}
+        onResolveLinkPrompt={(decision) => {
+          void state.resolvePendingLinkUpdatePrompt(decision);
+        }}
+      />
+
+      <LinkUpdateToastBanner
+        locale={state.locale}
+        toast={state.linkUpdateToast}
+        suppressedByModal={
+          state.settingsOpen ||
+          state.commandPaletteOpen ||
+          state.vaultGrepOpen ||
+          state.mapFoldersDialogOpen ||
+          state.pendingTrashConfirmation !== null ||
+          state.pendingDetachConfirmation !== null ||
+          state.pendingCrossSourceMovePrompt !== null ||
+          state.pendingLinkUpdatePrompt !== null
+        }
+        onDismiss={() => state.dismissLinkUpdateToast()}
       />
     </div>
   );
@@ -2788,6 +2847,14 @@ export function FloatingWindowShell({
             onRenameItem={(oldPath, newName) =>
               state.renameVaultItem(oldPath, newName)
             }
+            onTrashItem={(itemPath) => state.trashVaultItem(itemPath)}
+            onDetachSource={(sourceRefId) =>
+              state.requestDetachVaultSource(sourceRefId)
+            }
+            onMoveOrCopyItem={(input) => state.moveOrCopyVaultItem(input)}
+            onPromptCrossSourceMove={(prompt) =>
+              state.requestCrossSourceMovePrompt(prompt)
+            }
             onAttachFolder={(input) => state.attachExternalFolder(input)}
             onChangeNewFilePlacement={(placement) => {
               void state.updateVaultSettings({
@@ -2817,6 +2884,36 @@ export function FloatingWindowShell({
           />
         )}
       </main>
+      <VaultFileOpsDialogs
+        locale={state.locale}
+        pendingTrash={state.pendingTrashConfirmation}
+        pendingDetach={state.pendingDetachConfirmation}
+        pendingCrossMove={state.pendingCrossSourceMovePrompt}
+        pendingLinkPrompt={state.pendingLinkUpdatePrompt}
+        onResolveTrash={(confirmed) => {
+          void state.resolvePendingTrashConfirmation(confirmed);
+        }}
+        onResolveDetach={(confirmed) => {
+          void state.resolvePendingDetachConfirmation(confirmed);
+        }}
+        onResolveCrossMove={(decision) => {
+          void state.resolvePendingCrossSourceMove(decision);
+        }}
+        onResolveLinkPrompt={(decision) => {
+          void state.resolvePendingLinkUpdatePrompt(decision);
+        }}
+      />
+      <LinkUpdateToastBanner
+        locale={state.locale}
+        toast={state.linkUpdateToast}
+        suppressedByModal={
+          state.pendingTrashConfirmation !== null ||
+          state.pendingDetachConfirmation !== null ||
+          state.pendingCrossSourceMovePrompt !== null ||
+          state.pendingLinkUpdatePrompt !== null
+        }
+        onDismiss={() => state.dismissLinkUpdateToast()}
+      />
     </div>
   );
 }

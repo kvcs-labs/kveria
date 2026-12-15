@@ -4,6 +4,7 @@ import { getWorkbenchTranslations } from "./i18n.ts";
 /** Known machine-readable error codes mapped to calm localized messages. */
 export type KnownUserErrorCode =
   | "SOURCE_NOT_FOUND"
+  | "SOURCE_READ_ONLY"
   | "VAULT_NOT_FOUND"
   | "PLUGIN_BUNDLE_INVALID"
   | "CAPABILITY_DENIED"
@@ -13,6 +14,7 @@ export type KnownUserErrorCode =
 
 const KNOWN_ERROR_CODES: readonly KnownUserErrorCode[] = [
   "SOURCE_NOT_FOUND",
+  "SOURCE_READ_ONLY",
   "VAULT_NOT_FOUND",
   "PLUGIN_BUNDLE_INVALID",
   "CAPABILITY_DENIED",
@@ -97,6 +99,8 @@ function mapKnownCodeToMessage(
   switch (code) {
     case "SOURCE_NOT_FOUND":
       return t.errorCodeSourceNotFound;
+    case "SOURCE_READ_ONLY":
+      return t.errorCodeSourceReadOnly;
     case "VAULT_NOT_FOUND":
       return t.errorCodeVaultNotFound;
     case "PLUGIN_BUNDLE_INVALID":

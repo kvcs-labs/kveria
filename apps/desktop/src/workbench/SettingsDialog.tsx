@@ -27,6 +27,7 @@ import {
   type ProfileWorkspaceModKey,
   type ThemeMode,
   type VaultAttachmentStorageMode,
+  type VaultLinkUpdatePolicy,
   type VaultNewFilePlacement,
   type WorkspaceWmConfig,
 } from "@kveria/core";
@@ -79,6 +80,7 @@ export interface SettingsDialogProps {
   readonly activeVaultId?: string | null;
   readonly newFilePlacement?: VaultNewFilePlacement;
   readonly defaultTargetSourceId?: string | null;
+  readonly linkUpdatePolicy?: VaultLinkUpdatePolicy;
   readonly pendingConsentPluginId?: string | null;
   readonly pluginNotice: string | null;
   readonly pluginError: string | null;
@@ -96,6 +98,7 @@ export interface SettingsDialogProps {
   readonly onUpdateVaultSettings?: (patch: {
     readonly newFilePlacement?: VaultNewFilePlacement;
     readonly defaultTargetSourceId?: string;
+    readonly linkUpdatePolicy?: VaultLinkUpdatePolicy;
   }) => Promise<boolean> | void;
   readonly onToggleVimPreview: (enabled: boolean) => void;
   readonly onUpdateKeymapOverrides: (
@@ -279,6 +282,7 @@ export function SettingsDialog({
   activeVaultId = null,
   newFilePlacement = "active-folder",
   defaultTargetSourceId = null,
+  linkUpdatePolicy = "always",
   pendingConsentPluginId = null,
   pluginNotice,
   pluginError,
@@ -345,6 +349,7 @@ export function SettingsDialog({
   const spellcheckSwitchId = useId();
   const vimSwitchId = useId();
   const attachmentModeSelectId = useId();
+  const linkUpdatePolicySelectId = useId();
   const compressImagesSwitchId = useId();
   const airGapLabelId = useId();
   const airGapSwitchId = useId();
@@ -1356,6 +1361,46 @@ export function SettingsDialog({
                           </span>
                         </p>
                       )}
+                      <div className="pt-1">
+                        <label
+                          htmlFor={linkUpdatePolicySelectId}
+                          className="mb-1 block font-medium"
+                        >
+                          {t.settingsLinkUpdatePolicyLabel}
+                        </label>
+                        <select
+                          id={linkUpdatePolicySelectId}
+                          data-testid="kveria-settings-link-policy-select"
+                          value={linkUpdatePolicy}
+                          onChange={(event) => {
+                            void onUpdateVaultSettings({
+                              linkUpdatePolicy: event.target
+                                .value as VaultLinkUpdatePolicy,
+                            });
+                          }}
+                          className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
+                          style={{
+                            backgroundColor: "var(--surface-canvas)",
+                            borderColor: "var(--border-subtle)",
+                          }}
+                        >
+                          <option value="always">
+                            {t.settingsLinkUpdatePolicyAlways}
+                          </option>
+                          <option value="ask">
+                            {t.settingsLinkUpdatePolicyAsk}
+                          </option>
+                          <option value="never">
+                            {t.settingsLinkUpdatePolicyNever}
+                          </option>
+                        </select>
+                        <p
+                          className="mt-1 text-[11px]"
+                          style={{ color: "var(--text-muted)" }}
+                        >
+                          {t.settingsLinkUpdatePolicyHint}
+                        </p>
+                      </div>
                     </fieldset>
                   )}
 

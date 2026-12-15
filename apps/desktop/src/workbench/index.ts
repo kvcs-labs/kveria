@@ -107,6 +107,7 @@ export {
   IconListTree,
   IconMaximize,
   IconMinimize,
+  IconMoreHorizontal,
   IconNetwork,
   IconPalette,
   IconPin,
@@ -199,7 +200,11 @@ export type {
   InstalledPluginEntry,
   KveriaRendererBridge,
   NoteHeadingOutlineItem,
+  PendingCrossSourceMovePrompt,
+  PendingDetachSourceConfirmation,
+  PendingLinkUpdatePrompt,
   PendingSynthesisContext,
+  PendingTrashConfirmation,
   PluginActivationStatus,
   PluginCapabilityDiffUi,
   PluginConsentSummaryItemUi,
@@ -214,6 +219,7 @@ export type {
   SettingsSectionId,
   VaultCreationViewKindUi,
   VaultExplorerNode,
+  VaultLinkUpdateToast,
   VaultMountOriginKind,
   VaultMountState,
   VaultMountStatusReportUi,
@@ -222,12 +228,19 @@ export type {
   VaultTargetFallbackReasonUi,
 } from "./types.ts";
 export {
+  KVERIA_EXPLORER_ITEM_DRAG_MIME,
   KVERIA_PANEL_DRAG_MIME,
   VaultExplorer,
   filterExplorerTree,
   inferExplorerKindFromName,
   type VaultExplorerProps,
 } from "./VaultExplorer.tsx";
+export {
+  LinkUpdateToastBanner,
+  VaultFileOpsDialogs,
+  type LinkUpdateToastBannerProps,
+  type VaultFileOpsDialogsProps,
+} from "./VaultFileOpsDialogs.tsx";
 export {
   KnowledgeGraphModel,
   MemoryDataSource,
