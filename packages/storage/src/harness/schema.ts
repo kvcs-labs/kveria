@@ -4,7 +4,7 @@ import type { VaultMigration } from "../storage/vault-schema.ts";
 export type HarnessMigration = VaultMigration;
 
 /** Current target schema version for Vault-scoped `harness.sqlite` databases. */
-export const HARNESS_SCHEMA_VERSION = 4;
+export const HARNESS_SCHEMA_VERSION = 5;
 
 /**
  * Ordered forward-only migrations applied to `harness.sqlite`.
@@ -461,6 +461,59 @@ export const HARNESS_MIGRATIONS: readonly HarnessMigration[] = [
       `ALTER TABLE tool_calls ADD COLUMN runtime_kind TEXT NOT NULL DEFAULT 'builtin';`,
       `CREATE INDEX IF NOT EXISTS idx_tool_calls_runtime_kind
         ON tool_calls(session_id, runtime_kind, created_at);`,
+    ],
+  },
+  {
+    version: 5,
+    name: "context_snapshots_and_compaction_audit",
+    upSql: [
+      `CREATE TABLE IF NOT EXISTS context_snapshots (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        turn_id TEXT NOT NULL UNIQUE REFERENCES turns(id) ON DELETE CASCADE,
+        runtime_kind TEXT NOT NULL DEFAULT 'builtin',
+        adapter_id TEXT,
+        zone1a_bytes INTEGER NOT NULL DEFAULT 0 CHECK (zone1a_bytes >= 0),
+        zone1b_bytes INTEGER NOT NULL DEFAULT 0 CHECK (zone1b_bytes >= 0),
+        zone1_bytes INTEGER NOT NULL DEFAULT 0 CHECK (zone1_bytes >= 0),
+        zone2_bytes INTEGER NOT NULL DEFAULT 0 CHECK (zone2_bytes >= 0),
+        zone3_bytes INTEGER NOT NULL DEFAULT 0 CHECK (zone3_bytes >= 0),
+        zone1_budget_bytes INTEGER CHECK (zone1_budget_bytes IS NULL OR zone1_budget_bytes >= 0),
+        zone2_budget_bytes INTEGER CHECK (zone2_budget_bytes IS NULL OR zone2_budget_bytes >= 0),
+        zone3_budget_bytes INTEGER CHECK (zone3_budget_bytes IS NULL OR zone3_budget_bytes >= 0),
+        zone1_sha256 TEXT CHECK (zone1_sha256 IS NULL OR length(zone1_sha256) = 64),
+        pinned_revision_id TEXT REFERENCES prompt_revisions(sha256),
+        cited_spans_json TEXT NOT NULL DEFAULT '[]',
+        spilled_blob_count INTEGER NOT NULL DEFAULT 0 CHECK (spilled_blob_count >= 0),
+        spilled_blob_hashes_json TEXT NOT NULL DEFAULT '[]',
+        compaction_action TEXT NOT NULL DEFAULT 'none' CHECK (compaction_action IN ('none', 'compact', 'spill', 'truncate')),
+        bytes_before INTEGER NOT NULL DEFAULT 0 CHECK (bytes_before >= 0),
+        bytes_after INTEGER NOT NULL DEFAULT 0 CHECK (bytes_after >= 0),
+        context_ref_id TEXT,
+        preview_blob_sha256 TEXT CHECK (preview_blob_sha256 IS NULL OR length(preview_blob_sha256) = 64),
+        estimated_input_tokens INTEGER NOT NULL DEFAULT 0 CHECK (estimated_input_tokens >= 0),
+        estimated_cost_usd REAL CHECK (estimated_cost_usd IS NULL OR estimated_cost_usd >= 0),
+        input_tokens INTEGER CHECK (input_tokens IS NULL OR input_tokens >= 0),
+        output_tokens INTEGER CHECK (output_tokens IS NULL OR output_tokens >= 0),
+        cached_tokens INTEGER CHECK (cached_tokens IS NULL OR cached_tokens >= 0),
+        actual_cost_usd REAL CHECK (actual_cost_usd IS NULL OR actual_cost_usd >= 0),
+        cache_hit_savings_usd REAL CHECK (cache_hit_savings_usd IS NULL OR cache_hit_savings_usd >= 0),
+        billing_mode TEXT,
+        status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'completed', 'failed', 'cancelled')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );`,
+      `CREATE INDEX IF NOT EXISTS idx_context_snapshots_session_created
+        ON context_snapshots(session_id, created_at ASC, id ASC);`,
+      `CREATE INDEX IF NOT EXISTS idx_context_snapshots_turn
+        ON context_snapshots(turn_id);`,
+      `CREATE INDEX IF NOT EXISTS idx_context_snapshots_preview_blob
+        ON context_snapshots(preview_blob_sha256)
+        WHERE preview_blob_sha256 IS NOT NULL;`,
+      `ALTER TABLE compaction_logs ADD COLUMN compaction_action TEXT NOT NULL DEFAULT 'compact';`,
+      `ALTER TABLE compaction_logs ADD COLUMN spilled_blob_count INTEGER NOT NULL DEFAULT 0;`,
+      `ALTER TABLE compaction_logs ADD COLUMN bytes_before INTEGER NOT NULL DEFAULT 0;`,
+      `ALTER TABLE compaction_logs ADD COLUMN bytes_after INTEGER NOT NULL DEFAULT 0;`,
     ],
   },
 ];

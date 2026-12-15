@@ -61,6 +61,12 @@ export interface AgentProviderConfig {
   readonly timeoutMs?: number;
 }
 
+/** Default Zone 1 system prefix budget in UTF-8 bytes (16 KiB). */
+export const DEFAULT_ZONE1_BUDGET_BYTES = 16 * 1024;
+
+/** Default Zone 2 semi-static metadata budget in UTF-8 bytes (16 KiB). */
+export const DEFAULT_ZONE2_BUDGET_BYTES = 16 * 1024;
+
 /** Stratified cost governance and loop-bounding policy for agent turns. */
 export interface AgentBudgetPolicy {
   /** Worst-case USD threshold at or above which explicit confirmation is required. */
@@ -75,6 +81,10 @@ export interface AgentBudgetPolicy {
   readonly maxOutputTokens: number;
   /** Maximum UTF-8 byte budget allocated to Zone 3 dialogue compaction. */
   readonly dialogueBudgetBytes: number;
+  /** Optional UTF-8 byte budget for Zone 1 frozen prefix (defaults to `16384`). */
+  readonly zone1BudgetBytes?: number;
+  /** Optional UTF-8 byte budget for Zone 2 semi-static snapshot (defaults to `16384`). */
+  readonly zone2BudgetBytes?: number;
   /** Per-observation write-time spill threshold in UTF-8 bytes (default `4096`). */
   readonly observationSpillThresholdBytes?: number;
   /** Cumulative Zone 3 observation cap per turn in UTF-8 bytes (default `16384`). */

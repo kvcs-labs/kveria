@@ -13,11 +13,14 @@ import {
   DEFAULT_OBSERVATION_PREVIEW_MAX_BYTES,
   DEFAULT_OBSERVATION_SPILL_THRESHOLD_BYTES,
   DEFAULT_PER_TURN_OBSERVATION_CAP_BYTES,
+  DEFAULT_ZONE1_BUDGET_BYTES,
+  DEFAULT_ZONE2_BUDGET_BYTES,
   estimateAgentTurnCost,
   extractAndStripThinkingBlocks,
   formatCoverageDisclosureForZone2,
   persistCompactionToHarness,
   runQccePipeline,
+  scrubContextTextK10,
   ThreeZoneInvariantError,
   truncateUtf8OnCharBoundary,
   utf8ByteLength,
@@ -43,7 +46,11 @@ import {
   type L0SourceSpan,
   type SelectDeterministicL0SpansResult,
 } from "@kveria/retrieval";
-import type { HarnessBillingMode } from "@kveria/storage";
+import type {
+  CitedNoteSpan,
+  CompactionAction,
+  HarnessBillingMode,
+} from "@kveria/storage";
 import { formatMatchedSkillsForTrailingTurn } from "../skills/discovery.ts";
 import type { SkillDescriptor } from "../skills/types.ts";
 import {
@@ -398,6 +405,46 @@ async function retrieveLocalEvidence(
   }
 
   return [];
+}
+
+function collectCitedSpans(
+  cards: readonly EvidenceCard[],
+  l0Spans: readonly L0SourceSpan[] | undefined,
+): CitedNoteSpan[] {
+  const spans: CitedNoteSpan[] = [];
+  const seen = new Set<string>();
+
+  for (const span of l0Spans ?? []) {
+    const key = `${span.docId}:${span.startOffset}:${span.endOffset}:${span.quoteSha256}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    spans.push({
+      docId: span.docId,
+      title: span.relativePath,
+      charStart: span.startOffset,
+      charEnd: span.endOffset,
+      sha256: span.quoteSha256,
+    });
+  }
+
+  for (const card of cards) {
+    const key = `${card.sourceId}:${card.startOffset}:${card.endOffset}:${card.quoteHash}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    spans.push({
+      docId: card.sourceId,
+      title: card.sourceId,
+      charStart: card.startOffset,
+      charEnd: card.endOffset,
+      sha256: card.quoteHash,
+    });
+  }
+
+  return spans;
 }
 
 function mergeUsage(
@@ -863,6 +910,11 @@ export function createBuiltInAgentRuntime(
     usage: AgentTurnUsage | undefined,
     persistCompaction = true,
     estimatedActualUsd?: number,
+    compactionDetails?: {
+      readonly spilledBlobCount?: number;
+      readonly bytesBefore?: number;
+      readonly bytesAfter?: number;
+    },
   ): void {
     const harnessDb = effectiveHarnessDb;
     if (harnessDb === undefined || sessionId === undefined) {
@@ -972,13 +1024,19 @@ export function createBuiltInAgentRuntime(
           turnId: anchorTurnId,
           contextRef: compiled.contextRef,
           zone1Bytes: compiled.zone1ByteLength,
-          zone2Bytes: utf8ByteLength(compiled.zone2SemiStaticSnapshot),
+          zone2Bytes:
+            compiled.zone2ByteLength ??
+            utf8ByteLength(compiled.zone2SemiStaticSnapshot),
           zone3Bytes: compiled.totalZone3Bytes,
           droppedFromTurnId:
             entryIdToDbTurnId.get(compiled.contextRef.span.fromEntryId) ?? null,
           droppedToTurnId:
             entryIdToDbTurnId.get(compiled.contextRef.span.toEntryId) ?? null,
           cachedTokens: usage?.cachedPromptTokens ?? null,
+          compactionAction: "truncate",
+          spilledBlobCount: compactionDetails?.spilledBlobCount ?? 0,
+          bytesBefore: compactionDetails?.bytesBefore,
+          bytesAfter: compactionDetails?.bytesAfter,
         });
       }
     }
@@ -1260,9 +1318,26 @@ export function createBuiltInAgentRuntime(
       let toolLoopSteps = 0;
       let completedRemoteCalls = 0;
       let turnAccruedUsd = 0;
+      let turnCacheHitSavingsUsd = 0;
+      let spilledFreedBytes = 0;
       let accumulatedUsage: AgentTurnUsage | undefined;
       let lastStepUsage: AgentTurnUsage | undefined;
       let spendCommitted = false;
+      let snapshotTurnId: string | undefined;
+      let previewBlobSha256: string | null = null;
+      let initialCitedSpans: CitedNoteSpan[];
+      const zone1BudgetBytes =
+        options.budgetPolicy.zone1BudgetBytes ?? DEFAULT_ZONE1_BUDGET_BYTES;
+      const zone2BudgetBytes =
+        options.budgetPolicy.zone2BudgetBytes ?? DEFAULT_ZONE2_BUDGET_BYTES;
+      const zone3BudgetBytes = options.budgetPolicy.dialogueBudgetBytes;
+      const billingMode: HarnessBillingMode =
+        options.provider.pricing !== undefined ||
+        options.provider.kind === "cloud"
+          ? "api"
+          : options.provider.kind === "local"
+            ? "local-free"
+            : "intranet-free";
 
       const commitTurnSpend = () => {
         if (spendCommitted) {
@@ -1284,19 +1359,63 @@ export function createBuiltInAgentRuntime(
         }
       };
 
-      try {
-        await emitEvent({
-          type: "turn_start",
-          turnId: nextTurnId,
-          ...(effectiveSessionId !== undefined
-            ? { sessionId: effectiveSessionId }
-            : {}),
-          questionPreview: truncateUtf8OnCharBoundary(request.question, 240),
-          providerId: options.provider.id,
-          model: options.provider.model,
-          timestamp: nowTimestamp(),
+      const recordSnapshotStartForTurn = (
+        dbTurnId: string,
+        compiledCtx: CompiledThreeZoneContext,
+        estimate: StratifiedCostEstimate,
+        citedSpans: readonly CitedNoteSpan[],
+        compactionAction: CompactionAction,
+        bytesBefore: number,
+        bytesAfter: number,
+        timestamp: string,
+      ) => {
+        if (
+          effectiveHarnessDb === undefined ||
+          effectiveSessionId === undefined ||
+          snapshotTurnId !== undefined
+        ) {
+          return;
+        }
+        const fkSafePinnedSha =
+          pinnedPromptRevisionSha256 !== undefined &&
+          effectiveHarnessDb.getPromptRevision(pinnedPromptRevisionSha256) !==
+            undefined
+            ? pinnedPromptRevisionSha256
+            : null;
+        effectiveHarnessDb.recordContextSnapshotStart({
+          sessionId: effectiveSessionId,
+          turnId: dbTurnId,
+          runtimeKind: "builtin",
+          adapterId: options.provider.id,
+          zone1aBytes: compiledCtx.zone1aByteLength,
+          zone1bBytes: compiledCtx.zone1bByteLength,
+          zone1Bytes: compiledCtx.zone1ByteLength,
+          zone2Bytes:
+            compiledCtx.zone2ByteLength ??
+            utf8ByteLength(compiledCtx.zone2SemiStaticSnapshot),
+          zone3Bytes: compiledCtx.totalZone3Bytes,
+          zone1BudgetBytes,
+          zone2BudgetBytes,
+          zone3BudgetBytes,
+          zone1Sha256: compiledCtx.zone1Sha256,
+          pinnedRevisionId: fkSafePinnedSha,
+          citedSpans,
+          spilledBlobCount: turnSpilledBlobHashes.length,
+          spilledBlobHashes: turnSpilledBlobHashes,
+          compactionAction,
+          bytesBefore,
+          bytesAfter,
+          previewBlobSha256,
+          estimatedInputTokens: estimate.estimatedInputTokens,
+          estimatedCostUsd:
+            billingMode === "api" ? estimate.estimatedWorstCaseUsd : 0,
+          billingMode,
+          createdAt: timestamp,
         });
+        snapshotTurnId = dbTurnId;
+      };
 
+      try {
         const turnObservationBudget = createTurnObservationBudget(
           perTurnObservationCapBytes,
         );
@@ -1344,6 +1463,10 @@ export function createBuiltInAgentRuntime(
         }
         if (boundUser.truncated) {
           turnObservationBudget.consume(boundUser.writtenBytes);
+          spilledFreedBytes += Math.max(
+            0,
+            boundUser.originalBytes - boundUser.writtenBytes,
+          );
         }
 
         const { compiled, userEntry } = compileTurnContext(
@@ -1365,6 +1488,102 @@ export function createBuiltInAgentRuntime(
           previousUsage,
         });
         costEstimateForCatch = costEstimate;
+
+        initialCitedSpans = collectCitedSpans(
+          preRetrievedCards,
+          l0FallbackSpans,
+        );
+        const zone2BytesStart =
+          compiled.zone2ByteLength ??
+          utf8ByteLength(compiled.zone2SemiStaticSnapshot);
+        const bytesAfterStart =
+          compiled.zone1ByteLength + zone2BytesStart + compiled.totalZone3Bytes;
+        const bytesBeforeStart =
+          bytesAfterStart + (compiled.freedZone3Bytes ?? 0) + spilledFreedBytes;
+        const startCompactionAction: CompactionAction =
+          compiled.appliedCompactionTier > 0
+            ? "truncate"
+            : turnSpilledBlobHashes.length > 0
+              ? "spill"
+              : "none";
+
+        if (options.blobStore !== undefined) {
+          const z1a = redactPersistedText(
+            scrubContextTextK10(compiled.zone1aProtocolPrefix),
+          );
+          const z1b = redactPersistedText(
+            scrubContextTextK10(compiled.zone1bPolicyPrefix),
+          );
+          const z2 = redactPersistedText(
+            scrubContextTextK10(compiled.zone2SemiStaticSnapshot),
+          );
+          const z3 = redactPersistedText(
+            scrubContextTextK10(
+              compiled.zone3AppendOnlyDialogue
+                .map((e) => `[${e.role}] ${e.content}`)
+                .join("\n\n"),
+            ),
+          );
+          if (
+            z1a.length > 0 ||
+            z1b.length > 0 ||
+            z2.length > 0 ||
+            z3.length > 0
+          ) {
+            const putPreview = await options.blobStore.put(
+              JSON.stringify({
+                zone1aText: z1a,
+                zone1bText: z1b,
+                zone2Text: z2,
+                zone3Text: z3,
+              }),
+            );
+            previewBlobSha256 = putPreview.sha256;
+          }
+        }
+
+        const startPinnedRevisionId =
+          pinnedPromptRevisionSha256 !== undefined &&
+          (effectiveHarnessDb === undefined ||
+            effectiveHarnessDb.getPromptRevision(pinnedPromptRevisionSha256) !==
+              undefined)
+            ? pinnedPromptRevisionSha256
+            : null;
+        const startTimestamp = nowTimestamp();
+
+        await emitEvent({
+          type: "turn_start",
+          turnId: nextTurnId,
+          ...(effectiveSessionId !== undefined
+            ? { sessionId: effectiveSessionId }
+            : {}),
+          questionPreview: truncateUtf8OnCharBoundary(request.question, 240),
+          providerId: options.provider.id,
+          model: options.provider.model,
+          runtimeKind: "builtin",
+          contextTelemetry: {
+            zone1aBytes: compiled.zone1aByteLength,
+            zone1bBytes: compiled.zone1bByteLength,
+            zone1Bytes: compiled.zone1ByteLength,
+            zone2Bytes: zone2BytesStart,
+            zone3Bytes: compiled.totalZone3Bytes,
+            zone1BudgetBytes,
+            zone2BudgetBytes,
+            zone3BudgetBytes,
+            zone1Sha256: compiled.zone1Sha256,
+            pinnedRevisionId: startPinnedRevisionId,
+            citedSpans: initialCitedSpans,
+            spilledBlobCount: turnSpilledBlobHashes.length,
+            compactionAction: startCompactionAction,
+            bytesBefore: bytesBeforeStart,
+            bytesAfter: bytesAfterStart,
+            previewBlobSha256,
+            estimatedInputTokens: costEstimate.estimatedInputTokens,
+            estimatedCostUsd:
+              billingMode === "api" ? costEstimate.estimatedWorstCaseUsd : 0,
+          },
+          timestamp: startTimestamp,
+        });
 
         await emitEvent({
           type: "cost_estimate",
@@ -1410,6 +1629,19 @@ export function createBuiltInAgentRuntime(
             undefined,
             false,
           );
+          const earlyUserDbTurnId = entryIdToDbTurnId.get(userEntry.id);
+          if (earlyUserDbTurnId !== undefined) {
+            recordSnapshotStartForTurn(
+              earlyUserDbTurnId,
+              compiled,
+              costEstimate,
+              initialCitedSpans,
+              startCompactionAction,
+              bytesBeforeStart,
+              bytesAfterStart,
+              startTimestamp,
+            );
+          }
         }
 
         if (requireExternalNetworkApproval) {
@@ -1516,6 +1748,9 @@ export function createBuiltInAgentRuntime(
             fallbackEstimate: stepEstimate,
           });
           turnAccruedUsd = roundMicroUsd(turnAccruedUsd + stepCost.totalUsd);
+          turnCacheHitSavingsUsd = roundMicroUsd(
+            turnCacheHitSavingsUsd + stepCost.cacheHitSavingsUsd,
+          );
 
           const strippedStepContent = completion.streamedDeltas
             ? { cleanText: completion.content, thinkingText: "" }
@@ -1676,6 +1911,12 @@ export function createBuiltInAgentRuntime(
               onSpillBlob: options.onSpillBlob,
             });
             turnObservationBudget.consume(boundTool.writtenBytes);
+            if (boundTool.truncated) {
+              spilledFreedBytes += Math.max(
+                0,
+                boundTool.originalBytes - boundTool.writtenBytes,
+              );
+            }
             if (boundTool.strippedThinkingText.length > 0) {
               await emitThinking(boundTool.strippedThinkingText);
             }
@@ -1730,6 +1971,12 @@ export function createBuiltInAgentRuntime(
         if (boundAssistant.blobSha256 !== undefined) {
           turnSpilledBlobHashes.push(boundAssistant.blobSha256);
         }
+        if (boundAssistant.truncated) {
+          spilledFreedBytes += Math.max(
+            0,
+            boundAssistant.originalBytes - boundAssistant.writtenBytes,
+          );
+        }
         newDialogueEntries.push(boundAssistant.entry);
 
         if (compiled.appliedCompactionTier > 0) {
@@ -1744,6 +1991,20 @@ export function createBuiltInAgentRuntime(
           dialogueHistory.push(...newDialogueEntries);
         }
 
+        const finalZone2Bytes =
+          compiled.zone2ByteLength ??
+          utf8ByteLength(compiled.zone2SemiStaticSnapshot);
+        const finalBytesAfter =
+          compiled.zone1ByteLength + finalZone2Bytes + compiled.totalZone3Bytes;
+        const finalBytesBefore =
+          finalBytesAfter + (compiled.freedZone3Bytes ?? 0) + spilledFreedBytes;
+        const finalCompactionAction: CompactionAction =
+          compiled.appliedCompactionTier > 0
+            ? "truncate"
+            : turnSpilledBlobHashes.length > 0
+              ? "spill"
+              : "none";
+
         spilledBlobCount += turnSpilledBlobHashes.length;
         persistTurnToHarness(
           effectiveSessionId,
@@ -1752,7 +2013,57 @@ export function createBuiltInAgentRuntime(
           accumulatedUsage,
           true,
           turnAccruedUsd,
+          {
+            spilledBlobCount: turnSpilledBlobHashes.length,
+            bytesBefore: finalBytesBefore,
+            bytesAfter: finalBytesAfter,
+          },
         );
+
+        const finalUserDbTurnId = entryIdToDbTurnId.get(userEntry.id);
+        const finalContextRefId =
+          compiled.appliedCompactionTier > 0 &&
+          compiled.contextRef !== undefined &&
+          finalUserDbTurnId !== undefined
+            ? `cref-${finalUserDbTurnId}-${compiled.contextRef.spanSha256.slice(0, 12)}`
+            : null;
+        if (
+          effectiveHarnessDb !== undefined &&
+          effectiveSessionId !== undefined &&
+          finalUserDbTurnId !== undefined
+        ) {
+          if (snapshotTurnId === undefined) {
+            recordSnapshotStartForTurn(
+              finalUserDbTurnId,
+              compiled,
+              costEstimate,
+              initialCitedSpans,
+              finalCompactionAction,
+              finalBytesBefore,
+              finalBytesAfter,
+              startTimestamp,
+            );
+          }
+          effectiveHarnessDb.completeContextSnapshotTurnEnd({
+            turnId: finalUserDbTurnId,
+            inputTokens: accumulatedUsage?.promptTokens ?? null,
+            outputTokens: accumulatedUsage?.completionTokens ?? null,
+            cachedTokens: accumulatedUsage?.cachedPromptTokens ?? null,
+            actualCostUsd: billingMode === "api" ? turnAccruedUsd : 0,
+            cacheHitSavingsUsd:
+              billingMode === "api" ? turnCacheHitSavingsUsd : 0,
+            billingMode,
+            status: "completed",
+            citedSpans: initialCitedSpans,
+            spilledBlobCount: turnSpilledBlobHashes.length,
+            spilledBlobHashes: turnSpilledBlobHashes,
+            compactionAction: finalCompactionAction,
+            bytesBefore: finalBytesBefore,
+            bytesAfter: finalBytesAfter,
+            contextRefId: finalContextRefId,
+            updatedAt: nowTimestamp(),
+          });
+        }
 
         const compiledWithTelemetry = finalizeCompiledTelemetry(
           compiled,
@@ -1797,6 +2108,9 @@ export function createBuiltInAgentRuntime(
           timestamp: nowTimestamp(),
         });
 
+        const finalActualCostUsd = billingMode === "api" ? turnAccruedUsd : 0;
+        const finalCacheSavingsUsd =
+          billingMode === "api" ? turnCacheHitSavingsUsd : 0;
         await emitEvent({
           type: "turn_end",
           turnId: nextTurnId,
@@ -1808,6 +2122,16 @@ export function createBuiltInAgentRuntime(
           toolLoopSteps,
           zone1Sha256: compiled.zone1Sha256,
           zone1CacheHit: costEstimate.zone1CacheHit,
+          ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+          actualCostUsd: finalActualCostUsd,
+          cacheHitSavingsUsd: finalCacheSavingsUsd,
+          ...(accumulatedUsage?.promptTokens !== undefined
+            ? { inputTokens: accumulatedUsage.promptTokens }
+            : {}),
+          ...(accumulatedUsage?.completionTokens !== undefined
+            ? { outputTokens: accumulatedUsage.completionTokens }
+            : {}),
+          spilledBlobCount: turnSpilledBlobHashes.length,
           timestamp: nowTimestamp(),
         });
 
@@ -1842,11 +2166,34 @@ export function createBuiltInAgentRuntime(
             : {}),
           ...(l0FallbackSpans !== undefined ? { l0FallbackSpans } : {}),
           ...(activatedSkillNames.length > 0 ? { activatedSkillNames } : {}),
+          cacheHitSavingsUsd: finalCacheSavingsUsd,
+          ...(snapshotTurnId !== undefined
+            ? { contextSnapshotTurnId: snapshotTurnId }
+            : {}),
         };
       } catch (error) {
         commitTurnSpend();
 
         if (isAbortError(error, turnSignal)) {
+          if (
+            snapshotTurnId !== undefined &&
+            effectiveHarnessDb !== undefined
+          ) {
+            effectiveHarnessDb.completeContextSnapshotTurnEnd({
+              turnId: snapshotTurnId,
+              inputTokens: accumulatedUsage?.promptTokens ?? null,
+              outputTokens: accumulatedUsage?.completionTokens ?? null,
+              cachedTokens: accumulatedUsage?.cachedPromptTokens ?? null,
+              actualCostUsd: billingMode === "api" ? turnAccruedUsd : 0,
+              cacheHitSavingsUsd:
+                billingMode === "api" ? turnCacheHitSavingsUsd : 0,
+              billingMode,
+              status: "cancelled",
+              spilledBlobCount: turnSpilledBlobHashes.length,
+              spilledBlobHashes: turnSpilledBlobHashes,
+              updatedAt: nowTimestamp(),
+            });
+          }
           const abortErr =
             error instanceof AgentRuntimeError && error.code === "ABORTED"
               ? error
@@ -1867,6 +2214,25 @@ export function createBuiltInAgentRuntime(
           compiledForCatch === undefined ||
           costEstimateForCatch === undefined
         ) {
+          if (
+            snapshotTurnId !== undefined &&
+            effectiveHarnessDb !== undefined
+          ) {
+            effectiveHarnessDb.completeContextSnapshotTurnEnd({
+              turnId: snapshotTurnId,
+              inputTokens: accumulatedUsage?.promptTokens ?? null,
+              outputTokens: accumulatedUsage?.completionTokens ?? null,
+              cachedTokens: accumulatedUsage?.cachedPromptTokens ?? null,
+              actualCostUsd: billingMode === "api" ? turnAccruedUsd : 0,
+              cacheHitSavingsUsd:
+                billingMode === "api" ? turnCacheHitSavingsUsd : 0,
+              billingMode,
+              status: "failed",
+              spilledBlobCount: turnSpilledBlobHashes.length,
+              spilledBlobHashes: turnSpilledBlobHashes,
+              updatedAt: nowTimestamp(),
+            });
+          }
           await emitErrorEvent(error);
           throw error;
         }
@@ -1883,6 +2249,25 @@ export function createBuiltInAgentRuntime(
               );
         const reason = error.fallbackReason;
         if (reason === undefined) {
+          if (
+            snapshotTurnId !== undefined &&
+            effectiveHarnessDb !== undefined
+          ) {
+            effectiveHarnessDb.completeContextSnapshotTurnEnd({
+              turnId: snapshotTurnId,
+              inputTokens: accumulatedUsage?.promptTokens ?? null,
+              outputTokens: accumulatedUsage?.completionTokens ?? null,
+              cachedTokens: accumulatedUsage?.cachedPromptTokens ?? null,
+              actualCostUsd: billingMode === "api" ? turnAccruedUsd : 0,
+              cacheHitSavingsUsd:
+                billingMode === "api" ? turnCacheHitSavingsUsd : 0,
+              billingMode,
+              status: "failed",
+              spilledBlobCount: turnSpilledBlobHashes.length,
+              spilledBlobHashes: turnSpilledBlobHashes,
+              updatedAt: nowTimestamp(),
+            });
+          }
           await emitErrorEvent(error);
           throw error;
         }
@@ -1892,6 +2277,28 @@ export function createBuiltInAgentRuntime(
           fallbackCards,
           l0SpanResult?.coverage,
         );
+
+        const degradedCitedSpans = collectCitedSpans(
+          fallbackCards,
+          l0FallbackSpans,
+        );
+        if (snapshotTurnId !== undefined && effectiveHarnessDb !== undefined) {
+          effectiveHarnessDb.completeContextSnapshotTurnEnd({
+            turnId: snapshotTurnId,
+            inputTokens: accumulatedUsage?.promptTokens ?? null,
+            outputTokens: accumulatedUsage?.completionTokens ?? null,
+            cachedTokens: accumulatedUsage?.cachedPromptTokens ?? null,
+            actualCostUsd: billingMode === "api" ? turnAccruedUsd : 0,
+            cacheHitSavingsUsd:
+              billingMode === "api" ? turnCacheHitSavingsUsd : 0,
+            billingMode,
+            status: "completed",
+            citedSpans: degradedCitedSpans,
+            spilledBlobCount: turnSpilledBlobHashes.length,
+            spilledBlobHashes: turnSpilledBlobHashes,
+            updatedAt: nowTimestamp(),
+          });
+        }
 
         const compiledWithTelemetry = finalizeCompiledTelemetry(
           safeCompiled,
@@ -1946,6 +2353,10 @@ export function createBuiltInAgentRuntime(
           timestamp: nowTimestamp(),
         });
 
+        const degradedActualCostUsd =
+          billingMode === "api" ? turnAccruedUsd : 0;
+        const degradedCacheSavingsUsd =
+          billingMode === "api" ? turnCacheHitSavingsUsd : 0;
         await emitEvent({
           type: "turn_end",
           turnId: nextTurnId,
@@ -1959,6 +2370,16 @@ export function createBuiltInAgentRuntime(
           toolLoopSteps,
           zone1Sha256: safeCompiled.zone1Sha256,
           zone1CacheHit: safeCostEstimate.zone1CacheHit,
+          ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+          actualCostUsd: degradedActualCostUsd,
+          cacheHitSavingsUsd: degradedCacheSavingsUsd,
+          ...(accumulatedUsage?.promptTokens !== undefined
+            ? { inputTokens: accumulatedUsage.promptTokens }
+            : {}),
+          ...(accumulatedUsage?.completionTokens !== undefined
+            ? { outputTokens: accumulatedUsage.completionTokens }
+            : {}),
+          spilledBlobCount: turnSpilledBlobHashes.length,
           timestamp: nowTimestamp(),
         });
 
@@ -1995,6 +2416,10 @@ export function createBuiltInAgentRuntime(
             : {}),
           ...(l0FallbackSpans !== undefined ? { l0FallbackSpans } : {}),
           ...(activatedSkillNames.length > 0 ? { activatedSkillNames } : {}),
+          cacheHitSavingsUsd: degradedCacheSavingsUsd,
+          ...(snapshotTurnId !== undefined
+            ? { contextSnapshotTurnId: snapshotTurnId }
+            : {}),
         };
       } finally {
         unlinkCallerSignal();

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import {
@@ -216,6 +217,112 @@ export interface RecordContextRefInput {
   readonly createdAt?: string;
 }
 
+/** Compaction or spill classification recorded on `compaction_logs` and `context_snapshots`. */
+export type CompactionAction = "none" | "compact" | "spill" | "truncate";
+
+/** Execution status lifecycle tracked on a turn's `ContextSnapshotRecord`. */
+export type ContextSnapshotStatus =
+  "running" | "completed" | "failed" | "cancelled";
+
+/** Grounded Vault note span cited during turn context compilation. */
+export interface CitedNoteSpan {
+  readonly docId: string;
+  readonly title: string;
+  readonly charStart: number;
+  readonly charEnd: number;
+  readonly sha256: string;
+}
+
+/** Per-turn compiled Three-Zone and telemetry snapshot stored in `context_snapshots`. */
+export interface ContextSnapshotRecord {
+  readonly id: string;
+  readonly sessionId: string;
+  readonly turnId: string;
+  readonly runtimeKind: string;
+  readonly adapterId: string | null;
+  readonly zone1aBytes: number;
+  readonly zone1bBytes: number;
+  readonly zone1Bytes: number;
+  readonly zone2Bytes: number;
+  readonly zone3Bytes: number;
+  readonly zone1BudgetBytes: number | null;
+  readonly zone2BudgetBytes: number | null;
+  readonly zone3BudgetBytes: number | null;
+  readonly zone1Sha256: string | null;
+  readonly pinnedRevisionId: string | null;
+  readonly citedSpans: readonly CitedNoteSpan[];
+  readonly spilledBlobCount: number;
+  readonly spilledBlobHashes: readonly string[];
+  readonly compactionAction: CompactionAction;
+  readonly bytesBefore: number;
+  readonly bytesAfter: number;
+  readonly contextRefId: string | null;
+  readonly previewBlobSha256: string | null;
+  readonly estimatedInputTokens: number;
+  readonly estimatedCostUsd: number | null;
+  readonly inputTokens: number | null;
+  readonly outputTokens: number | null;
+  readonly cachedTokens: number | null;
+  readonly actualCostUsd: number | null;
+  readonly cacheHitSavingsUsd: number | null;
+  readonly billingMode: HarnessBillingMode | null;
+  readonly status: ContextSnapshotStatus;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/** Input payload for persisting a turn's compiled `context_snapshots` row at `turn_start`. */
+export interface RecordContextSnapshotStartInput {
+  readonly id?: string;
+  readonly sessionId: string;
+  readonly turnId: string;
+  readonly runtimeKind?: string;
+  readonly adapterId?: string | null;
+  readonly zone1aBytes: number;
+  readonly zone1bBytes: number;
+  readonly zone1Bytes: number;
+  readonly zone2Bytes: number;
+  readonly zone3Bytes: number;
+  readonly zone1BudgetBytes?: number | null;
+  readonly zone2BudgetBytes?: number | null;
+  readonly zone3BudgetBytes?: number | null;
+  readonly zone1Sha256?: string | null;
+  readonly pinnedRevisionId?: string | null;
+  readonly citedSpans?: readonly CitedNoteSpan[];
+  readonly spilledBlobCount?: number;
+  readonly spilledBlobHashes?: readonly string[];
+  readonly compactionAction?: CompactionAction;
+  readonly bytesBefore?: number;
+  readonly bytesAfter?: number;
+  readonly contextRefId?: string | null;
+  readonly previewBlobSha256?: string | null;
+  readonly estimatedInputTokens: number;
+  readonly estimatedCostUsd?: number | null;
+  readonly billingMode?: HarnessBillingMode | null;
+  readonly createdAt?: string;
+}
+
+/** Input payload for backfilling `context_snapshots` at `turn_end` or termination. */
+export interface CompleteContextSnapshotTurnEndInput {
+  readonly turnId: string;
+  readonly inputTokens?: number | null;
+  readonly outputTokens?: number | null;
+  readonly cachedTokens?: number | null;
+  readonly actualCostUsd?: number | null;
+  readonly cacheHitSavingsUsd?: number | null;
+  readonly billingMode?: HarnessBillingMode | null;
+  readonly status: ContextSnapshotStatus;
+  readonly citedSpans?: readonly CitedNoteSpan[];
+  readonly spilledBlobCount?: number;
+  readonly spilledBlobHashes?: readonly string[];
+  readonly compactionAction?: CompactionAction;
+  readonly bytesBefore?: number;
+  readonly bytesAfter?: number;
+  readonly contextRefId?: string | null;
+  readonly previewBlobSha256?: string | null;
+  readonly updatedAt?: string;
+}
+
 /** Head-truncation and zone-byte telemetry row stored in `compaction_logs`. */
 export interface CompactionLogRecord {
   readonly id: string;
@@ -229,6 +336,10 @@ export interface CompactionLogRecord {
   readonly zone2Bytes: number;
   readonly zone3Bytes: number;
   readonly cachedTokens: number | null;
+  readonly compactionAction: CompactionAction;
+  readonly spilledBlobCount: number;
+  readonly bytesBefore: number;
+  readonly bytesAfter: number;
   readonly createdAt: string;
 }
 
@@ -245,6 +356,10 @@ export interface RecordCompactionLogInput {
   readonly zone2Bytes?: number;
   readonly zone3Bytes?: number;
   readonly cachedTokens?: number | null;
+  readonly compactionAction?: CompactionAction;
+  readonly spilledBlobCount?: number;
+  readonly bytesBefore?: number;
+  readonly bytesAfter?: number;
   readonly createdAt?: string;
 }
 
@@ -544,6 +659,48 @@ export interface HarnessDatabase {
   listCompactionLogs(sessionId: string): readonly CompactionLogRecord[];
 
   /**
+   * Persists a turn's compiled `context_snapshots` row at `turn_start`.
+   *
+   * @param input Zone byte counts, budgets, hashes, spans, and cost estimate.
+   * @returns Persisted `ContextSnapshotRecord`.
+   */
+  recordContextSnapshotStart(
+    input: RecordContextSnapshotStartInput,
+  ): ContextSnapshotRecord;
+
+  /**
+   * Backfills measured tokens, actual USD spend, cache-hit savings, and final
+   * turn status on an existing `context_snapshots` row at `turn_end`.
+   *
+   * @param input Measured usage, cost/savings, status, and optional final compaction fields.
+   * @returns Updated `ContextSnapshotRecord`.
+   * @throws {Error} If no snapshot exists for `input.turnId`.
+   */
+  completeContextSnapshotTurnEnd(
+    input: CompleteContextSnapshotTurnEndInput,
+  ): ContextSnapshotRecord;
+
+  /**
+   * Lists `ContextSnapshotRecord` entries for `sessionId` ordered chronologically.
+   *
+   * @param sessionId Target session identifier.
+   * @param limit Optional maximum rows to return.
+   * @returns Ordered `ContextSnapshotRecord` entries.
+   */
+  listContextSnapshots(
+    sessionId: string,
+    limit?: number,
+  ): readonly ContextSnapshotRecord[];
+
+  /**
+   * Fetches the `ContextSnapshotRecord` associated with `turnId`, if present.
+   *
+   * @param turnId Target turn identifier.
+   * @returns Matching `ContextSnapshotRecord` or `undefined`.
+   */
+  getContextSnapshot(turnId: string): ContextSnapshotRecord | undefined;
+
+  /**
    * Searches indexed turn previews using sanitized FTS5 prefix queries.
    *
    * @param query Raw user search query.
@@ -767,6 +924,111 @@ const VALID_BILLING_MODES = new Set<HarnessBillingMode>([
   "intranet-free",
 ]);
 
+const VALID_COMPACTION_ACTIONS = new Set<CompactionAction>([
+  "none",
+  "compact",
+  "spill",
+  "truncate",
+]);
+
+const VALID_CONTEXT_SNAPSHOT_STATUSES = new Set<ContextSnapshotStatus>([
+  "running",
+  "completed",
+  "failed",
+  "cancelled",
+]);
+
+function validateCompactionAction(value: string): CompactionAction {
+  if (!VALID_COMPACTION_ACTIONS.has(value as CompactionAction)) {
+    throw new Error(`Invalid compaction action: ${value}`);
+  }
+  return value as CompactionAction;
+}
+
+function validateContextSnapshotStatus(value: string): ContextSnapshotStatus {
+  if (!VALID_CONTEXT_SNAPSHOT_STATUSES.has(value as ContextSnapshotStatus)) {
+    throw new Error(`Invalid context snapshot status: ${value}`);
+  }
+  return value as ContextSnapshotStatus;
+}
+
+function normalizeCitedSpans(
+  spans: readonly CitedNoteSpan[] | undefined,
+): CitedNoteSpan[] {
+  if (spans === undefined || spans.length === 0) {
+    return [];
+  }
+  const normalized: CitedNoteSpan[] = [];
+  for (const span of spans) {
+    const docId = assertNonEmpty(span.docId, "citedSpans.docId");
+    const title = span.title;
+    const charStart = validateNonNegativeInt(
+      span.charStart,
+      "citedSpans.charStart",
+    );
+    const charEnd = validateNonNegativeInt(span.charEnd, "citedSpans.charEnd");
+    const sha256 = assertNonEmpty(span.sha256, "citedSpans.sha256");
+    normalized.push({
+      docId,
+      title,
+      charStart,
+      charEnd,
+      sha256,
+    });
+  }
+  return normalized;
+}
+
+function normalizeSpilledBlobHashes(
+  hashes: readonly string[] | undefined,
+): string[] {
+  if (hashes === undefined || hashes.length === 0) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const hash of hashes) {
+    const hex = normalizeSha256Hex(hash, "spilledBlobHashes");
+    if (!seen.has(hex)) {
+      seen.add(hex);
+      normalized.push(hex);
+    }
+  }
+  return normalized;
+}
+
+function parseCitedSpansJson(raw: string): CitedNoteSpan[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    const items: CitedNoteSpan[] = [];
+    for (const entry of parsed) {
+      if (
+        typeof entry === "object" &&
+        entry !== null &&
+        typeof (entry as { docId?: unknown }).docId === "string" &&
+        typeof (entry as { title?: unknown }).title === "string" &&
+        typeof (entry as { charStart?: unknown }).charStart === "number" &&
+        typeof (entry as { charEnd?: unknown }).charEnd === "number" &&
+        typeof (entry as { sha256?: unknown }).sha256 === "string"
+      ) {
+        items.push({
+          docId: (entry as { docId: string }).docId,
+          title: (entry as { title: string }).title,
+          charStart: (entry as { charStart: number }).charStart,
+          charEnd: (entry as { charEnd: number }).charEnd,
+          sha256: (entry as { sha256: string }).sha256,
+        });
+      }
+    }
+    return items;
+  } catch {
+    return [];
+  }
+}
+
 function validateOptionalBillingMode(
   value: HarnessBillingMode | null | undefined,
 ): HarnessBillingMode | null {
@@ -932,6 +1194,8 @@ function mapContextRefRow(row: SqliteRow): ContextRefRecord {
 }
 
 function mapCompactionLogRow(row: SqliteRow): CompactionLogRecord {
+  const freedBytes = Number(row.freed_bytes);
+  const zone3Bytes = Number(row.zone3_bytes);
   return {
     id: String(row.id),
     sessionId: String(row.session_id),
@@ -942,14 +1206,88 @@ function mapCompactionLogRow(row: SqliteRow): CompactionLogRecord {
         : String(row.dropped_from_turn_id),
     droppedToTurnId:
       row.dropped_to_turn_id === null ? null : String(row.dropped_to_turn_id),
-    freedBytes: Number(row.freed_bytes),
+    freedBytes,
     summaryBlobSha256:
       row.summary_blob_sha256 === null ? null : String(row.summary_blob_sha256),
     zone1Bytes: Number(row.zone1_bytes),
     zone2Bytes: Number(row.zone2_bytes),
-    zone3Bytes: Number(row.zone3_bytes),
+    zone3Bytes,
     cachedTokens: row.cached_tokens === null ? null : Number(row.cached_tokens),
+    compactionAction:
+      typeof row.compaction_action === "string" &&
+      VALID_COMPACTION_ACTIONS.has(row.compaction_action as CompactionAction)
+        ? (row.compaction_action as CompactionAction)
+        : freedBytes > 0
+          ? "compact"
+          : "none",
+    spilledBlobCount:
+      typeof row.spilled_blob_count === "number"
+        ? Number(row.spilled_blob_count)
+        : 0,
+    bytesBefore:
+      typeof row.bytes_before === "number"
+        ? Number(row.bytes_before)
+        : zone3Bytes + freedBytes,
+    bytesAfter:
+      typeof row.bytes_after === "number"
+        ? Number(row.bytes_after)
+        : zone3Bytes,
     createdAt: String(row.created_at),
+  };
+}
+
+function mapContextSnapshotRow(row: SqliteRow): ContextSnapshotRecord {
+  return {
+    id: String(row.id),
+    sessionId: String(row.session_id),
+    turnId: String(row.turn_id),
+    runtimeKind: String(row.runtime_kind),
+    adapterId: row.adapter_id === null ? null : String(row.adapter_id),
+    zone1aBytes: Number(row.zone1a_bytes),
+    zone1bBytes: Number(row.zone1b_bytes),
+    zone1Bytes: Number(row.zone1_bytes),
+    zone2Bytes: Number(row.zone2_bytes),
+    zone3Bytes: Number(row.zone3_bytes),
+    zone1BudgetBytes:
+      row.zone1_budget_bytes === null ? null : Number(row.zone1_budget_bytes),
+    zone2BudgetBytes:
+      row.zone2_budget_bytes === null ? null : Number(row.zone2_budget_bytes),
+    zone3BudgetBytes:
+      row.zone3_budget_bytes === null ? null : Number(row.zone3_budget_bytes),
+    zone1Sha256: row.zone1_sha256 === null ? null : String(row.zone1_sha256),
+    pinnedRevisionId:
+      row.pinned_revision_id === null ? null : String(row.pinned_revision_id),
+    citedSpans: parseCitedSpansJson(String(row.cited_spans_json ?? "[]")),
+    spilledBlobCount: Number(row.spilled_blob_count),
+    spilledBlobHashes: parseStringArrayJson(
+      String(row.spilled_blob_hashes_json ?? "[]"),
+    ),
+    compactionAction: validateCompactionAction(String(row.compaction_action)),
+    bytesBefore: Number(row.bytes_before),
+    bytesAfter: Number(row.bytes_after),
+    contextRefId:
+      row.context_ref_id === null ? null : String(row.context_ref_id),
+    previewBlobSha256:
+      row.preview_blob_sha256 === null ? null : String(row.preview_blob_sha256),
+    estimatedInputTokens: Number(row.estimated_input_tokens),
+    estimatedCostUsd:
+      row.estimated_cost_usd === null ? null : Number(row.estimated_cost_usd),
+    inputTokens: row.input_tokens === null ? null : Number(row.input_tokens),
+    outputTokens: row.output_tokens === null ? null : Number(row.output_tokens),
+    cachedTokens: row.cached_tokens === null ? null : Number(row.cached_tokens),
+    actualCostUsd:
+      row.actual_cost_usd === null ? null : Number(row.actual_cost_usd),
+    cacheHitSavingsUsd:
+      row.cache_hit_savings_usd === null
+        ? null
+        : Number(row.cache_hit_savings_usd),
+    billingMode:
+      row.billing_mode === null
+        ? null
+        : (String(row.billing_mode) as HarnessBillingMode),
+    status: validateContextSnapshotStatus(String(row.status)),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
   };
 }
 
@@ -1541,9 +1879,14 @@ export async function openHarnessDatabase(
           const deleteContextRef = adapter.prepare(
             "DELETE FROM context_refs WHERE turn_id = ?",
           );
+          const hasSnapshots = hasSqliteTable(adapter, "context_snapshots");
+          const deleteSnapshot = hasSnapshots
+            ? adapter.prepare("DELETE FROM context_snapshots WHERE turn_id = ?")
+            : null;
           for (const deadId of unreachableIds) {
             deleteCompaction.run(deadId);
             deleteContextRef.run(deadId);
+            deleteSnapshot?.run(deadId);
           }
 
           // Delete unreachable turns bottom-up (leaf-first) to satisfy parent_id FK.
@@ -2059,39 +2402,96 @@ export async function openHarnessDatabase(
           input.cachedTokens === undefined || input.cachedTokens === null
             ? null
             : validateNonNegativeInt(input.cachedTokens, "cachedTokens");
+        const compactionAction = validateCompactionAction(
+          input.compactionAction ?? (freedBytes > 0 ? "truncate" : "none"),
+        );
+        const spilledBlobCount = validateNonNegativeInt(
+          input.spilledBlobCount ?? 0,
+          "spilledBlobCount",
+        );
+        const bytesBefore = validateNonNegativeInt(
+          input.bytesBefore ?? zone3Bytes + freedBytes,
+          "bytesBefore",
+        );
+        const bytesAfter = validateNonNegativeInt(
+          input.bytesAfter ?? zone3Bytes,
+          "bytesAfter",
+        );
         const createdAt = input.createdAt ?? nowIso();
 
-        adapter
-          .prepare(
-            `INSERT INTO compaction_logs (
-               id,
-               session_id,
-               turn_id,
-               dropped_from_turn_id,
-               dropped_to_turn_id,
-               freed_bytes,
-               summary_blob_sha256,
-               zone1_bytes,
-               zone2_bytes,
-               zone3_bytes,
-               cached_tokens,
-               created_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .run(
-            id,
-            sessionId,
-            turnId,
-            droppedFrom,
-            droppedTo,
-            freedBytes,
-            summaryBlobSha256,
-            zone1Bytes,
-            zone2Bytes,
-            zone3Bytes,
-            cachedTokens,
-            createdAt,
-          );
+        if (hasSqliteColumn(adapter, "compaction_logs", "compaction_action")) {
+          adapter
+            .prepare(
+              `INSERT INTO compaction_logs (
+                 id,
+                 session_id,
+                 turn_id,
+                 dropped_from_turn_id,
+                 dropped_to_turn_id,
+                 freed_bytes,
+                 summary_blob_sha256,
+                 zone1_bytes,
+                 zone2_bytes,
+                 zone3_bytes,
+                 cached_tokens,
+                 compaction_action,
+                 spilled_blob_count,
+                 bytes_before,
+                 bytes_after,
+                 created_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .run(
+              id,
+              sessionId,
+              turnId,
+              droppedFrom,
+              droppedTo,
+              freedBytes,
+              summaryBlobSha256,
+              zone1Bytes,
+              zone2Bytes,
+              zone3Bytes,
+              cachedTokens,
+              compactionAction,
+              spilledBlobCount,
+              bytesBefore,
+              bytesAfter,
+              createdAt,
+            );
+        } else {
+          adapter
+            .prepare(
+              `INSERT INTO compaction_logs (
+                 id,
+                 session_id,
+                 turn_id,
+                 dropped_from_turn_id,
+                 dropped_to_turn_id,
+                 freed_bytes,
+                 summary_blob_sha256,
+                 zone1_bytes,
+                 zone2_bytes,
+                 zone3_bytes,
+                 cached_tokens,
+                 created_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .run(
+              id,
+              sessionId,
+              turnId,
+              droppedFrom,
+              droppedTo,
+              freedBytes,
+              summaryBlobSha256,
+              zone1Bytes,
+              zone2Bytes,
+              zone3Bytes,
+              cachedTokens,
+              createdAt,
+            );
+        }
 
         const row = adapter
           .prepare<SqliteRow>("SELECT * FROM compaction_logs WHERE id = ?")
@@ -2109,6 +2509,403 @@ export async function openHarnessDatabase(
           )
           .all(normalizedSession)
           .map(mapCompactionLogRow);
+      },
+
+      recordContextSnapshotStart(
+        input: RecordContextSnapshotStartInput,
+      ): ContextSnapshotRecord {
+        const sessionId = assertNonEmpty(input.sessionId, "sessionId");
+        const turnId = assertNonEmpty(input.turnId, "turnId");
+        const id =
+          input.id !== undefined
+            ? assertNonEmpty(input.id, "contextSnapshotId")
+            : `csnap-${randomUUID()}`;
+        const runtimeKind =
+          input.runtimeKind === undefined
+            ? "builtin"
+            : assertNonEmpty(input.runtimeKind, "runtimeKind");
+        const adapterId =
+          input.adapterId === undefined || input.adapterId === null
+            ? null
+            : assertNonEmpty(input.adapterId, "adapterId");
+        const zone1aBytes = validateNonNegativeInt(
+          input.zone1aBytes,
+          "zone1aBytes",
+        );
+        const zone1bBytes = validateNonNegativeInt(
+          input.zone1bBytes,
+          "zone1bBytes",
+        );
+        const zone1Bytes = validateNonNegativeInt(
+          input.zone1Bytes,
+          "zone1Bytes",
+        );
+        const zone2Bytes = validateNonNegativeInt(
+          input.zone2Bytes,
+          "zone2Bytes",
+        );
+        const zone3Bytes = validateNonNegativeInt(
+          input.zone3Bytes,
+          "zone3Bytes",
+        );
+        const zone1BudgetBytes =
+          input.zone1BudgetBytes === undefined ||
+          input.zone1BudgetBytes === null
+            ? null
+            : validateNonNegativeInt(
+                input.zone1BudgetBytes,
+                "zone1BudgetBytes",
+              );
+        const zone2BudgetBytes =
+          input.zone2BudgetBytes === undefined ||
+          input.zone2BudgetBytes === null
+            ? null
+            : validateNonNegativeInt(
+                input.zone2BudgetBytes,
+                "zone2BudgetBytes",
+              );
+        const zone3BudgetBytes =
+          input.zone3BudgetBytes === undefined ||
+          input.zone3BudgetBytes === null
+            ? null
+            : validateNonNegativeInt(
+                input.zone3BudgetBytes,
+                "zone3BudgetBytes",
+              );
+        const zone1Sha256 = normalizeOptionalSha256(
+          input.zone1Sha256,
+          "zone1Sha256",
+        );
+        const pinnedRevisionId = normalizeOptionalSha256(
+          input.pinnedRevisionId,
+          "pinnedRevisionId",
+        );
+        const citedSpans = normalizeCitedSpans(input.citedSpans);
+        const spilledBlobHashes = normalizeSpilledBlobHashes(
+          input.spilledBlobHashes,
+        );
+        const spilledBlobCount = validateNonNegativeInt(
+          input.spilledBlobCount ?? spilledBlobHashes.length,
+          "spilledBlobCount",
+        );
+        const compactionAction = validateCompactionAction(
+          input.compactionAction ?? "none",
+        );
+        const totalCompiledBytes = zone1Bytes + zone2Bytes + zone3Bytes;
+        const bytesBefore = validateNonNegativeInt(
+          input.bytesBefore ?? totalCompiledBytes,
+          "bytesBefore",
+        );
+        const bytesAfter = validateNonNegativeInt(
+          input.bytesAfter ?? totalCompiledBytes,
+          "bytesAfter",
+        );
+        const contextRefId =
+          input.contextRefId === undefined || input.contextRefId === null
+            ? null
+            : assertNonEmpty(input.contextRefId, "contextRefId");
+        const previewBlobSha256 = normalizeOptionalSha256(
+          input.previewBlobSha256,
+          "previewBlobSha256",
+        );
+        const estimatedInputTokens = validateNonNegativeInt(
+          input.estimatedInputTokens,
+          "estimatedInputTokens",
+        );
+        const estimatedCostUsd =
+          input.estimatedCostUsd === undefined ||
+          input.estimatedCostUsd === null
+            ? null
+            : validateNonNegativeNumber(
+                input.estimatedCostUsd,
+                "estimatedCostUsd",
+              );
+        const billingMode = validateOptionalBillingMode(input.billingMode);
+        const createdAt = input.createdAt ?? nowIso();
+
+        return adapter.transaction(() => {
+          const session = getSession(sessionId);
+          if (session === undefined) {
+            throw new Error(`Session not found: ${sessionId}`);
+          }
+          const turn = getTurn(turnId);
+          if (turn === undefined) {
+            throw new Error(`Turn not found: ${turnId}`);
+          }
+          if (turn.sessionId !== sessionId) {
+            throw new Error(
+              `Turn ${turnId} belongs to session ${turn.sessionId}, expected ${sessionId}.`,
+            );
+          }
+
+          adapter
+            .prepare(
+              `INSERT INTO context_snapshots (
+                 id,
+                 session_id,
+                 turn_id,
+                 runtime_kind,
+                 adapter_id,
+                 zone1a_bytes,
+                 zone1b_bytes,
+                 zone1_bytes,
+                 zone2_bytes,
+                 zone3_bytes,
+                 zone1_budget_bytes,
+                 zone2_budget_bytes,
+                 zone3_budget_bytes,
+                 zone1_sha256,
+                 pinned_revision_id,
+                 cited_spans_json,
+                 spilled_blob_count,
+                 spilled_blob_hashes_json,
+                 compaction_action,
+                 bytes_before,
+                 bytes_after,
+                 context_ref_id,
+                 preview_blob_sha256,
+                 estimated_input_tokens,
+                 estimated_cost_usd,
+                 billing_mode,
+                 status,
+                 created_at,
+                 updated_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`,
+            )
+            .run(
+              id,
+              sessionId,
+              turnId,
+              runtimeKind,
+              adapterId,
+              zone1aBytes,
+              zone1bBytes,
+              zone1Bytes,
+              zone2Bytes,
+              zone3Bytes,
+              zone1BudgetBytes,
+              zone2BudgetBytes,
+              zone3BudgetBytes,
+              zone1Sha256,
+              pinnedRevisionId,
+              JSON.stringify(citedSpans),
+              spilledBlobCount,
+              JSON.stringify(spilledBlobHashes),
+              compactionAction,
+              bytesBefore,
+              bytesAfter,
+              contextRefId,
+              previewBlobSha256,
+              estimatedInputTokens,
+              estimatedCostUsd,
+              billingMode,
+              createdAt,
+              createdAt,
+            );
+
+          const row = adapter
+            .prepare<SqliteRow>("SELECT * FROM context_snapshots WHERE id = ?")
+            .get(id);
+          return mapContextSnapshotRow(row!);
+        });
+      },
+
+      completeContextSnapshotTurnEnd(
+        input: CompleteContextSnapshotTurnEndInput,
+      ): ContextSnapshotRecord {
+        const turnId = assertNonEmpty(input.turnId, "turnId");
+        const status = validateContextSnapshotStatus(input.status);
+        const inputTokens =
+          input.inputTokens === undefined || input.inputTokens === null
+            ? input.inputTokens
+            : validateNonNegativeInt(input.inputTokens, "inputTokens");
+        const outputTokens =
+          input.outputTokens === undefined || input.outputTokens === null
+            ? input.outputTokens
+            : validateNonNegativeInt(input.outputTokens, "outputTokens");
+        const cachedTokens =
+          input.cachedTokens === undefined || input.cachedTokens === null
+            ? input.cachedTokens
+            : validateNonNegativeInt(input.cachedTokens, "cachedTokens");
+        const actualCostUsd =
+          input.actualCostUsd === undefined || input.actualCostUsd === null
+            ? input.actualCostUsd
+            : validateNonNegativeNumber(input.actualCostUsd, "actualCostUsd");
+        const cacheHitSavingsUsd =
+          input.cacheHitSavingsUsd === undefined ||
+          input.cacheHitSavingsUsd === null
+            ? input.cacheHitSavingsUsd
+            : validateNonNegativeNumber(
+                input.cacheHitSavingsUsd,
+                "cacheHitSavingsUsd",
+              );
+        const billingMode =
+          input.billingMode === undefined
+            ? undefined
+            : validateOptionalBillingMode(input.billingMode);
+        const citedSpans =
+          input.citedSpans !== undefined
+            ? normalizeCitedSpans(input.citedSpans)
+            : undefined;
+        const spilledBlobHashes =
+          input.spilledBlobHashes !== undefined
+            ? normalizeSpilledBlobHashes(input.spilledBlobHashes)
+            : undefined;
+        const spilledBlobCount =
+          input.spilledBlobCount !== undefined
+            ? validateNonNegativeInt(input.spilledBlobCount, "spilledBlobCount")
+            : undefined;
+        const compactionAction =
+          input.compactionAction !== undefined
+            ? validateCompactionAction(input.compactionAction)
+            : undefined;
+        const bytesBefore =
+          input.bytesBefore !== undefined
+            ? validateNonNegativeInt(input.bytesBefore, "bytesBefore")
+            : undefined;
+        const bytesAfter =
+          input.bytesAfter !== undefined
+            ? validateNonNegativeInt(input.bytesAfter, "bytesAfter")
+            : undefined;
+        const contextRefId =
+          input.contextRefId === undefined
+            ? undefined
+            : input.contextRefId === null
+              ? null
+              : assertNonEmpty(input.contextRefId, "contextRefId");
+        const previewBlobSha256 =
+          input.previewBlobSha256 === undefined
+            ? undefined
+            : normalizeOptionalSha256(
+                input.previewBlobSha256,
+                "previewBlobSha256",
+              );
+        const updatedAt = input.updatedAt ?? nowIso();
+
+        return adapter.transaction(() => {
+          const existingRow = adapter
+            .prepare<SqliteRow>(
+              "SELECT * FROM context_snapshots WHERE turn_id = ?",
+            )
+            .get(turnId);
+          if (existingRow === undefined) {
+            throw new Error(`Context snapshot not found for turnId: ${turnId}`);
+          }
+          const existing = mapContextSnapshotRow(existingRow);
+
+          const mergedSpilledHashes =
+            spilledBlobHashes !== undefined
+              ? normalizeSpilledBlobHashes([
+                  ...existing.spilledBlobHashes,
+                  ...spilledBlobHashes,
+                ])
+              : existing.spilledBlobHashes;
+          const nextSpilledCount =
+            spilledBlobCount !== undefined
+              ? Math.max(spilledBlobCount, mergedSpilledHashes.length)
+              : Math.max(existing.spilledBlobCount, mergedSpilledHashes.length);
+
+          adapter
+            .prepare(
+              `UPDATE context_snapshots
+               SET input_tokens = ?,
+                   output_tokens = ?,
+                   cached_tokens = ?,
+                   actual_cost_usd = ?,
+                   cache_hit_savings_usd = ?,
+                   billing_mode = ?,
+                   status = ?,
+                   cited_spans_json = ?,
+                   spilled_blob_count = ?,
+                   spilled_blob_hashes_json = ?,
+                   compaction_action = ?,
+                   bytes_before = ?,
+                   bytes_after = ?,
+                   context_ref_id = ?,
+                   preview_blob_sha256 = ?,
+                   updated_at = ?
+               WHERE turn_id = ?`,
+            )
+            .run(
+              inputTokens !== undefined ? inputTokens : existing.inputTokens,
+              outputTokens !== undefined ? outputTokens : existing.outputTokens,
+              cachedTokens !== undefined ? cachedTokens : existing.cachedTokens,
+              actualCostUsd !== undefined
+                ? actualCostUsd
+                : existing.actualCostUsd,
+              cacheHitSavingsUsd !== undefined
+                ? cacheHitSavingsUsd
+                : existing.cacheHitSavingsUsd,
+              billingMode !== undefined ? billingMode : existing.billingMode,
+              status,
+              JSON.stringify(
+                citedSpans !== undefined ? citedSpans : existing.citedSpans,
+              ),
+              nextSpilledCount,
+              JSON.stringify(mergedSpilledHashes),
+              compactionAction !== undefined
+                ? compactionAction
+                : existing.compactionAction,
+              bytesBefore !== undefined ? bytesBefore : existing.bytesBefore,
+              bytesAfter !== undefined ? bytesAfter : existing.bytesAfter,
+              contextRefId !== undefined ? contextRefId : existing.contextRefId,
+              previewBlobSha256 !== undefined
+                ? previewBlobSha256
+                : existing.previewBlobSha256,
+              updatedAt,
+              turnId,
+            );
+
+          const updatedRow = adapter
+            .prepare<SqliteRow>(
+              "SELECT * FROM context_snapshots WHERE turn_id = ?",
+            )
+            .get(turnId);
+          return mapContextSnapshotRow(updatedRow!);
+        });
+      },
+
+      listContextSnapshots(
+        sessionId: string,
+        limit?: number,
+      ): readonly ContextSnapshotRecord[] {
+        const normalizedSession = assertNonEmpty(sessionId, "sessionId");
+        if (!hasSqliteTable(adapter, "context_snapshots")) {
+          return [];
+        }
+        if (limit !== undefined) {
+          const safeLimit = validatePositiveInt(limit, "limit");
+          return adapter
+            .prepare<SqliteRow>(
+              `SELECT * FROM context_snapshots
+               WHERE session_id = ?
+               ORDER BY created_at ASC, id ASC
+               LIMIT ?`,
+            )
+            .all(normalizedSession, safeLimit)
+            .map(mapContextSnapshotRow);
+        }
+        return adapter
+          .prepare<SqliteRow>(
+            `SELECT * FROM context_snapshots
+             WHERE session_id = ?
+             ORDER BY created_at ASC, id ASC`,
+          )
+          .all(normalizedSession)
+          .map(mapContextSnapshotRow);
+      },
+
+      getContextSnapshot(turnId: string): ContextSnapshotRecord | undefined {
+        const normalizedTurnId = assertNonEmpty(turnId, "turnId");
+        if (!hasSqliteTable(adapter, "context_snapshots")) {
+          return undefined;
+        }
+        const row = adapter
+          .prepare<SqliteRow>(
+            "SELECT * FROM context_snapshots WHERE turn_id = ?",
+          )
+          .get(normalizedTurnId);
+        return row === undefined ? undefined : mapContextSnapshotRow(row);
       },
 
       searchTurnsFts(
@@ -2214,6 +3011,32 @@ export async function openHarnessDatabase(
             .all();
           for (const row of toolCallHashes) {
             referenced.add(String(row.hash).toLowerCase());
+          }
+        }
+
+        if (hasSqliteTable(adapter, "context_snapshots")) {
+          const snapshotPreviewHashes = adapter
+            .prepare<{ hash: string }>(
+              "SELECT DISTINCT preview_blob_sha256 AS hash FROM context_snapshots WHERE preview_blob_sha256 IS NOT NULL",
+            )
+            .all();
+          for (const row of snapshotPreviewHashes) {
+            referenced.add(String(row.hash).toLowerCase());
+          }
+          const snapshotSpillRows = adapter
+            .prepare<{ spilled_blob_hashes_json: string }>(
+              "SELECT spilled_blob_hashes_json FROM context_snapshots",
+            )
+            .all();
+          for (const row of snapshotSpillRows) {
+            const hashes = parseStringArrayJson(
+              String(row.spilled_blob_hashes_json ?? "[]"),
+            );
+            for (const hash of hashes) {
+              if (/^[0-9a-fA-F]{64}$/.test(hash)) {
+                referenced.add(hash.toLowerCase());
+              }
+            }
           }
         }
 

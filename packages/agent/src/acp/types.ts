@@ -356,6 +356,14 @@ export interface AcpQuotaSummary {
   readonly agentReportedUsedTokens?: number;
   /** Optional context window size reported directly by the agent via `usage_update`. */
   readonly agentReportedContextSize?: number;
+  /** Optional cached prompt token count reported via ACP `usage_update` or prompt result. */
+  readonly agentReportedCachedTokens?: number;
+  /** Optional input token count reported via ACP `usage_update` or prompt result. */
+  readonly agentReportedInputTokens?: number;
+  /** Optional output token count reported via ACP `usage_update` or prompt result. */
+  readonly agentReportedOutputTokens?: number;
+  /** Optional USD spend reported explicitly via ACP `usage_update.cost`. */
+  readonly agentReportedCostUsd?: number;
 }
 
 /** Completed turn output returned by `KveriaAcpClient.sendPrompt()`. */

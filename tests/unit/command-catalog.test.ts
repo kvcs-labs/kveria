@@ -325,7 +325,7 @@ describe("Command Catalog, Closed-Schema Parser, and Core Session/Goal Commands 
 
     const db = await openHarnessDatabase({ filename: ":memory:" });
     try {
-      expect(HARNESS_SCHEMA_VERSION).toBe(4);
+      expect(HARNESS_SCHEMA_VERSION).toBe(5);
       const catalog = createDefaultCommandCatalog();
       const { context, getSelectedSessionId } = createTestContext(db);
 

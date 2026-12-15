@@ -13,6 +13,12 @@ import type {
   AgentStartRunResult,
   CompleteOnboardingDiskInput,
   CompleteOnboardingDiskResult,
+  ContextInspectSessionRequest,
+  ContextInspectSessionResult,
+  ContextInspectSnapshotRequest,
+  ContextInspectSnapshotResult,
+  ContextRollbackRevisionRequest,
+  ContextRollbackRevisionResult,
   DialogOpenPathRequest,
   DialogOpenPathResult,
   DoctorRunRequest,
@@ -206,6 +212,15 @@ export interface KveriaPreloadApi {
   getAgentSessionHistory(
     request: AgentGetSessionHistoryRequest,
   ): Promise<AgentGetSessionHistoryResult>;
+  inspectContextSession(
+    request: ContextInspectSessionRequest,
+  ): Promise<ContextInspectSessionResult>;
+  inspectContextSnapshot(
+    request: ContextInspectSnapshotRequest,
+  ): Promise<ContextInspectSnapshotResult>;
+  rollbackPromptRevision(
+    request: ContextRollbackRevisionRequest,
+  ): Promise<ContextRollbackRevisionResult>;
   onPtyData(listener: (event: PtyDataEvent) => void): () => void;
   onPtyExit(listener: (event: PtyExitEvent) => void): () => void;
   onPanelDockedBack(
@@ -432,6 +447,21 @@ export function createKveriaPreloadApi(
     getAgentSessionHistory: (request) =>
       invokeChannel<AgentGetSessionHistoryResult>(
         IPC_CHANNELS.agentGetSessionHistory,
+        request,
+      ),
+    inspectContextSession: (request) =>
+      invokeChannel<ContextInspectSessionResult>(
+        IPC_CHANNELS.contextInspectSession,
+        request,
+      ),
+    inspectContextSnapshot: (request) =>
+      invokeChannel<ContextInspectSnapshotResult>(
+        IPC_CHANNELS.contextInspectSnapshot,
+        request,
+      ),
+    rollbackPromptRevision: (request) =>
+      invokeChannel<ContextRollbackRevisionResult>(
+        IPC_CHANNELS.contextRollbackRevision,
         request,
       ),
     onPtyData: (listener) =>

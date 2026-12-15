@@ -109,7 +109,7 @@ describe("Vault Harness SQLite & Content-Addressed Blob Store", () => {
       expect(fkRows[0]?.foreign_keys).toBe(1);
 
       expect(db.getAppliedMigrations()).toHaveLength(HARNESS_MIGRATIONS.length);
-      expect(HARNESS_SCHEMA_VERSION).toBe(4);
+      expect(HARNESS_SCHEMA_VERSION).toBe(5);
       expect(db.getAppliedMigrations().at(-1)?.version).toBe(
         HARNESS_SCHEMA_VERSION,
       );
@@ -770,7 +770,7 @@ console.log(JSON.stringify({ driver: db.driver, docs: docs.length }));
   test("supports renameSession and v3 session_goals CRUD with cascade cleanup", async () => {
     const db = await openHarnessDatabase({ filename: ":memory:" });
     try {
-      expect(HARNESS_SCHEMA_VERSION).toBe(4);
+      expect(HARNESS_SCHEMA_VERSION).toBe(5);
       db.createSession({
         id: "s-goal",
         vaultId: "vault-goal",

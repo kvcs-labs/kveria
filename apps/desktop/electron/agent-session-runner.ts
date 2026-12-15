@@ -45,8 +45,10 @@ import {
   evaluateCapabilityAccess,
   extractAndStripThinkingBlocks,
   getSourceRefAccess,
+  MAX_CONTEXT_REF_BYTES,
   resolveHarnessStoragePaths,
   resolveVaultStoragePaths,
+  scrubContextTextK10,
   ThreeZoneInvariantError,
   truncateUtf8OnCharBoundary,
   type AgentBudgetPolicy,
@@ -79,10 +81,13 @@ import {
   openKvcsVaultLedger,
   openVaultDatabase,
   reconcileVault,
+  redactContextSnapshotForTransport,
   redactSecretsAndPaths,
   resolveVaultCreationTarget,
   resolveVaultMounts,
   VaultTargetError,
+  type CitedNoteSpan,
+  type ContextSnapshotZonePreview,
   type EpisodicMemoryStore,
   type HarnessBillingMode,
   type HarnessDatabase,
@@ -106,6 +111,15 @@ import {
   type AgentSessionSummary,
   type AgentStartRunRequest,
   type AgentStartRunResult,
+  type ContextInspectPromptRevisionItem,
+  type ContextInspectSessionRequest,
+  type ContextInspectSessionResult,
+  type ContextInspectSnapshotRefSummary,
+  type ContextInspectSnapshotRequest,
+  type ContextInspectSnapshotResult,
+  type ContextInspectSnapshotToolCallSummary,
+  type ContextRollbackRevisionRequest,
+  type ContextRollbackRevisionResult,
 } from "./ipc-protocol.ts";
 import type { PtySessionManager } from "./pty/types.ts";
 import {
@@ -244,6 +258,15 @@ export interface AgentSessionRunner {
   getSessionHistory(
     request: AgentGetSessionHistoryRequest,
   ): Promise<AgentGetSessionHistoryResult>;
+  inspectContextSession(
+    request: ContextInspectSessionRequest,
+  ): Promise<ContextInspectSessionResult>;
+  inspectContextSnapshot(
+    request: ContextInspectSnapshotRequest,
+  ): Promise<ContextInspectSnapshotResult>;
+  rollbackPromptRevision(
+    request: ContextRollbackRevisionRequest,
+  ): Promise<ContextRollbackRevisionResult>;
   waitForRun(runId: string): Promise<AgentTurnResult | undefined>;
   subscribe(listener: AgentRunnerEventSink): () => void;
   disposeVault(vaultId: string): Promise<void>;
@@ -385,6 +408,18 @@ export function redactAgentRunnerStreamEvent(
       return {
         ...event,
         questionPreview: redactTextK10(event.questionPreview, knownSecrets),
+        ...(event.contextTelemetry !== undefined
+          ? {
+              contextTelemetry: {
+                ...event.contextTelemetry,
+                citedSpans: event.contextTelemetry.citedSpans.map((span) => ({
+                  ...span,
+                  docId: redactTextK10(span.docId, knownSecrets),
+                  title: redactTextK10(span.title, knownSecrets),
+                })),
+              },
+            }
+          : {}),
       };
     case "cost_estimate":
       return event;
@@ -2333,6 +2368,76 @@ export function createAgentSessionRunner(
           });
           activeRun.userDbTurnId = userTurn.id;
 
+          const promptForAcp =
+            handoffContextRef !== undefined
+              ? formatAcpPromptWithHandoff(cleanQuestion, handoffContextRef)
+              : cleanQuestion;
+          const acpZone1Sha256 = computeManifestSha256(`acp:${adapter.id}`);
+          let acpPreviewBlobSha256: string | null = null;
+          if (promptForAcp.length > 0) {
+            const putAcpPreview = await resources.blobStore.put(
+              JSON.stringify({
+                zone1aText: "",
+                zone1bText: "",
+                zone2Text:
+                  handoffContextRef !== undefined
+                    ? redactTextK10(
+                        scrubContextTextK10(handoffContextRef.refJson),
+                        knownSecrets,
+                      )
+                    : "",
+                zone3Text: redactTextK10(
+                  scrubContextTextK10(cleanQuestion),
+                  knownSecrets,
+                ),
+              }),
+            );
+            acpPreviewBlobSha256 = putAcpPreview.sha256;
+          }
+          const acpPromptBytes = Buffer.byteLength(promptForAcp, "utf8");
+          const acpQuestionBytes = Buffer.byteLength(cleanQuestion, "utf8");
+          resources.harnessDb.recordContextSnapshotStart({
+            sessionId,
+            turnId: userTurn.id,
+            runtimeKind: "acp",
+            adapterId: adapter.id,
+            zone1aBytes: 0,
+            zone1bBytes: 0,
+            zone1Bytes: 0,
+            zone2Bytes:
+              handoffContextRef !== undefined
+                ? handoffContextRef.byteLength
+                : 0,
+            zone3Bytes: acpQuestionBytes,
+            zone1BudgetBytes: null,
+            zone2BudgetBytes:
+              handoffContextRef !== undefined ? MAX_CONTEXT_REF_BYTES : null,
+            zone3BudgetBytes: null,
+            zone1Sha256: acpZone1Sha256,
+            pinnedRevisionId:
+              existingSession?.pinnedPromptRevisionSha256 ?? null,
+            citedSpans: [],
+            spilledBlobCount: handoffOverflowSha256 !== undefined ? 1 : 0,
+            spilledBlobHashes:
+              handoffOverflowSha256 !== undefined
+                ? [handoffOverflowSha256]
+                : [],
+            compactionAction:
+              handoffOverflowSha256 !== undefined ? "spill" : "none",
+            bytesBefore: acpPromptBytes,
+            bytesAfter: acpPromptBytes,
+            contextRefId: handoffRecordId ?? null,
+            previewBlobSha256: acpPreviewBlobSha256,
+            estimatedInputTokens: Math.ceil(acpPromptBytes / 4),
+            estimatedCostUsd:
+              initialBillingMode === "local-free" ||
+              initialBillingMode === "intranet-free"
+                ? 0
+                : null,
+            billingMode: initialBillingMode,
+            createdAt: startedAt,
+          });
+
           emitEvent({
             type: "turn_start",
             runId,
@@ -2343,6 +2448,36 @@ export function createAgentSessionRunner(
             providerId: adapter.id,
             model: adapter.displayName,
             runtimeKind: "acp",
+            contextTelemetry: {
+              zone1aBytes: 0,
+              zone1bBytes: 0,
+              zone1Bytes: 0,
+              zone2Bytes:
+                handoffContextRef !== undefined
+                  ? handoffContextRef.byteLength
+                  : 0,
+              zone3Bytes: acpQuestionBytes,
+              zone1BudgetBytes: null,
+              zone2BudgetBytes:
+                handoffContextRef !== undefined ? MAX_CONTEXT_REF_BYTES : null,
+              zone3BudgetBytes: null,
+              zone1Sha256: acpZone1Sha256,
+              pinnedRevisionId:
+                existingSession?.pinnedPromptRevisionSha256 ?? null,
+              citedSpans: [],
+              spilledBlobCount: handoffOverflowSha256 !== undefined ? 1 : 0,
+              compactionAction:
+                handoffOverflowSha256 !== undefined ? "spill" : "none",
+              bytesBefore: acpPromptBytes,
+              bytesAfter: acpPromptBytes,
+              previewBlobSha256: acpPreviewBlobSha256,
+              estimatedInputTokens: Math.ceil(acpPromptBytes / 4),
+              estimatedCostUsd:
+                initialBillingMode === "local-free" ||
+                initialBillingMode === "intranet-free"
+                  ? 0
+                  : null,
+            },
             timestamp: startedAt,
           });
 
@@ -2522,11 +2657,6 @@ export function createAgentSessionRunner(
               cwd: resolvedCwd.cwd,
             });
           }
-
-          const promptForAcp =
-            handoffContextRef !== undefined
-              ? formatAcpPromptWithHandoff(cleanQuestion, handoffContextRef)
-              : cleanQuestion;
 
           const acpResult = await acpClient.sendPrompt({
             promptText: promptForAcp,
@@ -2772,6 +2902,86 @@ export function createAgentSessionRunner(
 
           const isHonestZeroUsd =
             billingMode === "local-free" || billingMode === "intranet-free";
+          const acpCitedSpans: CitedNoteSpan[] = [];
+          const acpSeenSpanKeys = new Set<string>();
+          if (reconcileResult !== undefined) {
+            for (const change of reconcileResult.changes) {
+              if (change.action === "unchanged") {
+                continue;
+              }
+              const safeTitle = redactTextK10(
+                change.relativePath,
+                knownSecrets,
+              );
+              const spanSha = computeManifestSha256(
+                `${change.docId}:${change.relativePath}:${change.kvcsCommitId ?? ""}`,
+              );
+              const key = `${change.docId}:${safeTitle}`;
+              if (!acpSeenSpanKeys.has(key)) {
+                acpSeenSpanKeys.add(key);
+                acpCitedSpans.push({
+                  docId: change.docId,
+                  title: safeTitle,
+                  charStart: 0,
+                  charEnd: 0,
+                  sha256: spanSha,
+                });
+              }
+            }
+          }
+          for (const touchedPath of touchedPaths) {
+            const safeLoc = redactTextK10(touchedPath, knownSecrets);
+            const alreadyRecorded = acpCitedSpans.some(
+              (span) => span.title === safeLoc || span.docId === safeLoc,
+            );
+            if (!alreadyRecorded) {
+              acpCitedSpans.push({
+                docId: safeLoc,
+                title: safeLoc,
+                charStart: 0,
+                charEnd: 0,
+                sha256: computeManifestSha256(safeLoc),
+              });
+            }
+          }
+          const acpSpilledHashes = [
+            ...(handoffOverflowSha256 !== undefined
+              ? [handoffOverflowSha256]
+              : []),
+            ...(answerBlobSha256 !== null ? [answerBlobSha256] : []),
+          ];
+          const acpReportedCachedTokens =
+            acpResult.quotaSummary.agentReportedCachedTokens;
+          const acpReportedInputTokens =
+            acpResult.quotaSummary.agentReportedInputTokens ??
+            acpResult.quotaSummary.agentReportedUsedTokens;
+          const acpReportedOutputTokens =
+            acpResult.quotaSummary.agentReportedOutputTokens;
+          const acpActualCostUsd =
+            acpResult.quotaSummary.agentReportedCostUsd !== undefined
+              ? acpResult.quotaSummary.agentReportedCostUsd
+              : isHonestZeroUsd
+                ? 0
+                : null;
+          if (!resources.disposed) {
+            resources.harnessDb.completeContextSnapshotTurnEnd({
+              turnId: userTurn.id,
+              inputTokens: acpReportedInputTokens ?? null,
+              outputTokens: acpReportedOutputTokens ?? null,
+              cachedTokens: acpReportedCachedTokens ?? null,
+              actualCostUsd: acpActualCostUsd,
+              cacheHitSavingsUsd: isHonestZeroUsd ? 0 : null,
+              billingMode,
+              status: "completed",
+              citedSpans: acpCitedSpans,
+              spilledBlobCount: acpSpilledHashes.length,
+              spilledBlobHashes: acpSpilledHashes,
+              compactionAction: acpSpilledHashes.length > 0 ? "spill" : "none",
+              contextRefId: handoffRecordId ?? null,
+              updatedAt: finishedAt,
+            });
+          }
+
           emitEvent({
             type: "usage_actual",
             runId,
@@ -2782,8 +2992,20 @@ export function createAgentSessionRunner(
               ? {
                   usage: {
                     totalTokens: acpResult.quotaSummary.agentReportedUsedTokens,
+                    ...(acpReportedInputTokens !== undefined
+                      ? { promptTokens: acpReportedInputTokens }
+                      : {}),
+                    ...(acpReportedOutputTokens !== undefined
+                      ? { completionTokens: acpReportedOutputTokens }
+                      : {}),
+                    ...(acpReportedCachedTokens !== undefined
+                      ? { cachedPromptTokens: acpReportedCachedTokens }
+                      : {}),
                   },
                 }
+              : {}),
+            ...(acpReportedCachedTokens !== undefined
+              ? { cachedTokens: acpReportedCachedTokens }
               : {}),
             ...(isHonestZeroUsd
               ? { estimatedActualUsd: 0, cumulativeSessionUsd: 0 }
@@ -2793,7 +3015,6 @@ export function createAgentSessionRunner(
             timestamp: finishedAt,
           });
 
-          const zone1Sha256 = computeManifestSha256(`acp:${adapter.id}`);
           emitEvent({
             type: "turn_end",
             runId,
@@ -2803,7 +3024,7 @@ export function createAgentSessionRunner(
             answer: cleanAnswer,
             degradedToL0Fts5: false,
             toolLoopSteps: acpResult.toolCalls.length,
-            zone1Sha256,
+            zone1Sha256: acpZone1Sha256,
             zone1CacheHit: false,
             runtimeKind: "acp",
             adapterId: adapter.id,
@@ -2814,6 +3035,19 @@ export function createAgentSessionRunner(
               ? { reconcile: reconcileResult }
               : {}),
             ...(handoffContextRef !== undefined ? { handoffContextRef } : {}),
+            ...(acpReportedCachedTokens !== undefined
+              ? { cachedTokens: acpReportedCachedTokens }
+              : {}),
+            ...(acpActualCostUsd !== null
+              ? { actualCostUsd: acpActualCostUsd }
+              : {}),
+            ...(acpReportedInputTokens !== undefined
+              ? { inputTokens: acpReportedInputTokens }
+              : {}),
+            ...(acpReportedOutputTokens !== undefined
+              ? { outputTokens: acpReportedOutputTokens }
+              : {}),
+            spilledBlobCount: acpSpilledHashes.length,
             timestamp: finishedAt,
           });
 
@@ -2844,12 +3078,12 @@ export function createAgentSessionRunner(
               estimatedOutputTokens: 0,
               estimatedMinUsd: 0,
               estimatedWorstCaseUsd: 0,
-              zone1Sha256,
+              zone1Sha256: acpZone1Sha256,
               zone1CacheHit: false,
             },
             estimatedActualUsd: 0,
             cumulativeSessionUsd: 0,
-            zone1Sha256,
+            zone1Sha256: acpZone1Sha256,
             zone1CacheHit: false,
             runtimeKind: "acp",
             adapterId: adapter.id,
@@ -2866,6 +3100,17 @@ export function createAgentSessionRunner(
           const isAbort =
             abortController.signal.aborted ||
             (error instanceof Error && error.name === "AbortError");
+          if (!resources.disposed && activeRun.userDbTurnId !== undefined) {
+            try {
+              resources.harnessDb.completeContextSnapshotTurnEnd({
+                turnId: activeRun.userDbTurnId,
+                status: isAbort ? "cancelled" : "failed",
+                updatedAt: nowIso(),
+              });
+            } catch {
+              // Ignore missing snapshot if turn failed before snapshot creation.
+            }
+          }
           emitEvent({
             type: "error",
             runId,
@@ -3416,6 +3661,393 @@ export function createAgentSessionRunner(
     };
   };
 
+  const inspectContextSession = async (
+    request: ContextInspectSessionRequest,
+  ): Promise<ContextInspectSessionResult> => {
+    const channel = IPC_CHANNELS.contextInspectSession;
+    const vault = resolveActiveVaultOrThrow(request.vaultId, channel);
+    const vaultId = vault.manifest.id;
+    const resources = await getOrOpenVaultResources(vaultId);
+
+    const existing = resources.harnessDb.getSession(request.sessionId);
+    if (existing === undefined || existing.vaultId !== vaultId) {
+      throw k10Error(
+        "AGENT_RUN_NOT_FOUND",
+        `Session "${request.sessionId}" does not exist in Vault "${vaultId}".`,
+        channel,
+      );
+    }
+
+    const redactContent = request.redactContent !== false;
+    const allSnapshots = resources.harnessDb.listContextSnapshots(
+      request.sessionId,
+    );
+    const limitedSnapshots =
+      request.limit !== undefined
+        ? allSnapshots.slice(-request.limit)
+        : allSnapshots;
+    const snapshots = limitedSnapshots.map((snapshot) =>
+      redactContextSnapshotForTransport(snapshot, {
+        redactContent,
+        knownSecrets,
+      }),
+    );
+
+    const compactionLogs = resources.harnessDb.listCompactionLogs(
+      request.sessionId,
+    );
+    const revState = resources.revisionManager.getState();
+    const rawRevisions = resources.revisionManager.listRevisions({
+      limit: 100,
+    });
+    const promptRevisions: ContextInspectPromptRevisionItem[] =
+      rawRevisions.map((rev) => {
+        const diff = resources.revisionManager.diffFromParent(rev.sha256);
+        const safeRationale = redactContent
+          ? rev.rationale.length > 0
+            ? "[REDACTED]"
+            : ""
+          : redactTextK10(scrubContextTextK10(rev.rationale), knownSecrets);
+        const safeRules = redactContent
+          ? rev.rules.map(() => "[REDACTED]")
+          : rev.rules.map((line) =>
+              redactTextK10(scrubContextTextK10(line), knownSecrets),
+            );
+        return {
+          sha256: rev.sha256,
+          parentRevisionSha256: rev.parentRevisionSha256,
+          authorKind: rev.authorKind,
+          status: rev.status,
+          rationale: safeRationale,
+          zone1aBytes: rev.zone1aBytes,
+          zone1bBytes: rev.zone1bBytes,
+          compiledBytes: rev.zone1aBytes + rev.zone1bBytes,
+          approvedBy: rev.approvedBy,
+          approvedAt: rev.approvedAt,
+          createdAt: rev.createdAt,
+          isActive: revState.activeRevisionSha256 === rev.sha256,
+          isPendingBoundary:
+            revState.pendingNextBoundaryRevisionSha256 === rev.sha256,
+          isPinnedToSession: existing.pinnedPromptRevisionSha256 === rev.sha256,
+          diffSummary: {
+            addedCount: diff.addedCount,
+            removedCount: diff.removedCount,
+            unchangedCount: diff.unchangedCount,
+            ...(!redactContent
+              ? {
+                  addedLines: diff.lines
+                    .filter((l) => l.kind === "added")
+                    .map((l) =>
+                      redactTextK10(scrubContextTextK10(l.text), knownSecrets),
+                    ),
+                  removedLines: diff.lines
+                    .filter((l) => l.kind === "removed")
+                    .map((l) =>
+                      redactTextK10(scrubContextTextK10(l.text), knownSecrets),
+                    ),
+                }
+              : {}),
+          },
+          rules: safeRules,
+        };
+      });
+
+    let totalEstimatedCostUsd = 0;
+    let totalActualCostUsd = 0;
+    let totalCacheHitSavingsUsd = 0;
+    let totalInputTokens = 0;
+    let totalOutputTokens = 0;
+    let totalCachedTokens = 0;
+    let totalSpilledBlobs = 0;
+    for (const snap of allSnapshots) {
+      totalEstimatedCostUsd += snap.estimatedCostUsd ?? 0;
+      totalActualCostUsd += snap.actualCostUsd ?? 0;
+      totalCacheHitSavingsUsd += snap.cacheHitSavingsUsd ?? 0;
+      totalInputTokens += snap.inputTokens ?? 0;
+      totalOutputTokens += snap.outputTokens ?? 0;
+      totalCachedTokens += snap.cachedTokens ?? 0;
+      totalSpilledBlobs += snap.spilledBlobCount;
+    }
+    let totalFreedBytes = 0;
+    for (const log of compactionLogs) {
+      totalFreedBytes += log.freedBytes;
+    }
+
+    return {
+      vaultId,
+      sessionId: request.sessionId,
+      contentRedacted: redactContent,
+      pinnedPromptRevisionSha256: existing.pinnedPromptRevisionSha256,
+      activePromptRevisionSha256: revState.activeRevisionSha256,
+      pendingBoundaryRevisionSha256: revState.pendingNextBoundaryRevisionSha256,
+      snapshots,
+      compactionLogs,
+      promptRevisions,
+      totals: {
+        snapshotCount: allSnapshots.length,
+        totalEstimatedCostUsd:
+          Math.round(totalEstimatedCostUsd * 1_000_000) / 1_000_000,
+        totalActualCostUsd:
+          Math.round(totalActualCostUsd * 1_000_000) / 1_000_000,
+        totalCacheHitSavingsUsd:
+          Math.round(totalCacheHitSavingsUsd * 1_000_000) / 1_000_000,
+        totalInputTokens,
+        totalOutputTokens,
+        totalCachedTokens,
+        totalSpilledBlobs,
+        compactionCount: compactionLogs.length,
+        totalFreedBytes,
+      },
+    };
+  };
+
+  const inspectContextSnapshot = async (
+    request: ContextInspectSnapshotRequest,
+  ): Promise<ContextInspectSnapshotResult> => {
+    const channel = IPC_CHANNELS.contextInspectSnapshot;
+    const vault = resolveActiveVaultOrThrow(request.vaultId, channel);
+    const vaultId = vault.manifest.id;
+    const resources = await getOrOpenVaultResources(vaultId);
+
+    const snapshot = resources.harnessDb.getContextSnapshot(request.turnId);
+    if (snapshot === undefined) {
+      throw k10Error(
+        "AGENT_RUN_NOT_FOUND",
+        `Context snapshot for turn "${request.turnId}" was not found.`,
+        channel,
+      );
+    }
+    const session = resources.harnessDb.getSession(snapshot.sessionId);
+    if (session === undefined || session.vaultId !== vaultId) {
+      throw k10Error(
+        "VAULT_SCOPE_VIOLATION",
+        `Context snapshot for turn "${request.turnId}" does not belong to Vault "${vaultId}".`,
+        channel,
+      );
+    }
+
+    const redactContent = request.redactContent !== false;
+    let rawPreview: ContextSnapshotZonePreview | undefined;
+    if (!redactContent && snapshot.previewBlobSha256 !== null) {
+      try {
+        const previewJson = await resources.blobStore.getText(
+          snapshot.previewBlobSha256,
+        );
+        const parsed: unknown = JSON.parse(previewJson);
+        if (typeof parsed === "object" && parsed !== null) {
+          const rec = parsed as Readonly<Record<string, unknown>>;
+          rawPreview = {
+            zone1aText:
+              typeof rec.zone1aText === "string" ? rec.zone1aText : "",
+            zone1bText:
+              typeof rec.zone1bText === "string" ? rec.zone1bText : "",
+            zone2Text: typeof rec.zone2Text === "string" ? rec.zone2Text : "",
+            zone3Text: typeof rec.zone3Text === "string" ? rec.zone3Text : "",
+            ...(typeof rec.compiledPromptText === "string"
+              ? { compiledPromptText: rec.compiledPromptText }
+              : {}),
+          };
+        }
+      } catch {
+        // Leave rawPreview undefined if blob cannot be read or parsed.
+      }
+    }
+
+    const redactedSnapshot = redactContextSnapshotForTransport(snapshot, {
+      redactContent,
+      rawPreview,
+      knownSecrets,
+    });
+
+    const compactionLogs = resources.harnessDb
+      .listCompactionLogs(snapshot.sessionId)
+      .filter((log) => log.turnId === request.turnId);
+
+    const rawContextRefs = resources.harnessDb.listContextRefs(
+      snapshot.sessionId,
+      request.turnId,
+    );
+    const contextRefs: ContextInspectSnapshotRefSummary[] = rawContextRefs.map(
+      (refRow) => {
+        let parsedRef: Readonly<Record<string, unknown>> | undefined;
+        try {
+          const parsed: unknown = JSON.parse(refRow.refJson);
+          if (typeof parsed === "object" && parsed !== null) {
+            parsedRef = parsed as Readonly<Record<string, unknown>>;
+          }
+        } catch {
+          // Ignore malformed refJson cleanly.
+        }
+        const rawSummary =
+          typeof parsedRef?.summary === "string" ? parsedRef.summary : "";
+        const toStringList = (val: unknown): string[] =>
+          Array.isArray(val)
+            ? val.filter((item): item is string => typeof item === "string")
+            : [];
+        return {
+          id: refRow.id,
+          kind: refRow.kind,
+          byteLength: refRow.byteLength,
+          blobSha256: refRow.blobSha256,
+          spanSha256:
+            typeof parsedRef?.spanSha256 === "string"
+              ? parsedRef.spanSha256
+              : null,
+          toolNames: toStringList(parsedRef?.toolNames),
+          touchedDocs: toStringList(parsedRef?.touchedDocs).map((doc) =>
+            redactTextK10(doc, knownSecrets),
+          ),
+          docIds: toStringList(parsedRef?.docIds).map((id) =>
+            redactTextK10(id, knownSecrets),
+          ),
+          commitIds: toStringList(parsedRef?.commitIds),
+          summary: redactContent
+            ? rawSummary.length > 0
+              ? "[REDACTED]"
+              : ""
+            : redactTextK10(scrubContextTextK10(rawSummary), knownSecrets),
+          createdAt: refRow.createdAt,
+        };
+      },
+    );
+
+    const rawToolCalls = resources.episodic.listToolCalls({
+      sessionId: snapshot.sessionId,
+      turnId: request.turnId,
+    });
+    const toolCalls: ContextInspectSnapshotToolCallSummary[] = rawToolCalls.map(
+      (tc) => ({
+        id: tc.id,
+        toolName: tc.toolName,
+        callId: tc.callId,
+        status: tc.status,
+        durationMs: tc.durationMs,
+        inputPreview: redactContent
+          ? tc.inputPreview.length > 0
+            ? "[REDACTED]"
+            : ""
+          : redactTextK10(scrubContextTextK10(tc.inputPreview), knownSecrets),
+        outputPreview: redactContent
+          ? tc.outputPreview.length > 0
+            ? "[REDACTED]"
+            : ""
+          : redactTextK10(scrubContextTextK10(tc.outputPreview), knownSecrets),
+        blobSha256: tc.blobSha256,
+        createdAt: tc.createdAt,
+      }),
+    );
+
+    return {
+      vaultId,
+      sessionId: snapshot.sessionId,
+      turnId: request.turnId,
+      contentRedacted: redactContent,
+      snapshot: redactedSnapshot,
+      compactionLogs,
+      contextRefs,
+      toolCalls,
+    };
+  };
+
+  const rollbackPromptRevision = async (
+    request: ContextRollbackRevisionRequest,
+  ): Promise<ContextRollbackRevisionResult> => {
+    const channel = IPC_CHANNELS.contextRollbackRevision;
+    const vault = resolveActiveVaultOrThrow(request.vaultId, channel);
+    const vaultId = vault.manifest.id;
+    const resources = await getOrOpenVaultResources(vaultId);
+
+    const applyImmediately = request.applyImmediately !== false;
+    let targetSession =
+      request.sessionId !== undefined
+        ? resources.harnessDb.getSession(request.sessionId)
+        : undefined;
+    if (
+      request.sessionId !== undefined &&
+      (targetSession === undefined || targetSession.vaultId !== vaultId)
+    ) {
+      throw k10Error(
+        "VAULT_SCOPE_VIOLATION",
+        `Session "${request.sessionId}" does not belong to active Vault "${vaultId}".`,
+        channel,
+      );
+    }
+
+    let rolledBack;
+    try {
+      rolledBack = resources.revisionManager.rollbackToRevision(
+        request.revisionId,
+        {
+          applyImmediately,
+          updatedAt: nowIso(),
+        },
+      );
+    } catch (error: unknown) {
+      if (error instanceof PromptRevisionError) {
+        throw k10Error(
+          error.code === "REVISION_NOT_FOUND"
+            ? "FILE_NOT_FOUND"
+            : "INVALID_PAYLOAD",
+          error.message,
+          channel,
+        );
+      }
+      throw error;
+    }
+
+    if (request.sessionId !== undefined && applyImmediately) {
+      resources.revisionManager.pinRevisionForSession(request.sessionId, {
+        revisionSha256: rolledBack.sha256,
+        forceBoundarySwitch: true,
+        updatedAt: nowIso(),
+      });
+      const cachedRuntime = sessionRuntimes.get(
+        `${vaultId}:${request.sessionId}`,
+      );
+      if (cachedRuntime !== undefined) {
+        cachedRuntime.applyPromptRevisionNow(rolledBack.sha256);
+      }
+      targetSession = resources.harnessDb.getSession(request.sessionId);
+    }
+
+    const safeReason =
+      request.reason !== undefined
+        ? redactTextK10(request.reason, knownSecrets)
+        : "User-initiated prompt revision rollback";
+    if (
+      request.sessionId !== undefined &&
+      targetSession !== undefined &&
+      targetSession.headTurnId !== null
+    ) {
+      resources.episodic.recordDecision({
+        sessionId: request.sessionId,
+        turnId: targetSession.headTurnId,
+        status: "accepted",
+        title: `Prompt revision rollback to ${rolledBack.sha256.slice(0, 12)}`,
+        rationale: safeReason,
+        metadata: {
+          revisionId: rolledBack.sha256,
+          applyImmediately,
+        },
+        createdAt: nowIso(),
+      });
+    }
+
+    const state = resources.revisionManager.getState();
+    return {
+      vaultId,
+      revisionId: rolledBack.sha256,
+      activeRevisionSha256: state.activeRevisionSha256,
+      pendingNextBoundaryRevisionSha256:
+        state.pendingNextBoundaryRevisionSha256,
+      appliedImmediately: applyImmediately,
+      ...(request.sessionId !== undefined
+        ? { sessionId: request.sessionId }
+        : {}),
+      ...(request.reason !== undefined ? { reason: safeReason } : {}),
+    };
+  };
+
   const waitForRun = async (
     runId: string,
   ): Promise<AgentTurnResult | undefined> => {
@@ -3536,6 +4168,9 @@ export function createAgentSessionRunner(
     resolveApproval,
     listSessions,
     getSessionHistory,
+    inspectContextSession,
+    inspectContextSnapshot,
+    rollbackPromptRevision,
     waitForRun,
     subscribe,
     disposeVault,

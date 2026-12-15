@@ -21,6 +21,9 @@ export interface HarnessContextRefRecord {
   readonly createdAt: string;
 }
 
+/** Compaction action recorded on `compaction_logs` and `context_snapshots`. */
+export type HarnessCompactionAction = "none" | "compact" | "spill" | "truncate";
+
 /** Structural `compaction_logs` row returned by `HarnessContextRefWriter`. */
 export interface HarnessCompactionLogRecord {
   readonly id: string;
@@ -34,6 +37,10 @@ export interface HarnessCompactionLogRecord {
   readonly zone2Bytes: number;
   readonly zone3Bytes: number;
   readonly cachedTokens: number | null;
+  readonly compactionAction: HarnessCompactionAction;
+  readonly spilledBlobCount: number;
+  readonly bytesBefore: number;
+  readonly bytesAfter: number;
   readonly createdAt: string;
 }
 
@@ -80,6 +87,10 @@ export interface HarnessContextRefWriter {
     readonly zone2Bytes?: number;
     readonly zone3Bytes?: number;
     readonly cachedTokens?: number | null;
+    readonly compactionAction?: HarnessCompactionAction;
+    readonly spilledBlobCount?: number;
+    readonly bytesBefore?: number;
+    readonly bytesAfter?: number;
     readonly createdAt?: string;
   }): HarnessCompactionLogRecord;
 }
@@ -292,6 +303,14 @@ export interface PersistCompactionStateInput {
   readonly droppedToTurnId?: string | null;
   /** Optional provider-reported cached prompt token count. */
   readonly cachedTokens?: number | null;
+  /** Optional compaction action classification (defaults to `"truncate"`). */
+  readonly compactionAction?: HarnessCompactionAction;
+  /** Optional count of oversized payloads spilled during the turn (defaults to `0`). */
+  readonly spilledBlobCount?: number;
+  /** Optional Zone 3 or total context bytes before compaction. */
+  readonly bytesBefore?: number;
+  /** Optional Zone 3 or total context bytes after compaction. */
+  readonly bytesAfter?: number;
   /** Optional deterministic row ID prefix (defaults to `contextRef.spanSha256`). */
   readonly recordIdSeed?: string;
 }
@@ -427,6 +446,8 @@ export interface CompiledThreeZoneContext {
   readonly zone1ByteLength: number;
   /** Deterministically key-sorted ephemeral Zone 2 metadata snapshot. */
   readonly zone2SemiStaticSnapshot: string;
+  /** UTF-8 byte length of `zone2SemiStaticSnapshot`. */
+  readonly zone2ByteLength?: number;
   /** Unmutated append-only dialogue entries surviving whole-span head truncation. */
   readonly zone3AppendOnlyDialogue: readonly DialogueEntry[];
   /** Compaction tier triggered (`0` = untouched, `1` = head truncation). */
@@ -1149,7 +1170,18 @@ function scrubUrlUserinfoLinear(text: string): string {
   return result;
 }
 
-function scrubContextTextK10(
+/**
+ * Scrubs `<think>` blocks, URL userinfo, PEM private keys, API keys, bearer
+ * tokens, and JWTs from context or preview text per KVCS K-10.
+ *
+ * Time Complexity: O(N), where N is text length.
+ * Space Complexity: O(N).
+ *
+ * @param text Raw context or prompt preview text.
+ * @param extraRedactor Optional caller-supplied redaction pass (for example known secrets).
+ * @returns K-10 sanitized string.
+ */
+export function scrubContextTextK10(
   text: string,
   extraRedactor?: (raw: string) => string,
 ): string {
@@ -1764,6 +1796,12 @@ export function persistCompactionToHarness(
       ? input.droppedToTurnId
       : null;
 
+  const compactionAction = input.compactionAction ?? "truncate";
+  const spilledBlobCount = input.spilledBlobCount ?? 0;
+  const bytesAfter = input.bytesAfter ?? input.zone3Bytes;
+  const bytesBefore =
+    input.bytesBefore ?? input.zone3Bytes + contextRef.span.freedBytes;
+
   const compactionLogRecord = harnessDatabase.recordCompactionLog({
     id: `clog-${seed}`,
     sessionId,
@@ -1776,6 +1814,10 @@ export function persistCompactionToHarness(
     zone2Bytes: input.zone2Bytes,
     zone3Bytes: input.zone3Bytes,
     cachedTokens: input.cachedTokens ?? null,
+    compactionAction,
+    spilledBlobCount,
+    bytesBefore,
+    bytesAfter,
   });
 
   return {
@@ -1971,6 +2013,7 @@ export function compileThreeZoneContext(
     zone1Sha256,
     zone1ByteLength,
     zone2SemiStaticSnapshot,
+    zone2ByteLength: byteLen(zone2SemiStaticSnapshot),
     zone3AppendOnlyDialogue: compacted.entries,
     appliedCompactionTier: compacted.tier,
     compactionStrategy: compacted.compactionStrategy,

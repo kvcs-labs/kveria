@@ -6,6 +6,7 @@ import {
   type AgentApprovalDecision,
   type AgentStreamEvent,
   type InteractiveAgentKind,
+  type PromptRevisionStatus,
 } from "@kveria/agent";
 import {
   isSafeRasterImageDataUrl,
@@ -62,6 +63,7 @@ import type {
 import type { KvcsQcceQueryResult, VaultCoverageTier } from "@kveria/retrieval";
 import type {
   CoalescedFilesystemEvent,
+  CompactionLogRecord,
   ContextRefRecord,
   DecisionRecord,
   DoctorReport,
@@ -69,7 +71,9 @@ import type {
   FtsChunkHit,
   HarnessSessionRecord,
   HarnessTurnRecord,
+  PromptAuthorKind,
   ReconcileVaultResult,
+  RedactedContextSnapshot,
   ResolvedVaultSourceMount,
   SourceRefWatcherStatus,
   SqliteIntegrityReport,
@@ -3933,7 +3937,138 @@ export type AgentRunnerStreamEvent = AgentStreamEvent & {
   readonly sessionId: string;
 };
 
+/** Request payload accepted by `kveria:context:inspectSession`. */
+export interface ContextInspectSessionRequest {
+  readonly vaultId?: string;
+  readonly sessionId: string;
+  readonly redactContent?: boolean;
+  readonly limit?: number;
+}
+
+/** Prompt revision summary entry returned by `kveria:context:inspectSession`. */
+export interface ContextInspectPromptRevisionItem {
+  readonly sha256: string;
+  readonly parentRevisionSha256: string | null;
+  readonly authorKind: PromptAuthorKind;
+  readonly status: PromptRevisionStatus;
+  readonly rationale: string;
+  readonly zone1aBytes: number;
+  readonly zone1bBytes: number;
+  readonly compiledBytes: number;
+  readonly approvedBy: string | null;
+  readonly approvedAt: string | null;
+  readonly createdAt: string;
+  readonly isActive: boolean;
+  readonly isPendingBoundary: boolean;
+  readonly isPinnedToSession: boolean;
+  readonly diffSummary: {
+    readonly addedCount: number;
+    readonly removedCount: number;
+    readonly unchangedCount: number;
+    readonly addedLines?: readonly string[];
+    readonly removedLines?: readonly string[];
+  };
+  readonly rules: readonly string[];
+}
+
+/** Aggregated Layer-1 cost, cache-savings, and spill totals for a session. */
+export interface ContextInspectSessionTotals {
+  readonly snapshotCount: number;
+  readonly totalEstimatedCostUsd: number;
+  readonly totalActualCostUsd: number;
+  readonly totalCacheHitSavingsUsd: number;
+  readonly totalInputTokens: number;
+  readonly totalOutputTokens: number;
+  readonly totalCachedTokens: number;
+  readonly totalSpilledBlobs: number;
+  readonly compactionCount: number;
+  readonly totalFreedBytes: number;
+}
+
+/** Response returned by `kveria:context:inspectSession`. */
+export interface ContextInspectSessionResult {
+  readonly vaultId: string;
+  readonly sessionId: string;
+  readonly contentRedacted: boolean;
+  readonly pinnedPromptRevisionSha256: string | null;
+  readonly activePromptRevisionSha256: string | null;
+  readonly pendingBoundaryRevisionSha256: string | null;
+  readonly snapshots: readonly RedactedContextSnapshot[];
+  readonly compactionLogs: readonly CompactionLogRecord[];
+  readonly promptRevisions: readonly ContextInspectPromptRevisionItem[];
+  readonly totals: ContextInspectSessionTotals;
+}
+
+/** Request payload accepted by `kveria:context:inspectSnapshot`. */
+export interface ContextInspectSnapshotRequest {
+  readonly vaultId?: string;
+  readonly turnId: string;
+  readonly redactContent?: boolean;
+}
+
+/** Sanitized `ContextRef` detail attached to `ContextInspectSnapshotResult`. */
+export interface ContextInspectSnapshotRefSummary {
+  readonly id: string;
+  readonly kind: string;
+  readonly byteLength: number;
+  readonly blobSha256: string | null;
+  readonly spanSha256: string | null;
+  readonly toolNames: readonly string[];
+  readonly touchedDocs: readonly string[];
+  readonly docIds: readonly string[];
+  readonly commitIds: readonly string[];
+  readonly summary: string;
+  readonly createdAt: string;
+}
+
+/** Sanitized `ToolCall` detail attached to `ContextInspectSnapshotResult`. */
+export interface ContextInspectSnapshotToolCallSummary {
+  readonly id: string;
+  readonly toolName: string;
+  readonly callId: string;
+  readonly status: string;
+  readonly durationMs: number;
+  readonly inputPreview: string;
+  readonly outputPreview: string;
+  readonly blobSha256: string | null;
+  readonly createdAt: string;
+}
+
+/** Response returned by `kveria:context:inspectSnapshot`. */
+export interface ContextInspectSnapshotResult {
+  readonly vaultId: string;
+  readonly sessionId: string;
+  readonly turnId: string;
+  readonly contentRedacted: boolean;
+  readonly snapshot: RedactedContextSnapshot;
+  readonly compactionLogs: readonly CompactionLogRecord[];
+  readonly contextRefs: readonly ContextInspectSnapshotRefSummary[];
+  readonly toolCalls: readonly ContextInspectSnapshotToolCallSummary[];
+}
+
+/** Request payload accepted by `kveria:context:rollbackRevision`. */
+export interface ContextRollbackRevisionRequest {
+  readonly vaultId?: string;
+  readonly revisionId: string;
+  readonly applyImmediately?: boolean;
+  readonly sessionId?: string;
+  readonly reason?: string;
+}
+
+/** Response returned by `kveria:context:rollbackRevision`. */
+export interface ContextRollbackRevisionResult {
+  readonly vaultId: string;
+  readonly revisionId: string;
+  readonly activeRevisionSha256: string | null;
+  readonly pendingNextBoundaryRevisionSha256: string | null;
+  readonly appliedImmediately: boolean;
+  readonly sessionId?: string;
+  readonly reason?: string;
+}
+
 const AGENT_SESSION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
+const AGENT_TURN_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,191}$/;
+const SHA256_REVISION_ID_RE = /^[0-9a-fA-F]{64}$/;
 const AGENT_RUN_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
 const AGENT_APPROVAL_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
 const AGENT_PROVIDER_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
@@ -4712,6 +4847,131 @@ export function validateAgentGetSessionHistoryRequest(
     ...(vaultId !== undefined ? { vaultId } : {}),
     sessionId,
     ...(limit !== undefined ? { limit } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:context:inspectSession`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `ContextInspectSessionRequest`.
+ * @throws {IpcProtocolError} If `sessionId`, `vaultId`, `redactContent`, or `limit` is invalid.
+ */
+export function validateContextInspectSessionRequest(
+  payload: unknown,
+): ContextInspectSessionRequest {
+  const channel = IPC_CHANNELS.contextInspectSession;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const sessionId = requireScopedIdentifier(
+    record,
+    "sessionId",
+    AGENT_SESSION_ID_RE,
+    channel,
+  );
+  const redactContent = optionalBoolean(record, "redactContent", channel);
+  const limit = optionalBoundedInt(record, "limit", 1, 1000, channel);
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    sessionId,
+    ...(redactContent !== undefined ? { redactContent } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:context:inspectSnapshot`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `ContextInspectSnapshotRequest`.
+ * @throws {IpcProtocolError} If `turnId`, `vaultId`, or `redactContent` is invalid.
+ */
+export function validateContextInspectSnapshotRequest(
+  payload: unknown,
+): ContextInspectSnapshotRequest {
+  const channel = IPC_CHANNELS.contextInspectSnapshot;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const turnId = requireScopedIdentifier(
+    record,
+    "turnId",
+    AGENT_TURN_ID_RE,
+    channel,
+  );
+  const redactContent = optionalBoolean(record, "redactContent", channel);
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    turnId,
+    ...(redactContent !== undefined ? { redactContent } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:context:rollbackRevision`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `ContextRollbackRevisionRequest`.
+ * @throws {IpcProtocolError} If `revisionId`, `vaultId`, `sessionId`, or `reason` is invalid.
+ */
+export function validateContextRollbackRevisionRequest(
+  payload: unknown,
+): ContextRollbackRevisionRequest {
+  const channel = IPC_CHANNELS.contextRollbackRevision;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const revisionId = requireScopedIdentifier(
+    record,
+    "revisionId",
+    SHA256_REVISION_ID_RE,
+    channel,
+  ).toLowerCase();
+  const applyImmediately = optionalBoolean(record, "applyImmediately", channel);
+  const sessionId =
+    record.sessionId !== undefined
+      ? requireScopedIdentifier(
+          record,
+          "sessionId",
+          AGENT_SESSION_ID_RE,
+          channel,
+        )
+      : undefined;
+  let reason: string | undefined;
+  if (record.reason !== undefined) {
+    if (typeof record.reason !== "string") {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "reason must be a string.",
+        channel,
+      );
+    }
+    assertNoControlOrNul(record.reason, "reason", channel);
+    if (Buffer.byteLength(record.reason, "utf8") > 512) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "reason must not exceed 512 bytes.",
+        channel,
+      );
+    }
+    const trimmedReason = record.reason.trim();
+    if (trimmedReason.length > 0) {
+      reason = trimmedReason;
+    }
+  }
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    revisionId,
+    ...(applyImmediately !== undefined ? { applyImmediately } : {}),
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(reason !== undefined ? { reason } : {}),
   };
 }
 
