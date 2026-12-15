@@ -23,6 +23,7 @@ import {
   resolveAgentProviderPresets,
   type AgentSlashCommandEntry,
 } from "./agent-chat-helpers.ts";
+import { ContextInspectorPanel } from "./ContextInspectorPanel.tsx";
 import { getWorkbenchTranslations } from "./i18n.ts";
 import { InlineL1ExtractionPrompt } from "./InlineL1ExtractionPrompt.tsx";
 import {
@@ -112,8 +113,11 @@ export function AgentChatPanel({
   const providerSelectId = useId();
   const sessionSelectId = useId();
   const slashListboxId = useId();
+  const contextPopoverId = useId();
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+  const contextBadgeRef = useRef<HTMLButtonElement | null>(null);
+  const [contextPopoverOpen, setContextPopoverOpen] = useState(false);
 
   const providerPresets = useMemo(
     () =>
@@ -300,6 +304,40 @@ export function AgentChatPanel({
     state.jumpToAgentCitation(citation);
   };
 
+  const latestUsageMessage = [...session.messages]
+    .reverse()
+    .find(
+      (message) =>
+        message.role === "assistant" &&
+        message.usageActual?.totalTokens !== undefined,
+    );
+  const contextInspectSession =
+    state.contextInspectBySessionId[session.sessionId]?.session ?? null;
+  const contextBadgeTokens =
+    latestUsageMessage?.usageActual?.totalTokens ??
+    (contextInspectSession !== null
+      ? contextInspectSession.totals.totalInputTokens +
+        contextInspectSession.totals.totalOutputTokens
+      : 0);
+  const contextBadgeText =
+    contextBadgeTokens > 0
+      ? uxT.agentContextBadgeTokensFormat.replace(
+          "{tokens}",
+          String(contextBadgeTokens),
+        )
+      : uxT.agentContextBadgeLabel;
+
+  const handleContextPopoverKeyDown = (
+    event: ReactKeyboardEvent<HTMLDivElement>,
+  ): void => {
+    if (event.key === "Escape" && contextPopoverOpen) {
+      event.preventDefault();
+      event.stopPropagation();
+      setContextPopoverOpen(false);
+      contextBadgeRef.current?.focus();
+    }
+  };
+
   return (
     <section
       aria-label={uxT.agentsTabTitle}
@@ -470,6 +508,22 @@ export function AgentChatPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            ref={contextBadgeRef}
+            type="button"
+            data-testid="kveria-agent-context-badge"
+            aria-haspopup="dialog"
+            aria-expanded={contextPopoverOpen}
+            aria-controls={contextPopoverId}
+            title={uxT.agentContextPopoverLabel}
+            onClick={() => setContextPopoverOpen((prev) => !prev)}
+            className="kveria-pill-chip min-h-7 text-[11px] font-medium"
+            data-active={contextPopoverOpen ? "true" : "false"}
+          >
+            <IconShield size={11} />
+            <span>{contextBadgeText}</span>
+          </button>
+
           <label htmlFor={sessionSelectId} className="sr-only">
             {uxT.agentSessionLabel}
           </label>
@@ -567,6 +621,36 @@ export function AgentChatPanel({
           </button>
         </div>
       </header>
+
+      {contextPopoverOpen && (
+        <div
+          id={contextPopoverId}
+          role="dialog"
+          aria-label={uxT.agentContextPopoverLabel}
+          data-testid="kveria-agent-context-popover"
+          onKeyDown={handleContextPopoverKeyDown}
+          className="max-h-[65vh] overflow-y-auto border-b p-3"
+          style={{
+            backgroundColor: "var(--surface-elevated)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          <ContextInspectorPanel
+            state={state}
+            sessionId={session.sessionId}
+            variant="popover"
+            onJumpToCitation={handleJumpCitation}
+            onOpenStandalonePanel={() => {
+              state.openContextInspectorPanel(session.sessionId);
+              setContextPopoverOpen(false);
+            }}
+            onClosePopover={() => {
+              setContextPopoverOpen(false);
+              contextBadgeRef.current?.focus();
+            }}
+          />
+        </div>
+      )}
 
       {/* Session Context Pills (Fork origin / Goal / Skills) */}
       {(session.parentSessionId !== undefined ||

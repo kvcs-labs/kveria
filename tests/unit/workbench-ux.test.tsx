@@ -481,7 +481,7 @@ describe("Workbench UX (VaultExplorer, EvidenceInspector, RecoveryBar, SettingsD
     store.getState().setCommandPaletteOpen(true);
     store.getState().setSettingsSection("hotkeys");
     const hotkeysHtml = renderToStaticMarkup(<KveriaApp store={store} />);
-    expect(hotkeysHtml).toContain('data-testid="kveria-context-inspector"');
+    expect(hotkeysHtml).toContain('data-testid="kveria-document-inspector"');
     expect(hotkeysHtml).toContain('data-testid="kveria-command-palette"');
     expect(hotkeysHtml).toContain(
       'data-testid="kveria-hotkeys-conflict-banner"',

@@ -31,6 +31,38 @@ import type {
   L1ExtractionBatchPlan,
   L1ExtractionJobResult,
 } from "@kveria/retrieval";
+import type {
+  ContextInspectPromptRevisionItem,
+  ContextInspectSessionRequest,
+  ContextInspectSessionResult,
+  ContextInspectSessionTotals,
+  ContextInspectSnapshotRefSummary,
+  ContextInspectSnapshotRequest,
+  ContextInspectSnapshotResult,
+  ContextInspectSnapshotToolCallSummary,
+  ContextRollbackRevisionRequest,
+  ContextRollbackRevisionResult,
+  TurnStartContextTelemetry,
+} from "@kveria/agent";
+import type {
+  CompactionLogRecord,
+  RedactedContextSnapshot,
+} from "@kveria/storage";
+
+export type {
+  ContextInspectPromptRevisionItem,
+  ContextInspectSessionRequest,
+  ContextInspectSessionResult,
+  ContextInspectSessionTotals,
+  ContextInspectSnapshotRefSummary,
+  ContextInspectSnapshotRequest,
+  ContextInspectSnapshotResult,
+  ContextInspectSnapshotToolCallSummary,
+  ContextRollbackRevisionRequest,
+  ContextRollbackRevisionResult,
+};
+export type AgentContextSnapshotUi = RedactedContextSnapshot;
+export type AgentContextCompactionLogUi = CompactionLogRecord;
 
 /** Kind of node rendered inside the Vault Explorer tree. */
 export type ExplorerNodeKind = "folder" | "note" | "media";
@@ -435,6 +467,19 @@ export interface AgentChatSessionState {
   readonly updatedAt: string;
 }
 
+/** Per-session frontend state for the two-layer Context Inspector. */
+export interface AgentContextInspectUiState {
+  readonly loading: boolean;
+  readonly error: string | null;
+  readonly session: ContextInspectSessionResult | null;
+  readonly selectedTurnId: string | null;
+  readonly snapshot: ContextInspectSnapshotResult | null;
+  readonly snapshotLoading: boolean;
+  readonly rollbackBusyRevisionId: string | null;
+  readonly rollbackNotice: string | null;
+  readonly rollbackError: string | null;
+}
+
 /** Browser-safe union of all 11 `AgentRunnerStreamEvent` payloads from `kveria:agent:event`. */
 export type AgentRunnerStreamEventUi =
   | {
@@ -447,6 +492,7 @@ export type AgentRunnerStreamEventUi =
       readonly providerId: string;
       readonly model: string;
       readonly runtimeKind?: "builtin" | "acp";
+      readonly contextTelemetry?: TurnStartContextTelemetry;
       readonly timestamp: string;
     }
   | {
@@ -591,8 +637,10 @@ export type AgentRunnerStreamEventUi =
       readonly billingMode?: AgentChatBillingMode;
       readonly cachedTokens?: number;
       readonly actualCostUsd?: number;
+      readonly cacheHitSavingsUsd?: number;
       readonly inputTokens?: number;
       readonly outputTokens?: number;
+      readonly spilledBlobCount?: number;
       readonly timestamp: string;
     }
   | {
@@ -865,7 +913,7 @@ export interface GpuStatusSummary {
   readonly switchesApplied: readonly string[];
 }
 
-/** Parsed Markdown heading outline item shown in `ContextInspectorPanel`. */
+/** Parsed Markdown heading outline item shown in `DocumentInspectorPanel`. */
 export interface NoteHeadingOutlineItem {
   readonly level: number;
   readonly text: string;
@@ -1848,32 +1896,15 @@ export interface KveriaRendererBridge {
       readonly pendingApprovalIds: readonly string[];
     };
   }>;
-  readonly inspectContextSession?: (request: {
-    readonly vaultId?: string;
-    readonly sessionId: string;
-    readonly redactContent?: boolean;
-    readonly limit?: number;
-  }) => Promise<unknown>;
-  readonly inspectContextSnapshot?: (request: {
-    readonly vaultId?: string;
-    readonly turnId: string;
-    readonly redactContent?: boolean;
-  }) => Promise<unknown>;
-  readonly rollbackPromptRevision?: (request: {
-    readonly vaultId?: string;
-    readonly revisionId: string;
-    readonly applyImmediately?: boolean;
-    readonly sessionId?: string;
-    readonly reason?: string;
-  }) => Promise<{
-    readonly vaultId: string;
-    readonly revisionId: string;
-    readonly activeRevisionSha256: string | null;
-    readonly pendingNextBoundaryRevisionSha256: string | null;
-    readonly appliedImmediately: boolean;
-    readonly sessionId?: string;
-    readonly reason?: string;
-  }>;
+  readonly inspectContextSession?: (
+    request: ContextInspectSessionRequest,
+  ) => Promise<ContextInspectSessionResult>;
+  readonly inspectContextSnapshot?: (
+    request: ContextInspectSnapshotRequest,
+  ) => Promise<ContextInspectSnapshotResult>;
+  readonly rollbackPromptRevision?: (
+    request: ContextRollbackRevisionRequest,
+  ) => Promise<ContextRollbackRevisionResult>;
   readonly onAgentEvent?: (
     listener: (event: AgentRunnerStreamEventUi) => void,
   ) => () => void;
