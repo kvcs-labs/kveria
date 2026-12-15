@@ -135,9 +135,14 @@ import {
 } from "./workbench/qcce-helpers.ts";
 import {
   buildAgentProviderConfigFromPreset,
+  deriveAgentApprovalTrustBoundary,
+  findAgentPresetForRuntime,
+  getAgentCommandRuntimeSupport,
+  normalizeAgentRuntimeKind,
   normalizeStreamCitations,
   parseAgentSlashCommand,
   resolveAgentProviderPresets,
+  type AgentProviderPreset,
 } from "./workbench/agent-chat-helpers.ts";
 import {
   getKveriaBridge,
@@ -148,6 +153,8 @@ import {
   type AgentChatSessionState,
   type AgentChatToolCallItem,
   type AgentChatTurnMessage,
+  type AgentChatUsageActual,
+  type AgentRuntimePreference,
   type AgentRunnerStreamEventUi,
   type AgentSessionSummaryItem,
   type BridgePluginListItem,
@@ -682,6 +689,10 @@ export interface WorkbenchState {
   importLocalKvpkgPlugin: (bundlePathOrName: string) => Promise<boolean>;
   dismissPluginBanner: () => void;
   selectAgentProvider: (providerId: string, targetSessionId?: string) => void;
+  selectAgentRuntime: (
+    runtime: AgentRuntimePreference,
+    targetSessionId?: string,
+  ) => void;
   selectAgentSession: (
     sessionId: string,
     options?: { readonly targetLeafId?: string },
@@ -2776,6 +2787,47 @@ export function createWorkbenchStore(
       return [summary, ...list];
     }
     return list.map((item, i) => (i === idx ? summary : item));
+  };
+
+  const applyAgentProviderSelection = (
+    match: AgentProviderPreset,
+    targetSessionId?: string,
+  ): void => {
+    set((prev) => {
+      const resolvedId = targetSessionId ?? prev.activeAgentSessionId;
+      const currentSession =
+        prev.agentSessionStatesById[resolvedId] ??
+        makeEmptyAgentSessionState(resolvedId);
+      const isPrimary = resolvedId === prev.activeAgentSessionId;
+      const updatedSession: AgentChatSessionState = {
+        ...currentSession,
+        providerId: match.id,
+        model: match.model,
+        runtimeKind: match.runtime,
+        providerCustomized: true,
+        updatedAt: new Date().toISOString(),
+      };
+      return {
+        ...(isPrimary
+          ? {
+              agentSelectedProviderId: match.id,
+              agentProviderCustomized: true,
+              privacyCostSettings: {
+                ...prev.privacyCostSettings,
+                agentRuntime: match.runtime,
+              },
+            }
+          : {}),
+        agentSessionStatesById: {
+          ...prev.agentSessionStatesById,
+          [resolvedId]: updatedSession,
+        },
+        agentSessions: upsertAgentSessionSummary(
+          prev.agentSessions,
+          updatedSession,
+        ),
+      };
+    });
   };
 
   const initialDefaultAgentSession = makeEmptyAgentSessionState(
@@ -10308,6 +10360,28 @@ export function createWorkbenchStore(
             ...patch,
           },
         }));
+        if (patch.agentRuntime !== undefined) {
+          const presets = resolveAgentProviderPresets(
+            state.profile,
+            state.activePluginContributions,
+          );
+          const resolvedId = state.activeAgentSessionId;
+          const currentSession = state.agentSessionStatesById[resolvedId];
+          const currentPreset = presets.find(
+            (preset) =>
+              preset.id ===
+              (currentSession?.providerId ?? state.agentSelectedProviderId),
+          );
+          if (currentPreset?.runtime !== patch.agentRuntime) {
+            const match = findAgentPresetForRuntime(
+              presets,
+              patch.agentRuntime,
+            );
+            if (match !== undefined) {
+              applyAgentProviderSelection(match, resolvedId);
+            }
+          }
+        }
         if (patch.airGapped !== undefined && state.profile !== null) {
           persistProfilePatchSafely({ airGapped: patch.airGapped });
         }
@@ -10832,35 +10906,54 @@ export function createWorkbenchStore(
         if (match === undefined) {
           return;
         }
-        set((prev) => {
-          const resolvedId = targetSessionId ?? prev.activeAgentSessionId;
-          const currentSession =
-            prev.agentSessionStatesById[resolvedId] ??
-            makeEmptyAgentSessionState(resolvedId);
-          const isPrimary = resolvedId === prev.activeAgentSessionId;
-          return {
-            ...(isPrimary
-              ? {
-                  agentSelectedProviderId: match.id,
-                  agentProviderCustomized: true,
-                  privacyCostSettings: {
-                    ...prev.privacyCostSettings,
-                    agentRuntime: match.runtime,
-                  },
-                }
-              : {}),
-            agentSessionStatesById: {
-              ...prev.agentSessionStatesById,
-              [resolvedId]: {
-                ...currentSession,
-                providerId: match.id,
-                model: match.model,
-                runtimeKind: match.runtime,
-                providerCustomized: true,
+        applyAgentProviderSelection(match, targetSessionId);
+      },
+
+      selectAgentRuntime: (runtime, targetSessionId) => {
+        const state = get();
+        const presets = resolveAgentProviderPresets(
+          state.profile,
+          state.activePluginContributions,
+        );
+        const resolvedId = targetSessionId ?? state.activeAgentSessionId;
+        const currentSession =
+          state.agentSessionStatesById[resolvedId] ??
+          makeEmptyAgentSessionState(resolvedId);
+        const currentPreset = presets.find(
+          (preset) =>
+            preset.id ===
+            (currentSession.providerId || state.agentSelectedProviderId),
+        );
+        const currentRuntime = normalizeAgentRuntimeKind(
+          currentPreset?.runtime ?? currentSession.runtimeKind,
+        );
+        if (currentRuntime === runtime) {
+          if (
+            currentPreset !== undefined &&
+            (currentPreset.id !== currentSession.providerId ||
+              currentSession.runtimeKind !== runtime ||
+              (resolvedId === state.activeAgentSessionId &&
+                state.privacyCostSettings.agentRuntime !== runtime))
+          ) {
+            applyAgentProviderSelection(currentPreset, resolvedId);
+          } else if (
+            resolvedId === state.activeAgentSessionId &&
+            state.privacyCostSettings.agentRuntime !== runtime
+          ) {
+            set((prev) => ({
+              privacyCostSettings: {
+                ...prev.privacyCostSettings,
+                agentRuntime: runtime,
               },
-            },
-          };
-        });
+            }));
+          }
+          return;
+        }
+        const match = findAgentPresetForRuntime(presets, runtime);
+        if (match === undefined) {
+          return;
+        }
+        applyAgentProviderSelection(match, resolvedId);
       },
 
       selectAgentSession: async (sessionId, options = {}) => {
@@ -10872,7 +10965,9 @@ export function createWorkbenchStore(
             sessionId,
             summary?.title ?? sessionId,
             {
-              runtimeKind: summary?.runtimeKind ?? "built-in",
+              runtimeKind: normalizeAgentRuntimeKind(
+                summary?.runtimeKind ?? "built-in",
+              ),
               createdAt: summary?.createdAt ?? new Date().toISOString(),
               updatedAt: summary?.updatedAt ?? new Date().toISOString(),
               ...(summary?.activeRunId !== undefined
@@ -10946,7 +11041,7 @@ export function createWorkbenchStore(
         const nextSession = makeEmptyAgentSessionState(sessionId, title, {
           providerId: preset.id,
           model: preset.model,
-          runtimeKind: state.privacyCostSettings.agentRuntime,
+          runtimeKind: preset.runtime,
         });
 
         set((prev) => ({
@@ -11344,7 +11439,7 @@ export function createWorkbenchStore(
                   ? {
                       ...existing,
                       title: item.title || existing.title,
-                      runtimeKind: item.runtimeKind,
+                      runtimeKind: normalizeAgentRuntimeKind(item.runtimeKind),
                       updatedAt: item.updatedAt,
                       ...(item.activeRunId !== undefined
                         ? {
@@ -11354,7 +11449,7 @@ export function createWorkbenchStore(
                         : {}),
                     }
                   : makeEmptyAgentSessionState(item.id, item.title || item.id, {
-                      runtimeKind: item.runtimeKind,
+                      runtimeKind: normalizeAgentRuntimeKind(item.runtimeKind),
                       createdAt: item.createdAt,
                       updatedAt: item.updatedAt,
                       ...(item.activeRunId !== undefined
@@ -11431,7 +11526,9 @@ export function createWorkbenchStore(
             const updated: AgentChatSessionState = {
               ...base,
               title: history.session.title || base.title,
-              runtimeKind: history.session.runtimeKind,
+              runtimeKind: normalizeAgentRuntimeKind(
+                history.session.runtimeKind,
+              ),
               messages: messages.length > 0 ? messages : base.messages,
               activeRunId: history.activeRun?.runId ?? null,
               status: history.activeRun?.status ?? "idle",
@@ -11544,6 +11641,7 @@ export function createWorkbenchStore(
           let nextActiveRunId: string | null = session.activeRunId;
           let nextProviderId = session.providerId;
           let nextModel = session.model;
+          let nextRuntimeKind = session.runtimeKind;
           let nextCumulativeUsd = session.cumulativeSessionUsd;
           let nextLastError = session.lastError;
 
@@ -11554,9 +11652,33 @@ export function createWorkbenchStore(
               nextProviderId = event.providerId;
               nextModel = event.model;
               nextLastError = null;
+              if (event.runtimeKind !== undefined) {
+                nextRuntimeKind = normalizeAgentRuntimeKind(event.runtimeKind);
+              }
+              if (
+                normalizeAgentRuntimeKind(
+                  event.runtimeKind ?? nextRuntimeKind,
+                ) === "external-acp"
+              ) {
+                const presets = resolveAgentProviderPresets(
+                  prev.profile,
+                  prev.activePluginContributions,
+                );
+                const matchedAcpPreset = presets.find(
+                  (preset) =>
+                    preset.runtime === "external-acp" &&
+                    preset.acpAdapterId === event.providerId,
+                );
+                if (matchedAcpPreset !== undefined) {
+                  nextProviderId = matchedAcpPreset.id;
+                }
+              }
               nextMsg = {
                 ...nextMsg,
                 streaming: true,
+                runtimeKind: normalizeAgentRuntimeKind(
+                  event.runtimeKind ?? nextRuntimeKind,
+                ),
               };
               break;
             }
@@ -11615,6 +11737,12 @@ export function createWorkbenchStore(
                 turnId: event.turnId,
                 operationKind: event.approval.operationKind,
                 capability: event.approval.capability,
+                trustBoundary: deriveAgentApprovalTrustBoundary({
+                  trustBoundary: event.approval.trustBoundary,
+                  operationKind: event.approval.operationKind,
+                  capability: event.approval.capability,
+                  toolName: event.approval.toolName,
+                }),
                 ...(event.approval.toolCallId !== undefined
                   ? { toolCallId: event.approval.toolCallId }
                   : {}),
@@ -11698,35 +11826,124 @@ export function createWorkbenchStore(
               break;
             }
             case "usage_actual": {
-              nextCumulativeUsd = event.cumulativeSessionUsd;
+              if (event.cumulativeSessionUsd !== undefined) {
+                nextCumulativeUsd = event.cumulativeSessionUsd;
+              }
+              const usageActual: AgentChatUsageActual = {
+                ...(event.usage !== undefined
+                  ? {
+                      ...(event.usage.promptTokens !== undefined
+                        ? { promptTokens: event.usage.promptTokens }
+                        : {}),
+                      ...(event.usage.completionTokens !== undefined
+                        ? { completionTokens: event.usage.completionTokens }
+                        : {}),
+                      ...(event.usage.totalTokens !== undefined
+                        ? { totalTokens: event.usage.totalTokens }
+                        : {}),
+                    }
+                  : {}),
+                ...(event.cachedTokens !== undefined
+                  ? { cachedTokens: event.cachedTokens }
+                  : event.usage?.cachedPromptTokens !== undefined
+                    ? { cachedTokens: event.usage.cachedPromptTokens }
+                    : {}),
+                ...(event.cacheReadRatio !== undefined
+                  ? { cacheReadRatio: event.cacheReadRatio }
+                  : {}),
+                ...(event.estimatedActualUsd !== undefined
+                  ? { estimatedActualUsd: event.estimatedActualUsd }
+                  : {}),
+                ...(event.cumulativeSessionUsd !== undefined
+                  ? { cumulativeSessionUsd: event.cumulativeSessionUsd }
+                  : {}),
+                ...(event.billingMode !== undefined
+                  ? { billingMode: event.billingMode }
+                  : {}),
+                ...(event.quotaSummary !== undefined
+                  ? { quotaSummary: event.quotaSummary }
+                  : {}),
+              };
               nextMsg = {
                 ...nextMsg,
-                usageActual: {
-                  ...(event.usage !== undefined
-                    ? {
-                        promptTokens: event.usage.promptTokens,
-                        completionTokens: event.usage.completionTokens,
-                        totalTokens: event.usage.totalTokens,
-                      }
-                    : {}),
-                  ...(event.cachedTokens !== undefined
-                    ? { cachedTokens: event.cachedTokens }
-                    : {}),
-                  ...(event.cacheReadRatio !== undefined
-                    ? { cacheReadRatio: event.cacheReadRatio }
-                    : {}),
-                  estimatedActualUsd: event.estimatedActualUsd,
-                  cumulativeSessionUsd: event.cumulativeSessionUsd,
-                },
+                usageActual,
+                ...(event.billingMode !== undefined
+                  ? { billingMode: event.billingMode }
+                  : {}),
+                ...(event.quotaSummary !== undefined
+                  ? { quotaSummary: event.quotaSummary }
+                  : {}),
               };
               break;
             }
             case "turn_end": {
               nextSessionStatus = "idle";
               nextActiveRunId = null;
+              if (event.runtimeKind !== undefined) {
+                nextRuntimeKind = normalizeAgentRuntimeKind(event.runtimeKind);
+              }
+              const turnEndUsageActual: AgentChatUsageActual | undefined =
+                nextMsg.usageActual !== undefined
+                  ? {
+                      ...nextMsg.usageActual,
+                      ...(event.cachedTokens !== undefined
+                        ? { cachedTokens: event.cachedTokens }
+                        : {}),
+                      ...(event.actualCostUsd !== undefined
+                        ? { estimatedActualUsd: event.actualCostUsd }
+                        : {}),
+                      ...(event.billingMode !== undefined
+                        ? { billingMode: event.billingMode }
+                        : {}),
+                    }
+                  : event.inputTokens !== undefined ||
+                      event.outputTokens !== undefined ||
+                      event.cachedTokens !== undefined ||
+                      event.actualCostUsd !== undefined ||
+                      event.billingMode !== undefined
+                    ? {
+                        ...(event.inputTokens !== undefined
+                          ? { promptTokens: event.inputTokens }
+                          : {}),
+                        ...(event.outputTokens !== undefined
+                          ? { completionTokens: event.outputTokens }
+                          : {}),
+                        ...(event.inputTokens !== undefined ||
+                        event.outputTokens !== undefined
+                          ? {
+                              totalTokens:
+                                (event.inputTokens ?? 0) +
+                                (event.outputTokens ?? 0),
+                            }
+                          : {}),
+                        ...(event.cachedTokens !== undefined
+                          ? { cachedTokens: event.cachedTokens }
+                          : {}),
+                        ...(event.actualCostUsd !== undefined
+                          ? { estimatedActualUsd: event.actualCostUsd }
+                          : {}),
+                        ...(event.billingMode !== undefined
+                          ? { billingMode: event.billingMode }
+                          : {}),
+                        ...(nextMsg.quotaSummary !== undefined
+                          ? { quotaSummary: nextMsg.quotaSummary }
+                          : {}),
+                      }
+                    : undefined;
               nextMsg = {
                 ...nextMsg,
                 streaming: false,
+                ...(event.runtimeKind !== undefined
+                  ? {
+                      runtimeKind: normalizeAgentRuntimeKind(event.runtimeKind),
+                    }
+                  : {}),
+                ...(event.billingMode !== undefined
+                  ? { billingMode: event.billingMode }
+                  : {}),
+                ...(turnEndUsageActual !== undefined
+                  ? { usageActual: turnEndUsageActual }
+                  : {}),
                 content:
                   nextMsg.content.trim().length > 0
                     ? nextMsg.content
@@ -11759,6 +11976,7 @@ export function createWorkbenchStore(
             ...session,
             providerId: nextProviderId,
             model: nextModel,
+            runtimeKind: nextRuntimeKind,
             status: nextSessionStatus,
             activeRunId: nextActiveRunId,
             messages,
@@ -11793,10 +12011,72 @@ export function createWorkbenchStore(
           return;
         }
 
+        const currentSession =
+          state.agentSessionStatesById[sessionId] ??
+          makeEmptyAgentSessionState(sessionId);
+        const presets = resolveAgentProviderPresets(
+          state.profile,
+          state.activePluginContributions,
+        );
+        const matchedPreset = presets.find(
+          (p) =>
+            p.id ===
+            (currentSession.providerId || state.agentSelectedProviderId),
+        );
+        const activePreset = matchedPreset ?? presets[0]!;
+        const activeRuntime = normalizeAgentRuntimeKind(
+          matchedPreset?.runtime ?? currentSession.runtimeKind,
+        );
+
         // Handle slash commands directly without firing an LLM turn.
         if (trimmed.startsWith("/")) {
           const parsed = parseAgentSlashCommand(trimmed);
           if (parsed !== null) {
+            const commandSupport = getAgentCommandRuntimeSupport(
+              parsed.command,
+              activeRuntime,
+            );
+            const commandSupported =
+              activeRuntime === "built-in"
+                ? commandSupport.builtIn
+                : commandSupport.externalAcp;
+            if (!commandSupported) {
+              set((prev) => {
+                const target =
+                  prev.agentSessionStatesById[sessionId] ??
+                  makeEmptyAgentSessionState(sessionId);
+                const now = new Date().toISOString();
+                const reason =
+                  (prev.locale === "zh-CN"
+                    ? commandSupport.reasonZh
+                    : commandSupport.reasonEn) ??
+                  (prev.locale === "zh-CN"
+                    ? `当前运行时不支持 "/${parsed.command}"。`
+                    : `"/${parsed.command}" is not supported by the selected runtime.`);
+                const sysMsg: AgentChatTurnMessage = {
+                  id: createAgentId("sys"),
+                  turnId: target.messages.length + 1,
+                  role: "system",
+                  content: reason,
+                  streaming: false,
+                  toolCalls: [],
+                  approvals: [],
+                  citations: [],
+                  timestamp: now,
+                };
+                return {
+                  agentSessionStatesById: {
+                    ...prev.agentSessionStatesById,
+                    [sessionId]: {
+                      ...target,
+                      messages: [...target.messages, sysMsg],
+                      updatedAt: now,
+                    },
+                  },
+                };
+              });
+              return;
+            }
             if (parsed.command === "fork") {
               const turnArg =
                 typeof parsed.flags.turn === "string"
@@ -12085,9 +12365,6 @@ export function createWorkbenchStore(
           }
         }
 
-        const currentSession =
-          state.agentSessionStatesById[sessionId] ??
-          makeEmptyAgentSessionState(sessionId);
         if (
           currentSession.activeRunId !== null ||
           currentSession.status === "running" ||
@@ -12114,16 +12391,7 @@ export function createWorkbenchStore(
           get().clearPendingSynthesisContext();
         }
 
-        const presets = resolveAgentProviderPresets(
-          state.profile,
-          state.activePluginContributions,
-        );
-        const activePreset =
-          presets.find(
-            (p) =>
-              p.id ===
-              (currentSession.providerId || state.agentSelectedProviderId),
-          ) ?? presets[0]!;
+        const isAcpRuntime = activeRuntime === "external-acp";
         const providerConfig = buildAgentProviderConfigFromPreset(
           activePreset,
           state.privacyCostSettings.airGapped,
@@ -12164,6 +12432,7 @@ export function createWorkbenchStore(
           id: createAgentId("asst"),
           turnId: pendingTurnToken,
           role: "assistant",
+          runtimeKind: activeRuntime,
           content: "",
           streaming: true,
           toolCalls: [],
@@ -12174,8 +12443,9 @@ export function createWorkbenchStore(
 
         const optimisticSession: AgentChatSessionState = {
           ...currentSession,
-          providerId: providerConfig.id,
-          model: providerConfig.model,
+          providerId: activePreset.id,
+          model: activePreset.model,
+          runtimeKind: activeRuntime,
           status: "running",
           messages: [...currentSession.messages, userMsg, assistantPlaceholder],
           lastError: null,
@@ -12203,6 +12473,11 @@ export function createWorkbenchStore(
             state.agentProviderCustomized ||
             hasProfileProvider ||
             providerConfig.pluginId !== undefined;
+          const acpAdapterId =
+            activePreset.acpAdapterId ??
+            (activePreset.id.startsWith("external-acp-")
+              ? activePreset.id.slice("external-acp-".length)
+              : activePreset.id);
           try {
             const started = await bridge.startAgentRun({
               ...(state.activeVault !== null
@@ -12211,9 +12486,11 @@ export function createWorkbenchStore(
               sessionId,
               title: currentSession.title,
               question: effectiveQuestion,
-              ...(shouldSendExplicitProvider
+              runtimeKind: isAcpRuntime ? "acp" : "builtin",
+              ...(!isAcpRuntime && shouldSendExplicitProvider
                 ? { provider: providerConfig }
                 : {}),
+              ...(isAcpRuntime ? { acp: { adapterId: acpAdapterId } } : {}),
               stream: true,
               locale: state.locale,
               ...(currentSession.activeSkills.length > 0
@@ -12332,15 +12609,23 @@ export function createWorkbenchStore(
                   streaming: false,
                   content: fallbackBody,
                   citations: fallbackCitations,
-                  degradedToL0Fts5: true,
-                  costEstimate: {
-                    tier: "local-free" as const,
-                    displayBadge: "$0.00 (Local / Intranet)",
-                    estimatedInputTokens: 256,
-                    estimatedOutputTokens: 128,
-                    estimatedMinUsd: 0,
-                    estimatedWorstCaseUsd: 0,
-                  },
+                  degradedToL0Fts5: !isAcpRuntime,
+                  runtimeKind: activeRuntime,
+                  ...(isAcpRuntime
+                    ? {
+                        billingMode: "subscription" as const,
+                      }
+                    : {
+                        billingMode: "local-free" as const,
+                        costEstimate: {
+                          tier: "local-free" as const,
+                          displayBadge: "$0.00 (Local / Intranet)",
+                          estimatedInputTokens: 256,
+                          estimatedOutputTokens: 128,
+                          estimatedMinUsd: 0,
+                          estimatedWorstCaseUsd: 0,
+                        },
+                      }),
                 }
               : m,
           );

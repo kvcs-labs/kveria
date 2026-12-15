@@ -63,6 +63,7 @@ import {
   PromptRevisionError,
   type AgentApprovalDecision,
   type AgentApprovalRequest,
+  type AgentApprovalTrustBoundary,
   type AgentStreamEvent,
   type AgentTurnResult,
   type BuiltInAgentRuntime,
@@ -433,9 +434,53 @@ function resolveAcpBillingMode(turn: AcpTurnResult): HarnessBillingMode {
   if (turn.quotaSummary.mode === "intranet-free") {
     return "intranet-free";
   }
-  return turn.quotaSummary.agentReportedUsedTokens !== undefined
-    ? "acp-reported"
-    : "subscription";
+  const quota = turn.quotaSummary;
+  const hasReportedUsage =
+    quota.agentReportedUsedTokens !== undefined ||
+    quota.agentReportedCachedTokens !== undefined ||
+    quota.agentReportedInputTokens !== undefined ||
+    quota.agentReportedOutputTokens !== undefined ||
+    quota.agentReportedCostUsd !== undefined;
+  return hasReportedUsage ? "acp-reported" : "subscription";
+}
+
+function deriveApprovalTrustBoundary(
+  approvalReq: AgentApprovalRequest,
+): AgentApprovalTrustBoundary {
+  if (approvalReq.trustBoundary !== undefined) {
+    return approvalReq.trustBoundary;
+  }
+  const toolName = (approvalReq.toolName ?? "").toLowerCase();
+  const capability = approvalReq.capability.toLowerCase();
+  if (
+    toolName.includes("kveria-local-mcp") ||
+    toolName.startsWith("kvcs_") ||
+    toolName.startsWith("vault_") ||
+    capability.startsWith("vault:") ||
+    capability.startsWith("prompt:")
+  ) {
+    return "vault-confined-mcp";
+  }
+  return "external-agent-host-access";
+}
+
+function deriveAcpPermissionTrustBoundary(
+  context: AcpPermissionContext,
+): AgentApprovalTrustBoundary {
+  const toolName = (
+    context.toolCallName ??
+    context.toolCallTitle ??
+    ""
+  ).toLowerCase();
+  if (
+    context.category === "mcp-tool" ||
+    toolName.includes("kveria-local-mcp") ||
+    toolName.startsWith("kvcs_") ||
+    toolName.startsWith("vault_")
+  ) {
+    return "vault-confined-mcp";
+  }
+  return "external-agent-host-access";
 }
 
 function selectAcpPermissionOption(
@@ -983,9 +1028,14 @@ export function createAgentSessionRunner(
     activeRun: ActiveAgentRun,
     vaultId: string,
     sessionCaps: Set<string>,
-    approvalReq: AgentApprovalRequest,
+    rawApprovalReq: AgentApprovalRequest,
     signal?: AbortSignal,
   ): Promise<AgentApprovalDecision> => {
+    const approvalReq: AgentApprovalRequest = {
+      ...rawApprovalReq,
+      trustBoundary: deriveApprovalTrustBoundary(rawApprovalReq),
+    };
+    // Preserve explicit two-tier trust metadata on every downstream approval event.
     const latticeDecision = checkLatticeCapability(
       vaultId,
       approvalReq.capability,
@@ -1469,6 +1519,7 @@ export function createAgentSessionRunner(
                     turnId: nextTurnNumber,
                     operationKind: "process_spawn",
                     capability: "process:spawn",
+                    trustBoundary: "external-agent-host-access",
                     summary: `Launch ACP adapter "${adapter.displayName}" (${decision.reasonCode})`,
                     target: adapter.command,
                   },
@@ -1551,6 +1602,7 @@ export function createAgentSessionRunner(
                     turnId: nextTurnNumber,
                     operationKind: opKind,
                     capability: cap,
+                    trustBoundary: deriveAcpPermissionTrustBoundary(permCtx),
                     toolCallId: permCtx.request.toolCall.toolCallId,
                     toolName:
                       permCtx.toolCallName ??

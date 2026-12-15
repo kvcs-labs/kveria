@@ -275,6 +275,13 @@ export type AgentChatApprovalDecision =
 export type AgentChatApprovalOperationKind =
   "vault_write" | "prompt_proposal" | "process_spawn" | "external_network";
 
+/**
+ * Two-tier trust boundary rendered on unified approval cards:
+ * Vault-confined Local MCP tools vs. external ACP agent host access.
+ */
+export type AgentChatApprovalTrustBoundary =
+  "vault-confined-mcp" | "external-agent-host-access";
+
 /** Browser-safe mirror of `AgentApprovalRequest` tracked inside an assistant turn. */
 export interface AgentChatApprovalItem {
   readonly approvalId: string;
@@ -282,6 +289,7 @@ export interface AgentChatApprovalItem {
   readonly turnId: number;
   readonly operationKind: AgentChatApprovalOperationKind;
   readonly capability: string;
+  readonly trustBoundary?: AgentChatApprovalTrustBoundary;
   readonly toolCallId?: string;
   readonly toolName?: string;
   readonly summary: string;
@@ -318,10 +326,28 @@ export interface AgentChatCitationItem {
   readonly evidenceCardId?: string;
 }
 
+/** Honest billing classification mirrored from `harness.sqlite` and stream events. */
+export type AgentChatBillingMode =
+  "api" | "subscription" | "acp-reported" | "local-free" | "intranet-free";
+
+/** Browser-safe mirror of `AcpQuotaSummary` for honest ACP billing badges. */
+export interface AgentChatQuotaSummary {
+  readonly mode: "subscription-quota" | "local-free" | "intranet-free";
+  readonly displayBadge: string;
+  readonly estimatedContextTokens: number;
+  readonly agentReportedUsedTokens?: number;
+  readonly agentReportedContextSize?: number;
+  readonly agentReportedCachedTokens?: number;
+  readonly agentReportedInputTokens?: number;
+  readonly agentReportedOutputTokens?: number;
+  readonly agentReportedCostUsd?: number;
+}
+
 /** Pre-flight token and USD cost estimate surfaced per turn and in composer. */
 export interface AgentChatCostEstimate {
   readonly tier: "local-free" | "inline-badge" | "confirmation-required";
   readonly displayBadge: string;
+  readonly billingMode?: AgentChatBillingMode;
   readonly estimatedInputTokens: number;
   readonly estimatedCachedZone1Tokens?: number;
   readonly estimatedOutputTokens: number;
@@ -338,8 +364,10 @@ export interface AgentChatUsageActual {
   readonly totalTokens?: number;
   readonly cachedTokens?: number;
   readonly cacheReadRatio?: number;
-  readonly estimatedActualUsd: number;
-  readonly cumulativeSessionUsd: number;
+  readonly estimatedActualUsd?: number;
+  readonly cumulativeSessionUsd?: number;
+  readonly billingMode?: AgentChatBillingMode;
+  readonly quotaSummary?: AgentChatQuotaSummary;
 }
 
 /** Single message turn rendered inside `AgentChatPanel`. */
@@ -348,6 +376,9 @@ export interface AgentChatTurnMessage {
   readonly runId?: string;
   readonly turnId: number;
   readonly role: "user" | "assistant" | "system";
+  readonly runtimeKind?: AgentRuntimePreference;
+  readonly billingMode?: AgentChatBillingMode;
+  readonly quotaSummary?: AgentChatQuotaSummary;
   readonly content: string;
   readonly thinkingText?: string;
   readonly streaming: boolean;
@@ -411,6 +442,7 @@ export type AgentRunnerStreamEventUi =
       readonly questionPreview: string;
       readonly providerId: string;
       readonly model: string;
+      readonly runtimeKind?: "builtin" | "acp";
       readonly timestamp: string;
     }
   | {
@@ -467,6 +499,7 @@ export type AgentRunnerStreamEventUi =
         readonly turnId: number;
         readonly operationKind: AgentChatApprovalOperationKind;
         readonly capability: string;
+        readonly trustBoundary?: AgentChatApprovalTrustBoundary;
         readonly toolCallId?: string;
         readonly toolName?: string;
         readonly summary: string;
@@ -523,14 +556,17 @@ export type AgentRunnerStreamEventUi =
       readonly sessionId: string;
       readonly turnId: number;
       readonly usage?: {
-        readonly promptTokens: number;
-        readonly completionTokens: number;
-        readonly totalTokens: number;
+        readonly promptTokens?: number;
+        readonly completionTokens?: number;
+        readonly totalTokens?: number;
+        readonly cachedPromptTokens?: number;
       };
-      readonly estimatedActualUsd: number;
-      readonly cumulativeSessionUsd: number;
+      readonly estimatedActualUsd?: number;
+      readonly cumulativeSessionUsd?: number;
       readonly cachedTokens?: number;
       readonly cacheReadRatio?: number;
+      readonly billingMode?: AgentChatBillingMode;
+      readonly quotaSummary?: AgentChatQuotaSummary;
       readonly timestamp: string;
     }
   | {
@@ -546,6 +582,13 @@ export type AgentRunnerStreamEventUi =
       readonly toolLoopSteps: number;
       readonly zone1Sha256: string;
       readonly zone1CacheHit: boolean;
+      readonly runtimeKind?: "builtin" | "acp";
+      readonly adapterId?: string;
+      readonly billingMode?: AgentChatBillingMode;
+      readonly cachedTokens?: number;
+      readonly actualCostUsd?: number;
+      readonly inputTokens?: number;
+      readonly outputTokens?: number;
       readonly timestamp: string;
     }
   | {
@@ -1650,7 +1693,15 @@ export interface KveriaRendererBridge {
     readonly sessionId?: string;
     readonly title?: string;
     readonly question: string;
+    readonly runtimeKind?: "builtin" | "acp";
     readonly provider?: AgentProviderConfig;
+    readonly acp?: {
+      readonly adapterId?: string;
+      readonly cwd?: string;
+      readonly vaultWriteGrant?: "allow" | "prompt" | "deny";
+      readonly mcpReadOnly?: boolean;
+      readonly allowedSourceRefIds?: readonly string[];
+    };
     readonly maxOutputTokens?: number;
     readonly temperature?: number;
     readonly allowDegradedFallback?: boolean;

@@ -619,7 +619,11 @@ export interface WorkbenchTranslationCatalog {
   readonly agentComposerLabel: string;
   readonly agentComposerPlaceholder: string;
   readonly agentComposerCostFormat: string;
+  readonly agentComposerAcpCostFormat: string;
   readonly agentSlashMenuLabel: string;
+  readonly agentSlashUnsupportedBadge: string;
+  readonly agentsRuntimeBuiltInGroup: string;
+  readonly agentsRuntimeAcpGroup: string;
   readonly agentEmptyTitle: string;
   readonly agentEmptyHint: string;
   readonly agentUserBadge: string;
@@ -632,6 +636,8 @@ export interface WorkbenchTranslationCatalog {
   readonly agentToolStatusError: string;
   readonly agentToolStatusDenied: string;
   readonly agentApprovalTitle: string;
+  readonly agentApprovalTrustVaultMcp: string;
+  readonly agentApprovalTrustExternalHost: string;
   readonly agentApprovalApproveOnce: string;
   readonly agentApprovalAllowSession: string;
   readonly agentApprovalDeny: string;
@@ -639,6 +645,7 @@ export interface WorkbenchTranslationCatalog {
   readonly agentCitationsHeading: string;
   readonly agentCitationJumpButton: string;
   readonly agentUsageActualFormat: string;
+  readonly agentUsageActualCachedFormat: string;
   readonly agentForkedBadge: string;
   readonly agentGoalLabel: string;
   readonly agentSkillsLabel: string;
@@ -1366,7 +1373,11 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     agentComposerPlaceholder:
       "Ask about your Vault, or type / for commands (/fork, /rewind, /compact, /skills, /goal)...",
     agentComposerCostFormat: "Est. ~{tokens} tokens · {badge}",
+    agentComposerAcpCostFormat: "ACP est. ~{tokens} tokens · {badge}",
     agentSlashMenuLabel: "Agent slash commands",
+    agentSlashUnsupportedBadge: "Built-in only",
+    agentsRuntimeBuiltInGroup: "Built-in Agent",
+    agentsRuntimeAcpGroup: "External ACP Agents",
     agentEmptyTitle: "Start a grounded Vault conversation",
     agentEmptyHint:
       "Responses cite verified K-5 note spans and render Markdown + LaTeX math. Use /fork to branch side-by-side.",
@@ -1380,6 +1391,8 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     agentToolStatusError: "Error",
     agentToolStatusDenied: "Denied",
     agentApprovalTitle: "Permission Request",
+    agentApprovalTrustVaultMcp: "[Vault-Confined MCP Tool]",
+    agentApprovalTrustExternalHost: "[External Agent Host Access]",
     agentApprovalApproveOnce: "Approve Once",
     agentApprovalAllowSession: "Allow Session",
     agentApprovalDeny: "Deny",
@@ -1387,6 +1400,8 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     agentCitationsHeading: "Cited Sources ({count})",
     agentCitationJumpButton: "Jump to Quote",
     agentUsageActualFormat: "Actual: {tokens} tokens · ${cost}",
+    agentUsageActualCachedFormat:
+      "Actual: {tokens} tokens · ${cost} · cached_tokens: {cached}",
     agentForkedBadge: "Forked branch",
     agentGoalLabel: "Goal",
     agentSkillsLabel: "Skills",
@@ -2090,7 +2105,11 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     agentComposerPlaceholder:
       "围绕 Vault 提问，或输入 / 呼出命令菜单（/fork、/rewind、/compact、/skills、/goal）...",
     agentComposerCostFormat: "预计 ~{tokens} tokens · {badge}",
+    agentComposerAcpCostFormat: "ACP 预计 ~{tokens} tokens · {badge}",
     agentSlashMenuLabel: "Agent 斜杠命令菜单",
+    agentSlashUnsupportedBadge: "仅内置 Agent",
+    agentsRuntimeBuiltInGroup: "内置 Agent",
+    agentsRuntimeAcpGroup: "外部 ACP Agent",
     agentEmptyTitle: "开始基于 Vault 证据的对话",
     agentEmptyHint:
       "回答将附带可点击的 K-5 证据引用，并流式渲染 Markdown 与 LaTeX 公式。输入 /fork 可并排创建分支。",
@@ -2104,6 +2123,8 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     agentToolStatusError: "失败",
     agentToolStatusDenied: "已拒绝",
     agentApprovalTitle: "权限请求",
+    agentApprovalTrustVaultMcp: "[Vault 受控 MCP 工具]",
+    agentApprovalTrustExternalHost: "[外部 Agent 主机访问]",
     agentApprovalApproveOnce: "允许本次",
     agentApprovalAllowSession: "本会话始终允许",
     agentApprovalDeny: "拒绝",
@@ -2111,6 +2132,8 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     agentCitationsHeading: "引用来源 ({count})",
     agentCitationJumpButton: "跳转到原文",
     agentUsageActualFormat: "实际消耗: {tokens} tokens · ${cost}",
+    agentUsageActualCachedFormat:
+      "实际消耗: {tokens} tokens · ${cost} · cached_tokens: {cached}",
     agentForkedBadge: "分支会话",
     agentGoalLabel: "目标",
     agentSkillsLabel: "技能",
