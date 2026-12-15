@@ -1094,6 +1094,97 @@ export function createKveriaMainHost(
           ? { manifest: activeVaultManifest, manifestPath: activeVaultPath }
           : null,
       getActiveProfile: () => store.readProfile("default"),
+      reconcileVaultForAgent: async ({ vault, targetedManifest }) => {
+        const vaultBaseDir =
+          vault.manifestPath !== null
+            ? dirname(vault.manifestPath)
+            : dirname(store.resolveVaultManifestPath(vault.manifest.id));
+        const selfWriteEntries: Array<{ filePath: string; sha256: string }> =
+          [];
+        const reconcileResult = await withVaultResources(
+          vault.manifest.id,
+          env,
+          nowIso,
+          ({ database, ledger }) => {
+            const res = reconcileVault({
+              manifest: targetedManifest,
+              database,
+              ledger,
+              vaultBaseDir,
+              env,
+              nowIso,
+            });
+            const mounts = resolveVaultMounts({
+              manifest: targetedManifest,
+              vaultBaseDir,
+              env,
+            });
+            const rootBySourceId = new Map<string, string>();
+            for (const src of mounts.sources) {
+              if (src.state === "resolved" && src.resolvedPath !== undefined) {
+                rootBySourceId.set(src.sourceRefId, src.resolvedPath);
+              }
+            }
+            for (const item of res.changes) {
+              if (item.action === "unchanged" || item.action === "retracted") {
+                continue;
+              }
+              const rootDir = rootBySourceId.get(item.sourceRefId);
+              if (rootDir === undefined) {
+                continue;
+              }
+              const locator = database.getLocatorByDocId(item.docId);
+              if (locator !== undefined) {
+                selfWriteEntries.push({
+                  filePath: join(rootDir, item.relativePath),
+                  sha256: locator.contentSha256,
+                });
+              }
+            }
+            return res;
+          },
+        );
+        for (const entry of selfWriteEntries) {
+          watcherManager.recordSelfWrite(entry.filePath, entry.sha256);
+        }
+        const changedItems = reconcileResult.changes.filter(
+          (c) => c.action !== "unchanged",
+        );
+        if (
+          !hostDisposed &&
+          activeVaultManifest?.id === vault.manifest.id &&
+          changedItems.length > 0
+        ) {
+          const ts = nowIso ? nowIso() : new Date().toISOString();
+          const timestampMs = Date.parse(ts) || Date.now();
+          const eventPayload: VaultExternalChangeEvent = {
+            vaultId: vault.manifest.id,
+            events: changedItems.map((item) => ({
+              sourceRefId: item.sourceRefId,
+              canonicalPath: item.relativePath,
+              action:
+                item.action === "added" || item.action === "restored"
+                  ? "added"
+                  : item.action === "retracted"
+                    ? "removed"
+                    : "modified",
+              osFileId: null,
+              firstTimestampMs: timestampMs,
+              lastTimestampMs: timestampMs,
+            })),
+            affectedSourceRefIds: [
+              ...new Set(changedItems.map((c) => c.sourceRefId)),
+            ],
+            reconcile: reconcileResult,
+            timestamp: ts,
+          };
+          pushToWebContents(
+            IPC_EVENT_CHANNELS.vaultExternalChange,
+            eventPayload,
+          );
+        }
+        return reconcileResult;
+      },
       ...options.agentRunnerOptions,
     });
 

@@ -73,9 +73,9 @@ describe("Episodic Memory Store (KVR-0038)", () => {
     // Re-open with full current migrations (v2 episodic backfill + v3 session_goals).
     const v2Db = await openHarnessDatabase({ filename: dbFile });
     try {
-      expect(HARNESS_SCHEMA_VERSION).toBe(3);
+      expect(HARNESS_SCHEMA_VERSION).toBe(4);
       const migrations = v2Db.getAppliedMigrations();
-      expect(migrations.map((m) => m.version)).toEqual([1, 2, 3]);
+      expect(migrations.map((m) => m.version)).toEqual([1, 2, 3, 4]);
       expect(v2Db.checkIntegrity()).toEqual({ ok: true, messages: ["ok"] });
 
       // Idempotency check: re-running migrations applies nothing.

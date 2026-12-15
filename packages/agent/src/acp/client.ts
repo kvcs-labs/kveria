@@ -20,8 +20,13 @@ import {
   type SessionNotification,
   type Stream,
 } from "@agentclientprotocol/sdk";
-import { estimateUtf8Tokens, evaluateCapabilityAccess } from "@kveria/core";
+import {
+  estimateUtf8Tokens,
+  evaluateCapabilityAccess,
+  truncateUtf8OnCharBoundary,
+} from "@kveria/core";
 import { requireNodeBuiltinModule } from "@kveria/plugin-host";
+import { resolveVaultScopedAcpCwd } from "./cwd-guard.ts";
 import {
   assertSafeLocalMcpCommand,
   buildKveriaLocalMcpServerConfig,
@@ -51,6 +56,7 @@ import {
 } from "./types.ts";
 
 const MAX_STDERR_BYTES = 4096;
+const MAX_TOOL_PREVIEW_BYTES = 512;
 const DISPOSE_SIGKILL_DELAY_MS = 250;
 const CANCEL_FLUSH_TIMEOUT_MS = 25;
 
@@ -58,6 +64,107 @@ const SECRET_REDACTION_PATTERN =
   /\b(?:sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._-]{8,})\b/gi;
 
 type AcpChildProcess = ChildProcessByStdio<Writable, Readable, Readable>;
+
+function summarizeAcpValue(value: unknown): string | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  let raw: string;
+  if (typeof value === "string") {
+    raw = value;
+  } else {
+    try {
+      raw = JSON.stringify(value);
+    } catch {
+      raw =
+        typeof value === "number" ||
+        typeof value === "boolean" ||
+        typeof value === "bigint"
+          ? String(value)
+          : "[Unserializable]";
+    }
+  }
+  const normalized = redactDiagnosticText(raw.trim());
+  if (normalized.length === 0) {
+    return undefined;
+  }
+  return truncateUtf8OnCharBoundary(normalized, MAX_TOOL_PREVIEW_BYTES);
+}
+
+function summarizeAcpToolContent(content: unknown): string | undefined {
+  if (!Array.isArray(content) || content.length === 0) {
+    return undefined;
+  }
+  const parts: string[] = [];
+  for (const item of content) {
+    if (typeof item !== "object" || item === null) {
+      continue;
+    }
+    const rec = item as Record<string, unknown>;
+    if (rec.type === "diff" && typeof rec.path === "string") {
+      parts.push(`diff:${rec.path}`);
+    } else if (rec.type === "terminal" && typeof rec.terminalId === "string") {
+      parts.push(`terminal:${rec.terminalId}`);
+    } else if (
+      rec.type === "content" &&
+      typeof rec.content === "object" &&
+      rec.content !== null
+    ) {
+      const inner = rec.content as Record<string, unknown>;
+      if (inner.type === "text" && typeof inner.text === "string") {
+        parts.push(inner.text);
+      }
+    }
+  }
+  if (parts.length === 0) {
+    return undefined;
+  }
+  return summarizeAcpValue(parts.join(" "));
+}
+
+function extractAcpToolLocations(
+  locations: unknown,
+  content: unknown,
+  existing?: readonly string[],
+): readonly string[] | undefined {
+  const seen = new Set<string>(existing ?? []);
+  let added = false;
+  if (Array.isArray(locations)) {
+    for (const loc of locations) {
+      if (
+        typeof loc === "object" &&
+        loc !== null &&
+        typeof (loc as { path?: unknown }).path === "string"
+      ) {
+        const p = (loc as { path: string }).path.trim();
+        if (p.length > 0 && !seen.has(p)) {
+          seen.add(p);
+          added = true;
+        }
+      }
+    }
+  }
+  if (Array.isArray(content)) {
+    for (const item of content) {
+      if (
+        typeof item === "object" &&
+        item !== null &&
+        (item as { type?: unknown }).type === "diff" &&
+        typeof (item as { path?: unknown }).path === "string"
+      ) {
+        const p = (item as { path: string }).path.trim();
+        if (p.length > 0 && !seen.has(p)) {
+          seen.add(p);
+          added = true;
+        }
+      }
+    }
+  }
+  if (seen.size === 0 || (!added && existing === undefined)) {
+    return existing;
+  }
+  return [...seen];
+}
 
 interface ActiveTurnState {
   readonly sessionId: SessionId;
@@ -622,12 +729,19 @@ export class KveriaAcpClient {
       );
     }
 
-    const cwd = options.cwd.trim();
+    let cwd = options.cwd.trim();
     if (cwd.length === 0 || cwd.includes("\0")) {
       throw new AcpClientError(
         "INVALID_CONFIG",
         "Session cwd must be a valid non-empty path without NUL bytes.",
       );
+    }
+    if (this.config.vaultScope !== undefined) {
+      cwd = resolveVaultScopedAcpCwd({
+        ...this.config.vaultScope,
+        env: this.config.env,
+        requestedCwd: cwd,
+      }).cwd;
     }
 
     const localMcpServer = buildKveriaLocalMcpServerConfig(
@@ -1012,6 +1126,14 @@ export class KveriaAcpClient {
       envMap,
       this.config.allowedEnvKeys,
     );
+    const resolvedCwd =
+      this.config.vaultScope !== undefined
+        ? resolveVaultScopedAcpCwd({
+            ...this.config.vaultScope,
+            env: envMap,
+            requestedCwd: this.config.cwd,
+          }).cwd
+        : this.config.cwd;
 
     const { spawn } =
       requireNodeBuiltinModule<typeof import("node:child_process")>(
@@ -1021,7 +1143,7 @@ export class KveriaAcpClient {
     try {
       child = spawn(command, args, {
         shell: false,
-        cwd: this.config.cwd,
+        cwd: resolvedCwd,
         env: sanitizedEnv,
         stdio: ["pipe", "pipe", "pipe"],
       });
@@ -1094,15 +1216,37 @@ export class KveriaAcpClient {
     ) {
       turn.thoughtChunks.push(update.content.text);
     } else if (update.sessionUpdate === "tool_call") {
+      const locations = extractAcpToolLocations(
+        update.locations,
+        update.content,
+      );
+      const inputPreview = summarizeAcpValue(update.rawInput);
+      const outputPreview =
+        summarizeAcpValue(update.rawOutput) ??
+        summarizeAcpToolContent(update.content);
       turn.toolCalls.set(update.toolCallId, {
         toolCallId: update.toolCallId,
         title: update.title,
         name: update.name ?? null,
         kind: update.kind ?? null,
         status: update.status ?? null,
+        ...(locations !== undefined ? { locations } : {}),
+        ...(inputPreview !== undefined ? { inputPreview } : {}),
+        ...(outputPreview !== undefined ? { outputPreview } : {}),
       });
     } else if (update.sessionUpdate === "tool_call_update") {
       const existing = turn.toolCalls.get(update.toolCallId);
+      const locations = extractAcpToolLocations(
+        update.locations,
+        update.content,
+        existing?.locations,
+      );
+      const inputPreview =
+        summarizeAcpValue(update.rawInput) ?? existing?.inputPreview;
+      const outputPreview =
+        summarizeAcpValue(update.rawOutput) ??
+        summarizeAcpToolContent(update.content) ??
+        existing?.outputPreview;
       turn.toolCalls.set(update.toolCallId, {
         toolCallId: update.toolCallId,
         title: update.title ?? existing?.title,
@@ -1114,6 +1258,9 @@ export class KveriaAcpClient {
           update.status !== undefined
             ? update.status
             : (existing?.status ?? null),
+        ...(locations !== undefined ? { locations } : {}),
+        ...(inputPreview !== undefined ? { inputPreview } : {}),
+        ...(outputPreview !== undefined ? { outputPreview } : {}),
       });
     } else if (update.sessionUpdate === "plan") {
       turn.plans.push({ entries: update.entries });

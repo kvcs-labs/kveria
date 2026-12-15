@@ -4,7 +4,7 @@ import type { VaultMigration } from "../storage/vault-schema.ts";
 export type HarnessMigration = VaultMigration;
 
 /** Current target schema version for Vault-scoped `harness.sqlite` databases. */
-export const HARNESS_SCHEMA_VERSION = 3;
+export const HARNESS_SCHEMA_VERSION = 4;
 
 /**
  * Ordered forward-only migrations applied to `harness.sqlite`.
@@ -446,6 +446,21 @@ export const HARNESS_MIGRATIONS: readonly HarnessMigration[] = [
       );`,
       `CREATE INDEX IF NOT EXISTS idx_session_goals_status
         ON session_goals(status, updated_at DESC);`,
+    ],
+  },
+  {
+    version: 4,
+    name: "acp_turn_unification_and_billing",
+    upSql: [
+      `ALTER TABLE turns ADD COLUMN runtime_kind TEXT NOT NULL DEFAULT 'builtin';`,
+      `ALTER TABLE turns ADD COLUMN adapter_id TEXT;`,
+      `ALTER TABLE turns ADD COLUMN billing_mode TEXT;`,
+      `ALTER TABLE turns ADD COLUMN usage_json TEXT NOT NULL DEFAULT '{}';`,
+      `CREATE INDEX IF NOT EXISTS idx_turns_runtime_kind
+        ON turns(session_id, runtime_kind, created_at);`,
+      `ALTER TABLE tool_calls ADD COLUMN runtime_kind TEXT NOT NULL DEFAULT 'builtin';`,
+      `CREATE INDEX IF NOT EXISTS idx_tool_calls_runtime_kind
+        ON tool_calls(session_id, runtime_kind, created_at);`,
     ],
   },
 ];

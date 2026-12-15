@@ -1,5 +1,12 @@
 import { isAbsolute } from "node:path";
-import type { AgentApprovalDecision, AgentStreamEvent } from "@kveria/agent";
+import {
+  AcpClientError,
+  validateAcpRegistryEntry,
+  type AcpRegistryEntry,
+  type AgentApprovalDecision,
+  type AgentStreamEvent,
+  type InteractiveAgentKind,
+} from "@kveria/agent";
 import {
   isSafeRasterImageDataUrl,
   isValidAccentSeed,
@@ -12,6 +19,7 @@ import {
   type AccentSeedId,
   type AgentProviderConfig,
   type AgentProviderKind,
+  type CapabilityGrantMode,
   type CornerStyle,
   type EditorDefaultViewMode,
   type ExplorerViewMode,
@@ -54,6 +62,7 @@ import type {
 import type { KvcsQcceQueryResult, VaultCoverageTier } from "@kveria/retrieval";
 import type {
   CoalescedFilesystemEvent,
+  ContextRefRecord,
   DecisionRecord,
   DoctorReport,
   EpisodicTimelineEntry,
@@ -3797,13 +3806,28 @@ export function validateVaultGrepRequest(payload: unknown): VaultGrepRequest {
   };
 }
 
+/** External ACP adapter configuration accepted by `kveria:agent:startRun`. */
+export interface AgentStartRunAcpConfig {
+  readonly adapterId?: string;
+  readonly adapter?: AcpRegistryEntry;
+  readonly cwd?: string;
+  readonly vaultWriteGrant?: CapabilityGrantMode;
+  readonly mcpReadOnly?: boolean;
+  readonly maxRevealOrdinal?: number | null;
+  readonly asOf?: string | null;
+  readonly allowedSourceRefIds?: readonly string[];
+  readonly allowedEnvKeys?: readonly string[];
+}
+
 /** Request payload accepted by `kveria:agent:startRun`. */
 export interface AgentStartRunRequest {
   readonly vaultId?: string;
   readonly sessionId?: string;
   readonly title?: string;
   readonly question: string;
+  readonly runtimeKind?: InteractiveAgentKind;
   readonly provider?: AgentProviderConfig;
+  readonly acp?: AgentStartRunAcpConfig;
   readonly maxOutputTokens?: number;
   readonly temperature?: number;
   readonly allowDegradedFallback?: boolean;
@@ -3862,6 +3886,9 @@ export interface AgentSessionSummary {
   readonly vaultId: string;
   readonly title: string;
   readonly runtimeKind: string;
+  readonly runtimeKinds?: readonly string[];
+  readonly turnCount?: number;
+  readonly forkedFromSessionId?: string | null;
   readonly headTurnId: string | null;
   readonly pinnedPromptRevisionSha256: string | null;
   readonly createdAt: string;
@@ -3891,6 +3918,7 @@ export interface AgentGetSessionHistoryResult {
   readonly decisions: readonly DecisionRecord[];
   readonly toolCalls: readonly ToolCallRecord[];
   readonly entries: readonly EpisodicTimelineEntry[];
+  readonly contextRefs?: readonly ContextRefRecord[];
   readonly activeRun?: {
     readonly runId: string;
     readonly status: "running" | "awaiting_approval";
@@ -3920,6 +3948,66 @@ const VALID_AGENT_PROVIDER_KINDS: ReadonlySet<string> = new Set([
   "intranet",
   "local",
 ]);
+const VALID_AGENT_RUNTIME_KINDS: ReadonlySet<string> = new Set([
+  "builtin",
+  "acp",
+]);
+const VALID_ACP_DEPLOYMENTS: ReadonlySet<string> = new Set([
+  "cloud-subscription",
+  "intranet-only",
+  "local-only",
+]);
+const VALID_ACP_AUTH_MODES: ReadonlySet<string> = new Set([
+  "external-subscription",
+  "local-or-subscription",
+  "intranet-token",
+  "none",
+]);
+const VALID_GRANT_MODES: ReadonlySet<string> = new Set([
+  "allow",
+  "prompt",
+  "deny",
+]);
+const ACP_AS_OF_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const MAX_ACP_ARRAY_ITEMS = 256;
+
+function isValidCalendarDate(dateStr: string): boolean {
+  const match = ACP_AS_OF_DATE_RE.exec(dateStr);
+  if (match === null) {
+    return false;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    return false;
+  }
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  return (
+    probe.getUTCFullYear() === year &&
+    probe.getUTCMonth() === month - 1 &&
+    probe.getUTCDate() === day
+  );
+}
+
+function assertBoundedArray(
+  raw: unknown,
+  fieldPath: string,
+  channel: string,
+  mustBeStringsMsg: string,
+): readonly unknown[] {
+  if (!Array.isArray(raw)) {
+    throw new IpcProtocolError("INVALID_PAYLOAD", mustBeStringsMsg, channel);
+  }
+  if (raw.length > MAX_ACP_ARRAY_ITEMS) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${fieldPath} exceeds maximum length of ${MAX_ACP_ARRAY_ITEMS}.`,
+      channel,
+    );
+  }
+  return raw as readonly unknown[];
+}
 const FORBIDDEN_CREDENTIAL_SECRET_KEY_RE =
   /^(?:api[_-]?key|secret|client[_-]?secret|token|access[_-]?token|refresh[_-]?token|password|passwd|passphrase|private[_-]?key|authorization)$/i;
 
@@ -4106,6 +4194,218 @@ function validateAgentProviderConfig(
   };
 }
 
+function validateAcpAdapterEntry(
+  rawAdapter: unknown,
+  channel: string,
+): AcpRegistryEntry {
+  const rec = assertPlainObject(rawAdapter, channel);
+  const id = requireNonEmptyString(rec, "id", channel);
+  const displayName = requireNonEmptyString(rec, "displayName", channel);
+  const command = requireNonEmptyString(rec, "command", channel);
+  const deployment = requireNonEmptyString(rec, "deployment", channel);
+  if (!VALID_ACP_DEPLOYMENTS.has(deployment)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Unsupported acp.adapter.deployment: "${deployment}".`,
+      channel,
+    );
+  }
+  const authMode = requireNonEmptyString(rec, "authMode", channel);
+  if (!VALID_ACP_AUTH_MODES.has(authMode)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Unsupported acp.adapter.authMode: "${authMode}".`,
+      channel,
+    );
+  }
+  const rawArgs = assertBoundedArray(
+    rec.args,
+    "acp.adapter.args",
+    channel,
+    "acp.adapter.args must be an array of strings.",
+  );
+  const args: string[] = [];
+  for (let i = 0; i < rawArgs.length; i += 1) {
+    const val = rawArgs[i];
+    if (typeof val !== "string") {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `acp.adapter.args[${i}] must be a string.`,
+        channel,
+      );
+    }
+    args.push(val);
+  }
+  let alternateCommands: readonly string[] | undefined;
+  if (rec.alternateCommands !== undefined) {
+    const rawAlts = assertBoundedArray(
+      rec.alternateCommands,
+      "acp.adapter.alternateCommands",
+      channel,
+      "acp.adapter.alternateCommands must be an array of strings.",
+    );
+    const alts: string[] = [];
+    for (let i = 0; i < rawAlts.length; i += 1) {
+      const val = rawAlts[i];
+      if (typeof val !== "string") {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          `acp.adapter.alternateCommands[${i}] must be a string.`,
+          channel,
+        );
+      }
+      alts.push(val);
+    }
+    alternateCommands = alts;
+  }
+  const official = optionalBoolean(rec, "official", channel);
+  const description = optionalNonEmptyString(rec, "description", channel);
+  try {
+    return validateAcpRegistryEntry({
+      id,
+      displayName,
+      command,
+      ...(alternateCommands !== undefined ? { alternateCommands } : {}),
+      args,
+      deployment: deployment as AcpRegistryEntry["deployment"],
+      authMode: authMode as AcpRegistryEntry["authMode"],
+      ...(official !== undefined ? { official } : {}),
+      ...(description !== undefined ? { description } : {}),
+    });
+  } catch (error: unknown) {
+    if (error instanceof AcpClientError) {
+      throw new IpcProtocolError("INVALID_PAYLOAD", error.message, channel);
+    }
+    throw error;
+  }
+}
+
+function validateAgentStartRunAcpConfig(
+  rawAcp: unknown,
+  channel: string,
+): AgentStartRunAcpConfig {
+  const rec = assertPlainObject(rawAcp, channel);
+  const adapterId =
+    rec.adapterId !== undefined
+      ? requireScopedIdentifier(rec, "adapterId", AGENT_PROVIDER_ID_RE, channel)
+      : undefined;
+  const adapter =
+    rec.adapter !== undefined
+      ? validateAcpAdapterEntry(rec.adapter, channel)
+      : undefined;
+  const cwd = optionalNonEmptyString(rec, "cwd", channel);
+  if (cwd !== undefined) {
+    assertNoControlOrNul(cwd, "acp.cwd", channel);
+    if (cwd.split(/[\\/]+/).includes("..")) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "acp.cwd must not contain '..' traversal segments.",
+        channel,
+      );
+    }
+  }
+  let vaultWriteGrant: CapabilityGrantMode | undefined;
+  if (rec.vaultWriteGrant !== undefined) {
+    const rawGrant = requireNonEmptyString(rec, "vaultWriteGrant", channel);
+    if (!VALID_GRANT_MODES.has(rawGrant)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Unsupported acp.vaultWriteGrant: "${rawGrant}".`,
+        channel,
+      );
+    }
+    vaultWriteGrant = rawGrant as CapabilityGrantMode;
+  }
+  const mcpReadOnly = optionalBoolean(rec, "mcpReadOnly", channel);
+  let maxRevealOrdinal: number | null | undefined;
+  if (rec.maxRevealOrdinal !== undefined) {
+    if (rec.maxRevealOrdinal === null) {
+      maxRevealOrdinal = null;
+    } else {
+      maxRevealOrdinal = optionalBoundedInt(
+        rec,
+        "maxRevealOrdinal",
+        0,
+        Number.MAX_SAFE_INTEGER,
+        channel,
+      );
+    }
+  }
+  let asOf: string | null | undefined;
+  if (rec.asOf !== undefined) {
+    if (rec.asOf === null) {
+      asOf = null;
+    } else {
+      const dateStr = requireNonEmptyString(rec, "asOf", channel);
+      if (!isValidCalendarDate(dateStr)) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          'acp.asOf must be a valid calendar date matching "YYYY-MM-DD".',
+          channel,
+        );
+      }
+      asOf = dateStr;
+    }
+  }
+  let allowedSourceRefIds: readonly string[] | undefined;
+  if (rec.allowedSourceRefIds !== undefined) {
+    const rawSourceIds = assertBoundedArray(
+      rec.allowedSourceRefIds,
+      "acp.allowedSourceRefIds",
+      channel,
+      "acp.allowedSourceRefIds must be an array of strings.",
+    );
+    const list: string[] = [];
+    for (let i = 0; i < rawSourceIds.length; i += 1) {
+      const val = rawSourceIds[i];
+      if (typeof val !== "string" || !AGENT_SESSION_ID_RE.test(val.trim())) {
+        throw new IpcProtocolError(
+          "INVALID_IDENTIFIER",
+          `Invalid acp.allowedSourceRefIds[${i}].`,
+          channel,
+        );
+      }
+      list.push(val.trim());
+    }
+    allowedSourceRefIds = list;
+  }
+  let allowedEnvKeys: readonly string[] | undefined;
+  if (rec.allowedEnvKeys !== undefined) {
+    const rawEnvKeys = assertBoundedArray(
+      rec.allowedEnvKeys,
+      "acp.allowedEnvKeys",
+      channel,
+      "acp.allowedEnvKeys must be an array of strings.",
+    );
+    const list: string[] = [];
+    for (let i = 0; i < rawEnvKeys.length; i += 1) {
+      const val = rawEnvKeys[i];
+      if (typeof val !== "string" || val.trim().length === 0) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          `acp.allowedEnvKeys[${i}] must be a non-empty string.`,
+          channel,
+        );
+      }
+      assertNoControlOrNul(val, `acp.allowedEnvKeys[${i}]`, channel);
+      list.push(val.trim());
+    }
+    allowedEnvKeys = list;
+  }
+
+  return {
+    ...(adapterId !== undefined ? { adapterId } : {}),
+    ...(adapter !== undefined ? { adapter } : {}),
+    ...(cwd !== undefined ? { cwd } : {}),
+    ...(vaultWriteGrant !== undefined ? { vaultWriteGrant } : {}),
+    ...(mcpReadOnly !== undefined ? { mcpReadOnly } : {}),
+    ...(maxRevealOrdinal !== undefined ? { maxRevealOrdinal } : {}),
+    ...(asOf !== undefined ? { asOf } : {}),
+    ...(allowedSourceRefIds !== undefined ? { allowedSourceRefIds } : {}),
+    ...(allowedEnvKeys !== undefined ? { allowedEnvKeys } : {}),
+  };
+}
+
 /**
  * Validates payload for `kveria:agent:startRun`.
  *
@@ -4166,9 +4466,26 @@ export function validateAgentStartRunRequest(
     );
   }
 
+  let runtimeKind: InteractiveAgentKind | undefined;
+  if (record.runtimeKind !== undefined) {
+    const rawKind = requireNonEmptyString(record, "runtimeKind", channel);
+    if (!VALID_AGENT_RUNTIME_KINDS.has(rawKind)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Unsupported runtimeKind: "${rawKind}".`,
+        channel,
+      );
+    }
+    runtimeKind = rawKind as InteractiveAgentKind;
+  }
+
   const provider =
     record.provider !== undefined
       ? validateAgentProviderConfig(record.provider, channel)
+      : undefined;
+  const acp =
+    record.acp !== undefined
+      ? validateAgentStartRunAcpConfig(record.acp, channel)
       : undefined;
   const maxOutputTokens = optionalBoundedInt(
     record,
@@ -4268,7 +4585,9 @@ export function validateAgentStartRunRequest(
     ...(sessionId !== undefined ? { sessionId } : {}),
     ...(title !== undefined ? { title } : {}),
     question: rawQuestion,
+    ...(runtimeKind !== undefined ? { runtimeKind } : {}),
     ...(provider !== undefined ? { provider } : {}),
+    ...(acp !== undefined ? { acp } : {}),
     ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
     ...(temperature !== undefined ? { temperature } : {}),
     ...(allowDegradedFallback !== undefined ? { allowDegradedFallback } : {}),

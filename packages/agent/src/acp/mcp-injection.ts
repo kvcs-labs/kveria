@@ -1,5 +1,5 @@
 import type { EnvVariable, McpServerStdio } from "@agentclientprotocol/sdk";
-import type { EnvMap } from "@kveria/core";
+import { scrubSubprocessEnv, type EnvMap } from "@kveria/core";
 import { assertSafeAcpArgs, assertSafeAcpCommand } from "./registry.ts";
 import {
   AcpClientError,
@@ -18,21 +18,6 @@ const DISALLOWED_RUNNER_BASENAMES = new Set([
   "bunx.cmd",
   "bunx.exe",
 ]);
-
-const DEFAULT_ALLOWED_ENV_KEYS = new Set([
-  "KVERIA_CONFIG_PATH",
-  "KVERIA_VAULT_PATH",
-  "KVERIA_DATA_PATH",
-  "KVERIA_STATE_PATH",
-  "KVERIA_CACHE_PATH",
-  "PATH",
-  "HOME",
-  "LANG",
-  "LC_ALL",
-]);
-
-const SECRET_ENV_KEY_PATTERN =
-  /(?:^|_)(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|CREDENTIAL|CREDENTIALS|AUTH_KEY|COOKIE)(?:$|_)/i;
 
 /** Canonical ACP server name assigned to the auto-injected Kveria Local MCP Server. */
 export const KVERIA_LOCAL_MCP_SERVER_NAME = "kveria-local-mcp";
@@ -53,22 +38,10 @@ function isValidCalendarDate(dateStr: string): boolean {
   );
 }
 
-function isAllowedEnvKey(
-  key: string,
-  extraAllowed: ReadonlySet<string>,
-): boolean {
-  if (SECRET_ENV_KEY_PATTERN.test(key)) {
-    return false;
-  }
-  if (DEFAULT_ALLOWED_ENV_KEYS.has(key) || key.startsWith("XDG_")) {
-    return true;
-  }
-  return extraAllowed.has(key);
-}
-
 /**
  * Filters a raw environment map down to safe Kveria/XDG/POSIX variables plus
- * explicitly allowlisted non-secret keys, scrubbing API keys and tokens per K-10.
+ * explicitly allowlisted non-secret keys, scrubbing API keys and tokens per K-10
+ * via `@kveria/core`'s `scrubSubprocessEnv` (`allowAllowlistedSecrets: false`).
  *
  * Time Complexity: O(E), where E is the number of entries in `env`.
  * Space Complexity: O(E).
@@ -81,21 +54,10 @@ export function buildSanitizedSubprocessEnv(
   env: EnvMap = process.env,
   allowedEnvKeys: readonly string[] = [],
 ): Record<string, string> {
-  const extraAllowed = new Set(
-    allowedEnvKeys.map((key) => key.trim()).filter((key) => key.length > 0),
-  );
-  const sanitized: Record<string, string> = {};
-
-  for (const [key, value] of Object.entries(env)) {
-    if (value === undefined || value.includes("\0")) {
-      continue;
-    }
-    if (isAllowedEnvKey(key, extraAllowed)) {
-      sanitized[key] = value;
-    }
-  }
-
-  return sanitized;
+  return scrubSubprocessEnv(env, {
+    allowedEnvKeys,
+    allowAllowlistedSecrets: false,
+  });
 }
 
 /**

@@ -109,7 +109,7 @@ describe("Vault Harness SQLite & Content-Addressed Blob Store", () => {
       expect(fkRows[0]?.foreign_keys).toBe(1);
 
       expect(db.getAppliedMigrations()).toHaveLength(HARNESS_MIGRATIONS.length);
-      expect(HARNESS_SCHEMA_VERSION).toBe(3);
+      expect(HARNESS_SCHEMA_VERSION).toBe(4);
       expect(db.getAppliedMigrations().at(-1)?.version).toBe(
         HARNESS_SCHEMA_VERSION,
       );
@@ -770,7 +770,7 @@ console.log(JSON.stringify({ driver: db.driver, docs: docs.length }));
   test("supports renameSession and v3 session_goals CRUD with cascade cleanup", async () => {
     const db = await openHarnessDatabase({ filename: ":memory:" });
     try {
-      expect(HARNESS_SCHEMA_VERSION).toBe(3);
+      expect(HARNESS_SCHEMA_VERSION).toBe(4);
       db.createSession({
         id: "s-goal",
         vaultId: "vault-goal",
@@ -792,7 +792,7 @@ console.log(JSON.stringify({ driver: db.driver, docs: docs.length }));
       expect(db.getSessionGoal("s-goal")).toBeUndefined();
       const goal = db.upsertSessionGoal({
         sessionId: "s-goal",
-        objective: "Verify HARNESS_SCHEMA_VERSION = 3",
+        objective: "Verify HARNESS_SCHEMA_VERSION = 4",
         checklist: [
           { id: "c1", label: "Create migration", done: true },
           { id: "c2", label: "Run tests", done: false },
@@ -805,7 +805,7 @@ console.log(JSON.stringify({ driver: db.driver, docs: docs.length }));
         createdAt: "2026-12-14T10:02:00.000Z",
         updatedAt: "2026-12-14T10:02:00.000Z",
       });
-      expect(goal.objective).toBe("Verify HARNESS_SCHEMA_VERSION = 3");
+      expect(goal.objective).toBe("Verify HARNESS_SCHEMA_VERSION = 4");
       expect(goal.checklist).toHaveLength(2);
       expect(goal.maxTurns).toBe(5);
       expect(goal.maxCostUsd).toBe(0.25);

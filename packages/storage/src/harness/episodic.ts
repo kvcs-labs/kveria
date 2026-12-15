@@ -3,6 +3,7 @@ import type { SqliteRow, SqliteValue } from "../storage/sqlite-adapter.ts";
 import { buildSafeFtsQuery } from "../storage/vault-database.ts";
 import { normalizeSha256Hex } from "./blob-store.ts";
 import type {
+  HarnessBillingMode,
   HarnessDatabase,
   HarnessSessionRecord,
   HarnessTurnRecord,
@@ -54,6 +55,10 @@ export interface RecordTurnEpisodeInput {
   readonly sessionId: string;
   readonly parentId?: string | null;
   readonly role: HarnessTurnRole;
+  readonly runtimeKind?: string;
+  readonly adapterId?: string | null;
+  readonly billingMode?: HarnessBillingMode | null;
+  readonly usage?: Readonly<Record<string, unknown>>;
   readonly contentPreview?: string;
   readonly contentBlobSha256?: string | null;
   readonly contentByteLength?: number;
@@ -103,6 +108,7 @@ export interface ToolCallRecord {
   readonly sessionId: string;
   readonly turnId: string;
   readonly agentId: string | null;
+  readonly runtimeKind: string;
   readonly toolName: string;
   readonly callId: string;
   readonly status: ToolCallStatus;
@@ -123,6 +129,7 @@ export interface RecordToolCallInput {
   readonly sessionId: string;
   readonly turnId: string;
   readonly agentId?: string | null;
+  readonly runtimeKind?: string;
   readonly toolName: string;
   readonly callId: string;
   readonly status: ToolCallStatus;
@@ -767,6 +774,11 @@ export function createEpisodicMemoryStore(
     );
   };
 
+  const hasToolCallRuntimeKindColumn = (): boolean =>
+    adapter
+      .pragma<{ name: string }>("table_info(tool_calls)")
+      .some((col) => col.name === "runtime_kind");
+
   const redactTurnRecord = (turn: HarnessTurnRecord): HarnessTurnRecord => {
     if (!redactOnQuery) {
       return turn;
@@ -782,6 +794,7 @@ export function createEpisodicMemoryStore(
           ? null
           : redactSecretsAndPaths(turn.zone2Snapshot, redactionOptions),
       touchedPaths: maybeRedactPaths(turn.touchedPaths, true),
+      usage: redactMetadataRecord(turn.usage, redactionOptions),
       metadata: redactMetadataRecord(turn.metadata, redactionOptions),
     };
   };
@@ -984,6 +997,10 @@ export function createEpisodicMemoryStore(
       sessionId: String(row.session_id),
       turnId: String(row.turn_id),
       agentId: row.agent_id === null ? null : String(row.agent_id),
+      runtimeKind:
+        typeof row.runtime_kind === "string" && row.runtime_kind.length > 0
+          ? row.runtime_kind
+          : "builtin",
       toolName: String(row.tool_name),
       callId: String(row.call_id),
       status: String(row.status) as ToolCallStatus,
@@ -1339,12 +1356,22 @@ export function createEpisodicMemoryStore(
           : redactOnWrite
             ? redactMetadataRecord(input.metadata, redactionOptions)
             : input.metadata;
+      const usage =
+        input.usage === undefined
+          ? undefined
+          : redactOnWrite
+            ? redactMetadataRecord(input.usage, redactionOptions)
+            : input.usage;
 
       const created = harnessDb.appendTurn({
         id,
         sessionId: input.sessionId,
         parentId: input.parentId,
         role: input.role,
+        runtimeKind: input.runtimeKind,
+        adapterId: input.adapterId,
+        billingMode: input.billingMode,
+        usage,
         contentPreview,
         contentBlobSha256: input.contentBlobSha256,
         contentByteLength: input.contentByteLength,
@@ -1447,6 +1474,10 @@ export function createEpisodicMemoryStore(
         input.agentId === undefined || input.agentId === null
           ? null
           : assertNonEmpty(input.agentId, "agentId");
+      const runtimeKind =
+        input.runtimeKind === undefined
+          ? "builtin"
+          : assertNonEmpty(input.runtimeKind, "runtimeKind");
       const toolName = assertNonEmpty(input.toolName, "toolName");
       const callId = assertNonEmpty(input.callId, "callId");
       const durationMs = validateNonNegativeInt(
@@ -1488,41 +1519,81 @@ export function createEpisodicMemoryStore(
       return adapter.transaction(() => {
         assertTurnBelongsToSession(sessionId, turnId);
 
-        adapter
-          .prepare(
-            `INSERT INTO tool_calls (
-               id,
-               session_id,
-               turn_id,
-               agent_id,
-               tool_name,
-               call_id,
-               status,
-               duration_ms,
-               input_preview,
-               output_preview,
-               blob_sha256,
-               error_code,
-               metadata_json,
-               created_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .run(
-            id,
-            sessionId,
-            turnId,
-            agentId,
-            toolName,
-            callId,
-            input.status,
-            durationMs,
-            inputPreview,
-            outputPreview,
-            blobSha256,
-            errorCode,
-            JSON.stringify(metadata),
-            createdAt,
-          );
+        if (hasToolCallRuntimeKindColumn()) {
+          adapter
+            .prepare(
+              `INSERT INTO tool_calls (
+                 id,
+                 session_id,
+                 turn_id,
+                 agent_id,
+                 runtime_kind,
+                 tool_name,
+                 call_id,
+                 status,
+                 duration_ms,
+                 input_preview,
+                 output_preview,
+                 blob_sha256,
+                 error_code,
+                 metadata_json,
+                 created_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .run(
+              id,
+              sessionId,
+              turnId,
+              agentId,
+              runtimeKind,
+              toolName,
+              callId,
+              input.status,
+              durationMs,
+              inputPreview,
+              outputPreview,
+              blobSha256,
+              errorCode,
+              JSON.stringify(metadata),
+              createdAt,
+            );
+        } else {
+          adapter
+            .prepare(
+              `INSERT INTO tool_calls (
+                 id,
+                 session_id,
+                 turn_id,
+                 agent_id,
+                 tool_name,
+                 call_id,
+                 status,
+                 duration_ms,
+                 input_preview,
+                 output_preview,
+                 blob_sha256,
+                 error_code,
+                 metadata_json,
+                 created_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .run(
+              id,
+              sessionId,
+              turnId,
+              agentId,
+              toolName,
+              callId,
+              input.status,
+              durationMs,
+              inputPreview,
+              outputPreview,
+              blobSha256,
+              errorCode,
+              JSON.stringify(metadata),
+              createdAt,
+            );
+        }
 
         insertEpisodeLinks(
           sessionId,
