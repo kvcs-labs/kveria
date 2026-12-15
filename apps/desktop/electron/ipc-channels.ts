@@ -33,6 +33,8 @@ export const IPC_CHANNELS = {
   pluginDisable: "kveria:plugin:disable",
   pluginGrantCapabilities: "kveria:plugin:grantCapabilities",
   pluginRetry: "kveria:plugin:retry",
+  pluginGetContributions: "kveria:plugin:getContributions",
+  pluginRenderFileViewer: "kveria:plugin:renderFileViewer",
   dialogOpenPath: "kveria:dialog:openPath",
   profileGet: "kveria:profile:get",
   profileUpdate: "kveria:profile:update",

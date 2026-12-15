@@ -662,6 +662,147 @@ export interface BridgePluginActionResult {
   readonly plugin: BridgePluginListItem;
 }
 
+/** UI mirror of a plugin `LlmProvider` contribution. */
+export interface PluginLlmProviderContributionUi {
+  readonly id: string;
+  readonly label: string;
+  readonly kind?: "local" | "intranet" | "cloud";
+  readonly baseUrl?: string;
+  readonly models: readonly string[];
+  readonly method?: string;
+}
+
+/** UI mirror of a plugin `FileViewer / CustomPanel` contribution. */
+export interface PluginFileViewerContributionUi {
+  readonly id: string;
+  readonly label: string;
+  readonly extensions: readonly string[];
+  readonly panelKind: "file-viewer" | "custom-panel";
+  readonly readOnly?: boolean;
+  readonly method?: string;
+}
+
+/** UI mirror of a plugin `Ingestor` contribution. */
+export interface PluginIngestorContributionUi {
+  readonly id: string;
+  readonly label?: string;
+  readonly extensions: readonly string[];
+  readonly mediaTypes: readonly string[];
+}
+
+/** UI mirror of a plugin `Tool` contribution. */
+export interface PluginToolContributionUi {
+  readonly name: string;
+  readonly description: string;
+  readonly requiredCapabilities: readonly string[];
+}
+
+/** Active plugin `LlmProvider` entry returned by `getActivePluginContributions`. */
+export interface ActivePluginLlmProviderEntryUi {
+  readonly pluginId: string;
+  readonly pluginName: string;
+  readonly pluginVersion: string;
+  readonly runtime: PluginRuntimeKind;
+  readonly provider: PluginLlmProviderContributionUi;
+  readonly offlineMode: boolean;
+}
+
+/** Active plugin `FileViewer` entry returned by `getActivePluginContributions`. */
+export interface ActivePluginFileViewerEntryUi {
+  readonly pluginId: string;
+  readonly pluginName: string;
+  readonly pluginVersion: string;
+  readonly runtime: PluginRuntimeKind;
+  readonly viewer: PluginFileViewerContributionUi;
+  readonly allowedSourceRefIds?: readonly string[];
+}
+
+/** Active plugin `Ingestor` entry returned by `getActivePluginContributions`. */
+export interface ActivePluginIngestorEntryUi {
+  readonly pluginId: string;
+  readonly pluginName: string;
+  readonly pluginVersion: string;
+  readonly runtime: PluginRuntimeKind;
+  readonly ingestor: PluginIngestorContributionUi;
+  readonly allowedSourceRefIds?: readonly string[];
+}
+
+/** Active plugin `Tool` entry returned by `getActivePluginContributions`. */
+export interface ActivePluginToolEntryUi {
+  readonly pluginId: string;
+  readonly pluginName: string;
+  readonly pluginVersion: string;
+  readonly runtime: PluginRuntimeKind;
+  readonly tool: PluginToolContributionUi;
+  readonly grantedCapabilities: readonly string[];
+  readonly allowedSourceRefIds?: readonly string[];
+}
+
+/** Aggregated active plugin contributions catalog exposed to the workbench. */
+export interface ActivePluginContributionsUi {
+  readonly llmProviders: readonly ActivePluginLlmProviderEntryUi[];
+  readonly fileViewers: readonly ActivePluginFileViewerEntryUi[];
+  readonly ingestors: readonly ActivePluginIngestorEntryUi[];
+  readonly tools: readonly ActivePluginToolEntryUi[];
+}
+
+/** Hint describing an installed but inactive or confined plugin viewer. */
+export interface PluginViewerAvailabilityHintUi {
+  readonly pluginId: string;
+  readonly pluginName: string;
+  readonly viewerId: string;
+  readonly viewerLabel: string;
+  readonly extensions: readonly string[];
+  readonly state: "disabled" | "pending-consent" | "active" | "error";
+  readonly reason: "disabled" | "pending-consent" | "error" | "source-confined";
+  readonly errorMessage?: string;
+}
+
+/** Recursive node in a sanitized `"structured-tree"` viewer payload. */
+export interface PluginStructuredTreeNodeUi {
+  readonly id: string;
+  readonly label: string;
+  readonly detail?: string;
+  readonly children?: readonly PluginStructuredTreeNodeUi[];
+}
+
+/** Sanitized viewer payload returned by `renderPluginFileViewer`. */
+export type PluginViewerRenderPayloadUi =
+  | {
+      readonly kind: "markdown";
+      readonly title?: string;
+      readonly markdown: string;
+      readonly summary?: string;
+    }
+  | {
+      readonly kind: "svg-scene";
+      readonly title?: string;
+      readonly svg: string;
+      readonly width?: number;
+      readonly height?: number;
+      readonly summary?: string;
+    }
+  | {
+      readonly kind: "structured-tree";
+      readonly title?: string;
+      readonly root: PluginStructuredTreeNodeUi;
+      readonly summary?: string;
+    }
+  | {
+      readonly kind: "text";
+      readonly title?: string;
+      readonly text: string;
+      readonly summary?: string;
+    };
+
+/** Response returned by `renderPluginFileViewer`. */
+export interface PluginRenderFileViewerResultUi {
+  readonly pluginId: string;
+  readonly viewerId: string;
+  readonly panelKind: "file-viewer" | "custom-panel";
+  readonly payload: PluginViewerRenderPayloadUi;
+}
+
 /** Six navigation sections rendered inside `SettingsDialog`. */
 export type SettingsSectionId =
   "appearance" | "editor" | "hotkeys" | "privacy" | "plugins" | "hardware";
@@ -1456,6 +1597,23 @@ export interface KveriaRendererBridge {
     readonly pluginId: string;
     readonly profileId?: string;
   }) => Promise<BridgePluginActionResult>;
+  readonly getActivePluginContributions?: (request?: {
+    readonly vaultId?: string;
+    readonly extension?: string;
+    readonly sourceRefId?: string;
+  }) => Promise<{
+    readonly vaultId?: string;
+    readonly catalog: ActivePluginContributionsUi;
+    readonly viewerHints: readonly PluginViewerAvailabilityHintUi[];
+  }>;
+  readonly renderPluginFileViewer?: (request: {
+    readonly pluginId: string;
+    readonly viewerId: string;
+    readonly filePath: string;
+    readonly vaultId?: string;
+    readonly sourceRefId?: string;
+    readonly timeoutMs?: number;
+  }) => Promise<PluginRenderFileViewerResultUi>;
   readonly openPty?: (request: {
     readonly command: string;
     readonly args?: readonly string[];

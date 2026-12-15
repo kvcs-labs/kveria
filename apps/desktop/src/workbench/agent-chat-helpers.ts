@@ -6,6 +6,7 @@ import type {
 import { utf8ByteLength } from "@kveria/editor";
 import { isLocalProviderEndpoint } from "./qcce-helpers.ts";
 import type {
+  ActivePluginContributionsUi,
   AgentChatCitationItem,
   AgentChatCostEstimate,
   AgentRuntimePreference,
@@ -114,6 +115,9 @@ export interface AgentProviderPreset {
   readonly baseUrl: string;
   readonly runtime: AgentRuntimePreference;
   readonly isLocalFree: boolean;
+  readonly pluginId?: string;
+  readonly pluginProviderId?: string;
+  readonly pluginName?: string;
 }
 
 /** Built-in provider presets available before custom profile providers are configured. */
@@ -272,34 +276,95 @@ export function parseAgentSlashCommand(
   };
 }
 
+function buildSafePluginProviderPresetId(
+  pluginId: string,
+  providerId: string,
+  model: string,
+  existingIds: ReadonlySet<string>,
+): string {
+  const shortPlugin = (pluginId.split(".").pop() ?? pluginId)
+    .replace(/[^a-zA-Z0-9._:-]/g, "-")
+    .slice(0, 18);
+  const safeProvider = providerId
+    .replace(/[^a-zA-Z0-9._:-]/g, "-")
+    .slice(0, 18);
+  const safeModel = model.replace(/[^a-zA-Z0-9._:-]/g, "-").slice(0, 20);
+  const base = `plg:${shortPlugin}:${safeProvider}:${safeModel}`.slice(0, 60);
+  let candidate = base;
+  let counter = 2;
+  while (existingIds.has(candidate)) {
+    candidate = `${base.slice(0, 56)}-${counter}`;
+    counter += 1;
+  }
+  return candidate;
+}
+
 /**
- * Builds the combined list of available provider presets from built-in defaults
- * plus any configured `ProfileConfig.providers`.
+ * Builds the combined list of available provider presets from built-in defaults,
+ * configured `ProfileConfig.providers`, and active plugin `LlmProvider` entries.
  *
  * @param profile Active user profile, if loaded.
+ * @param pluginContributions Optional active plugin contribution catalog.
  * @returns Ordered readonly array of `AgentProviderPreset` entries.
  */
 export function resolveAgentProviderPresets(
   profile: ProfileConfig | null,
+  pluginContributions?: ActivePluginContributionsUi | null,
 ): readonly AgentProviderPreset[] {
   const presets: AgentProviderPreset[] = [...DEFAULT_AGENT_PROVIDER_PRESETS];
-  if (profile === null) {
-    return presets;
+  const seenIds = new Set(presets.map((item) => item.id));
+
+  if (profile !== null) {
+    for (const binding of profile.providers) {
+      const isLocal = isLocalProviderEndpoint(binding.endpointUrl);
+      if (!seenIds.has(binding.id)) {
+        seenIds.add(binding.id);
+        presets.push({
+          id: binding.id,
+          label: `${binding.id} (${binding.modelId})`,
+          kind: isLocal ? "local" : "cloud",
+          model: binding.modelId,
+          baseUrl: binding.endpointUrl,
+          runtime: binding.kind === "plugin" ? "external-acp" : "built-in",
+          isLocalFree: isLocal,
+        });
+      }
+    }
   }
-  for (const binding of profile.providers) {
-    const isLocal = isLocalProviderEndpoint(binding.endpointUrl);
-    if (!presets.some((item) => item.id === binding.id)) {
+
+  for (const entry of pluginContributions?.llmProviders ?? []) {
+    const models =
+      entry.provider.models.length > 0
+        ? entry.provider.models
+        : [entry.provider.id];
+    for (const model of models) {
+      const id = buildSafePluginProviderPresetId(
+        entry.pluginId,
+        entry.provider.id,
+        model,
+        seenIds,
+      );
+      seenIds.add(id);
+      const providerKind = entry.provider.kind ?? "local";
+      const providerBaseUrl =
+        entry.provider.baseUrl ?? "http://127.0.0.1/plugin";
+      const isLocal =
+        providerKind !== "cloud" && isLocalProviderEndpoint(providerBaseUrl);
       presets.push({
-        id: binding.id,
-        label: `${binding.id} (${binding.modelId})`,
-        kind: isLocal ? "local" : "cloud",
-        model: binding.modelId,
-        baseUrl: binding.endpointUrl,
-        runtime: binding.kind === "plugin" ? "external-acp" : "built-in",
-        isLocalFree: isLocal,
+        id,
+        label: `${entry.provider.label} (${model})`,
+        kind: providerKind,
+        model,
+        baseUrl: providerBaseUrl,
+        runtime: "built-in",
+        isLocalFree: providerKind !== "cloud" && isLocal,
+        pluginId: entry.pluginId,
+        pluginProviderId: entry.provider.id,
+        pluginName: entry.pluginName,
       });
     }
   }
+
   return presets;
 }
 
@@ -336,6 +401,10 @@ export function buildAgentProviderConfigFromPreset(
             outputUsdPerMillion: 15.0,
           },
         }
+      : {}),
+    ...(preset.pluginId !== undefined ? { pluginId: preset.pluginId } : {}),
+    ...(preset.pluginProviderId !== undefined
+      ? { pluginProviderId: preset.pluginProviderId }
       : {}),
   };
 }

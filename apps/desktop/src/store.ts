@@ -141,6 +141,7 @@ import {
 } from "./workbench/agent-chat-helpers.ts";
 import {
   getKveriaBridge,
+  type ActivePluginContributionsUi,
   type AgentChatApprovalDecision,
   type AgentChatApprovalItem,
   type AgentChatCitationItem,
@@ -169,6 +170,7 @@ import {
   type PendingSynthesisContext,
   type PendingTrashConfirmation,
   type PluginFaultStatus,
+  type PluginViewerAvailabilityHintUi,
   type PrivacyCostSettings,
   type QcceQueryResultSummary,
   type RecoveryActionId,
@@ -350,6 +352,8 @@ export interface WorkbenchState {
   readonly settingsSection: SettingsSectionId;
   readonly privacyCostSettings: PrivacyCostSettings;
   readonly installedPlugins: readonly InstalledPluginEntry[];
+  readonly activePluginContributions: ActivePluginContributionsUi;
+  readonly pluginViewerHints: readonly PluginViewerAvailabilityHintUi[];
   readonly pendingConsentPluginId: string | null;
   readonly pluginNotice: string | null;
   readonly pluginError: string | null;
@@ -764,7 +768,37 @@ export interface WorkbenchStoreOptions {
   readonly ptySessions?: readonly PtySessionRecord[];
   readonly privacyCostSettings?: PrivacyCostSettings;
   readonly installedPlugins?: readonly InstalledPluginEntry[];
+  readonly activePluginContributions?: ActivePluginContributionsUi;
+  readonly pluginViewerHints?: readonly PluginViewerAvailabilityHintUi[];
   readonly pendingConsentPluginId?: string | null;
+}
+
+const EMPTY_ACTIVE_PLUGIN_CONTRIBUTIONS: ActivePluginContributionsUi = {
+  llmProviders: [],
+  fileViewers: [],
+  ingestors: [],
+  tools: [],
+};
+
+async function refreshActivePluginContributions(
+  setState: (partial: Partial<WorkbenchState>) => void,
+  vaultId?: string,
+): Promise<void> {
+  const bridge = getKveriaBridge();
+  if (bridge?.getActivePluginContributions === undefined) {
+    return;
+  }
+  try {
+    const contribRes = await bridge.getActivePluginContributions(
+      vaultId !== undefined ? { vaultId } : undefined,
+    );
+    setState({
+      activePluginContributions: contribRes.catalog,
+      pluginViewerHints: contribRes.viewerHints,
+    });
+  } catch {
+    // Best-effort refresh after lifecycle mutation.
+  }
 }
 
 function mapBridgePluginToEntry(
@@ -3136,6 +3170,9 @@ export function createWorkbenchStore(
       privacyCostSettings:
         initial.privacyCostSettings ?? DEFAULT_PRIVACY_COST_SETTINGS,
       installedPlugins: initial.installedPlugins ?? DEMO_INSTALLED_PLUGINS,
+      activePluginContributions:
+        initial.activePluginContributions ?? EMPTY_ACTIVE_PLUGIN_CONTRIBUTIONS,
+      pluginViewerHints: initial.pluginViewerHints ?? [],
       pendingConsentPluginId: initial.pendingConsentPluginId ?? null,
       pluginNotice: null,
       pluginError: null,
@@ -3267,7 +3304,10 @@ export function createWorkbenchStore(
           } else if (preferredAgentSessionId !== undefined) {
             await get().selectAgentSession(preferredAgentSessionId);
           }
-          if (bridge.listPlugins !== undefined) {
+          if (
+            bridge.listPlugins !== undefined ||
+            bridge.getActivePluginContributions !== undefined
+          ) {
             await get().refreshPluginsFromBridge();
           }
         } catch {
@@ -4372,6 +4412,12 @@ export function createWorkbenchStore(
                 if (get().activeTabId === "graph") {
                   refreshGraphIfNeeded(false);
                 }
+              }
+              if (
+                bridge.listPlugins !== undefined ||
+                bridge.getActivePluginContributions !== undefined
+              ) {
+                await get().refreshPluginsFromBridge();
               }
             })
             .catch(() => undefined);
@@ -6542,7 +6588,10 @@ export function createWorkbenchStore(
             if (get().activeTabId === "graph") {
               refreshGraphIfNeeded(false);
             }
-            if (bridge.listPlugins !== undefined) {
+            if (
+              bridge.listPlugins !== undefined ||
+              bridge.getActivePluginContributions !== undefined
+            ) {
               await get().refreshPluginsFromBridge();
             }
             return true;
@@ -6606,7 +6655,10 @@ export function createWorkbenchStore(
             if (get().activeTabId === "graph") {
               refreshGraphIfNeeded(false);
             }
-            if (bridge.listPlugins !== undefined) {
+            if (
+              bridge.listPlugins !== undefined ||
+              bridge.getActivePluginContributions !== undefined
+            ) {
               await get().refreshPluginsFromBridge();
             }
             return true;
@@ -10263,23 +10315,48 @@ export function createWorkbenchStore(
 
       refreshPluginsFromBridge: async () => {
         const bridge = getKveriaBridge();
-        if (bridge?.listPlugins === undefined) {
+        if (
+          bridge?.listPlugins === undefined &&
+          bridge?.getActivePluginContributions === undefined
+        ) {
           return;
         }
         try {
           const vaultId = get().activeVault?.id;
-          const res = await bridge.listPlugins(
-            vaultId !== undefined ? { vaultId } : undefined,
-          );
-          const entries = res.plugins.map(mapBridgePluginToEntry);
-          const escalated = entries.find(
-            (p) => p.activationStatus === "escalation_paused",
-          );
-          set((prev) => ({
-            installedPlugins: entries,
-            pendingConsentPluginId:
-              prev.pendingConsentPluginId ?? escalated?.id ?? null,
-          }));
+          const [res, contribRes] = await Promise.all([
+            bridge.listPlugins !== undefined
+              ? bridge.listPlugins(
+                  vaultId !== undefined ? { vaultId } : undefined,
+                )
+              : Promise.resolve(null),
+            bridge.getActivePluginContributions !== undefined
+              ? bridge
+                  .getActivePluginContributions(
+                    vaultId !== undefined ? { vaultId } : undefined,
+                  )
+                  .catch(() => null)
+              : Promise.resolve(null),
+          ]);
+          set((prev) => {
+            const entries =
+              res !== null
+                ? res.plugins.map(mapBridgePluginToEntry)
+                : prev.installedPlugins;
+            const escalated = entries.find(
+              (p) => p.activationStatus === "escalation_paused",
+            );
+            return {
+              installedPlugins: entries,
+              ...(contribRes !== null
+                ? {
+                    activePluginContributions: contribRes.catalog,
+                    pluginViewerHints: contribRes.viewerHints,
+                  }
+                : {}),
+              pendingConsentPluginId:
+                prev.pendingConsentPluginId ?? escalated?.id ?? null,
+            };
+          });
         } catch (err: unknown) {
           set({
             pluginError: sanitizeUserErrorMessage(err, get().locale),
@@ -10327,7 +10404,7 @@ export function createWorkbenchStore(
 
         if (current.enabled) {
           return bridge.disablePlugin({ pluginId, scope: "profile" }).then(
-            (res) => {
+            async (res) => {
               const updated = mapBridgePluginToEntry(res.plugin);
               set((prev) => ({
                 installedPlugins: upsertPluginEntry(
@@ -10341,6 +10418,10 @@ export function createWorkbenchStore(
                 pluginNotice: t.settingsPluginDisabledNotice,
                 pluginError: null,
               }));
+              await refreshActivePluginContributions(
+                set,
+                get().activeVault?.id,
+              );
             },
             (err: unknown) => {
               set({
@@ -10352,7 +10433,7 @@ export function createWorkbenchStore(
         }
 
         return bridge.enablePlugin({ pluginId, scope: "profile" }).then(
-          (res) => {
+          async (res) => {
             const updated = mapBridgePluginToEntry(res.plugin);
             const needsConsent =
               res.status === "consent_required" ||
@@ -10377,6 +10458,7 @@ export function createWorkbenchStore(
                     )
                   : null,
             }));
+            await refreshActivePluginContributions(set, get().activeVault?.id);
           },
           (err: unknown) => {
             set({
@@ -10420,6 +10502,7 @@ export function createWorkbenchStore(
             installedPlugins: upsertPluginEntry(prev.installedPlugins, updated),
             pluginError: null,
           }));
+          await refreshActivePluginContributions(set, vaultId);
         } catch (err: unknown) {
           set({
             pluginNotice: null,
@@ -10473,6 +10556,7 @@ export function createWorkbenchStore(
                   )
                 : null,
           }));
+          await refreshActivePluginContributions(set, get().activeVault?.id);
           return res.status === "active";
         } catch (err: unknown) {
           set({
@@ -10504,6 +10588,7 @@ export function createWorkbenchStore(
                 updated,
               ),
             }));
+            await refreshActivePluginContributions(set, get().activeVault?.id);
           } catch {
             // Keep dialog closed cleanly.
           }
@@ -10553,6 +10638,7 @@ export function createWorkbenchStore(
                   )
                 : null,
           }));
+          await refreshActivePluginContributions(set, get().activeVault?.id);
           return res.status === "active";
         } catch (err: unknown) {
           set({
@@ -10639,6 +10725,10 @@ export function createWorkbenchStore(
                     pluginNotice: t.settingsImportKvpkgSuccess,
                     pluginError: null,
                   }));
+                  await refreshActivePluginContributions(
+                    set,
+                    get().activeVault?.id,
+                  );
                   return true;
                 }
 
@@ -10734,7 +10824,10 @@ export function createWorkbenchStore(
 
       selectAgentProvider: (providerId, targetSessionId) => {
         const state = get();
-        const presets = resolveAgentProviderPresets(state.profile);
+        const presets = resolveAgentProviderPresets(
+          state.profile,
+          state.activePluginContributions,
+        );
         const match = presets.find((p) => p.id === providerId);
         if (match === undefined) {
           return;
@@ -12021,7 +12114,10 @@ export function createWorkbenchStore(
           get().clearPendingSynthesisContext();
         }
 
-        const presets = resolveAgentProviderPresets(state.profile);
+        const presets = resolveAgentProviderPresets(
+          state.profile,
+          state.activePluginContributions,
+        );
         const activePreset =
           presets.find(
             (p) =>
@@ -12105,7 +12201,8 @@ export function createWorkbenchStore(
           const shouldSendExplicitProvider =
             Boolean(currentSession.providerCustomized) ||
             state.agentProviderCustomized ||
-            hasProfileProvider;
+            hasProfileProvider ||
+            providerConfig.pluginId !== undefined;
           try {
             const started = await bridge.startAgentRun({
               ...(state.activeVault !== null

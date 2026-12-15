@@ -2,6 +2,7 @@ export * from "./capabilities.ts";
 export * from "./manifest.ts";
 export * from "./provider.ts";
 export * from "./ingestor.ts";
+export * from "./extensions.ts";
 
 /** Current `@kveria/plugin-sdk` package release version. */
 export const KVERIA_PLUGIN_SDK_VERSION = "0.0.1";

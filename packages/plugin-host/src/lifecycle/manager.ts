@@ -7,13 +7,22 @@ import {
   runPromiseWithStartupTimeout,
 } from "../host/confinement.ts";
 import {
+  resolvePluginHostContributes,
+  sanitizePluginViewerPayload,
+  verifyIngestedSpansK5,
+  type PluginViewerRenderPayload,
+  type VerifiedIngestedEvidenceSpan,
+} from "../host/contributes.ts";
+import {
   createPluginHostDispatcher,
   type PluginHostDispatcher,
 } from "../host/dispatcher.ts";
 import {
   type HostScopedFetchFn,
   PluginHostError,
+  type PluginHostContributes,
   type PluginInvokeRequest,
+  type PluginRuntimeKind,
   type RegisteredPluginConfig,
 } from "../host/types.ts";
 import {
@@ -23,17 +32,29 @@ import {
 import {
   assertPluginSourceRefAccess,
   detectCapabilityEscalation,
+  isSourceRefAllowedForPlugin,
   resolveEffectivePluginPolicy,
 } from "./policy.ts";
 import { createGlobalPluginRegistry } from "./registry.ts";
 import type {
+  ActivePluginContributionsCatalog,
+  ActivePluginFileViewerEntry,
+  ActivePluginIngestorEntry,
+  ActivePluginLlmProviderEntry,
+  ActivePluginToolEntry,
   ApprovePluginConsentOptions,
   EffectivePluginPolicy,
   GlobalPluginRegistryInterface,
   InstalledPluginRecord,
   ManagedPluginStatusSnapshot,
+  PluginFileViewerRenderInput,
+  PluginIngestorDocumentInput,
   PluginLifecycleManagerOptions,
+  PluginLlmInvokeInput,
+  PluginLlmInvokeOutput,
   PluginRuntimeBindingOptions,
+  PluginToolInvokeContext,
+  PluginViewerAvailabilityHint,
   ProfilePluginEntry,
   ProfilePluginPolicyConfig,
   RegistryInstallOptions,
@@ -41,6 +62,16 @@ import type {
   VaultPluginOverride,
   VaultPluginPolicyConfig,
 } from "./types.ts";
+
+interface ActivePluginEntryContributions {
+  readonly pluginId: string;
+  readonly pluginName: string;
+  readonly pluginVersion: string;
+  readonly runtime: PluginRuntimeKind;
+  readonly manifestCapabilities: readonly string[];
+  readonly contributes: PluginHostContributes;
+  readonly effectivePolicy: EffectivePluginPolicy;
+}
 
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set([
   "__proto__",
@@ -71,6 +102,98 @@ function getSafeEntry<T>(
     return undefined;
   }
   return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+function normalizeDotExtension(rawExtension: string): string {
+  const trimmed = rawExtension.trim().toLowerCase();
+  if (trimmed.length === 0) {
+    return "";
+  }
+  return trimmed.startsWith(".") ? trimmed : `.${trimmed}`;
+}
+
+function normalizePluginLlmResponse(
+  pluginId: string,
+  requestedModelId: string,
+  rawResult: unknown,
+): PluginLlmInvokeOutput {
+  if (
+    typeof rawResult !== "object" ||
+    rawResult === null ||
+    Array.isArray(rawResult)
+  ) {
+    throw new PluginHostError(
+      "INVALID_PLUGIN_CONFIG",
+      `LlmProvider plugin "${pluginId}" returned invalid non-object response.`,
+    );
+  }
+  const rec = rawResult as Record<string, unknown>;
+  const chunks = Array.isArray(rec.chunks)
+    ? rec.chunks.filter((c): c is string => typeof c === "string")
+    : undefined;
+  const content =
+    typeof rec.content === "string"
+      ? rec.content
+      : chunks !== undefined
+        ? chunks.join("")
+        : undefined;
+  if (content === undefined) {
+    throw new PluginHostError(
+      "INVALID_PLUGIN_CONFIG",
+      `LlmProvider plugin "${pluginId}" response must include string "content" or "chunks".`,
+    );
+  }
+  const rawFinish = rec.finishReason;
+  const finishReason: PluginLlmInvokeOutput["finishReason"] =
+    rawFinish === "stop" ||
+    rawFinish === "length" ||
+    rawFinish === "aborted" ||
+    rawFinish === "error" ||
+    rawFinish === "tool_calls"
+      ? rawFinish
+      : "stop";
+
+  const toolCalls = Array.isArray(rec.toolCalls)
+    ? rec.toolCalls
+        .filter(
+          (tc): tc is Record<string, unknown> =>
+            typeof tc === "object" && tc !== null && !Array.isArray(tc),
+        )
+        .map((tc, index) => ({
+          id:
+            typeof tc.id === "string" && tc.id.trim().length > 0
+              ? tc.id.trim()
+              : `plugin-tc-${index + 1}`,
+          name: typeof tc.name === "string" ? tc.name.trim() : "",
+          argumentsJson:
+            typeof tc.argumentsJson === "string"
+              ? tc.argumentsJson
+              : JSON.stringify(tc.arguments ?? {}),
+        }))
+        .filter((tc) => tc.name.length > 0)
+    : undefined;
+
+  return {
+    modelId:
+      typeof rec.modelId === "string" && rec.modelId.trim().length > 0
+        ? rec.modelId.trim()
+        : requestedModelId,
+    content,
+    finishReason,
+    ...(chunks !== undefined ? { chunks } : {}),
+    ...(toolCalls !== undefined && toolCalls.length > 0 ? { toolCalls } : {}),
+    ...(typeof rec.inputTokens === "number" && Number.isFinite(rec.inputTokens)
+      ? { inputTokens: Math.max(0, Math.trunc(rec.inputTokens)) }
+      : {}),
+    ...(typeof rec.outputTokens === "number" &&
+    Number.isFinite(rec.outputTokens)
+      ? { outputTokens: Math.max(0, Math.trunc(rec.outputTokens)) }
+      : {}),
+    ...(typeof rec.cachedTokens === "number" &&
+    Number.isFinite(rec.cachedTokens)
+      ? { cachedTokens: Math.max(0, Math.trunc(rec.cachedTokens)) }
+      : {}),
+  };
 }
 
 function createOfflineActivationFetchGuard(
@@ -134,6 +257,10 @@ export class PluginLifecycleManager {
   private profilePolicy: ProfilePluginPolicyConfig;
   private vaultPolicy: VaultPluginPolicyConfig | undefined;
   private readonly statuses = new Map<string, ManagedPluginStatusSnapshot>();
+  private readonly activeContributions = new Map<
+    string,
+    ActivePluginEntryContributions
+  >();
   private readonly baselineApprovedCapabilities = new Map<
     string,
     readonly string[]
@@ -955,6 +1082,7 @@ export class PluginLifecycleManager {
     } catch (error) {
       const health = this.safeGetDispatcherHealth(pluginId);
       if (health === "crashed" || health === "stopped") {
+        this.activeContributions.delete(pluginId);
         this.statuses.set(pluginId, {
           ...snapshot,
           state: "error",
@@ -965,6 +1093,639 @@ export class PluginLifecycleManager {
       }
       throw error;
     }
+  }
+
+  /**
+   * Lists all active extension contributions (`llmProviders`, `fileViewers`,
+   * `ingestors`, `tools`) across currently `"active"` plugins, optionally filtered
+   * by `sourceRefId` confinement.
+   *
+   * Time Complexity: O(P * C), where P is active plugins and C is contributions per plugin.
+   * Space Complexity: O(P * C).
+   *
+   * @param options Optional `sourceRefId` confinement filter.
+   * @returns Deterministic catalog of active plugin extension contributions.
+   */
+  getActiveContributions(options?: {
+    readonly sourceRefId?: string;
+  }): ActivePluginContributionsCatalog {
+    this.assertNotDisposed();
+    const llmProviders: ActivePluginLlmProviderEntry[] = [];
+    const fileViewers: ActivePluginFileViewerEntry[] = [];
+    const ingestors: ActivePluginIngestorEntry[] = [];
+    const tools: ActivePluginToolEntry[] = [];
+
+    const sortedIds = [...this.activeContributions.keys()].sort();
+    for (const pluginId of sortedIds) {
+      const entry = this.activeContributions.get(pluginId);
+      if (entry === undefined) {
+        continue;
+      }
+      const snapshot = this.statuses.get(pluginId);
+      if (snapshot?.state !== "active") {
+        continue;
+      }
+      if (
+        options?.sourceRefId !== undefined &&
+        !isSourceRefAllowedForPlugin(entry.effectivePolicy, options.sourceRefId)
+      ) {
+        continue;
+      }
+      const allowedSourceRefIds = entry.effectivePolicy.allowedSourceRefIds;
+      const grantedCapabilities = Object.entries(entry.effectivePolicy.grants)
+        .filter(([, mode]) => mode === "allow")
+        .map(([cap]) => cap);
+
+      for (const provider of entry.contributes.llmProviders ?? []) {
+        llmProviders.push({
+          pluginId: entry.pluginId,
+          pluginName: entry.pluginName,
+          pluginVersion: entry.pluginVersion,
+          runtime: entry.runtime,
+          provider,
+          offlineMode: entry.effectivePolicy.offlineMode,
+        });
+      }
+      for (const viewer of entry.contributes.fileViewers ?? []) {
+        fileViewers.push({
+          pluginId: entry.pluginId,
+          pluginName: entry.pluginName,
+          pluginVersion: entry.pluginVersion,
+          runtime: entry.runtime,
+          viewer,
+          ...(allowedSourceRefIds !== undefined ? { allowedSourceRefIds } : {}),
+        });
+      }
+      for (const ingestor of entry.contributes.ingestors ?? []) {
+        ingestors.push({
+          pluginId: entry.pluginId,
+          pluginName: entry.pluginName,
+          pluginVersion: entry.pluginVersion,
+          runtime: entry.runtime,
+          ingestor,
+          ...(allowedSourceRefIds !== undefined ? { allowedSourceRefIds } : {}),
+        });
+      }
+      for (const tool of entry.contributes.tools ?? []) {
+        tools.push({
+          pluginId: entry.pluginId,
+          pluginName: entry.pluginName,
+          pluginVersion: entry.pluginVersion,
+          runtime: entry.runtime,
+          tool,
+          grantedCapabilities,
+          ...(allowedSourceRefIds !== undefined ? { allowedSourceRefIds } : {}),
+        });
+      }
+    }
+
+    return { llmProviders, fileViewers, ingestors, tools };
+  }
+
+  /**
+   * Returns active `FileViewer / CustomPanel` contributions matching `extension`
+   * (case-insensitive, dot-prefixed), respecting `sourceRefId` confinement.
+   *
+   * Time Complexity: O(P * V).
+   * Space Complexity: O(V).
+   *
+   * @param extension File extension (with or without leading dot).
+   * @param options Optional `sourceRefId` confinement filter.
+   * @returns Matching active file-viewer contributions.
+   */
+  findFileViewersForExtension(
+    extension: string,
+    options?: { readonly sourceRefId?: string },
+  ): readonly ActivePluginFileViewerEntry[] {
+    const normalizedExt = normalizeDotExtension(extension);
+    if (normalizedExt.length <= 1) {
+      return [];
+    }
+    return this.getActiveContributions(options).fileViewers.filter((item) =>
+      item.viewer.extensions.some((ext) => ext.toLowerCase() === normalizedExt),
+    );
+  }
+
+  /**
+   * Finds installed plugins that declare a `FileViewer` for `extension` yet are
+   * currently unavailable (`disabled`, `pending-consent`, `error`, or confined
+   * away from `sourceRefId`) so the UI can show a direct Plugin Manager shortcut.
+   *
+   * Time Complexity: O(P * V).
+   * Space Complexity: O(V).
+   *
+   * @param extension File extension (with or without leading dot).
+   * @param options Optional `sourceRefId` confinement check.
+   * @returns Hints describing installed but inactive/confined viewer plugins.
+   */
+  findInstalledFileViewerHints(
+    extension?: string,
+    options?: { readonly sourceRefId?: string },
+  ): readonly PluginViewerAvailabilityHint[] {
+    this.assertNotDisposed();
+    const normalizedExt =
+      extension !== undefined ? normalizeDotExtension(extension) : undefined;
+    if (normalizedExt !== undefined && normalizedExt.length <= 1) {
+      return [];
+    }
+    const hints: PluginViewerAvailabilityHint[] = [];
+    let installed: readonly InstalledPluginRecord[];
+    try {
+      installed = this.registry.scanInstalledPlugins().installed;
+    } catch {
+      return [];
+    }
+    for (const record of installed) {
+      const contributes = resolvePluginHostContributes(record.manifest);
+      const viewers = contributes.fileViewers ?? [];
+      if (viewers.length === 0) {
+        continue;
+      }
+      const status = this.statuses.get(record.pluginId);
+      const state = status?.state ?? "disabled";
+      const sourceConfined =
+        state === "active" &&
+        options?.sourceRefId !== undefined &&
+        status?.effectivePolicy !== undefined &&
+        !isSourceRefAllowedForPlugin(
+          status.effectivePolicy,
+          options.sourceRefId,
+        );
+      if (state === "active" && !sourceConfined) {
+        continue;
+      }
+      for (const viewer of viewers) {
+        if (
+          normalizedExt !== undefined &&
+          !viewer.extensions.some((ext) => ext.toLowerCase() === normalizedExt)
+        ) {
+          continue;
+        }
+        hints.push({
+          pluginId: record.pluginId,
+          pluginName: record.manifest.name,
+          viewerId: viewer.id,
+          viewerLabel: viewer.label,
+          extensions: viewer.extensions,
+          state,
+          reason:
+            sourceConfined || state === "active" ? "source-confined" : state,
+          ...(status?.error?.message !== undefined
+            ? { errorMessage: status.error.message }
+            : {}),
+        });
+      }
+    }
+    return hints;
+  }
+
+  /**
+   * Returns active `Ingestor` contributions matching a file's extension or MIME
+   * `mediaType`, respecting `sourceRefId` confinement.
+   *
+   * Time Complexity: O(P * I).
+   * Space Complexity: O(I).
+   *
+   * @param input Extension and/or MIME mediaType to match.
+   * @param options Optional `sourceRefId` confinement filter.
+   * @returns Matching active ingestor contributions.
+   */
+  findIngestorsForFile(
+    input: { readonly extension?: string; readonly mediaType?: string },
+    options?: { readonly sourceRefId?: string },
+  ): readonly ActivePluginIngestorEntry[] {
+    const normalizedExt =
+      input.extension !== undefined
+        ? normalizeDotExtension(input.extension)
+        : "";
+    const normalizedMime = input.mediaType?.trim().toLowerCase() ?? "";
+    return this.getActiveContributions(options).ingestors.filter((entry) => {
+      const extMatch =
+        normalizedExt.length > 1 &&
+        entry.ingestor.extensions.some(
+          (ext) => ext.toLowerCase() === normalizedExt,
+        );
+      const mimeMatch =
+        normalizedMime.length > 0 &&
+        entry.ingestor.mediaTypes.some(
+          (mt) => mt.toLowerCase() === normalizedMime,
+        );
+      return extMatch || mimeMatch;
+    });
+  }
+
+  /**
+   * Executes a completion request against an `"active"` plugin's contributed
+   * `LlmProvider`, enforcing capability grants (`"llm:complete"`, plus
+   * `"network:outbound"` and offline/air-gap lockout for remote/cloud providers)
+   * without ever returning raw OS credentials.
+   *
+   * Time Complexity: O(C) lattice checks plus isolated plugin RPC latency.
+   * Space Complexity: O(1) beyond request/response payload.
+   *
+   * @param pluginId Reverse-DNS plugin identifier.
+   * @param providerId Contributed provider identifier within `pluginId`.
+   * @param request Model, messages, optional tools, and generation parameters.
+   * @returns Normalized `PluginLlmInvokeOutput` with text/chunks and token usage.
+   * @throws {PluginHostError} If plugin/provider is inactive, blocked offline, or faults.
+   */
+  async invokeLlmProvider(
+    pluginId: string,
+    providerId: string,
+    request: PluginLlmInvokeInput,
+  ): Promise<PluginLlmInvokeOutput> {
+    const active = this.requireActiveContributionEntry(pluginId);
+    const provider = active.contributes.llmProviders?.find(
+      (item) => item.id === providerId,
+    );
+    if (provider === undefined) {
+      throw new PluginHostError(
+        "PLUGIN_NOT_FOUND",
+        `LlmProvider "${providerId}" is not registered by active plugin "${pluginId}".`,
+      );
+    }
+    if (request.modelId.trim().length === 0) {
+      throw new PluginHostError(
+        "INVALID_PLUGIN_CONFIG",
+        `LlmProvider "${providerId}" invocation requires a non-empty modelId.`,
+      );
+    }
+
+    const usesOutboundNetwork =
+      active.runtime === "remote" ||
+      provider.kind === "cloud" ||
+      active.manifestCapabilities.includes("network:outbound");
+    if (
+      usesOutboundNetwork &&
+      (this.profilePolicy.airGapped === true ||
+        active.effectivePolicy.offlineMode)
+    ) {
+      throw new PluginHostError(
+        "NETWORK_NOT_ALLOWED",
+        `Plugin LlmProvider "${pluginId}/${providerId}" is blocked while offline or Air-Gapped mode is active.`,
+        {
+          blockingLayer: "runtimeSandboxPassed",
+          reasonCode: "OFFLINE_MODE_BLOCKED",
+        },
+      );
+    }
+
+    const requiredCapabilities = usesOutboundNetwork
+      ? ["llm:complete", "network:outbound"]
+      : ["llm:complete"];
+    for (const cap of requiredCapabilities) {
+      const grant = getSafeEntry(active.effectivePolicy.grants, cap) ?? "deny";
+      if (grant !== "allow") {
+        throw new PluginHostError(
+          grant === "prompt"
+            ? "CAPABILITY_APPROVAL_REQUIRED"
+            : "CAPABILITY_DENIED",
+          `Plugin "${pluginId}" lacks "${cap}" grant for LlmProvider "${providerId}".`,
+          {
+            blockingLayer: "profileGrantMode",
+            reasonCode:
+              grant === "prompt"
+                ? "PROFILE_APPROVAL_REQUIRED"
+                : "PROFILE_CAPABILITY_DENIED",
+          },
+        );
+      }
+    }
+
+    const rawResult = await this.invokePlugin<unknown>(pluginId, {
+      method: provider.method ?? "llm.complete",
+      params: {
+        providerId,
+        modelId: request.modelId,
+        messages: request.messages,
+        ...(request.temperature !== undefined
+          ? { temperature: request.temperature }
+          : {}),
+        ...(request.maxTokens !== undefined
+          ? { maxTokens: request.maxTokens }
+          : {}),
+        ...(request.tools !== undefined ? { tools: request.tools } : {}),
+        ...(request.stream !== undefined ? { stream: request.stream } : {}),
+        ...(request.vaultId !== undefined ? { vaultId: request.vaultId } : {}),
+      },
+      requiredCapabilities,
+      ...(request.vaultId !== undefined ? { vaultId: request.vaultId } : {}),
+      ...(request.timeoutMs !== undefined
+        ? { timeoutMs: request.timeoutMs }
+        : {}),
+    });
+
+    return normalizePluginLlmResponse(pluginId, request.modelId, rawResult);
+  }
+
+  /**
+   * Renders a Vault file through an `"active"` plugin's `FileViewer / CustomPanel`
+   * contribution, enforcing `"ui:panel"`, `allowedSourceRefIds` confinement, and
+   * strict DOM XSS sanitization on the returned structured payload.
+   *
+   * Time Complexity: O(N), where N is rendered payload size.
+   * Space Complexity: O(N).
+   *
+   * @param pluginId Reverse-DNS plugin identifier.
+   * @param viewerId Contributed file-viewer identifier.
+   * @param request File path, content/bytes, extension, and Vault/SourceRef scope.
+   * @returns Sanitized structured `PluginViewerRenderPayload`.
+   * @throws {PluginHostError} On inactive plugin, forbidden `sourceRefId`, fault, or unsafe payload.
+   */
+  async renderFileViewer(
+    pluginId: string,
+    viewerId: string,
+    request: PluginFileViewerRenderInput,
+  ): Promise<PluginViewerRenderPayload> {
+    const active = this.requireActiveContributionEntry(pluginId);
+    const viewer = active.contributes.fileViewers?.find(
+      (item) => item.id === viewerId,
+    );
+    if (viewer === undefined) {
+      throw new PluginHostError(
+        "PLUGIN_NOT_FOUND",
+        `FileViewer "${viewerId}" is not registered by active plugin "${pluginId}".`,
+      );
+    }
+
+    const normalizedExt = normalizeDotExtension(request.extension);
+    if (
+      viewer.extensions.length > 0 &&
+      !viewer.extensions.some((ext) => ext.toLowerCase() === normalizedExt)
+    ) {
+      throw new PluginHostError(
+        "INVALID_PLUGIN_CONFIG",
+        `FileViewer "${viewerId}" on "${pluginId}" does not support extension "${normalizedExt}".`,
+      );
+    }
+
+    if (
+      active.effectivePolicy.allowedSourceRefIds !== undefined &&
+      request.sourceRefId === undefined
+    ) {
+      throw new PluginHostError(
+        "CAPABILITY_DENIED",
+        `Plugin "${pluginId}" is confined to allowedSourceRefIds (${active.effectivePolicy.allowedSourceRefIds.join(", ")}) and requires request.sourceRefId.`,
+      );
+    }
+
+    const requiredCapabilities: string[] = ["ui:panel"];
+    if (
+      request.sourceRefId !== undefined ||
+      active.manifestCapabilities.includes("vault:read")
+    ) {
+      requiredCapabilities.push("vault:read");
+    }
+
+    const rawResult = await this.invokePlugin<unknown>(pluginId, {
+      method: viewer.method ?? "viewer.render",
+      params: {
+        viewerId,
+        filePath: request.filePath,
+        extension: normalizedExt,
+        ...(request.contentText !== undefined
+          ? { contentText: request.contentText }
+          : {}),
+        ...(request.contentBase64 !== undefined
+          ? { contentBase64: request.contentBase64 }
+          : {}),
+        ...(request.mimeType !== undefined
+          ? { mimeType: request.mimeType }
+          : {}),
+        ...(request.vaultId !== undefined ? { vaultId: request.vaultId } : {}),
+        ...(request.sourceRefId !== undefined
+          ? { sourceRefId: request.sourceRefId }
+          : {}),
+      },
+      requiredCapabilities,
+      ...(request.vaultId !== undefined ? { vaultId: request.vaultId } : {}),
+      ...(request.sourceRefId !== undefined
+        ? { sourceRefId: request.sourceRefId }
+        : {}),
+      ...(request.timeoutMs !== undefined
+        ? { timeoutMs: request.timeoutMs }
+        : {}),
+    });
+
+    return sanitizePluginViewerPayload(pluginId, rawResult);
+  }
+
+  /**
+   * Executes an `"active"` plugin's `Ingestor` contribution on a document while
+   * enforcing `"vault:read"`, `allowedSourceRefIds` confinement, and KVCS K-5
+   * span integrity (`quoteHash === computeQuoteHash(...)` and valid bounds).
+   *
+   * Time Complexity: O(S * L), where S is emitted spans and L is average excerpt length.
+   * Space Complexity: O(S).
+   *
+   * @param pluginId Reverse-DNS plugin identifier.
+   * @param doc Input document metadata, content, and optional `sourceRefId`.
+   * @returns K-5 verified evidence spans ready for Vault storage indexing.
+   * @throws {PluginHostError} If plugin/ingestor is inactive, confined, or emits invalid K-5 spans.
+   */
+  async runIngestor(
+    pluginId: string,
+    doc: PluginIngestorDocumentInput,
+  ): Promise<readonly VerifiedIngestedEvidenceSpan[]> {
+    const active = this.requireActiveContributionEntry(pluginId);
+    const ingestors = active.contributes.ingestors ?? [];
+    if (ingestors.length === 0) {
+      throw new PluginHostError(
+        "PLUGIN_NOT_FOUND",
+        `Plugin "${pluginId}" does not declare any active ingestors.`,
+      );
+    }
+    const ingestor =
+      doc.ingestorId !== undefined
+        ? ingestors.find((item) => item.id === doc.ingestorId)
+        : (ingestors.find((item) =>
+            item.mediaTypes.some(
+              (mt) => mt.toLowerCase() === doc.mediaType.trim().toLowerCase(),
+            ),
+          ) ?? ingestors[0]);
+    if (ingestor === undefined) {
+      throw new PluginHostError(
+        "PLUGIN_NOT_FOUND",
+        `Ingestor "${String(doc.ingestorId)}" is not registered by active plugin "${pluginId}".`,
+      );
+    }
+
+    const rawResult = await this.invokePlugin<unknown>(pluginId, {
+      method: ingestor.method ?? "ingestor.ingest",
+      params: {
+        ingestorId: ingestor.id,
+        sourceId: doc.sourceId,
+        mediaType: doc.mediaType,
+        content: doc.content,
+        ...(doc.contentBase64 !== undefined
+          ? { contentBase64: doc.contentBase64 }
+          : {}),
+        ...(doc.vaultId !== undefined ? { vaultId: doc.vaultId } : {}),
+        ...(doc.sourceRefId !== undefined
+          ? { sourceRefId: doc.sourceRefId }
+          : {}),
+      },
+      requiredCapabilities: ["vault:read"],
+      ...(doc.vaultId !== undefined ? { vaultId: doc.vaultId } : {}),
+      ...(doc.sourceRefId !== undefined
+        ? { sourceRefId: doc.sourceRefId }
+        : {}),
+      ...(doc.timeoutMs !== undefined ? { timeoutMs: doc.timeoutMs } : {}),
+    });
+
+    return verifyIngestedSpansK5(pluginId, rawResult, doc);
+  }
+
+  /**
+   * Executes a contributed agent `Tool` on an `"active"` plugin after enforcing
+   * EVERY required capability against both the plugin's intersected grants and
+   * Option 3A session approvals, offline/air-gap lockout, and `allowedSourceRefIds`.
+   *
+   * Time Complexity: O(C + S) plus isolated runtime invocation latency.
+   * Space Complexity: O(1).
+   *
+   * @param pluginId Reverse-DNS plugin identifier.
+   * @param toolName Contributed tool function name.
+   * @param args Structured arguments object passed by the agent loop.
+   * @param ctx Optional Vault, session, `sourceRefId`, and Option 3A approved capabilities.
+   * @returns Structured tool result returned by the plugin runtime.
+   * @throws {PluginHostError} On capability denial, approval requirement, confinement violation, or fault.
+   */
+  async invokePluginTool(
+    pluginId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    ctx?: PluginToolInvokeContext,
+  ): Promise<unknown> {
+    const active = this.requireActiveContributionEntry(pluginId);
+    const tool = active.contributes.tools?.find(
+      (item) => item.name === toolName,
+    );
+    if (tool === undefined) {
+      throw new PluginHostError(
+        "PLUGIN_NOT_FOUND",
+        `Tool "${toolName}" is not registered by active plugin "${pluginId}".`,
+      );
+    }
+
+    for (const cap of tool.requiredCapabilities) {
+      if (
+        cap === "network:outbound" &&
+        (this.profilePolicy.airGapped === true ||
+          active.effectivePolicy.offlineMode)
+      ) {
+        throw new PluginHostError(
+          "NETWORK_NOT_ALLOWED",
+          `Plugin tool "${pluginId}/${toolName}" outbound network access is blocked in offline/Air-Gapped mode.`,
+          {
+            blockingLayer: "runtimeSandboxPassed",
+            reasonCode: "OFFLINE_MODE_BLOCKED",
+          },
+        );
+      }
+      const grant = getSafeEntry(active.effectivePolicy.grants, cap) ?? "deny";
+      if (grant === "deny") {
+        throw new PluginHostError(
+          "CAPABILITY_DENIED",
+          `Plugin "${pluginId}" lacks "${cap}" grant for tool "${toolName}".`,
+          {
+            blockingLayer: "profileGrantMode",
+            reasonCode: "PROFILE_CAPABILITY_DENIED",
+          },
+        );
+      }
+      if (
+        grant === "prompt" &&
+        !(ctx?.approvedCapabilities?.includes(cap) ?? false)
+      ) {
+        throw new PluginHostError(
+          "CAPABILITY_APPROVAL_REQUIRED",
+          `Plugin tool "${pluginId}/${toolName}" requires interactive approval for "${cap}".`,
+          {
+            blockingLayer: "profileGrantMode",
+            reasonCode: "PROFILE_APPROVAL_REQUIRED",
+          },
+        );
+      }
+    }
+
+    if (ctx?.sourceRefId !== undefined) {
+      const accessKind = tool.requiredCapabilities.includes("vault:write")
+        ? "write"
+        : "read";
+      assertPluginSourceRefAccess(
+        active.effectivePolicy,
+        ctx.sourceRefId,
+        accessKind,
+        this.vaultPolicy,
+      );
+    }
+
+    return await this.invokePlugin(pluginId, {
+      method: tool.method ?? "tool.execute",
+      params: {
+        toolName,
+        args,
+        ...(ctx?.vaultId !== undefined ? { vaultId: ctx.vaultId } : {}),
+        ...(ctx?.sessionId !== undefined ? { sessionId: ctx.sessionId } : {}),
+        ...(ctx?.sourceRefId !== undefined
+          ? { sourceRefId: ctx.sourceRefId }
+          : {}),
+      },
+      requiredCapabilities: tool.requiredCapabilities,
+      ...(ctx?.vaultId !== undefined ? { vaultId: ctx.vaultId } : {}),
+      ...(ctx?.sourceRefId !== undefined
+        ? { sourceRefId: ctx.sourceRefId }
+        : {}),
+      ...(ctx?.timeoutMs !== undefined ? { timeoutMs: ctx.timeoutMs } : {}),
+    });
+  }
+
+  private requireActiveContributionEntry(
+    pluginId: string,
+  ): ActivePluginEntryContributions {
+    this.assertNotDisposed();
+    const snapshot = this.statuses.get(pluginId);
+    if (snapshot === undefined) {
+      throw new PluginHostError(
+        "PLUGIN_NOT_FOUND",
+        `Plugin "${pluginId}" is not managed in the active Vault.`,
+      );
+    }
+    if (snapshot.state === "pending-consent") {
+      throw new PluginHostError(
+        "CAPABILITY_APPROVAL_REQUIRED",
+        `Plugin "${pluginId}" is paused awaiting user consent (${snapshot.pendingConsent?.reason ?? "consent"}).`,
+        {
+          blockingLayer: "profileGrantMode",
+          reasonCode: "PROFILE_APPROVAL_REQUIRED",
+        },
+      );
+    }
+    if (snapshot.state === "disabled") {
+      throw new PluginHostError(
+        "CAPABILITY_DENIED",
+        `Plugin "${pluginId}" is disabled in the active Vault.`,
+        {
+          blockingLayer: "vaultScopeAllowed",
+          reasonCode: "PLUGIN_DISABLED",
+        },
+      );
+    }
+    if (snapshot.state === "error") {
+      throw new PluginHostError(
+        "PLUGIN_UNHEALTHY",
+        `Plugin "${pluginId}" is in error state: ${snapshot.error?.message ?? "unknown failure"}`,
+      );
+    }
+    const entry = this.activeContributions.get(pluginId);
+    if (entry === undefined) {
+      throw new PluginHostError(
+        "PLUGIN_UNHEALTHY",
+        `Plugin "${pluginId}" has no active extension registration.`,
+      );
+    }
+    return entry;
   }
 
   /**
@@ -981,6 +1742,7 @@ export class PluginLifecycleManager {
     this.disposed = true;
     await this.dispatcher.disposeAll();
     this.statuses.clear();
+    this.activeContributions.clear();
   }
 
   private assertNotDisposed(): void {
@@ -1013,6 +1775,7 @@ export class PluginLifecycleManager {
   }
 
   private async safeUnregisterRuntime(pluginId: string): Promise<void> {
+    this.activeContributions.delete(pluginId);
     try {
       await this.dispatcher.unregisterPlugin(pluginId);
     } catch {
@@ -1205,6 +1968,16 @@ export class PluginLifecycleManager {
       this.baselineApprovedCapabilities.set(pluginId, [
         ...manifest.capabilities,
       ]);
+
+      this.activeContributions.set(pluginId, {
+        pluginId,
+        pluginName: manifest.name,
+        pluginVersion: version,
+        runtime,
+        manifestCapabilities: manifest.capabilities,
+        contributes: resolvePluginHostContributes(manifest),
+        effectivePolicy,
+      });
 
       this.statuses.set(pluginId, {
         pluginId,

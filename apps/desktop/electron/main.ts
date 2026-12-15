@@ -82,7 +82,7 @@ import {
   projectGlobalGraph,
   projectLocalSubgraph,
   reconcileTargetedRenameOrMove,
-  reconcileVault,
+  reconcileVaultWithPlugins,
   requireWritableSourceRef,
   resolveSourceRootUri,
   resolveVaultCreationTarget,
@@ -97,6 +97,7 @@ import {
   type FsWatchFactory,
   type FtsChunkHit,
   type KvcsVaultLedger,
+  type ReconcilePluginIngestorHook,
   type SourceChunkRecord,
   type SourceRefWatcherStatus,
   type VaultDatabase,
@@ -140,6 +141,8 @@ import {
   validatePluginDisableRequest,
   validatePluginGrantCapabilitiesRequest,
   validatePluginRetryRequest,
+  validatePluginGetContributionsRequest,
+  validatePluginRenderFileViewerRequest,
   validateProfileGetRequest,
   validateProfileUpdateRequest,
   validatePtyCloseRequest,
@@ -198,6 +201,8 @@ import {
   type PluginListItem,
   type PluginListResult,
   type PluginRetryResult,
+  type PluginGetContributionsResult,
+  type PluginRenderFileViewerResult,
   type PopoutPanelKind,
   type ProfileGetResult,
   type ProfileUpdateResult,
@@ -1110,6 +1115,140 @@ export function createKveriaMainHost(
   let hostDisposed = false;
   const watcherEnabled = options.watcherOptions?.enabled !== false;
 
+  const readSafeProfileForPlugins = (
+    profileId = "default",
+  ): ProfileConfig | null => {
+    try {
+      return store.readProfile(profileId);
+    } catch {
+      return null;
+    }
+  };
+
+  const buildProfilePluginPolicy = (
+    profileId = "default",
+    profile = readSafeProfileForPlugins(profileId),
+  ): ProfilePluginPolicyConfig => ({
+    profileId,
+    globalPluginsEnabled: profile?.globalPluginsEnabled ?? true,
+    airGapped: profile?.airGapped ?? false,
+    plugins: profile?.plugins ?? {},
+  });
+
+  const buildVaultPluginPolicy = (
+    manifest: VaultManifest | null,
+  ): VaultPluginPolicyConfig | undefined => {
+    if (manifest === null) {
+      return undefined;
+    }
+    const sourceRefAccess: Record<string, "read-write" | "read-only"> = {};
+    for (const src of manifest.sources) {
+      sourceRefAccess[src.id] = getSourceRefAccess(src);
+    }
+    return {
+      vaultId: manifest.id,
+      availableSourceRefIds: manifest.sources.map((src) => src.id),
+      sourceRefAccess,
+      overrides: manifest.pluginOverrides ?? {},
+    };
+  };
+
+  const pluginManager = createPluginLifecycleManager({
+    env,
+    dispatcher: options.pluginOptions?.dispatcher,
+    dispatcherOptions: options.pluginOptions?.dispatcherOptions,
+    profilePolicy: buildProfilePluginPolicy("default"),
+    vaultPolicy: buildVaultPluginPolicy(activeVaultManifest),
+    offlineMode: options.pluginOptions?.offlineMode ?? true,
+    startupTimeoutMs: options.pluginOptions?.startupTimeoutMs,
+    runtimeBindings: options.pluginOptions?.runtimeBindings,
+    onHandshake: options.pluginOptions?.onHandshake,
+    nowIso,
+  });
+
+  let pluginReconcileContextKey: string | null = null;
+
+  const ensurePluginsReconciled = async (
+    profileId = "default",
+  ): Promise<void> => {
+    const contextKey = `${profileId}::${activeVaultManifest?.id ?? "__none__"}`;
+    const nextProfilePolicy = buildProfilePluginPolicy(profileId);
+    const nextVaultPolicy = buildVaultPluginPolicy(activeVaultManifest);
+
+    if (pluginReconcileContextKey !== contextKey) {
+      pluginReconcileContextKey = contextKey;
+      try {
+        await pluginManager.updateProfilePolicy(nextProfilePolicy);
+        if (nextVaultPolicy !== undefined) {
+          await pluginManager.switchVault(nextVaultPolicy);
+        }
+      } catch {
+        // Per-plugin faults are isolated inside PluginLifecycleManager.
+      }
+      return;
+    }
+
+    // Reconcile any newly discovered plugins on disk without restarting already-evaluated plugins.
+    const scan = pluginManager.getRegistry().scanInstalledPlugins();
+    for (const record of scan.installed) {
+      if (pluginManager.getPluginStatus(record.pluginId) === undefined) {
+        try {
+          await pluginManager.reloadPlugin(record.pluginId);
+        } catch {
+          // Fault-isolated per plugin.
+        }
+      }
+    }
+  };
+
+  const buildPluginIngestorHook = (
+    vaultId?: string,
+  ): ReconcilePluginIngestorHook | undefined => {
+    const catalog = pluginManager.getActiveContributions();
+    if (catalog.ingestors.length === 0) {
+      return undefined;
+    }
+    return async ({
+      sourceRefId,
+      relativePath,
+      mediaType,
+      rawBytes,
+      textContent,
+    }) => {
+      const extension = extname(relativePath);
+      const matches = pluginManager.findIngestorsForFile(
+        { extension, mediaType },
+        { sourceRefId },
+      );
+      if (matches.length === 0) {
+        return [];
+      }
+      const selected = matches[0]!;
+      const isTextLike =
+        mediaType.startsWith("text/") ||
+        mediaType === "application/json" ||
+        mediaType.endsWith("+json") ||
+        mediaType.endsWith("+xml");
+      const sourceId = `${sourceRefId}:${relativePath}`;
+      const content = textContent ?? Buffer.from(rawBytes).toString("utf8");
+      try {
+        return await pluginManager.runIngestor(selected.pluginId, {
+          sourceId,
+          mediaType,
+          content,
+          ...(!isTextLike && rawBytes.length > 0
+            ? { contentBase64: Buffer.from(rawBytes).toString("base64") }
+            : {}),
+          ...(vaultId !== undefined ? { vaultId } : {}),
+          sourceRefId,
+          ingestorId: selected.ingestor.id,
+        });
+      } catch {
+        return [];
+      }
+    };
+  };
+
   const agentRunner =
     options.agentRunner ??
     createAgentSessionRunner({
@@ -1117,30 +1256,36 @@ export function createKveriaMainHost(
       store,
       nowIso,
       ptyManager,
+      pluginManager,
       getActiveVault: () =>
         activeVaultManifest !== null
           ? { manifest: activeVaultManifest, manifestPath: activeVaultPath }
           : null,
       getActiveProfile: () => store.readProfile("default"),
       reconcileVaultForAgent: async ({ vault, targetedManifest }) => {
+        await ensurePluginsReconciled("default");
         const vaultBaseDir =
           vault.manifestPath !== null
             ? dirname(vault.manifestPath)
             : dirname(store.resolveVaultManifestPath(vault.manifest.id));
+        const pluginIngestorHook = buildPluginIngestorHook(vault.manifest.id);
         const selfWriteEntries: Array<{ filePath: string; sha256: string }> =
           [];
         const reconcileResult = await withVaultResources(
           vault.manifest.id,
           env,
           nowIso,
-          ({ database, ledger }) => {
-            const res = reconcileVault({
+          async ({ database, ledger }) => {
+            const res = await reconcileVaultWithPlugins({
               manifest: targetedManifest,
               database,
               ledger,
               vaultBaseDir,
               env,
               nowIso,
+              ...(pluginIngestorHook !== undefined
+                ? { pluginIngestor: pluginIngestorHook }
+                : {}),
             });
             const mounts = resolveVaultMounts({
               manifest: targetedManifest,
@@ -1215,59 +1360,6 @@ export function createKveriaMainHost(
       },
       ...options.agentRunnerOptions,
     });
-
-  const readSafeProfileForPlugins = (
-    profileId = "default",
-  ): ProfileConfig | null => {
-    try {
-      return store.readProfile(profileId);
-    } catch {
-      return null;
-    }
-  };
-
-  const buildProfilePluginPolicy = (
-    profileId = "default",
-    profile = readSafeProfileForPlugins(profileId),
-  ): ProfilePluginPolicyConfig => ({
-    profileId,
-    globalPluginsEnabled: profile?.globalPluginsEnabled ?? true,
-    airGapped: profile?.airGapped ?? false,
-    plugins: profile?.plugins ?? {},
-  });
-
-  const buildVaultPluginPolicy = (
-    manifest: VaultManifest | null,
-  ): VaultPluginPolicyConfig | undefined => {
-    if (manifest === null) {
-      return undefined;
-    }
-    const sourceRefAccess: Record<string, "read-write" | "read-only"> = {};
-    for (const src of manifest.sources) {
-      sourceRefAccess[src.id] = getSourceRefAccess(src);
-    }
-    return {
-      vaultId: manifest.id,
-      availableSourceRefIds: manifest.sources.map((src) => src.id),
-      sourceRefAccess,
-      overrides: manifest.pluginOverrides ?? {},
-    };
-  };
-
-  const pluginManager = createPluginLifecycleManager({
-    env,
-    dispatcher: options.pluginOptions?.dispatcher,
-    dispatcherOptions: options.pluginOptions?.dispatcherOptions,
-    profilePolicy: buildProfilePluginPolicy("default"),
-    vaultPolicy: buildVaultPluginPolicy(activeVaultManifest),
-    offlineMode: options.pluginOptions?.offlineMode ?? true,
-    startupTimeoutMs: options.pluginOptions?.startupTimeoutMs,
-    runtimeBindings: options.pluginOptions?.runtimeBindings,
-    onHandshake: options.pluginOptions?.onHandshake,
-    nowIso,
-  });
-
-  let pluginReconcileContextKey: string | null = null;
 
   const mapSnapshotToActivationStatus = (
     snapshot: ManagedPluginStatusSnapshot,
@@ -1377,39 +1469,6 @@ export function createKveriaMainHost(
       ...(item.error !== undefined ? { error: item.error } : {}),
       plugin: item,
     };
-  };
-
-  const ensurePluginsReconciled = async (
-    profileId = "default",
-  ): Promise<void> => {
-    const contextKey = `${profileId}::${activeVaultManifest?.id ?? "__none__"}`;
-    const nextProfilePolicy = buildProfilePluginPolicy(profileId);
-    const nextVaultPolicy = buildVaultPluginPolicy(activeVaultManifest);
-
-    if (pluginReconcileContextKey !== contextKey) {
-      pluginReconcileContextKey = contextKey;
-      try {
-        await pluginManager.updateProfilePolicy(nextProfilePolicy);
-        if (nextVaultPolicy !== undefined) {
-          await pluginManager.switchVault(nextVaultPolicy);
-        }
-      } catch {
-        // Per-plugin faults are isolated inside PluginLifecycleManager.
-      }
-      return;
-    }
-
-    // Reconcile any newly discovered plugins on disk without restarting already-evaluated plugins.
-    const scan = pluginManager.getRegistry().scanInstalledPlugins();
-    for (const record of scan.installed) {
-      if (pluginManager.getPluginStatus(record.pluginId) === undefined) {
-        try {
-          await pluginManager.reloadPlugin(record.pluginId);
-        } catch {
-          // Fault-isolated per plugin.
-        }
-      }
-    }
   };
 
   const persistPluginPolicyToStore = (
@@ -1876,24 +1935,29 @@ export function createKveriaMainHost(
   const reconcileActiveVault = async (
     manifest: VaultManifest,
   ): Promise<ReconcileVaultResult> => {
+    await ensurePluginsReconciled("default");
     const vaultBaseDir =
       activeVaultManifest !== null &&
       activeVaultManifest.id === manifest.id &&
       activeVaultPath !== null
         ? dirname(activeVaultPath)
         : dirname(store.resolveVaultManifestPath(manifest.id));
+    const pluginIngestorHook = buildPluginIngestorHook(manifest.id);
     return withVaultResources(
       manifest.id,
       env,
       nowIso,
       ({ database, ledger }) =>
-        reconcileVault({
+        reconcileVaultWithPlugins({
           manifest,
           database,
           ledger,
           vaultBaseDir,
           env,
           nowIso,
+          ...(pluginIngestorHook !== undefined
+            ? { pluginIngestor: pluginIngestorHook }
+            : {}),
         }),
     );
   };
@@ -2168,12 +2232,18 @@ export function createKveriaMainHost(
         ? dirname(activeVaultPath)
         : dirname(store.resolveVaultManifestPath(manifest.id));
 
+    if (req.dryRun !== true) {
+      await ensurePluginsReconciled("default");
+    }
+    const pluginIngestorHook =
+      req.dryRun === true ? undefined : buildPluginIngestorHook(manifest.id);
+
     return withVaultResources(
       req.vaultId,
       env,
       nowIso,
       ({ database, ledger }) =>
-        reconcileVault({
+        reconcileVaultWithPlugins({
           manifest,
           database,
           ledger,
@@ -2182,6 +2252,9 @@ export function createKveriaMainHost(
           dryRun: req.dryRun,
           confirmMissing: req.confirmMissing,
           nowIso,
+          ...(pluginIngestorHook !== undefined
+            ? { pluginIngestor: pluginIngestorHook }
+            : {}),
         }),
     );
   };
@@ -4605,6 +4678,150 @@ export function createKveriaMainHost(
     return buildPluginActionResult(snapshot, record);
   };
 
+  const inferPluginFileMimeType = (extension: string): string => {
+    switch (extension.toLowerCase()) {
+      case ".excalidraw":
+        return "application/vnd.excalidraw+json";
+      case ".xmind":
+        return "application/vnd.xmind.workbook";
+      case ".docx":
+        return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+      case ".xlsx":
+        return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+      case ".pptx":
+        return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+      case ".json":
+        return "application/json";
+      case ".svg":
+        return "image/svg+xml";
+      case ".xml":
+        return "application/xml";
+      default:
+        return "application/octet-stream";
+    }
+  };
+
+  const handlePluginGetContributions = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<PluginGetContributionsResult> => {
+    const channel = IPC_CHANNELS.pluginGetContributions;
+    const req = validatePluginGetContributionsRequest(payload);
+    if (
+      req.vaultId !== undefined &&
+      activeVaultManifest !== null &&
+      req.vaultId !== activeVaultManifest.id
+    ) {
+      throw new IpcProtocolError(
+        "VAULT_SCOPE_VIOLATION",
+        `Requested Vault "${req.vaultId}" violates active Vault scope "${activeVaultManifest.id}".`,
+        channel,
+      );
+    }
+    await ensurePluginsReconciled("default");
+    const catalog = pluginManager.getActiveContributions();
+    const viewerHints = pluginManager.findInstalledFileViewerHints(
+      req.extension,
+      req.sourceRefId !== undefined
+        ? { sourceRefId: req.sourceRefId }
+        : undefined,
+    );
+    const effectiveVaultId = req.vaultId ?? activeVaultManifest?.id;
+    return {
+      ...(effectiveVaultId !== undefined ? { vaultId: effectiveVaultId } : {}),
+      catalog,
+      viewerHints,
+    };
+  };
+
+  const handlePluginRenderFileViewer = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<PluginRenderFileViewerResult> => {
+    const channel = IPC_CHANNELS.pluginRenderFileViewer;
+    const req = validatePluginRenderFileViewerRequest(payload);
+    const { manifest, roots } = resolveActiveVaultAndRoots(
+      req.vaultId,
+      channel,
+    );
+    const { canonicalPath, root } = assertExistingNoteInsideVault(
+      req.filePath,
+      roots,
+      channel,
+    );
+    const resolvedSourceRefId = root.sourceRef.id;
+    if (
+      req.sourceRefId !== undefined &&
+      req.sourceRefId !== resolvedSourceRefId
+    ) {
+      throw new IpcProtocolError(
+        "VAULT_SCOPE_VIOLATION",
+        `SourceRef "${req.sourceRefId}" does not match file SourceRef "${resolvedSourceRefId}".`,
+        channel,
+      );
+    }
+
+    await ensurePluginsReconciled("default");
+    const extension = extname(canonicalPath).toLowerCase();
+    const rawBytes = readFileSync(canonicalPath);
+    const contentText = rawBytes.toString("utf8");
+    const contentBase64 = rawBytes.toString("base64");
+
+    try {
+      const renderPayload = await pluginManager.renderFileViewer(
+        req.pluginId,
+        req.viewerId,
+        {
+          filePath: canonicalPath,
+          contentText,
+          contentBase64,
+          extension,
+          mimeType: inferPluginFileMimeType(extension),
+          vaultId: manifest.id,
+          sourceRefId: resolvedSourceRefId,
+          ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
+        },
+      );
+      const viewerEntry = pluginManager
+        .getActiveContributions()
+        .fileViewers.find(
+          (entry) =>
+            entry.pluginId === req.pluginId && entry.viewer.id === req.viewerId,
+        );
+      return {
+        pluginId: req.pluginId,
+        viewerId: req.viewerId,
+        panelKind: viewerEntry?.viewer.panelKind ?? "file-viewer",
+        payload: renderPayload,
+      };
+    } catch (error: unknown) {
+      if (error instanceof PluginHostError) {
+        if (error.code === "PLUGIN_NOT_FOUND") {
+          throw new IpcProtocolError(
+            "PLUGIN_NOT_FOUND",
+            error.message,
+            channel,
+          );
+        }
+        if (
+          error.code === "CAPABILITY_DENIED" ||
+          error.code === "CAPABILITY_APPROVAL_REQUIRED"
+        ) {
+          throw new IpcProtocolError(
+            "CAPABILITY_DENIED",
+            error.message,
+            channel,
+          );
+        }
+        if (error.code === "NETWORK_NOT_ALLOWED") {
+          throw new IpcProtocolError("AIR_GAP_BLOCKED", error.message, channel);
+        }
+        throw new IpcProtocolError("INTERNAL_ERROR", error.message, channel);
+      }
+      throw error;
+    }
+  };
+
   const handleDialogOpenPath = async (
     _event: IpcMainInvokeEventLike,
     payload?: unknown,
@@ -4989,6 +5206,7 @@ export function createKveriaMainHost(
     payload?: unknown,
   ): Promise<AgentStartRunResult> => {
     const req = validateAgentStartRunRequest(payload);
+    await ensurePluginsReconciled("default");
     return await agentRunner.startRun(req);
   };
 
@@ -5083,6 +5301,8 @@ export function createKveriaMainHost(
     [IPC_CHANNELS.pluginDisable]: handlePluginDisable,
     [IPC_CHANNELS.pluginGrantCapabilities]: handlePluginGrantCapabilities,
     [IPC_CHANNELS.pluginRetry]: handlePluginRetry,
+    [IPC_CHANNELS.pluginGetContributions]: handlePluginGetContributions,
+    [IPC_CHANNELS.pluginRenderFileViewer]: handlePluginRenderFileViewer,
     [IPC_CHANNELS.dialogOpenPath]: handleDialogOpenPath,
     [IPC_CHANNELS.profileGet]: handleProfileGet,
     [IPC_CHANNELS.profileUpdate]: handleProfileUpdate,

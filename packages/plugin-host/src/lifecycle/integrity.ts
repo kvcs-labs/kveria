@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { resolve, sep } from "node:path";
 import type { LatticeLayerName } from "@kveria/core";
+import { parsePluginContributesField } from "../host/contributes.ts";
 import { PluginHostError, type PluginHostManifest } from "../host/types.ts";
 import { KvpkgError } from "../kvpkg/errors.ts";
 import type { KvpkgLockRecord } from "../kvpkg/kvpkg.ts";
@@ -290,6 +291,15 @@ export function parseInstalledPluginManifest(
     platforms = [...parsed.platforms];
   }
 
+  const contributes = parsePluginContributesField(
+    parsed.contributes,
+    "contributes",
+  );
+  const extensions = parsePluginContributesField(
+    parsed.extensions,
+    "extensions",
+  );
+
   return {
     id,
     name,
@@ -302,6 +312,8 @@ export function parseInstalledPluginManifest(
     license,
     capabilities: [...parsed.capabilities],
     ...(networkAllow !== undefined ? { networkAllow } : {}),
+    ...(contributes !== undefined ? { contributes } : {}),
+    ...(extensions !== undefined ? { extensions } : {}),
   };
 }
 

@@ -104,8 +104,12 @@ export function AgentChatPanel({
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
 
   const providerPresets = useMemo(
-    () => resolveAgentProviderPresets(state.profile),
-    [state.profile],
+    () =>
+      resolveAgentProviderPresets(
+        state.profile,
+        state.activePluginContributions,
+      ),
+    [state.profile, state.activePluginContributions],
   );
   const effectiveProviderId =
     session.providerId ?? state.agentSelectedProviderId;
@@ -299,10 +303,23 @@ export function AgentChatPanel({
           >
             {providerPresets.map((preset) => (
               <option key={preset.id} value={preset.id}>
+                {preset.pluginId !== undefined
+                  ? `[${uxT.agentProviderPluginBadge}] `
+                  : ""}
                 {preset.label} · {preset.model}
               </option>
             ))}
           </select>
+
+          {activePreset.pluginId !== undefined && (
+            <span
+              data-testid="kveria-agent-plugin-provider-badge"
+              className="kveria-pill-chip text-[11px] font-medium"
+            >
+              {uxT.agentProviderPluginBadge}:{" "}
+              {activePreset.pluginName ?? activePreset.pluginId}
+            </span>
+          )}
 
           <span
             data-testid="kveria-agent-runtime-badge"

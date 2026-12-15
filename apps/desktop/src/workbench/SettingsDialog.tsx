@@ -51,6 +51,7 @@ import {
 import { PluginConsentDialog } from "./PluginConsentDialog.tsx";
 import {
   getKveriaBridge,
+  type ActivePluginContributionsUi,
   type AgentRuntimePreference,
   type GpuStatusSummary,
   type InstalledPluginEntry,
@@ -77,6 +78,7 @@ export interface SettingsDialogProps {
   readonly gpuStatus: GpuStatusSummary | null;
   readonly privacyCost: PrivacyCostSettings;
   readonly plugins: readonly InstalledPluginEntry[];
+  readonly activeContributions?: ActivePluginContributionsUi;
   readonly activeVaultId?: string | null;
   readonly newFilePlacement?: VaultNewFilePlacement;
   readonly defaultTargetSourceId?: string | null;
@@ -279,6 +281,7 @@ export function SettingsDialog({
   gpuStatus,
   privacyCost,
   plugins,
+  activeContributions,
   activeVaultId = null,
   newFilePlacement = "active-folder",
   defaultTargetSourceId = null,
@@ -2189,6 +2192,99 @@ export function SettingsDialog({
                             );
                           })}
                         </div>
+
+                        {activeContributions !== undefined &&
+                          (() => {
+                            const pluginViewers =
+                              activeContributions.fileViewers.filter(
+                                (item) => item.pluginId === plugin.id,
+                              );
+                            const pluginProviders =
+                              activeContributions.llmProviders.filter(
+                                (item) => item.pluginId === plugin.id,
+                              );
+                            const pluginIngestors =
+                              activeContributions.ingestors.filter(
+                                (item) => item.pluginId === plugin.id,
+                              );
+                            const pluginTools =
+                              activeContributions.tools.filter(
+                                (item) => item.pluginId === plugin.id,
+                              );
+                            if (
+                              pluginViewers.length +
+                                pluginProviders.length +
+                                pluginIngestors.length +
+                                pluginTools.length ===
+                              0
+                            ) {
+                              return null;
+                            }
+                            return (
+                              <div
+                                data-testid={`kveria-plugin-contributions-${plugin.id}`}
+                                className="flex flex-wrap items-center gap-1.5 text-[11px]"
+                              >
+                                <span style={{ color: "var(--text-muted)" }}>
+                                  {t.settingsPluginContributesLabel}:
+                                </span>
+                                {pluginProviders.map((entry) => (
+                                  <span
+                                    key={`llm:${entry.provider.id}`}
+                                    className="rounded border px-1.5 py-0.5"
+                                    style={{
+                                      backgroundColor:
+                                        "var(--surface-elevated)",
+                                      borderColor: "var(--border-subtle)",
+                                    }}
+                                  >
+                                    LlmProvider · {entry.provider.label}
+                                  </span>
+                                ))}
+                                {pluginViewers.map((entry) => (
+                                  <span
+                                    key={`viewer:${entry.viewer.id}`}
+                                    className="rounded border px-1.5 py-0.5"
+                                    style={{
+                                      backgroundColor:
+                                        "var(--surface-elevated)",
+                                      borderColor: "var(--border-subtle)",
+                                    }}
+                                  >
+                                    FileViewer ·{" "}
+                                    {entry.viewer.extensions.join(", ")}
+                                  </span>
+                                ))}
+                                {pluginIngestors.map((entry) => (
+                                  <span
+                                    key={`ing:${entry.ingestor.id}`}
+                                    className="rounded border px-1.5 py-0.5"
+                                    style={{
+                                      backgroundColor:
+                                        "var(--surface-elevated)",
+                                      borderColor: "var(--border-subtle)",
+                                    }}
+                                  >
+                                    Ingestor ·{" "}
+                                    {entry.ingestor.extensions.join(", ")}
+                                  </span>
+                                ))}
+                                {pluginTools.map((entry) => (
+                                  <span
+                                    key={`tool:${entry.tool.name}`}
+                                    className="rounded border px-1.5 py-0.5"
+                                    style={{
+                                      backgroundColor:
+                                        "var(--surface-elevated)",
+                                      borderColor: "var(--border-subtle)",
+                                    }}
+                                  >
+                                    Tool · {entry.tool.name}
+                                  </span>
+                                ))}
+                              </div>
+                            );
+                          })()}
                       </article>
                     );
                   })}

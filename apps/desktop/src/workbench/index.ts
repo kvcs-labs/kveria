@@ -153,6 +153,17 @@ export {
   PluginConsentDialog,
   type PluginConsentDialogProps,
 } from "./PluginConsentDialog.tsx";
+export {
+  PluginCustomPanelViewer,
+  type PluginCustomPanelViewerProps,
+} from "./PluginCustomPanelViewer.tsx";
+export {
+  CORE_WORKBENCH_MEDIA_EXTENSIONS,
+  CORE_WORKBENCH_TEXT_EXTENSIONS,
+  extractFileExtensionLower,
+  resolvePluginViewerTarget,
+  type PluginViewerResolution,
+} from "./plugin-viewer-helpers.ts";
 export { SettingsDialog, type SettingsDialogProps } from "./SettingsDialog.tsx";
 export {
   VaultGrepDialog,

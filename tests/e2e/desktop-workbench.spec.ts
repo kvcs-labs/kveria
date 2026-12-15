@@ -3178,4 +3178,367 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });
+
+  test("KVR-0052 renders FileViewer/CustomPanel replacement, error retry, fallback shortcut, and plugin LlmProvider selector with zero console/CSP errors", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page);
+
+    await page.addInitScript(() => {
+      const host = window as unknown as {
+        kveria?: Record<string, unknown>;
+      };
+      const bridge = host.kveria;
+      if (bridge === undefined) {
+        return;
+      }
+
+      const quickstartManifest = {
+        schemaVersion: 1,
+        id: "quickstart",
+        name: "Quickstart Vault",
+        createdAt: "2026-12-15T12:00:00.000Z",
+        relocationHint: "prompt",
+        sources: [
+          {
+            id: "notes",
+            label: "Notes",
+            rootUri: "/mock-vault/notes",
+            access: "read-write",
+            includeGlobs: ["**/*"],
+            excludeGlobs: [],
+          },
+        ],
+      };
+
+      const files = new Map<string, string>([
+        ["/mock-vault/notes/quickstart-note.md", "# Quickstart\n\nReady.\n"],
+        [
+          "/mock-vault/notes/architecture.excalidraw",
+          JSON.stringify({ type: "excalidraw", version: 2, elements: [] }),
+        ],
+        ["/mock-vault/notes/brainstorm.xmind", "Root Idea\n  Child Concept\n"],
+      ]);
+
+      let suiteEnabled = false;
+      let failNextXmindRender = true;
+
+      const buildPluginItem = () => ({
+        pluginId: "org.kveria.format-suite",
+        name: "Format & Local LLM Suite",
+        version: "0.1.0",
+        runtime: "js-utility",
+        license: "Apache-2.0",
+        bundleSha256: "a".repeat(64),
+        manifestSha256: "b".repeat(64),
+        trustLevel: "verified-local",
+        enabled: suiteEnabled,
+        status: suiteEnabled ? "active" : "disabled",
+        lifecycleState: suiteEnabled ? "active" : "disabled",
+        runtimeHealth: suiteEnabled ? "ready" : "unregistered",
+        requestedCapabilities: ["ui:panel", "vault:read", "llm:complete"],
+        grantedCapabilities: suiteEnabled
+          ? ["ui:panel", "vault:read", "llm:complete"]
+          : [],
+        consentSummary: [],
+        updatedAt: "2026-12-15T12:00:00.000Z",
+      });
+
+      bridge.completeOnboarding = (input: {
+        readonly locale: "en" | "zh-CN";
+        readonly theme: "system" | "light" | "dark";
+        readonly createQuickstart: boolean;
+      }) =>
+        Promise.resolve({
+          paths: { profilesDir: "/mock-config/profiles" },
+          profile: {
+            schemaVersion: 1,
+            id: "default",
+            locale: input.locale,
+            theme: input.theme,
+            vimPreviewEnabled: false,
+            recentVaultIds: input.createQuickstart ? ["quickstart"] : [],
+            providers: [],
+            keymapOverrides: {},
+          },
+          quickstartVault: input.createQuickstart ? quickstartManifest : null,
+        });
+
+      bridge.createQuickstartVault = () =>
+        Promise.resolve({
+          manifest: quickstartManifest,
+          manifestPath: "/mock-vault/quickstart.vault.jsonc",
+        });
+
+      bridge.openVault = () =>
+        Promise.resolve({
+          manifest: quickstartManifest,
+          manifestPath: "/mock-vault/quickstart.vault.jsonc",
+        });
+
+      bridge.scanVaultTree = () =>
+        Promise.resolve({
+          vaultId: "quickstart",
+          nodes: [
+            {
+              id: "source:notes",
+              parentId: null,
+              name: "Notes",
+              path: "/mock-vault/notes",
+              kind: "folder",
+              status: "synced",
+              sourceRefId: "notes",
+              access: "read-write",
+              expanded: true,
+              children: [...files.keys()].sort().map((filePath) => {
+                const name = filePath.split("/").pop() ?? "file";
+                return {
+                  id: `node:notes:${name}`,
+                  parentId: "source:notes",
+                  name,
+                  path: filePath,
+                  kind: "note",
+                  status: "synced",
+                  sourceRefId: "notes",
+                  access: "read-write",
+                };
+              }),
+            },
+          ],
+        });
+
+      bridge.readNote = (req: { readonly filePath: string }) => {
+        const content = files.get(req.filePath) ?? "";
+        return Promise.resolve({
+          vaultId: "quickstart",
+          filePath: req.filePath,
+          content,
+          byteSize: content.length,
+          mtimeMs: 1000,
+          sha256: "c".repeat(64),
+        });
+      };
+
+      bridge.listPlugins = () =>
+        Promise.resolve({
+          profileId: "default",
+          vaultId: "quickstart",
+          globalPluginsEnabled: true,
+          airGapped: false,
+          plugins: [buildPluginItem()],
+        });
+
+      bridge.enablePlugin = () => {
+        suiteEnabled = true;
+        return Promise.resolve({
+          pluginId: "org.kveria.format-suite",
+          status: "active",
+          plugin: buildPluginItem(),
+        });
+      };
+
+      bridge.disablePlugin = () => {
+        suiteEnabled = false;
+        return Promise.resolve({
+          pluginId: "org.kveria.format-suite",
+          status: "disabled",
+          runtimeHealth: "unregistered",
+          plugin: buildPluginItem(),
+        });
+      };
+
+      bridge.getActivePluginContributions = () =>
+        Promise.resolve({
+          vaultId: "quickstart",
+          catalog: suiteEnabled
+            ? {
+                llmProviders: [
+                  {
+                    pluginId: "org.kveria.format-suite",
+                    pluginName: "Format & Local LLM Suite",
+                    pluginVersion: "0.1.0",
+                    runtime: "js-utility",
+                    provider: {
+                      id: "plugin-local-mlx",
+                      label: "Plugin MLX Model",
+                      kind: "local",
+                      baseUrl: "http://127.0.0.1:11499/v1",
+                      models: ["qwen3-plugin-4b"],
+                    },
+                    offlineMode: true,
+                  },
+                ],
+                fileViewers: [
+                  {
+                    pluginId: "org.kveria.format-suite",
+                    pluginName: "Format & Local LLM Suite",
+                    pluginVersion: "0.1.0",
+                    runtime: "js-utility",
+                    viewer: {
+                      id: "excalidraw-viewer",
+                      label: "Excalidraw Canvas",
+                      extensions: [".excalidraw"],
+                      panelKind: "file-viewer",
+                      readOnly: true,
+                    },
+                  },
+                  {
+                    pluginId: "org.kveria.format-suite",
+                    pluginName: "Format & Local LLM Suite",
+                    pluginVersion: "0.1.0",
+                    runtime: "js-utility",
+                    viewer: {
+                      id: "xmind-viewer",
+                      label: "XMind Outliner",
+                      extensions: [".xmind"],
+                      panelKind: "custom-panel",
+                      readOnly: true,
+                    },
+                  },
+                ],
+                ingestors: [],
+                tools: [],
+              }
+            : {
+                llmProviders: [],
+                fileViewers: [],
+                ingestors: [],
+                tools: [],
+              },
+          viewerHints: suiteEnabled
+            ? []
+            : [
+                {
+                  pluginId: "org.kveria.format-suite",
+                  pluginName: "Format & Local LLM Suite",
+                  viewerId: "excalidraw-viewer",
+                  viewerLabel: "Excalidraw Canvas",
+                  extensions: [".excalidraw"],
+                  state: "disabled",
+                  reason: "disabled",
+                },
+              ],
+        });
+
+      bridge.renderPluginFileViewer = (req: { readonly filePath: string }) => {
+        if (req.filePath.endsWith(".excalidraw")) {
+          return Promise.resolve({
+            pluginId: "org.kveria.format-suite",
+            viewerId: "excalidraw-viewer",
+            panelKind: "file-viewer",
+            payload: {
+              kind: "svg-scene",
+              title: "Architecture Diagram",
+              width: 320,
+              height: 180,
+              svg: '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="120" height="60"/></svg>',
+              summary: "Excalidraw diagram rendered by plugin",
+            },
+          });
+        }
+        if (failNextXmindRender) {
+          failNextXmindRender = false;
+          return Promise.reject(
+            Object.assign(new Error("Simulated XMind timeout"), {
+              code: "INTERNAL_ERROR",
+            }),
+          );
+        }
+        return Promise.resolve({
+          pluginId: "org.kveria.format-suite",
+          viewerId: "xmind-viewer",
+          panelKind: "custom-panel",
+          payload: {
+            kind: "structured-tree",
+            title: "Brainstorm Map",
+            summary: "XMind hierarchy preview",
+            root: {
+              id: "root",
+              label: "Root Idea",
+              children: [
+                { id: "c1", label: "Child Concept", detail: "Node 1" },
+              ],
+            },
+          },
+        });
+      };
+    });
+
+    await completeOnboardingToQuickstart(page);
+
+    const explorer = page.getByTestId("kveria-vault-explorer");
+    await expect(
+      explorer.getByRole("button", { name: "architecture.excalidraw" }),
+    ).toBeVisible();
+
+    // 1. Disabled plugin viewer -> unsupported fallback card replaces editor + offers shortcut.
+    await explorer
+      .getByRole("button", { name: "architecture.excalidraw" })
+      .click();
+    const fallbackCard = page.getByTestId("kveria-unsupported-format-card");
+    await expect(fallbackCard).toBeVisible();
+    await expect(fallbackCard).toContainText(".excalidraw");
+    await expect(
+      fallbackCard.getByTestId("kveria-unsupported-plugin-hint"),
+    ).toContainText("Format & Local LLM Suite");
+
+    // 2. Shortcut opens Settings -> Plugins -> enable plugin -> .excalidraw renders SVG scene!
+    await fallbackCard.getByTestId("kveria-open-plugin-manager-btn").click();
+    const settingsDialog = page.getByTestId("kveria-settings-dialog");
+    await expect(settingsDialog).toBeVisible();
+    await expect(
+      settingsDialog.getByTestId("kveria-settings-section-plugins"),
+    ).toBeVisible();
+    await settingsDialog
+      .getByRole("switch", {
+        name: /Toggle Plugin: Format & Local LLM Suite/,
+      })
+      .click();
+    await expect(
+      settingsDialog.getByTestId(
+        "kveria-plugin-contributions-org.kveria.format-suite",
+      ),
+    ).toContainText("FileViewer");
+    await settingsDialog.getByRole("button", { name: "Close" }).click();
+
+    await expect(
+      page.getByTestId("kveria-plugin-viewer-svg-scene"),
+    ).toBeVisible();
+    await expect(page.locator("script[data-injected]")).toHaveCount(0);
+
+    // 3. Open .xmind -> initial fault shows error + Retry button recovers cleanly.
+    await explorer.getByRole("button", { name: "brainstorm.xmind" }).click();
+    const viewerError = page.getByTestId("kveria-plugin-viewer-error");
+    await expect(viewerError).toBeVisible();
+    await viewerError.getByTestId("kveria-plugin-viewer-retry").click();
+    const xmindTree = page.getByTestId("kveria-plugin-viewer-structured-tree");
+    await expect(xmindTree).toBeVisible();
+    await expect(xmindTree).toContainText("Child Concept");
+
+    // 4. Open Agents tab -> plugin LlmProvider is visible and selectable with badge.
+    await page.keyboard.press("Control+Shift+P");
+    const palette = page.getByTestId("kveria-command-palette");
+    await expect(palette).toBeVisible();
+    await palette.getByRole("searchbox").fill("Switch to Agent Multiplexer");
+    await page.keyboard.press("Enter");
+    const providerSelect = page.getByTestId("kveria-agent-provider-select");
+    await expect(providerSelect).toBeVisible();
+    const pluginOptionValue = await providerSelect
+      .locator("option")
+      .evaluateAll((opts) => {
+        const found = opts.find((o) =>
+          (o.textContent ?? "").includes("Plugin MLX Model"),
+        );
+        return found instanceof HTMLOptionElement ? found.value : null;
+      });
+    expect(pluginOptionValue).not.toBeNull();
+    await providerSelect.selectOption(pluginOptionValue ?? "");
+    await expect(
+      page.getByTestId("kveria-agent-plugin-provider-badge"),
+    ).toContainText("Format & Local LLM Suite");
+
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
 });

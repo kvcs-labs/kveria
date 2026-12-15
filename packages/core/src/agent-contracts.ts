@@ -59,6 +59,10 @@ export interface AgentProviderConfig {
   readonly apiKeyHeader?: string;
   /** Optional per-request HTTP timeout in milliseconds. */
   readonly timeoutMs?: number;
+  /** Optional plugin identifier when this provider routes through a sandboxed plugin. */
+  readonly pluginId?: string;
+  /** Optional contributed provider identifier within `pluginId`. */
+  readonly pluginProviderId?: string;
 }
 
 /** Default Zone 1 system prefix budget in UTF-8 bytes (16 KiB). */
