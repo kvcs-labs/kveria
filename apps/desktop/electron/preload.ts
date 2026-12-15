@@ -66,6 +66,8 @@ import type {
   VaultCreateNoteResult,
   VaultCreateRequest,
   VaultCreateResult,
+  VaultDetachSourceRequest,
+  VaultDetachSourceResult,
   VaultExternalChangeEvent,
   VaultFindUnusedAttachmentsRequest,
   VaultFindUnusedAttachmentsResult,
@@ -73,6 +75,8 @@ import type {
   VaultGetMountStatusResult,
   VaultGrepRequest,
   VaultGrepResponse,
+  VaultMoveItemRequest,
+  VaultMoveItemResult,
   VaultOpenRequest,
   VaultOpenResult,
   VaultReadNoteRequest,
@@ -89,6 +93,8 @@ import type {
   VaultScanTreeResult,
   VaultSetMountOverrideRequest,
   VaultSetMountOverrideResult,
+  VaultTrashItemRequest,
+  VaultTrashItemResult,
   VaultUpdateAttachmentSettingsRequest,
   VaultUpdateAttachmentSettingsResult,
   VaultUpdateSettingsRequest,
@@ -146,12 +152,17 @@ export interface KveriaPreloadApi {
   attachVaultSource(
     request: VaultAttachSourceRequest,
   ): Promise<VaultAttachSourceResult>;
+  detachVaultSource(
+    request: VaultDetachSourceRequest,
+  ): Promise<VaultDetachSourceResult>;
   updateVaultSettings(
     request: VaultUpdateSettingsRequest,
   ): Promise<VaultUpdateSettingsResult>;
   renameVaultItem(
     request: VaultRenameItemRequest,
   ): Promise<VaultRenameItemResult>;
+  trashVaultItem(request: VaultTrashItemRequest): Promise<VaultTrashItemResult>;
+  moveVaultItem(request: VaultMoveItemRequest): Promise<VaultMoveItemResult>;
   scanVaultTree(request?: VaultScanTreeRequest): Promise<VaultScanTreeResult>;
   readNote(request: VaultReadNoteRequest): Promise<VaultReadNoteResult>;
   saveNote(request: VaultSaveNoteRequest): Promise<VaultSaveNoteResult>;
@@ -326,6 +337,11 @@ export function createKveriaPreloadApi(
         IPC_CHANNELS.vaultAttachSource,
         request,
       ),
+    detachVaultSource: (request) =>
+      invokeChannel<VaultDetachSourceResult>(
+        IPC_CHANNELS.vaultDetachSource,
+        request,
+      ),
     updateVaultSettings: (request) =>
       invokeChannel<VaultUpdateSettingsResult>(
         IPC_CHANNELS.vaultUpdateSettings,
@@ -336,6 +352,10 @@ export function createKveriaPreloadApi(
         IPC_CHANNELS.vaultRenameItem,
         request,
       ),
+    trashVaultItem: (request) =>
+      invokeChannel<VaultTrashItemResult>(IPC_CHANNELS.vaultTrashItem, request),
+    moveVaultItem: (request) =>
+      invokeChannel<VaultMoveItemResult>(IPC_CHANNELS.vaultMoveItem, request),
     scanVaultTree: (request) =>
       invokeChannel<VaultScanTreeResult>(IPC_CHANNELS.vaultScanTree, request),
     readNote: (request) =>

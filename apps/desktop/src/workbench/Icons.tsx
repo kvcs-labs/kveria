@@ -21,6 +21,7 @@ import {
   Maximize2,
   Minimize2,
   Minus,
+  MoreHorizontal,
   Network,
   Palette,
   PanelLeft,
@@ -159,6 +160,9 @@ export const IconLayers = wrapLucideIcon(Layers);
 
 /** Close X icon for tabs, splits, and floating windows. */
 export const IconClose = wrapLucideIcon(X);
+
+/** Overflow menu icon (`⋯`) for row and context actions. */
+export const IconMoreHorizontal = wrapLucideIcon(MoreHorizontal);
 
 /** Hierarchical tree view icon for Explorer mode switcher. */
 export const IconListTree = wrapLucideIcon(ListTree);

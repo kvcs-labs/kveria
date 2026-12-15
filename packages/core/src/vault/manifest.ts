@@ -155,6 +155,9 @@ export type SourceRefAccessMode = "read-write" | "read-only";
 /** Placement strategy for top-level file/folder creation inside a Vault. */
 export type VaultNewFilePlacement = "active-folder" | "always-default";
 
+/** Policy governing automatic incoming link updates on file rename or move. */
+export type VaultLinkUpdatePolicy = "always" | "ask" | "never";
+
 /** Storage policy for pasted images and dropped media attachments inside a Vault. */
 export type VaultAttachmentStorageMode =
   "relative-assets" | "same-folder" | "vault-assets";
@@ -234,6 +237,7 @@ export interface VaultManifest {
   readonly sources: readonly SourceRef[];
   readonly defaultTargetSourceId?: string;
   readonly newFilePlacement?: VaultNewFilePlacement;
+  readonly linkUpdatePolicy?: VaultLinkUpdatePolicy;
   readonly attachmentStorageMode?: VaultAttachmentStorageMode;
   readonly compressOversizedImages?: boolean;
   readonly kvcsCommitHorizon?: number;
@@ -1218,6 +1222,19 @@ export function getVaultCompressOversizedImages(
 }
 
 /**
+ * Returns the effective incoming-link rewrite policy when renaming or moving
+ * files inside a Vault, defaulting to `"always"`.
+ *
+ * @param manifest Owning `VaultManifest`.
+ * @returns Effective `VaultLinkUpdatePolicy` (`"always"`, `"ask"`, or `"never"`).
+ */
+export function getVaultLinkUpdatePolicy(
+  manifest: VaultManifest,
+): VaultLinkUpdatePolicy {
+  return manifest.linkUpdatePolicy ?? "always";
+}
+
+/**
  * Builds the default writable Managed Vault Home `SourceRef` (`./notes`)
  * provisioned for new or empty Vaults so creation never fails with
  * `SOURCE_NOT_FOUND`.
@@ -1582,6 +1599,16 @@ export function parseValidatedVaultManifestRecord(
     );
   }
   if (
+    parsed.linkUpdatePolicy !== undefined &&
+    parsed.linkUpdatePolicy !== "always" &&
+    parsed.linkUpdatePolicy !== "ask" &&
+    parsed.linkUpdatePolicy !== "never"
+  ) {
+    throw new Error(
+      `Invalid vault manifest at ${manifestLabel}: "linkUpdatePolicy" must be "always", "ask", or "never".`,
+    );
+  }
+  if (
     parsed.attachmentStorageMode !== undefined &&
     (typeof parsed.attachmentStorageMode !== "string" ||
       !VALID_ATTACHMENT_STORAGE_MODES.has(parsed.attachmentStorageMode))
@@ -1628,6 +1655,9 @@ export function parseValidatedVaultManifestRecord(
       : {}),
     ...(parsed.newFilePlacement !== undefined
       ? { newFilePlacement: parsed.newFilePlacement }
+      : {}),
+    ...(parsed.linkUpdatePolicy !== undefined
+      ? { linkUpdatePolicy: parsed.linkUpdatePolicy }
       : {}),
     ...(parsed.attachmentStorageMode !== undefined
       ? {
@@ -1796,6 +1826,14 @@ export function validateVaultManifest(
     errors.push(
       'newFilePlacement must be "active-folder" or "always-default".',
     );
+  }
+  if (
+    input.linkUpdatePolicy !== undefined &&
+    input.linkUpdatePolicy !== "always" &&
+    input.linkUpdatePolicy !== "ask" &&
+    input.linkUpdatePolicy !== "never"
+  ) {
+    errors.push('linkUpdatePolicy must be "always", "ask", or "never".');
   }
   if (
     input.attachmentStorageMode !== undefined &&

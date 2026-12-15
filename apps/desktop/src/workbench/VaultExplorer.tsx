@@ -34,6 +34,7 @@ import {
   IconFolderOpen,
   IconImage,
   IconListTree,
+  IconMoreHorizontal,
   IconPlus,
   IconSparkles,
   IconTag,
@@ -49,6 +50,7 @@ import {
   type EvidenceCard,
   type ExplorerNodeKind,
   type ExplorerSourceStatus,
+  type PendingCrossSourceMovePrompt,
   type VaultExplorerNode,
 } from "./types.ts";
 
@@ -73,6 +75,23 @@ const EXPLORER_VIEW_MODES: readonly ExplorerViewMode[] = [
 
 /** MIME type carrying internal Kveria panel/explorer drag-to-dock descriptors. */
 export const KVERIA_PANEL_DRAG_MIME = "application/x-kveria-panel-tab";
+
+/** MIME type carrying internal Explorer tree item drag-and-drop descriptors. */
+export const KVERIA_EXPLORER_ITEM_DRAG_MIME =
+  "application/x-kveria-explorer-item";
+
+interface ExplorerItemDragPayload {
+  readonly path: string;
+  readonly name: string;
+  readonly isDirectory: boolean;
+  readonly sourceRefId: string;
+  readonly access?: SourceRefAccessMode;
+}
+
+function getParentDirectoryPath(itemPath: string): string {
+  const idx = Math.max(itemPath.lastIndexOf("/"), itemPath.lastIndexOf("\\"));
+  return idx > 0 ? itemPath.slice(0, idx) : "";
+}
 
 type ScopedTransitionHost = HTMLElement & {
   startViewTransition?: (callback: () => void) => {
@@ -223,6 +242,17 @@ export interface VaultExplorerProps {
     oldPath: string,
     newName: string,
   ) => Promise<boolean> | void;
+  readonly onTrashItem?: (itemPath: string) => Promise<boolean> | void;
+  readonly onDetachSource?: (sourceRefId: string) => void;
+  readonly onMoveOrCopyItem?: (input: {
+    readonly itemPath: string;
+    readonly targetDirPath?: string;
+    readonly targetSourceRefId?: string;
+    readonly mode: "move" | "copy";
+  }) => Promise<boolean> | void;
+  readonly onPromptCrossSourceMove?: (
+    prompt: PendingCrossSourceMovePrompt,
+  ) => void;
   readonly onAttachFolder?: (input: {
     readonly rootUri: string;
     readonly access: SourceRefAccessMode;
@@ -307,6 +337,10 @@ export function VaultExplorer({
   onCreateFile,
   onCreateFolder,
   onRenameItem,
+  onTrashItem,
+  onDetachSource,
+  onMoveOrCopyItem,
+  onPromptCrossSourceMove,
   onAttachFolder,
   onChangeNewFilePlacement,
   onSelectFileGroup,
@@ -340,6 +374,8 @@ export function VaultExplorer({
   const inlineRenameInputRef = useRef<HTMLInputElement | null>(null);
   const cancelRenameOnBlurRef = useRef(false);
   const pendingInlineRenameRef = useRef(false);
+  const activeDraggedItemRef = useRef<ExplorerItemDragPayload | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [uncontrolledViewMode, setUncontrolledViewMode] =
     useState<ExplorerViewMode>(viewMode === "clusters" ? "clusters" : "tree");
@@ -368,6 +404,16 @@ export function VaultExplorer({
   const [groupsPopoverNodeId, setGroupsPopoverNodeId] = useState<string | null>(
     null,
   );
+  const [dropTargetNodeId, setDropTargetNodeId] = useState<string | null>(null);
+  const [dropTargetGroupId, setDropTargetGroupId] = useState<string | null>(
+    null,
+  );
+  const [contextMenu, setContextMenu] = useState<{
+    readonly node: VaultExplorerNode;
+    readonly x: number;
+    readonly y: number;
+    readonly groupId?: string;
+  } | null>(null);
 
   const [newGroupOpen, setNewGroupOpen] = useState(false);
   const [newGroupName, setNewGroupName] = useState("");
@@ -443,6 +489,32 @@ export function VaultExplorer({
     }
   }, [renamingNodeId]);
 
+  useEffect(() => {
+    if (contextMenu === null || typeof window === "undefined") {
+      return;
+    }
+    const handlePointerDown = (event: globalThis.MouseEvent): void => {
+      if (
+        contextMenuRef.current !== null &&
+        event.target instanceof Node &&
+        !contextMenuRef.current.contains(event.target)
+      ) {
+        setContextMenu(null);
+      }
+    };
+    const handleKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === "Escape") {
+        setContextMenu(null);
+      }
+    };
+    window.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [contextMenu]);
+
   const switchViewMode = (nextMode: ExplorerViewMode): void => {
     if (nextMode === activeViewMode) {
       return;
@@ -480,8 +552,44 @@ export function VaultExplorer({
     modeTabRefs.current[targetMode]?.focus();
   };
 
+  const isInternalExplorerDrag = (event: DragEvent<HTMLElement>): boolean =>
+    activeDraggedItemRef.current !== null ||
+    Boolean(
+      event.dataTransfer?.types?.includes(KVERIA_EXPLORER_ITEM_DRAG_MIME),
+    );
+
+  const readDraggedExplorerItem = (
+    event: DragEvent<HTMLElement>,
+  ): ExplorerItemDragPayload | null => {
+    const raw = event.dataTransfer?.getData(KVERIA_EXPLORER_ITEM_DRAG_MIME);
+    if (typeof raw === "string" && raw.length > 0) {
+      try {
+        const parsed = JSON.parse(raw) as Partial<ExplorerItemDragPayload>;
+        if (
+          typeof parsed.path === "string" &&
+          typeof parsed.name === "string" &&
+          typeof parsed.sourceRefId === "string"
+        ) {
+          return {
+            path: parsed.path,
+            name: parsed.name,
+            isDirectory: Boolean(parsed.isDirectory),
+            sourceRefId: parsed.sourceRefId,
+            ...(parsed.access !== undefined ? { access: parsed.access } : {}),
+          };
+        }
+      } catch {
+        // Fall through to in-memory ref fallback.
+      }
+    }
+    return activeDraggedItemRef.current;
+  };
+
   const handleDragOver = (event: DragEvent<HTMLDivElement>): void => {
-    if (event.dataTransfer?.types?.includes(KVERIA_PANEL_DRAG_MIME)) {
+    if (
+      event.dataTransfer?.types?.includes(KVERIA_PANEL_DRAG_MIME) ||
+      isInternalExplorerDrag(event)
+    ) {
       return;
     }
     event.preventDefault();
@@ -491,7 +599,10 @@ export function VaultExplorer({
   };
 
   const handleDragEnter = (event: DragEvent<HTMLDivElement>): void => {
-    if (event.dataTransfer?.types?.includes(KVERIA_PANEL_DRAG_MIME)) {
+    if (
+      event.dataTransfer?.types?.includes(KVERIA_PANEL_DRAG_MIME) ||
+      isInternalExplorerDrag(event)
+    ) {
       return;
     }
     event.preventDefault();
@@ -506,6 +617,12 @@ export function VaultExplorer({
   const handleDrop = (event: DragEvent<HTMLDivElement>): void => {
     event.preventDefault();
     setDragActive(false);
+    setDropTargetNodeId(null);
+    setDropTargetGroupId(null);
+    if (isInternalExplorerDrag(event)) {
+      activeDraggedItemRef.current = null;
+      return;
+    }
     const droppedFiles = event.dataTransfer?.files;
     if (droppedFiles === undefined || droppedFiles.length === 0) {
       return;
@@ -867,6 +984,43 @@ export function VaultExplorer({
     );
   };
 
+  const startNodeDrag = (
+    event: DragEvent<HTMLElement>,
+    node: VaultExplorerNode,
+    effectiveAccess: SourceRefAccessMode | undefined,
+  ): void => {
+    const itemDrag: ExplorerItemDragPayload = {
+      path: node.path,
+      name: node.name,
+      isDirectory: node.kind === "folder",
+      sourceRefId: node.sourceRefId,
+      ...(effectiveAccess !== undefined ? { access: effectiveAccess } : {}),
+    };
+    activeDraggedItemRef.current = itemDrag;
+    event.dataTransfer.effectAllowed = "copyMove";
+    event.dataTransfer.setData(
+      KVERIA_EXPLORER_ITEM_DRAG_MIME,
+      JSON.stringify(itemDrag),
+    );
+    if (node.kind !== "folder") {
+      const dragPayload = JSON.stringify({
+        source: "explorer",
+        nodeId: node.id,
+        kind: node.kind === "media" ? "reader" : "notes",
+        title: node.name,
+        notePath: node.path,
+      });
+      event.dataTransfer.setData(KVERIA_PANEL_DRAG_MIME, dragPayload);
+      event.dataTransfer.setData("text/plain", dragPayload);
+    }
+  };
+
+  const endNodeDrag = (): void => {
+    activeDraggedItemRef.current = null;
+    setDropTargetNodeId(null);
+    setDropTargetGroupId(null);
+  };
+
   const renderNode = (node: VaultExplorerNode, depth: number) => {
     const isFolder = node.kind === "folder";
     const isExpanded = Boolean(node.expanded);
@@ -885,25 +1039,132 @@ export function VaultExplorer({
     const effectiveAccess = node.access ?? sourceAccessById[node.sourceRefId];
     const isReadOnlyRoot =
       node.parentId === null && effectiveAccess === "read-only";
+    const isDropTarget = isFolder && dropTargetNodeId === node.id;
     const canRenameNode =
       onRenameItem !== undefined &&
       node.parentId !== null &&
       effectiveAccess !== "read-only";
+    const canDragNode = node.parentId !== null && !isRenaming;
+
+    const openMenuAtButton = (event: MouseEvent<HTMLButtonElement>): void => {
+      event.stopPropagation();
+      const rect = event.currentTarget.getBoundingClientRect();
+      setContextMenu((prev) =>
+        prev?.node.id === node.id && prev.groupId === undefined
+          ? null
+          : {
+              node,
+              x: Math.max(8, Math.round(rect.left)),
+              y: Math.max(8, Math.round(rect.bottom + 4)),
+            },
+      );
+    };
+
+    const handleFolderDragOver = (event: DragEvent<HTMLDivElement>): void => {
+      if (
+        !isFolder ||
+        effectiveAccess === "read-only" ||
+        !isInternalExplorerDrag(event)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      if (dropTargetNodeId !== node.id) {
+        setDropTargetNodeId(node.id);
+      }
+    };
+
+    const handleFolderDragLeave = (event: DragEvent<HTMLDivElement>): void => {
+      if (!isFolder) {
+        return;
+      }
+      if (dropTargetNodeId === node.id) {
+        event.stopPropagation();
+        setDropTargetNodeId(null);
+      }
+    };
+
+    const handleFolderDrop = (event: DragEvent<HTMLDivElement>): void => {
+      if (
+        !isFolder ||
+        effectiveAccess === "read-only" ||
+        !isInternalExplorerDrag(event)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      setDropTargetNodeId(null);
+      setDragActive(false);
+      const dragged = readDraggedExplorerItem(event);
+      activeDraggedItemRef.current = null;
+      if (dragged === null) {
+        return;
+      }
+      if (
+        dragged.path === node.path ||
+        node.path.startsWith(`${dragged.path}/`) ||
+        node.path.startsWith(`${dragged.path}\\`) ||
+        getParentDirectoryPath(dragged.path) === node.path
+      ) {
+        return;
+      }
+      if (dragged.sourceRefId === node.sourceRefId) {
+        void onMoveOrCopyItem?.({
+          itemPath: dragged.path,
+          targetDirPath: node.path,
+          targetSourceRefId: node.sourceRefId,
+          mode: "move",
+        });
+        return;
+      }
+      onPromptCrossSourceMove?.({
+        itemPath: dragged.path,
+        itemName: dragged.name,
+        isDirectory: dragged.isDirectory,
+        originSourceRefId: dragged.sourceRefId,
+        originReadOnly: dragged.access === "read-only",
+        targetDirPath: node.path,
+        targetFolderName: node.name,
+        targetSourceRefId: node.sourceRefId,
+      });
+    };
 
     return (
       <li key={node.id} className="space-y-1">
         <div
           data-testid={`kveria-explorer-row-${node.id}`}
           data-kveria-tint={customTint}
+          data-drop-target={isDropTarget ? "true" : undefined}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            setContextMenu({
+              node,
+              x: event.clientX,
+              y: event.clientY,
+            });
+          }}
+          onDragOver={handleFolderDragOver}
+          onDragLeave={handleFolderDragLeave}
+          onDrop={handleFolderDrop}
           className="kveria-explorer-row flex flex-wrap items-center justify-between gap-1 rounded-lg px-1.5 py-1 transition-colors"
           style={{
             paddingLeft: `${indentPx + 6}px`,
             ...(customTint !== undefined && isValidHexColor(customTint)
               ? ({ "--kveria-tint-color": customTint } as CSSProperties)
               : {}),
-            backgroundColor: isSelected
-              ? "var(--md-primary-container)"
-              : undefined,
+            ...(isDropTarget
+              ? {
+                  outline: "2px dashed var(--accent-primary)",
+                  backgroundColor: "var(--surface-k5-highlight)",
+                }
+              : {
+                  backgroundColor: isSelected
+                    ? "var(--md-primary-container)"
+                    : undefined,
+                }),
             color: isSelected
               ? "var(--md-on-primary-container)"
               : "var(--text-primary)",
@@ -980,27 +1241,16 @@ export function VaultExplorer({
             ) : (
               <button
                 type="button"
-                draggable={!isFolder}
+                draggable={canDragNode}
                 data-explorer-node-id={node.id}
                 aria-current={isSelected ? "true" : undefined}
                 onDragStart={(event) => {
-                  if (isFolder) {
+                  if (!canDragNode) {
                     return;
                   }
-                  const dragPayload = JSON.stringify({
-                    source: "explorer",
-                    nodeId: node.id,
-                    kind: node.kind === "media" ? "reader" : "notes",
-                    title: node.name,
-                    notePath: node.path,
-                  });
-                  event.dataTransfer.effectAllowed = "copyMove";
-                  event.dataTransfer.setData(
-                    KVERIA_PANEL_DRAG_MIME,
-                    dragPayload,
-                  );
-                  event.dataTransfer.setData("text/plain", dragPayload);
+                  startNodeDrag(event, node, effectiveAccess);
                 }}
+                onDragEnd={endNodeDrag}
                 onKeyDown={(event) => {
                   if (event.key === "F2" && canRenameNode) {
                     event.preventDefault();
@@ -1098,6 +1348,21 @@ export function VaultExplorer({
                 </button>
               )}
             </div>
+            <button
+              type="button"
+              data-testid={`kveria-explorer-more-${node.id}`}
+              aria-haspopup="menu"
+              aria-expanded={
+                contextMenu?.node.id === node.id &&
+                contextMenu.groupId === undefined
+              }
+              aria-label={t.explorerMoreActionsLabel}
+              title={`${t.explorerMoreActionsLabel}: ${node.name}`}
+              onClick={openMenuAtButton}
+              className="kveria-btn min-h-6 min-w-6 px-1 py-0.5 text-[10px]"
+            >
+              <IconMoreHorizontal size={12} />
+            </button>
             {node.status !== "synced" && (
               <span
                 data-status={node.status}
@@ -1399,6 +1664,7 @@ export function VaultExplorer({
             });
           const isCollapsed = Boolean(group.collapsed);
           const isActiveGroup = activeFileGroupId === group.id;
+          const isGroupDropTarget = dropTargetGroupId === group.id;
 
           return (
             <div
@@ -1406,11 +1672,49 @@ export function VaultExplorer({
               data-testid={`kveria-cluster-group-${group.id}`}
               data-active={isActiveGroup ? "true" : "false"}
               data-kveria-tint={group.colorToken}
+              onDragOver={(event) => {
+                if (!isInternalExplorerDrag(event)) {
+                  return;
+                }
+                event.preventDefault();
+                event.stopPropagation();
+                if (dropTargetGroupId !== group.id) {
+                  setDropTargetGroupId(group.id);
+                }
+              }}
+              onDragLeave={() => {
+                if (dropTargetGroupId === group.id) {
+                  setDropTargetGroupId(null);
+                }
+              }}
+              onDrop={(event) => {
+                if (!isInternalExplorerDrag(event)) {
+                  return;
+                }
+                event.preventDefault();
+                event.stopPropagation();
+                setDropTargetGroupId(null);
+                setDragActive(false);
+                const dragged = readDraggedExplorerItem(event);
+                activeDraggedItemRef.current = null;
+                if (
+                  dragged !== null &&
+                  !dragged.isDirectory &&
+                  !group.memberPaths.includes(dragged.path)
+                ) {
+                  onToggleGroupMembership?.(group.id, dragged.path);
+                }
+              }}
               className="kveria-explorer-row space-y-1.5 rounded-xl border p-2"
               style={{
-                borderColor: isActiveGroup
+                borderColor: isGroupDropTarget
                   ? "var(--accent-primary)"
-                  : "var(--border-subtle)",
+                  : isActiveGroup
+                    ? "var(--accent-primary)"
+                    : "var(--border-subtle)",
+                ...(isGroupDropTarget
+                  ? { backgroundColor: "var(--surface-k5-highlight)" }
+                  : {}),
               }}
             >
               <div className="flex items-center justify-between gap-1.5">
@@ -1485,10 +1789,33 @@ export function VaultExplorer({
                     {members.map((member) => (
                       <li
                         key={member.id}
+                        onContextMenu={(event) => {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          setContextMenu({
+                            node: member,
+                            x: event.clientX,
+                            y: event.clientY,
+                            groupId: group.id,
+                          });
+                        }}
                         className="flex items-center justify-between gap-1"
                       >
                         <button
                           type="button"
+                          draggable={member.parentId !== null}
+                          onDragStart={(event) => {
+                            if (member.parentId === null) {
+                              return;
+                            }
+                            startNodeDrag(
+                              event,
+                              member,
+                              member.access ??
+                                sourceAccessById[member.sourceRefId],
+                            );
+                          }}
+                          onDragEnd={endNodeDrag}
                           onClick={() => onSelectNode(member.id)}
                           className="inline-flex min-w-0 flex-1 items-center gap-1.5 truncate text-left text-xs font-medium"
                         >
@@ -1502,7 +1829,9 @@ export function VaultExplorer({
                         {onToggleGroupMembership !== undefined && (
                           <button
                             type="button"
-                            aria-label={`${t.clustersUnassignItem}: ${member.name}`}
+                            data-testid={`kveria-cluster-ungroup-${group.id}-${member.id}`}
+                            aria-label={`${t.explorerRemoveFromGroupAction}: ${member.name}`}
+                            title={t.explorerRemoveFromGroupAction}
                             onClick={() =>
                               onToggleGroupMembership(group.id, member.path)
                             }
@@ -1543,6 +1872,18 @@ export function VaultExplorer({
                 >
                   <button
                     type="button"
+                    draggable={item.parentId !== null}
+                    onDragStart={(event) => {
+                      if (item.parentId === null) {
+                        return;
+                      }
+                      startNodeDrag(
+                        event,
+                        item,
+                        item.access ?? sourceAccessById[item.sourceRefId],
+                      );
+                    }}
+                    onDragEnd={endNodeDrag}
                     onClick={() => onSelectNode(item.id)}
                     className="inline-flex min-w-0 flex-1 items-center gap-1.5 truncate text-left text-xs font-medium"
                   >
@@ -2158,6 +2499,154 @@ export function VaultExplorer({
           )}
         </div>
       </div>
+
+      {contextMenu !== null && (
+        <div
+          ref={contextMenuRef}
+          role="menu"
+          aria-label={t.explorerContextMenuLabel}
+          data-testid="kveria-explorer-context-menu"
+          className="kveria-graph-context-menu text-xs"
+          style={{
+            left: `${contextMenu.x}px`,
+            top: `${contextMenu.y}px`,
+          }}
+        >
+          {contextMenu.groupId !== undefined ? (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="kveria-context-action-ungroup"
+              onClick={() => {
+                const targetGroupId = contextMenu.groupId!;
+                const targetPath = contextMenu.node.path;
+                setContextMenu(null);
+                onToggleGroupMembership?.(targetGroupId, targetPath);
+              }}
+              className="kveria-graph-menu-item"
+            >
+              <IconTag size={13} />
+              <span>{t.explorerRemoveFromGroupAction}</span>
+            </button>
+          ) : contextMenu.node.parentId === null ? (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="kveria-context-action-detach"
+              disabled={
+                nodes.filter((n) => n.parentId === null).length <= 1 ||
+                onDetachSource === undefined
+              }
+              title={
+                nodes.filter((n) => n.parentId === null).length <= 1
+                  ? t.explorerDetachSourceLastTooltip
+                  : t.explorerDetachSourceAction
+              }
+              onClick={() => {
+                const sourceId = contextMenu.node.sourceRefId;
+                setContextMenu(null);
+                onDetachSource?.(sourceId);
+              }}
+              className="kveria-graph-menu-item disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <IconFolder size={13} />
+              <span>{t.explorerDetachSourceAction}</span>
+            </button>
+          ) : (
+            (() => {
+              const ctxNode = contextMenu.node;
+              const ctxAccess =
+                ctxNode.access ?? sourceAccessById[ctxNode.sourceRefId];
+              const isCtxReadOnly = ctxAccess === "read-only";
+              return (
+                <>
+                  {onRenameItem !== undefined && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="kveria-context-action-rename"
+                      disabled={isCtxReadOnly}
+                      title={
+                        isCtxReadOnly
+                          ? t.explorerTrashReadOnlyTooltip
+                          : t.explorerRenameAction
+                      }
+                      onClick={() => {
+                        setContextMenu(null);
+                        startInlineRename(ctxNode);
+                      }}
+                      className="kveria-graph-menu-item disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <IconEdit size={13} />
+                      <span>{t.explorerRenameAction}</span>
+                    </button>
+                  )}
+                  {onUpdateItemCustomization !== undefined && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="kveria-context-action-customize"
+                      onClick={() => {
+                        setContextMenu(null);
+                        setGroupsPopoverNodeId(null);
+                        setCustomizeNodeId(ctxNode.id);
+                      }}
+                      className="kveria-graph-menu-item"
+                    >
+                      <IconSparkles size={13} />
+                      <span>{t.explorerCustomizeTitle}</span>
+                    </button>
+                  )}
+                  {ctxNode.kind !== "folder" &&
+                    onToggleGroupMembership !== undefined && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="kveria-context-action-groups"
+                        onClick={() => {
+                          setContextMenu(null);
+                          setCustomizeNodeId(null);
+                          setGroupsPopoverNodeId(ctxNode.id);
+                        }}
+                        className="kveria-graph-menu-item"
+                      >
+                        <IconTag size={13} />
+                        <span>{t.explorerAssignGroupsTitle}</span>
+                      </button>
+                    )}
+                  {onTrashItem !== undefined && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="kveria-context-action-trash"
+                      disabled={isCtxReadOnly}
+                      title={
+                        isCtxReadOnly
+                          ? t.explorerTrashReadOnlyTooltip
+                          : t.explorerTrashItemAction
+                      }
+                      onClick={() => {
+                        const targetPath = ctxNode.path;
+                        setContextMenu(null);
+                        void onTrashItem(targetPath);
+                      }}
+                      className="kveria-graph-menu-item disabled:cursor-not-allowed disabled:opacity-50"
+                      style={{
+                        color: isCtxReadOnly
+                          ? "var(--text-muted)"
+                          : "var(--status-danger)",
+                      }}
+                    >
+                      <IconTrash size={13} />
+                      <span>{t.explorerTrashItemAction}</span>
+                    </button>
+                  )}
+                </>
+              );
+            })()
+          )}
+        </div>
+      )}
     </section>
   );
 }

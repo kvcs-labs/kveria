@@ -50,6 +50,7 @@ import {
   type VaultGrepMode,
   type VaultGrepResult,
   type VaultItemCustomization,
+  type VaultLinkUpdatePolicy,
   type VaultManifest,
   type VaultNewFilePlacement,
   type WorkspaceWmConfig,
@@ -162,7 +163,11 @@ import {
   type GraphProvenanceTarget,
   type InstalledPluginEntry,
   type KveriaRendererBridge,
+  type PendingCrossSourceMovePrompt,
+  type PendingDetachSourceConfirmation,
+  type PendingLinkUpdatePrompt,
   type PendingSynthesisContext,
+  type PendingTrashConfirmation,
   type PluginFaultStatus,
   type PrivacyCostSettings,
   type QcceQueryResultSummary,
@@ -171,6 +176,7 @@ import {
   type SettingsSectionId,
   type VaultCreationViewKindUi,
   type VaultExplorerNode,
+  type VaultLinkUpdateToast,
   type VaultMountStatusReportUi,
   type VaultSearchTier,
 } from "./workbench/types.ts";
@@ -305,6 +311,11 @@ export interface WorkbenchState {
   readonly activeFileGroupId: string | null;
   readonly creationWarning: CreationWarningBanner | null;
   readonly lastCreatedItemPath: string | null;
+  readonly linkUpdateToast: VaultLinkUpdateToast | null;
+  readonly pendingTrashConfirmation: PendingTrashConfirmation | null;
+  readonly pendingDetachConfirmation: PendingDetachSourceConfirmation | null;
+  readonly pendingCrossSourceMovePrompt: PendingCrossSourceMovePrompt | null;
+  readonly pendingLinkUpdatePrompt: PendingLinkUpdatePrompt | null;
   readonly attachmentStorageMode: VaultAttachmentStorageMode;
   readonly compressOversizedImages: boolean;
   readonly unusedAttachmentsReport: FindUnusedVaultAttachmentsResult | null;
@@ -464,10 +475,41 @@ export interface WorkbenchState {
     sourceRefId?: string,
     options?: CreateVaultFolderOptions,
   ) => Promise<boolean>;
-  renameVaultItem: (oldPath: string, newName: string) => Promise<boolean>;
+  renameVaultItem: (
+    oldPath: string,
+    newName: string,
+    options?: { readonly linkPolicy?: "always" | "never" },
+  ) => Promise<boolean>;
+  trashVaultItem: (
+    itemPath: string,
+    options?: {
+      readonly confirmedNonEmpty?: boolean;
+      readonly allowPermanentDeleteFallback?: boolean;
+    },
+  ) => Promise<boolean>;
+  detachVaultSource: (sourceRefId: string) => Promise<boolean>;
+  moveOrCopyVaultItem: (input: {
+    readonly itemPath: string;
+    readonly targetDirPath?: string;
+    readonly targetSourceRefId?: string;
+    readonly mode: "move" | "copy";
+    readonly linkPolicy?: "always" | "never";
+  }) => Promise<boolean>;
+  requestDetachVaultSource: (sourceRefId: string) => void;
+  requestCrossSourceMovePrompt: (prompt: PendingCrossSourceMovePrompt) => void;
+  resolvePendingTrashConfirmation: (confirmed: boolean) => Promise<boolean>;
+  resolvePendingDetachConfirmation: (confirmed: boolean) => Promise<boolean>;
+  resolvePendingCrossSourceMove: (
+    decision: "move" | "copy" | "cancel",
+  ) => Promise<boolean>;
+  resolvePendingLinkUpdatePrompt: (
+    decision: "always" | "never" | "cancel",
+  ) => Promise<boolean>;
+  dismissLinkUpdateToast: () => void;
   updateVaultSettings: (patch: {
     readonly newFilePlacement?: VaultNewFilePlacement;
     readonly defaultTargetSourceId?: string;
+    readonly linkUpdatePolicy?: VaultLinkUpdatePolicy;
   }) => Promise<boolean>;
   attachExternalFolder: (input: {
     readonly rootUri: string;
@@ -1344,6 +1386,276 @@ function rewriteRenamedPathKey(
   return candidate;
 }
 
+function isPathInsideScope(
+  candidate: string,
+  targetPath: string,
+  isDirectory: boolean,
+): boolean {
+  if (candidate === targetPath) {
+    return true;
+  }
+  if (!isDirectory) {
+    return false;
+  }
+  return (
+    candidate.startsWith(`${targetPath}/`) ||
+    candidate.startsWith(`${targetPath}\\`)
+  );
+}
+
+function remapLayoutNodeNotePaths(
+  node: LayoutNode,
+  oldPath: string,
+  newPath: string,
+  isDirectory: boolean,
+): LayoutNode {
+  if (node.type === "split") {
+    return {
+      ...node,
+      first: remapLayoutNodeNotePaths(
+        node.first,
+        oldPath,
+        newPath,
+        isDirectory,
+      ),
+      second: remapLayoutNodeNotePaths(
+        node.second,
+        oldPath,
+        newPath,
+        isDirectory,
+      ),
+    };
+  }
+  let changed = false;
+  const nextTabs = node.tabs.map((tab) => {
+    if (tab.kind !== "notes" || tab.notePath === undefined) {
+      return tab;
+    }
+    const mapped = rewriteRenamedPathKey(
+      tab.notePath,
+      oldPath,
+      newPath,
+      isDirectory,
+    );
+    if (mapped === tab.notePath) {
+      return tab;
+    }
+    changed = true;
+    const baseName = mapped.split(/[\\/]/).pop() ?? tab.title;
+    return {
+      ...tab,
+      notePath: mapped,
+      title: baseName,
+      ...(tab.key === `note:${tab.notePath}` ? { key: `note:${mapped}` } : {}),
+    };
+  });
+  if (!changed) {
+    return node;
+  }
+  const activeTab = node.tabs.find((t) => t.key === node.activeTabKey);
+  const mappedActiveKey =
+    activeTab?.kind === "notes" &&
+    activeTab.notePath !== undefined &&
+    activeTab.key === `note:${activeTab.notePath}`
+      ? `note:${rewriteRenamedPathKey(activeTab.notePath, oldPath, newPath, isDirectory)}`
+      : node.activeTabKey;
+  return {
+    ...node,
+    tabs: nextTabs,
+    activeTabKey: mappedActiveKey,
+  };
+}
+
+function remapWorkspaceLayoutNotePaths(
+  layout: WorkspaceLayoutState,
+  oldPath: string,
+  newPath: string,
+  isDirectory: boolean,
+): WorkspaceLayoutState {
+  const mapTab = (tab: PanelTabItem): PanelTabItem => {
+    if (tab.kind !== "notes" || tab.notePath === undefined) {
+      return tab;
+    }
+    const mapped = rewriteRenamedPathKey(
+      tab.notePath,
+      oldPath,
+      newPath,
+      isDirectory,
+    );
+    if (mapped === tab.notePath) {
+      return tab;
+    }
+    return {
+      ...tab,
+      notePath: mapped,
+      title: mapped.split(/[\\/]/).pop() ?? tab.title,
+      ...(tab.key === `note:${tab.notePath}` ? { key: `note:${mapped}` } : {}),
+    };
+  };
+  return {
+    ...layout,
+    root: remapLayoutNodeNotePaths(layout.root, oldPath, newPath, isDirectory),
+    scratchpadTabs: layout.scratchpadTabs.map(mapTab),
+    floatingPanels: layout.floatingPanels.map((fp) => ({
+      ...fp,
+      tab: mapTab(fp.tab),
+    })),
+  };
+}
+
+function pruneLayoutNodeNotePaths(
+  node: LayoutNode,
+  removedPath: string,
+  isDirectory: boolean,
+): LayoutNode {
+  if (node.type === "split") {
+    return {
+      ...node,
+      first: pruneLayoutNodeNotePaths(node.first, removedPath, isDirectory),
+      second: pruneLayoutNodeNotePaths(node.second, removedPath, isDirectory),
+    };
+  }
+  const nextTabs = node.tabs.filter(
+    (tab) =>
+      tab.notePath === undefined ||
+      !isPathInsideScope(tab.notePath, removedPath, isDirectory),
+  );
+  if (nextTabs.length === node.tabs.length) {
+    return node;
+  }
+  if (nextTabs.length === 0) {
+    const fallbackTab: PanelTabItem = {
+      key: "notes",
+      kind: "notes",
+      title: "Notes",
+      closable: false,
+    };
+    return {
+      ...node,
+      tabs: [fallbackTab],
+      activeTabKey: fallbackTab.key,
+    };
+  }
+  const activeStillExists = nextTabs.some((t) => t.key === node.activeTabKey);
+  return {
+    ...node,
+    tabs: nextTabs,
+    activeTabKey: activeStillExists ? node.activeTabKey : nextTabs[0]!.key,
+  };
+}
+
+function pruneWorkspaceLayoutNotePaths(
+  layout: WorkspaceLayoutState,
+  removedPath: string,
+  isDirectory: boolean,
+): WorkspaceLayoutState {
+  return {
+    ...layout,
+    root: pruneLayoutNodeNotePaths(layout.root, removedPath, isDirectory),
+    scratchpadTabs: layout.scratchpadTabs.filter(
+      (tab) =>
+        tab.notePath === undefined ||
+        !isPathInsideScope(tab.notePath, removedPath, isDirectory),
+    ),
+    floatingPanels: layout.floatingPanels.filter(
+      (fp) =>
+        fp.tab.notePath === undefined ||
+        !isPathInsideScope(fp.tab.notePath, removedPath, isDirectory),
+    ),
+  };
+}
+
+function removeNodeByPathFromTree(
+  nodes: readonly VaultExplorerNode[],
+  targetPath: string,
+): readonly VaultExplorerNode[] {
+  const out: VaultExplorerNode[] = [];
+  for (const node of nodes) {
+    if (node.path === targetPath) {
+      continue;
+    }
+    if (node.children !== undefined) {
+      out.push({
+        ...node,
+        children: removeNodeByPathFromTree(node.children, targetPath),
+      });
+    } else {
+      out.push(node);
+    }
+  }
+  return out;
+}
+
+function removePathsFromVaultState(
+  prev: WorkbenchState,
+  removedPath: string,
+  isDirectory: boolean,
+  nextExplorerSources: readonly VaultExplorerNode[],
+): Partial<WorkbenchState> {
+  const nextBuffers: Record<string, NoteBufferEntry> = {};
+  for (const [key, buf] of Object.entries(prev.noteBuffersByPath)) {
+    if (!isPathInsideScope(key, removedPath, isDirectory)) {
+      nextBuffers[key] = buf;
+    }
+  }
+  const nextCustomizations: Record<string, VaultItemCustomization> = {};
+  for (const [key, custom] of Object.entries(prev.itemCustomizations)) {
+    if (!isPathInsideScope(key, removedPath, isDirectory)) {
+      nextCustomizations[key] = custom;
+    }
+  }
+  const nextGroups: readonly VaultFileGroup[] = prev.fileGroups.map(
+    (group: VaultFileGroup) => ({
+      ...group,
+      memberPaths: group.memberPaths.filter(
+        (mp: string) => !isPathInsideScope(mp, removedPath, isDirectory),
+      ),
+    }),
+  );
+  const nextLayout = pruneWorkspaceLayoutNotePaths(
+    prev.workspaceLayout,
+    removedPath,
+    isDirectory,
+  );
+
+  const activeWasRemoved =
+    prev.activeNotePath !== null &&
+    isPathInsideScope(prev.activeNotePath, removedPath, isDirectory);
+  const fallbackNote = activeWasRemoved
+    ? findFirstNoteInTree(nextExplorerSources)
+    : null;
+  const fallbackBuffer =
+    fallbackNote !== null ? nextBuffers[fallbackNote.path] : undefined;
+
+  return {
+    noteBuffersByPath: nextBuffers,
+    itemCustomizations: nextCustomizations,
+    fileGroups: nextGroups,
+    workspaceLayout: nextLayout,
+    ...(activeWasRemoved
+      ? {
+          activeNotePath: fallbackNote?.path ?? null,
+          activeExplorerNodeId: fallbackNote?.id ?? null,
+          activeDocumentText:
+            fallbackBuffer?.text ?? fallbackNote?.documentText ?? "",
+          lastSavedDocumentText:
+            fallbackBuffer?.lastSavedText ?? fallbackNote?.documentText ?? "",
+          noteDirty: fallbackBuffer?.dirty ?? false,
+          noteSaveNotice: null,
+        }
+      : {}),
+    ...(prev.profile !== null
+      ? {
+          profile: {
+            ...prev.profile,
+            itemCustomizations: nextCustomizations,
+            fileGroups: nextGroups,
+          },
+        }
+      : {}),
+  };
+}
+
 function remapRenamedVaultState(
   prev: WorkbenchState,
   oldPath: string,
@@ -1351,7 +1663,7 @@ function remapRenamedVaultState(
   isDirectory: boolean,
 ): Pick<
   WorkbenchState,
-  "noteBuffersByPath" | "itemCustomizations" | "fileGroups"
+  "noteBuffersByPath" | "itemCustomizations" | "fileGroups" | "workspaceLayout"
 > & {
   readonly activeNotePath?: string;
   readonly profile?: WorkbenchState["profile"];
@@ -1377,6 +1689,12 @@ function remapRenamedVaultState(
       ),
     }),
   );
+  const nextLayout = remapWorkspaceLayoutNotePaths(
+    prev.workspaceLayout,
+    oldPath,
+    newPath,
+    isDirectory,
+  );
   const mappedActiveNotePath =
     prev.activeNotePath !== null
       ? rewriteRenamedPathKey(
@@ -1394,6 +1712,7 @@ function remapRenamedVaultState(
     noteBuffersByPath: nextBuffers,
     itemCustomizations: nextCustomizations,
     fileGroups: nextGroups,
+    workspaceLayout: nextLayout,
     ...(prev.profile !== null
       ? {
           profile: {
@@ -2327,6 +2646,11 @@ export function createWorkbenchStore(
       activeFileGroupId: null,
       creationWarning: null,
       lastCreatedItemPath: null,
+      linkUpdateToast: null,
+      pendingTrashConfirmation: null,
+      pendingDetachConfirmation: null,
+      pendingCrossSourceMovePrompt: null,
+      pendingLinkUpdatePrompt: null,
       attachmentStorageMode: "relative-assets",
       compressOversizedImages: false,
       unusedAttachmentsReport: null,
@@ -5156,7 +5480,7 @@ export function createWorkbenchStore(
         return true;
       },
 
-      renameVaultItem: async (oldPath, newName) => {
+      renameVaultItem: async (oldPath, newName, options) => {
         const state = get();
         const cleanNewName = newName.trim();
         if (state.activeVault === null || cleanNewName.length === 0) {
@@ -5173,7 +5497,28 @@ export function createWorkbenchStore(
               vaultId: state.activeVault.id,
               itemPath: oldPath,
               newName: cleanNewName,
+              ...(options?.linkPolicy !== undefined
+                ? { linkPolicy: options.linkPolicy }
+                : {}),
             });
+            if (
+              res.ok === false &&
+              res.requiresConfirmation === true &&
+              res.reason === "link_update_prompt"
+            ) {
+              set({
+                pendingLinkUpdatePrompt: {
+                  action: "rename",
+                  itemPath: oldPath,
+                  itemName: oldPath.split(/[\\/]/).pop() ?? oldPath,
+                  newName: cleanNewName,
+                  pendingFileCount: res.pendingFileCount ?? 0,
+                  pendingLinkCount: res.pendingLinkCount ?? 0,
+                  skippedReadOnlyCount: res.skippedReadOnlyCount ?? 0,
+                },
+              });
+              return false;
+            }
             const preferredActiveNote =
               res.isDirectory && state.activeNotePath !== null
                 ? rewriteRenamedPathKey(
@@ -5190,6 +5535,10 @@ export function createWorkbenchStore(
               state.activeVault.id,
               preferredActiveNote,
             );
+            const rewrittenLinkCount = res.rewrittenLinksCount ?? 0;
+            const rewrittenFileCount = res.rewrittenFiles ?? 0;
+            const skippedReadOnlyCount = res.skippedReadOnlyCount ?? 0;
+            const itemName = res.newPath.split(/[\\/]/).pop() ?? cleanNewName;
             set((prev) => ({
               ...remapRenamedVaultState(
                 prev,
@@ -5197,6 +5546,18 @@ export function createWorkbenchStore(
                 res.newPath,
                 res.isDirectory,
               ),
+              pendingLinkUpdatePrompt: null,
+              linkUpdateToast:
+                rewrittenLinkCount > 0 || skippedReadOnlyCount > 0
+                  ? {
+                      id: `toast-${Date.now().toString(36)}`,
+                      action: "rename",
+                      itemName,
+                      rewrittenFileCount,
+                      rewrittenLinkCount,
+                      skippedReadOnlyCount,
+                    }
+                  : prev.linkUpdateToast,
               creationWarning:
                 res.hiddenByGlob === true
                   ? {
@@ -5221,6 +5582,7 @@ export function createWorkbenchStore(
           } catch (err: unknown) {
             set({
               recoveryError: sanitizeUserErrorMessage(err, state.locale),
+              pendingLinkUpdatePrompt: null,
             });
             return false;
           }
@@ -5293,6 +5655,617 @@ export function createWorkbenchStore(
         return true;
       },
 
+      trashVaultItem: async (itemPath, options) => {
+        const state = get();
+        if (state.activeVault === null) {
+          return false;
+        }
+        const existingNode = findNodeByPathInTree(
+          state.explorerSources,
+          itemPath,
+        );
+        const itemName =
+          existingNode?.name ?? itemPath.split(/[\\/]/).pop() ?? itemPath;
+        const bridge = getKveriaBridge();
+        if (bridge?.trashVaultItem !== undefined) {
+          try {
+            const res = await bridge.trashVaultItem({
+              vaultId: state.activeVault.id,
+              itemPath,
+              ...(options?.confirmedNonEmpty !== undefined
+                ? { confirmedNonEmpty: options.confirmedNonEmpty }
+                : {}),
+              ...(options?.allowPermanentDeleteFallback !== undefined
+                ? {
+                    allowPermanentDeleteFallback:
+                      options.allowPermanentDeleteFallback,
+                  }
+                : {}),
+            });
+            if (!res.ok && res.requiresConfirmation === true && res.reason) {
+              set({
+                pendingTrashConfirmation: {
+                  itemPath: res.itemPath,
+                  itemName,
+                  isDirectory: res.isDirectory,
+                  reason: res.reason,
+                  ...(res.entryCount !== undefined
+                    ? { entryCount: res.entryCount }
+                    : {}),
+                  ...(options?.confirmedNonEmpty !== undefined
+                    ? { confirmedNonEmpty: options.confirmedNonEmpty }
+                    : {}),
+                  ...(res.errorMessage !== undefined
+                    ? { errorMessage: res.errorMessage }
+                    : {}),
+                },
+              });
+              return false;
+            }
+            const prevActive = state.activeNotePath;
+            const preferredAfter =
+              prevActive !== null &&
+              !isPathInsideScope(prevActive, res.itemPath, res.isDirectory)
+                ? prevActive
+                : undefined;
+            await syncVaultTreeFromBridge(
+              bridge,
+              state.activeVault.id,
+              preferredAfter,
+            );
+            set((prev) => ({
+              pendingTrashConfirmation: null,
+              ...removePathsFromVaultState(
+                prev,
+                res.itemPath,
+                res.isDirectory,
+                prev.explorerSources,
+              ),
+            }));
+            if (get().profile !== null) {
+              const updatedState = get();
+              persistProfilePatchSafely({
+                itemCustomizations: updatedState.itemCustomizations,
+                fileGroups: updatedState.fileGroups,
+              });
+            }
+            return true;
+          } catch (err: unknown) {
+            set({
+              recoveryError: sanitizeUserErrorMessage(err, state.locale),
+              pendingTrashConfirmation: null,
+            });
+            return false;
+          }
+        }
+
+        if (existingNode === null) {
+          return false;
+        }
+        if (existingNode.parentId === null) {
+          set({
+            recoveryError: getWorkbenchTranslations(state.locale)
+              .explorerDetachSourceAction,
+          });
+          return false;
+        }
+        const source = state.activeVault.sources.find(
+          (s) => s.id === existingNode.sourceRefId,
+        );
+        if (
+          existingNode.access === "read-only" ||
+          (source !== undefined && getSourceRefAccess(source) === "read-only")
+        ) {
+          set({
+            recoveryError: sanitizeUserErrorMessage(
+              new Error(
+                `SOURCE_READ_ONLY: SourceRef "${existingNode.sourceRefId}" is read-only.`,
+              ),
+              state.locale,
+            ),
+          });
+          return false;
+        }
+        const childCount = existingNode.children?.length ?? 0;
+        if (
+          existingNode.kind === "folder" &&
+          childCount > 0 &&
+          options?.confirmedNonEmpty !== true
+        ) {
+          set({
+            pendingTrashConfirmation: {
+              itemPath: existingNode.path,
+              itemName: existingNode.name,
+              isDirectory: true,
+              reason: "non_empty_folder",
+              entryCount: childCount,
+            },
+          });
+          return false;
+        }
+        const nextNodes = removeNodeByPathFromTree(
+          state.explorerSources,
+          existingNode.path,
+        );
+        set((prev) => ({
+          explorerSources: nextNodes,
+          pendingTrashConfirmation: null,
+          ...removePathsFromVaultState(
+            prev,
+            existingNode.path,
+            existingNode.kind === "folder",
+            nextNodes,
+          ),
+        }));
+        return true;
+      },
+
+      detachVaultSource: async (sourceRefId) => {
+        const state = get();
+        if (state.activeVault === null) {
+          return false;
+        }
+        const rootNode = findRootFolderForSource(
+          state.explorerSources,
+          sourceRefId,
+        );
+        const bridge = getKveriaBridge();
+        if (bridge?.detachVaultSource !== undefined) {
+          try {
+            const res = await bridge.detachVaultSource({
+              vaultId: state.activeVault.id,
+              sourceRefId,
+            });
+            const removedRootPath = res.detachedRootPath ?? rootNode?.path;
+            const prevActive = state.activeNotePath;
+            const preferredAfter =
+              prevActive !== null &&
+              (removedRootPath === undefined ||
+                !isPathInsideScope(prevActive, removedRootPath, true))
+                ? prevActive
+                : undefined;
+            set({ activeVault: res.manifest });
+            await syncVaultTreeFromBridge(
+              bridge,
+              res.manifest.id,
+              preferredAfter,
+            );
+            set((prev) => ({
+              pendingDetachConfirmation: null,
+              ...(removedRootPath !== undefined
+                ? removePathsFromVaultState(
+                    prev,
+                    removedRootPath,
+                    true,
+                    prev.explorerSources,
+                  )
+                : {}),
+            }));
+            if (get().profile !== null) {
+              const updatedState = get();
+              persistProfilePatchSafely({
+                itemCustomizations: updatedState.itemCustomizations,
+                fileGroups: updatedState.fileGroups,
+              });
+            }
+            return true;
+          } catch (err: unknown) {
+            set({
+              recoveryError: sanitizeUserErrorMessage(err, state.locale),
+              pendingDetachConfirmation: null,
+            });
+            return false;
+          }
+        }
+
+        if (state.activeVault.sources.length <= 1) {
+          set({
+            recoveryError: getWorkbenchTranslations(state.locale)
+              .explorerDetachSourceLastTooltip,
+            pendingDetachConfirmation: null,
+          });
+          return false;
+        }
+        const remainingSources = state.activeVault.sources.filter(
+          (s) => s.id !== sourceRefId,
+        );
+        const currentDefaultId = state.activeVault.defaultTargetSourceId;
+        const currentDefaultValid =
+          currentDefaultId !== undefined &&
+          currentDefaultId !== sourceRefId &&
+          remainingSources.some(
+            (s) =>
+              s.id === currentDefaultId &&
+              getSourceRefAccess(s) === "read-write",
+          );
+        const fallbackDefaultId = currentDefaultValid
+          ? currentDefaultId
+          : remainingSources.find((s) => getSourceRefAccess(s) === "read-write")
+              ?.id;
+        const nextNodes = state.explorerSources.filter(
+          (n) => n.sourceRefId !== sourceRefId,
+        );
+        const removedPath = rootNode?.path;
+        set((prev) => {
+          const restVault = { ...prev.activeVault! };
+          delete (restVault as { defaultTargetSourceId?: string })
+            .defaultTargetSourceId;
+          return {
+            activeVault: {
+              ...restVault,
+              ...(fallbackDefaultId !== undefined
+                ? { defaultTargetSourceId: fallbackDefaultId }
+                : {}),
+              sources: remainingSources,
+            },
+            explorerSources: nextNodes,
+            pendingDetachConfirmation: null,
+            ...(removedPath !== undefined
+              ? removePathsFromVaultState(prev, removedPath, true, nextNodes)
+              : {}),
+          };
+        });
+        return true;
+      },
+
+      moveOrCopyVaultItem: async ({
+        itemPath,
+        targetDirPath,
+        targetSourceRefId,
+        mode,
+        linkPolicy,
+      }) => {
+        const state = get();
+        if (state.activeVault === null) {
+          return false;
+        }
+        const bridge = getKveriaBridge();
+        if (bridge?.moveVaultItem !== undefined) {
+          try {
+            const res = await bridge.moveVaultItem({
+              vaultId: state.activeVault.id,
+              itemPath,
+              ...(targetDirPath !== undefined ? { targetDirPath } : {}),
+              ...(targetSourceRefId !== undefined ? { targetSourceRefId } : {}),
+              mode,
+              ...(linkPolicy !== undefined ? { linkPolicy } : {}),
+            });
+            if (
+              res.ok === false &&
+              res.requiresConfirmation === true &&
+              res.reason === "link_update_prompt"
+            ) {
+              set({
+                pendingCrossSourceMovePrompt: null,
+                pendingLinkUpdatePrompt: {
+                  action: "move",
+                  itemPath,
+                  itemName: itemPath.split(/[\\/]/).pop() ?? itemPath,
+                  ...(targetDirPath !== undefined ? { targetDirPath } : {}),
+                  ...(targetSourceRefId !== undefined
+                    ? { targetSourceRefId }
+                    : {}),
+                  pendingFileCount: res.pendingFileCount ?? 0,
+                  pendingLinkCount: res.pendingLinkCount ?? 0,
+                  skippedReadOnlyCount: res.skippedReadOnlyCount ?? 0,
+                },
+              });
+              return false;
+            }
+            const preferredActiveNote =
+              mode === "move"
+                ? res.isDirectory && state.activeNotePath !== null
+                  ? rewriteRenamedPathKey(
+                      state.activeNotePath,
+                      res.oldPath,
+                      res.newPath,
+                      true,
+                    )
+                  : res.isDirectory
+                    ? undefined
+                    : res.newPath
+                : (state.activeNotePath ?? undefined);
+            await syncVaultTreeFromBridge(
+              bridge,
+              state.activeVault.id,
+              preferredActiveNote,
+            );
+            const itemName = res.newPath.split(/[\\/]/).pop() ?? res.newPath;
+            set((prev) => ({
+              ...(mode === "move"
+                ? remapRenamedVaultState(
+                    prev,
+                    res.oldPath,
+                    res.newPath,
+                    res.isDirectory,
+                  )
+                : {}),
+              pendingCrossSourceMovePrompt: null,
+              pendingLinkUpdatePrompt: null,
+              linkUpdateToast:
+                mode === "move" &&
+                (res.rewrittenLinkCount > 0 || res.skippedReadOnlyCount > 0)
+                  ? {
+                      id: `toast-${Date.now().toString(36)}`,
+                      action: "move",
+                      itemName,
+                      rewrittenFileCount: res.rewrittenFileCount,
+                      rewrittenLinkCount: res.rewrittenLinkCount,
+                      skippedReadOnlyCount: res.skippedReadOnlyCount,
+                    }
+                  : prev.linkUpdateToast,
+              creationWarning:
+                res.hiddenByGlob === true
+                  ? {
+                      reason: "glob-hidden",
+                      sourceRefId: res.sourceRefId,
+                      relativePath: res.relativePath,
+                      filePath: res.newPath,
+                      ...(res.globWarning !== undefined
+                        ? { detail: res.globWarning }
+                        : {}),
+                    }
+                  : null,
+            }));
+            if (mode === "move" && get().profile !== null) {
+              const updatedState = get();
+              persistProfilePatchSafely({
+                itemCustomizations: updatedState.itemCustomizations,
+                fileGroups: updatedState.fileGroups,
+              });
+            }
+            return true;
+          } catch (err: unknown) {
+            set({
+              recoveryError: sanitizeUserErrorMessage(err, state.locale),
+              pendingCrossSourceMovePrompt: null,
+              pendingLinkUpdatePrompt: null,
+            });
+            return false;
+          }
+        }
+
+        const existingNode = findNodeByPathInTree(
+          state.explorerSources,
+          itemPath,
+        );
+        const destFolder =
+          targetDirPath !== undefined
+            ? findFolderByPathInTree(state.explorerSources, targetDirPath)
+            : targetSourceRefId !== undefined
+              ? findRootFolderForSource(
+                  state.explorerSources,
+                  targetSourceRefId,
+                )
+              : null;
+        if (
+          existingNode === null ||
+          destFolder === null ||
+          existingNode.parentId === null
+        ) {
+          return false;
+        }
+        const originSource = state.activeVault.sources.find(
+          (s) => s.id === existingNode.sourceRefId,
+        );
+        const destSource = state.activeVault.sources.find(
+          (s) => s.id === destFolder.sourceRefId,
+        );
+        const originAccess =
+          existingNode.access ??
+          (originSource !== undefined
+            ? getSourceRefAccess(originSource)
+            : "read-write");
+        const destAccess =
+          destFolder.access ??
+          (destSource !== undefined
+            ? getSourceRefAccess(destSource)
+            : "read-write");
+        if (destAccess === "read-only") {
+          return false;
+        }
+        if (mode === "move" && originAccess === "read-only") {
+          return false;
+        }
+        const cleanExistingPath = existingNode.path.replace(/[\\/]+$/, "");
+        const cleanDestPath = destFolder.path.replace(/[\\/]+$/, "");
+        if (
+          cleanDestPath === cleanExistingPath ||
+          cleanDestPath.startsWith(`${cleanExistingPath}/`)
+        ) {
+          return false;
+        }
+        const newPath = `${cleanDestPath}/${existingNode.name}`;
+        if (
+          existingNode.parentId === destFolder.id ||
+          findNodeByPathInTree(state.explorerSources, newPath) !== null
+        ) {
+          return false;
+        }
+        const copySuffix = Date.now().toString(36);
+        const rewriteSubtree = (
+          node: VaultExplorerNode,
+          nextParentId: string,
+          nextParentPath: string,
+        ): VaultExplorerNode => {
+          const rewrittenPath = `${nextParentPath}/${node.name}`;
+          const nextId =
+            mode === "move"
+              ? node.id
+              : `${node.kind}:${destFolder.sourceRefId}:${rewrittenPath}:${copySuffix}`;
+          return {
+            ...node,
+            id: nextId,
+            parentId: nextParentId,
+            sourceRefId: destFolder.sourceRefId,
+            access: destAccess,
+            path: rewrittenPath,
+            ...(node.children !== undefined
+              ? {
+                  children: node.children.map((child) =>
+                    rewriteSubtree(child, nextId, rewrittenPath),
+                  ),
+                }
+              : {}),
+          };
+        };
+        if (mode === "move") {
+          const pruned = removeNodeByPathFromTree(
+            state.explorerSources,
+            existingNode.path,
+          );
+          const movedNode = rewriteSubtree(
+            existingNode,
+            destFolder.id,
+            cleanDestPath,
+          );
+          const nextNodes = insertChildNodeIntoFolder(
+            pruned,
+            destFolder.id,
+            movedNode,
+          );
+          set((prev) => ({
+            explorerSources: nextNodes,
+            pendingCrossSourceMovePrompt: null,
+            ...remapRenamedVaultState(
+              prev,
+              existingNode.path,
+              newPath,
+              existingNode.kind === "folder",
+            ),
+          }));
+        } else {
+          const copiedNode = rewriteSubtree(
+            existingNode,
+            destFolder.id,
+            cleanDestPath,
+          );
+          const nextNodes = insertChildNodeIntoFolder(
+            state.explorerSources,
+            destFolder.id,
+            copiedNode,
+          );
+          set({
+            explorerSources: nextNodes,
+            pendingCrossSourceMovePrompt: null,
+          });
+        }
+        return true;
+      },
+
+      requestDetachVaultSource: (sourceRefId) => {
+        const state = get();
+        if (state.activeVault === null) {
+          return;
+        }
+        const source = state.activeVault.sources.find(
+          (s) => s.id === sourceRefId,
+        );
+        const rootNode = findRootFolderForSource(
+          state.explorerSources,
+          sourceRefId,
+        );
+        if (source === undefined && rootNode === null) {
+          return;
+        }
+        set({
+          pendingDetachConfirmation: {
+            sourceRefId,
+            label: source?.label ?? rootNode?.name ?? sourceRefId,
+            rootPath: rootNode?.path ?? source?.rootUri ?? sourceRefId,
+          },
+        });
+      },
+
+      requestCrossSourceMovePrompt: (prompt) => {
+        set({ pendingCrossSourceMovePrompt: prompt });
+      },
+
+      resolvePendingTrashConfirmation: async (confirmed) => {
+        const pending = get().pendingTrashConfirmation;
+        if (pending === null) {
+          return false;
+        }
+        if (!confirmed) {
+          set({ pendingTrashConfirmation: null });
+          return false;
+        }
+        set({ pendingTrashConfirmation: null });
+        if (pending.reason === "non_empty_folder") {
+          return await get().trashVaultItem(pending.itemPath, {
+            confirmedNonEmpty: true,
+          });
+        }
+        return await get().trashVaultItem(pending.itemPath, {
+          confirmedNonEmpty: pending.confirmedNonEmpty ?? true,
+          allowPermanentDeleteFallback: true,
+        });
+      },
+
+      resolvePendingDetachConfirmation: async (confirmed) => {
+        const pending = get().pendingDetachConfirmation;
+        if (pending === null) {
+          return false;
+        }
+        set({ pendingDetachConfirmation: null });
+        if (!confirmed) {
+          return false;
+        }
+        return await get().detachVaultSource(pending.sourceRefId);
+      },
+
+      resolvePendingCrossSourceMove: async (decision) => {
+        const pending = get().pendingCrossSourceMovePrompt;
+        if (pending === null) {
+          return false;
+        }
+        set({ pendingCrossSourceMovePrompt: null });
+        if (decision === "cancel") {
+          return false;
+        }
+        return await get().moveOrCopyVaultItem({
+          itemPath: pending.itemPath,
+          targetDirPath: pending.targetDirPath,
+          targetSourceRefId: pending.targetSourceRefId,
+          mode: decision,
+        });
+      },
+
+      resolvePendingLinkUpdatePrompt: async (decision) => {
+        const pending = get().pendingLinkUpdatePrompt;
+        if (pending === null) {
+          return false;
+        }
+        set({ pendingLinkUpdatePrompt: null });
+        if (decision === "cancel") {
+          return false;
+        }
+        if (pending.action === "rename" && pending.newName !== undefined) {
+          return await get().renameVaultItem(
+            pending.itemPath,
+            pending.newName,
+            {
+              linkPolicy: decision,
+            },
+          );
+        }
+        return await get().moveOrCopyVaultItem({
+          itemPath: pending.itemPath,
+          ...(pending.targetDirPath !== undefined
+            ? { targetDirPath: pending.targetDirPath }
+            : {}),
+          ...(pending.targetSourceRefId !== undefined
+            ? { targetSourceRefId: pending.targetSourceRefId }
+            : {}),
+          mode: "move",
+          linkPolicy: decision,
+        });
+      },
+
+      dismissLinkUpdateToast: () => {
+        set({ linkUpdateToast: null });
+      },
+
       updateVaultSettings: async (patch) => {
         const state = get();
         if (state.activeVault === null) {
@@ -5322,6 +6295,9 @@ export function createWorkbenchStore(
               : {}),
             ...(patch.defaultTargetSourceId !== undefined
               ? { defaultTargetSourceId: patch.defaultTargetSourceId }
+              : {}),
+            ...(patch.linkUpdatePolicy !== undefined
+              ? { linkUpdatePolicy: patch.linkUpdatePolicy }
               : {}),
           },
         });

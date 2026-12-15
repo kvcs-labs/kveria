@@ -48,12 +48,51 @@ export interface WorkbenchTranslationCatalog {
   readonly explorerCreationWarningGlobHidden: string;
   readonly explorerCreationWarningReadOnlyFallback: string;
   readonly explorerCreationWarningLocationLabel: string;
+  readonly explorerMoreActionsLabel: string;
+  readonly explorerContextMenuLabel: string;
+  readonly explorerDetachSourceAction: string;
+  readonly explorerDetachSourceLastTooltip: string;
+  readonly explorerTrashItemAction: string;
+  readonly explorerTrashReadOnlyTooltip: string;
+  readonly explorerRemoveFromGroupAction: string;
+  readonly explorerNotificationsRegionLabel: string;
+  readonly explorerLinkToastRenamedTitle: string;
+  readonly explorerLinkToastMovedTitle: string;
+  readonly explorerLinkToastCopiedTitle: string;
+  readonly explorerLinkToastSummary: string;
+  readonly explorerLinkToastZeroSummary: string;
+  readonly explorerLinkToastReadOnlySkipped: string;
+  readonly explorerLinkToastCloseButton: string;
+  readonly explorerTrashDialogTitle: string;
+  readonly explorerTrashNonEmptyBody: string;
+  readonly explorerTrashUnavailableTitle: string;
+  readonly explorerTrashUnavailableBody: string;
+  readonly explorerTrashConfirmButton: string;
+  readonly explorerTrashPermanentButton: string;
+  readonly explorerDetachDialogTitle: string;
+  readonly explorerDetachDialogBody: string;
+  readonly explorerDetachConfirmButton: string;
+  readonly explorerCrossMoveDialogTitle: string;
+  readonly explorerCrossMoveDialogBody: string;
+  readonly explorerCrossMoveReadOnlyNote: string;
+  readonly explorerCrossMoveMoveButton: string;
+  readonly explorerCrossMoveCopyButton: string;
+  readonly explorerLinkPromptDialogTitle: string;
+  readonly explorerLinkPromptDialogBody: string;
+  readonly explorerLinkPromptReadOnlyNote: string;
+  readonly explorerLinkPromptUpdateButton: string;
+  readonly explorerLinkPromptSkipButton: string;
   readonly settingsVaultPlacementLegend: string;
   readonly settingsVaultPlacementActiveFolder: string;
   readonly settingsVaultPlacementActiveFolderHint: string;
   readonly settingsVaultPlacementAlwaysDefault: string;
   readonly settingsVaultPlacementAlwaysDefaultHint: string;
   readonly settingsVaultDefaultSourceLabel: string;
+  readonly settingsLinkUpdatePolicyLabel: string;
+  readonly settingsLinkUpdatePolicyAlways: string;
+  readonly settingsLinkUpdatePolicyAsk: string;
+  readonly settingsLinkUpdatePolicyNever: string;
+  readonly settingsLinkUpdatePolicyHint: string;
   readonly statusSynced: string;
   readonly statusRelocated: string;
   readonly statusMissing: string;
@@ -413,6 +452,7 @@ export interface WorkbenchTranslationCatalog {
   readonly settingsWmDragToDockLabel: string;
   readonly settingsWmGestureHint: string;
   readonly errorCodeSourceNotFound: string;
+  readonly errorCodeSourceReadOnly: string;
   readonly errorCodeVaultNotFound: string;
   readonly errorCodePluginBundleInvalid: string;
   readonly errorCodeCapabilityDenied: string;
@@ -650,6 +690,51 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     explorerCreationWarningReadOnlyFallback:
       'Active folder is read-only; created "{path}" in Vault default folder "{source}".',
     explorerCreationWarningLocationLabel: "Saved on disk at",
+    explorerMoreActionsLabel: "More actions",
+    explorerContextMenuLabel: "Explorer item actions",
+    explorerDetachSourceAction: "Detach Folder from Vault",
+    explorerDetachSourceLastTooltip:
+      "A Vault must keep at least one attached folder.",
+    explorerTrashItemAction: "Move to Trash",
+    explorerTrashReadOnlyTooltip:
+      "This folder is attached as Read-Only; files cannot be trashed or modified.",
+    explorerRemoveFromGroupAction: "Remove from File Group",
+    explorerNotificationsRegionLabel: "Explorer notifications",
+    explorerLinkToastRenamedTitle: 'Renamed "{name}"',
+    explorerLinkToastMovedTitle: 'Moved "{name}"',
+    explorerLinkToastCopiedTitle: 'Copied "{name}"',
+    explorerLinkToastSummary:
+      "Updated {links} incoming link(s) across {files} file(s).",
+    explorerLinkToastZeroSummary: "No incoming links needed updating.",
+    explorerLinkToastReadOnlySkipped:
+      "{count} link(s) inside Read-Only folders were left untouched.",
+    explorerLinkToastCloseButton: "Dismiss notification",
+    explorerTrashDialogTitle: 'Move "{name}" to Trash?',
+    explorerTrashNonEmptyBody:
+      "This folder contains {count} item(s). Moving it to the OS Trash will remove it from this Vault until restored.",
+    explorerTrashUnavailableTitle: 'OS Trash Unavailable for "{name}"',
+    explorerTrashUnavailableBody:
+      "The operating system Trash is unavailable in this environment. Permanently delete this item from disk? This cannot be undone.",
+    explorerTrashConfirmButton: "Move to Trash",
+    explorerTrashPermanentButton: "Delete Permanently",
+    explorerDetachDialogTitle: 'Detach "{name}" from Vault?',
+    explorerDetachDialogBody:
+      "Detaching only removes this folder reference from the Vault manifest. All files on disk remain completely untouched.",
+    explorerDetachConfirmButton: "Detach Folder",
+    explorerCrossMoveDialogTitle: 'Move or Copy "{name}"?',
+    explorerCrossMoveDialogBody:
+      'You dropped "{name}" into "{target}" ({targetSource}), which belongs to a different folder source than "{originSource}".',
+    explorerCrossMoveReadOnlyNote:
+      'Origin source "{originSource}" is Read-Only, so moving is disabled. You can still copy it here.',
+    explorerCrossMoveMoveButton: "Move Here",
+    explorerCrossMoveCopyButton: "Copy Here",
+    explorerLinkPromptDialogTitle: 'Update incoming links for "{name}"?',
+    explorerLinkPromptDialogBody:
+      "Found {links} incoming link(s) across {files} writable file(s) pointing to this item.",
+    explorerLinkPromptReadOnlyNote:
+      "{count} additional link(s) inside Read-Only folders will be left untouched.",
+    explorerLinkPromptUpdateButton: "Update Links",
+    explorerLinkPromptSkipButton: "Keep Existing Links",
     settingsVaultPlacementLegend: "Vault New File Placement",
     settingsVaultPlacementActiveFolder: "Same folder as active file",
     settingsVaultPlacementActiveFolderHint:
@@ -658,6 +743,12 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsVaultPlacementAlwaysDefaultHint:
       "Always creates new top-level notes and folders inside the Vault's default writable folder.",
     settingsVaultDefaultSourceLabel: "Default writable target source",
+    settingsLinkUpdatePolicyLabel: "Automatically update internal links",
+    settingsLinkUpdatePolicyAlways: "Always update links",
+    settingsLinkUpdatePolicyAsk: "Ask when links exist",
+    settingsLinkUpdatePolicyNever: "Never update links",
+    settingsLinkUpdatePolicyHint:
+      "Controls whether renaming or moving files automatically rewrites Markdown and [[wikilink]] references in writable folders.",
     statusSynced: "Synced",
     statusRelocated: "Relocated",
     statusMissing: "Missing",
@@ -1058,6 +1149,8 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
       "Hold Mod + Left-Drag on a pane to move/dock, Mod + Right-Drag to resize in 2D, and Mod + Shift + S to toggle Scratchpad.",
     errorCodeSourceNotFound:
       "That source folder could not be found at its previous location. Use Locate Moved Folder to re-link it.",
+    errorCodeSourceReadOnly:
+      "This folder is attached as Read-Only and cannot be modified.",
     errorCodeVaultNotFound:
       "The selected Vault manifest could not be opened. Check that the Vault directory is still available.",
     errorCodePluginBundleInvalid:
@@ -1301,6 +1394,49 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     explorerCreationWarningReadOnlyFallback:
       '当前目录为只读；已将 "{path}" 创建到 Vault 默认文件夹 "{source}"。',
     explorerCreationWarningLocationLabel: "磁盘保存路径",
+    explorerMoreActionsLabel: "更多操作",
+    explorerContextMenuLabel: "文件浏览器操作菜单",
+    explorerDetachSourceAction: "从 Vault 分离文件夹",
+    explorerDetachSourceLastTooltip: "Vault 至少需要保留一个已挂载的文件夹。",
+    explorerTrashItemAction: "移至废纸篓",
+    explorerTrashReadOnlyTooltip:
+      "此文件夹以只读方式挂载，无法删除或修改文件。",
+    explorerRemoveFromGroupAction: "从文件分组移除",
+    explorerNotificationsRegionLabel: "文件浏览器通知",
+    explorerLinkToastRenamedTitle: '已重命名 "{name}"',
+    explorerLinkToastMovedTitle: '已移动 "{name}"',
+    explorerLinkToastCopiedTitle: '已复制 "{name}"',
+    explorerLinkToastSummary: "已更新 {files} 个文件中的 {links} 处引用链接。",
+    explorerLinkToastZeroSummary: "无需更新引用链接。",
+    explorerLinkToastReadOnlySkipped:
+      "只读文件夹中有 {count} 处引用链接未做修改。",
+    explorerLinkToastCloseButton: "关闭通知",
+    explorerTrashDialogTitle: '确定将 "{name}" 移至废纸篓吗？',
+    explorerTrashNonEmptyBody:
+      "此文件夹包含 {count} 个项目。移至系统废纸篓后将从当前 Vault 中移除，直到您在系统废纸篓中恢复。",
+    explorerTrashUnavailableTitle: '无法为 "{name}" 使用系统废纸篓',
+    explorerTrashUnavailableBody:
+      "当前环境不支持系统废纸篓。是否从磁盘永久删除此项目？此操作无法撤销。",
+    explorerTrashConfirmButton: "移至废纸篓",
+    explorerTrashPermanentButton: "永久删除",
+    explorerDetachDialogTitle: '确定从 Vault 分离 "{name}" 吗？',
+    explorerDetachDialogBody:
+      "分离仅会从 Vault 清单中移除此文件夹引用，磁盘上的原始文件不会被删除。",
+    explorerDetachConfirmButton: "分离文件夹",
+    explorerCrossMoveDialogTitle: '移动还是复制 "{name}"？',
+    explorerCrossMoveDialogBody:
+      '您已将 "{name}" 拖放到 "{target}"（{targetSource}），该目录属于与 "{originSource}" 不同的物理文件夹源。',
+    explorerCrossMoveReadOnlyNote:
+      '源目录 "{originSource}" 为只读挂载，无法移动；您仍可将其复制到此处。',
+    explorerCrossMoveMoveButton: "移动到此处",
+    explorerCrossMoveCopyButton: "复制到此处",
+    explorerLinkPromptDialogTitle: '是否更新指向 "{name}" 的引用链接？',
+    explorerLinkPromptDialogBody:
+      "在可写目录中检测到 {files} 个文件内共有 {links} 处链接指向此项目。",
+    explorerLinkPromptReadOnlyNote:
+      "只读文件夹中另有 {count} 处链接将保持原样不作修改。",
+    explorerLinkPromptUpdateButton: "更新链接",
+    explorerLinkPromptSkipButton: "保留原链接",
     settingsVaultPlacementLegend: "Vault 新建文件存放位置",
     settingsVaultPlacementActiveFolder: "与当前打开文件同目录",
     settingsVaultPlacementActiveFolderHint:
@@ -1309,6 +1445,12 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsVaultPlacementAlwaysDefaultHint:
       "始终将新建顶层笔记和文件夹保存在 Vault 的默认可写目录中。",
     settingsVaultDefaultSourceLabel: "默认可写目标源",
+    settingsLinkUpdatePolicyLabel: "重命名或移动时自动更新内部链接",
+    settingsLinkUpdatePolicyAlways: "始终自动更新",
+    settingsLinkUpdatePolicyAsk: "存在引用时询问",
+    settingsLinkUpdatePolicyNever: "从不更新链接",
+    settingsLinkUpdatePolicyHint:
+      "控制重命名或移动文件时是否自动重写可写目录中的 Markdown 与 [[双链]] 引用。",
     statusSynced: "已同步",
     statusRelocated: "已重定位",
     statusMissing: "缺失",
@@ -1695,6 +1837,7 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
       "按住 Mod + 左键拖拽面板可移动停靠，Mod + 右键拖拽可双向缩放分屏，Mod + Shift + S 切换暂存工作区。",
     errorCodeSourceNotFound:
       "未在原位置找到该源文件夹，请点击“定位已移动文件夹”重新关联。",
+    errorCodeSourceReadOnly: "此文件夹以只读方式挂载，无法进行修改或删除。",
     errorCodeVaultNotFound:
       "无法打开所选 Vault 清单，请确认 Vault 目录仍然存在。",
     errorCodePluginBundleInvalid:
