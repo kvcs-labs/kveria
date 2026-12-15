@@ -7,8 +7,13 @@ import { utf8ByteLength } from "@kveria/editor";
 import { isLocalProviderEndpoint } from "./qcce-helpers.ts";
 import type {
   ActivePluginContributionsUi,
+  AgentChatApprovalItem,
+  AgentChatApprovalTrustBoundary,
+  AgentChatBillingMode,
   AgentChatCitationItem,
   AgentChatCostEstimate,
+  AgentChatQuotaSummary,
+  AgentChatUsageActual,
   AgentRuntimePreference,
   EvidenceCard,
   PendingSynthesisContext,
@@ -115,12 +120,20 @@ export interface AgentProviderPreset {
   readonly baseUrl: string;
   readonly runtime: AgentRuntimePreference;
   readonly isLocalFree: boolean;
+  readonly acpAdapterId?: string;
+  readonly acpDeployment?:
+    "cloud-subscription" | "intranet-only" | "local-only";
+  readonly acpAuthMode?:
+    | "external-subscription"
+    | "local-or-subscription"
+    | "intranet-token"
+    | "none";
   readonly pluginId?: string;
   readonly pluginProviderId?: string;
   readonly pluginName?: string;
 }
 
-/** Built-in provider presets available before custom profile providers are configured. */
+/** Built-in and external ACP provider presets available before custom profile providers are configured. */
 export const DEFAULT_AGENT_PROVIDER_PRESETS: readonly AgentProviderPreset[] = [
   {
     id: "builtin-local",
@@ -147,12 +160,194 @@ export const DEFAULT_AGENT_PROVIDER_PRESETS: readonly AgentProviderPreset[] = [
     model: "deepseek-v4.1-flash",
     baseUrl: "http://127.0.0.1:4096/v1",
     runtime: "external-acp",
-    isLocalFree: true,
+    isLocalFree: false,
+    acpAdapterId: "opencode",
+    acpDeployment: "local-only",
+    acpAuthMode: "local-or-subscription",
+  },
+  {
+    id: "external-acp-cursor",
+    label: "Cursor Agent (ACP)",
+    kind: "cloud",
+    model: "ACP",
+    baseUrl: "acp://cursor",
+    runtime: "external-acp",
+    isLocalFree: false,
+    acpAdapterId: "cursor",
+    acpDeployment: "cloud-subscription",
+    acpAuthMode: "external-subscription",
+  },
+  {
+    id: "external-acp-claude-code",
+    label: "Claude Code (ACP)",
+    kind: "cloud",
+    model: "ACP",
+    baseUrl: "acp://claude-code",
+    runtime: "external-acp",
+    isLocalFree: false,
+    acpAdapterId: "claude-code",
+    acpDeployment: "cloud-subscription",
+    acpAuthMode: "external-subscription",
+  },
+  {
+    id: "external-acp-codex",
+    label: "Codex CLI (ACP)",
+    kind: "cloud",
+    model: "ACP",
+    baseUrl: "acp://codex",
+    runtime: "external-acp",
+    isLocalFree: false,
+    acpAdapterId: "codex",
+    acpDeployment: "cloud-subscription",
+    acpAuthMode: "external-subscription",
+  },
+  {
+    id: "external-acp-gemini-cli",
+    label: "Gemini CLI (ACP)",
+    kind: "cloud",
+    model: "ACP",
+    baseUrl: "acp://gemini-cli",
+    runtime: "external-acp",
+    isLocalFree: false,
+    acpAdapterId: "gemini-cli",
+    acpDeployment: "cloud-subscription",
+    acpAuthMode: "external-subscription",
+  },
+  {
+    id: "external-acp-qwen-code",
+    label: "Qwen Code (ACP)",
+    kind: "cloud",
+    model: "ACP",
+    baseUrl: "acp://qwen-code",
+    runtime: "external-acp",
+    isLocalFree: false,
+    acpAdapterId: "qwen-code",
+    acpDeployment: "cloud-subscription",
+    acpAuthMode: "external-subscription",
+  },
+  {
+    id: "external-acp-kimi-code",
+    label: "Kimi Code (ACP)",
+    kind: "cloud",
+    model: "ACP",
+    baseUrl: "acp://kimi-code",
+    runtime: "external-acp",
+    isLocalFree: false,
+    acpAdapterId: "kimi-code",
+    acpDeployment: "cloud-subscription",
+    acpAuthMode: "external-subscription",
   },
 ] as const;
 
+/** Built-in vs. external ACP slash command support entry. */
+export interface AgentCommandRuntimeSupport {
+  readonly builtIn: boolean;
+  readonly externalAcp: boolean;
+  readonly reasonEn?: string;
+  readonly reasonZh?: string;
+}
+
+/**
+ * Capability matrix enforcing which slash commands work on Built-in vs. ACP
+ * runtimes. Byte-level `/compact` and Layer-2 Zone context inspection are
+ * scoped to the Built-in Agent while Layer-1 Vault/MCP activity stays active
+ * for ACP.
+ */
+export const AGENT_COMMAND_RUNTIME_MATRIX: Readonly<
+  Record<string, AgentCommandRuntimeSupport>
+> = {
+  session: { builtIn: true, externalAcp: true },
+  fork: { builtIn: true, externalAcp: true },
+  rewind: { builtIn: true, externalAcp: true },
+  compact: {
+    builtIn: true,
+    externalAcp: false,
+    reasonEn:
+      "Byte-level /compact and Layer-2 Zone context audit require the Built-in Agent. Layer-1 Vault/MCP activity remains available for ACP.",
+    reasonZh:
+      "字节级 /compact 与 Layer-2 分区上下文审计仅支持内置 Agent；ACP 仍可使用 Layer-1 Vault/MCP 活动记录。",
+  },
+  skills: { builtIn: true, externalAcp: true },
+  goal: { builtIn: true, externalAcp: true },
+  mcp: { builtIn: true, externalAcp: true },
+};
+
+/**
+ * Normalizes session/event runtime identifiers into the renderer preference enum.
+ *
+ * @param runtimeKind Raw runtime kind (`builtin`, `built-in`, `acp`, `external-acp`).
+ * @returns Normalized `AgentRuntimePreference`.
+ */
+export function normalizeAgentRuntimeKind(
+  runtimeKind: string | null | undefined,
+): AgentRuntimePreference {
+  const normalized = (runtimeKind ?? "").trim().toLowerCase();
+  if (normalized === "acp" || normalized === "external-acp") {
+    return "external-acp";
+  }
+  return "built-in";
+}
+
+/**
+ * Resolves command availability for the active runtime.
+ *
+ * @param commandName Slash command name without leading `/`.
+ * @param runtimeKind Active session runtime identifier.
+ * @returns Support entry; unknown commands are treated as unsupported with explanation.
+ */
+export function getAgentCommandRuntimeSupport(
+  commandName: string,
+  runtimeKind: string | null | undefined,
+): AgentCommandRuntimeSupport {
+  const normalizedRuntime = normalizeAgentRuntimeKind(runtimeKind);
+  const entry = AGENT_COMMAND_RUNTIME_MATRIX[commandName.toLowerCase()];
+  if (entry === undefined) {
+    return {
+      builtIn: false,
+      externalAcp: false,
+      reasonEn: `Unknown slash command "/${commandName}".`,
+      reasonZh: `未知斜杠命令 "/${commandName}"。`,
+    };
+  }
+  const supported =
+    normalizedRuntime === "built-in" ? entry.builtIn : entry.externalAcp;
+  return {
+    ...entry,
+    ...(supported
+      ? {}
+      : {
+          reasonEn:
+            entry.reasonEn ??
+            `"/${commandName}" is not supported by the selected runtime.`,
+          reasonZh: entry.reasonZh ?? `当前运行时不支持 "/${commandName}"。`,
+        }),
+  };
+}
+
+/**
+ * Returns whether a slash command is supported for the active runtime.
+ *
+ * @param commandName Slash command name without leading `/`.
+ * @param runtimeKind Active session runtime identifier.
+ * @returns `true` when execution is permitted.
+ */
+export function isAgentSlashCommandSupported(
+  commandName: string,
+  runtimeKind: string | null | undefined,
+): boolean {
+  const normalizedRuntime = normalizeAgentRuntimeKind(runtimeKind);
+  const support = AGENT_COMMAND_RUNTIME_MATRIX[commandName.toLowerCase()];
+  if (support === undefined) {
+    return false;
+  }
+  return normalizedRuntime === "built-in"
+    ? support.builtIn
+    : support.externalAcp;
+}
+
 /**
  * Filters `AGENT_SLASH_COMMANDS` when the composer input begins with `/`.
+ * Unsupported entries remain visible so the UI can disable and explain them.
  *
  * @param inputText Raw composer input value.
  * @returns Matching slash command entries, or `[]` when not in slash mode.
@@ -175,6 +370,20 @@ export function filterAgentSlashCommands(
   return AGENT_SLASH_COMMANDS.filter((cmd) =>
     cmd.name.toLowerCase().startsWith(firstToken),
   );
+}
+
+/**
+ * Finds the first provider preset belonging to a runtime.
+ *
+ * @param presets Available provider presets.
+ * @param runtime Target runtime preference.
+ * @returns Matching preset, or `undefined` when none exists.
+ */
+export function findAgentPresetForRuntime(
+  presets: readonly AgentProviderPreset[],
+  runtime: AgentRuntimePreference,
+): AgentProviderPreset | undefined {
+  return presets.find((preset) => preset.runtime === runtime);
 }
 
 /**
@@ -435,12 +644,29 @@ export function estimateComposerCost(
     baseSystemTokens + draftTokens + synthesisTokens,
   );
   const estimatedOutputTokens = 1024;
+
+  if (preset.runtime === "external-acp") {
+    return {
+      tier: "inline-badge",
+      billingMode: "subscription",
+      displayBadge:
+        locale === "zh-CN"
+          ? "[外部订阅 / ACP 托管]"
+          : "[External Subscription / ACP Managed]",
+      estimatedInputTokens,
+      estimatedOutputTokens,
+      estimatedMinUsd: 0,
+      estimatedWorstCaseUsd: 0,
+    };
+  }
+
   const isLocalFree =
     airGapped || preset.isLocalFree || preset.kind !== "cloud";
 
   if (isLocalFree) {
     return {
       tier: "local-free",
+      billingMode: "local-free",
       displayBadge:
         locale === "zh-CN"
           ? "$0.00（本地 / 内网）"
@@ -458,12 +684,262 @@ export function estimateComposerCost(
   const roundedWorst = Number(worstCaseUsd.toFixed(4));
   return {
     tier: roundedWorst >= 0.25 ? "confirmation-required" : "inline-badge",
+    billingMode: "api",
     displayBadge: `~$${roundedMin.toFixed(4)}–$${roundedWorst.toFixed(4)}`,
     estimatedInputTokens,
     estimatedOutputTokens,
     estimatedMinUsd: roundedMin,
     estimatedWorstCaseUsd: roundedWorst,
   };
+}
+
+/**
+ * Formats a USD figure for honest built-in cost badges. Never used for ACP
+ * subscription/managed runs where `$0.00` would be misleading.
+ *
+ * @param usd Numeric USD amount.
+ * @returns Formatted `$` amount with exact micro-cent precision when very small.
+ */
+export function formatAgentUsd(usd: number): string {
+  if (!Number.isFinite(usd) || usd <= 0) {
+    return "$0.00";
+  }
+  if (usd < 0.0001) {
+    return `$${usd.toFixed(6)}`;
+  }
+  if (usd < 0.1) {
+    return `$${usd.toFixed(4)}`;
+  }
+  return `$${usd.toFixed(2)}`;
+}
+
+/** Input accepted by `deriveAgentBillingBadge`. */
+export interface AgentBillingBadgeInput {
+  readonly runtimeKind?: string | null;
+  readonly billingMode?: AgentChatBillingMode | null;
+  readonly costEstimate?: AgentChatCostEstimate | null;
+  readonly usageActual?: AgentChatUsageActual | null;
+  readonly quotaSummary?: AgentChatQuotaSummary | null;
+  readonly locale: LocaleId;
+}
+
+/** Honest billing badge classification and formatted labels for agent UI surfaces. */
+export interface AgentBillingBadgeView {
+  readonly kind:
+    | "builtin-exact"
+    | "builtin-free"
+    | "acp-reported"
+    | "acp-managed"
+    | "acp-free";
+  readonly label: string;
+  readonly detail?: string;
+  readonly cachedTokens?: number;
+}
+
+function readReportedAcpUsage(input: AgentBillingBadgeInput): {
+  readonly reported: boolean;
+  readonly totalTokens?: number;
+  readonly cachedTokens?: number;
+  readonly costUsd?: number;
+} {
+  const quota = input.quotaSummary;
+  const usage = input.usageActual;
+  const cachedTokens = quota?.agentReportedCachedTokens ?? usage?.cachedTokens;
+  const inputTokens = quota?.agentReportedInputTokens ?? usage?.promptTokens;
+  const outputTokens =
+    quota?.agentReportedOutputTokens ?? usage?.completionTokens;
+  const totalTokens =
+    quota?.agentReportedUsedTokens ??
+    usage?.totalTokens ??
+    (inputTokens !== undefined || outputTokens !== undefined
+      ? (inputTokens ?? 0) + (outputTokens ?? 0)
+      : undefined);
+  const costUsd = quota?.agentReportedCostUsd;
+  const reported =
+    totalTokens !== undefined ||
+    cachedTokens !== undefined ||
+    costUsd !== undefined ||
+    inputTokens !== undefined ||
+    outputTokens !== undefined;
+  return {
+    reported,
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+    ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+    ...(costUsd !== undefined ? { costUsd } : {}),
+  };
+}
+
+/**
+ * Derives an honest billing badge for Built-in Agent vs. external ACP runs.
+ * Built-in agents show exact upfront/actual USD plus provider-reported
+ * `cached_tokens`; ACP agents show `ACP Reported Usage` when the adapter
+ * supplies usage or `[External Subscription / ACP Managed]` otherwise, and
+ * never fabricate `$0.00` for subscription-managed runs.
+ *
+ * @param input Runtime kind, billing mode, estimate, usage, and quota summary.
+ * @returns Honest badge view with label, optional detail, and cached tokens.
+ */
+export function deriveAgentBillingBadge(
+  input: AgentBillingBadgeInput,
+): AgentBillingBadgeView {
+  const runtime = normalizeAgentRuntimeKind(input.runtimeKind);
+  const billingMode = input.billingMode ?? input.usageActual?.billingMode;
+  const quota = input.quotaSummary ?? input.usageActual?.quotaSummary ?? null;
+  const isAcp =
+    runtime === "external-acp" ||
+    billingMode === "acp-reported" ||
+    billingMode === "subscription" ||
+    quota !== null;
+
+  if (isAcp) {
+    const acpFree =
+      billingMode === "local-free" ||
+      billingMode === "intranet-free" ||
+      quota?.mode === "local-free" ||
+      quota?.mode === "intranet-free";
+    const reported = readReportedAcpUsage(input);
+    const cachedTokens = reported.cachedTokens;
+    if (acpFree) {
+      const label =
+        quota?.displayBadge ??
+        (input.locale === "zh-CN" ? "$0.00（本地 ACP）" : "$0.00 (Local ACP)");
+      const detailParts: string[] = [];
+      if (reported.totalTokens !== undefined) {
+        detailParts.push(`${reported.totalTokens} tokens`);
+      }
+      if (cachedTokens !== undefined) {
+        detailParts.push(`cached_tokens: ${cachedTokens}`);
+      }
+      const detail = detailParts.join(" · ");
+      return {
+        kind: "acp-free",
+        label,
+        ...(detail.length > 0 ? { detail } : {}),
+        ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+      };
+    }
+    if (reported.reported) {
+      const parts: string[] = [];
+      if (reported.totalTokens !== undefined) {
+        parts.push(`${reported.totalTokens} tokens`);
+      }
+      if (cachedTokens !== undefined) {
+        parts.push(`cached_tokens: ${cachedTokens}`);
+      }
+      if (reported.costUsd !== undefined) {
+        parts.push(formatAgentUsd(reported.costUsd));
+      }
+      return {
+        kind: "acp-reported",
+        label: input.locale === "zh-CN" ? "ACP 上报用量" : "ACP Reported Usage",
+        ...(parts.length > 0 ? { detail: parts.join(" · ") } : {}),
+        ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+      };
+    }
+    return {
+      kind: "acp-managed",
+      label:
+        input.locale === "zh-CN"
+          ? "[外部订阅 / ACP 托管]"
+          : "[External Subscription / ACP Managed]",
+      ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+    };
+  }
+
+  const builtInFree =
+    billingMode === "local-free" ||
+    billingMode === "intranet-free" ||
+    input.costEstimate?.tier === "local-free";
+  const usageUsd = input.usageActual?.estimatedActualUsd;
+  const cachedTokens =
+    input.usageActual?.cachedTokens ??
+    input.usageActual?.quotaSummary?.agentReportedCachedTokens;
+  if (builtInFree && (usageUsd === undefined || usageUsd === 0)) {
+    const label =
+      input.costEstimate?.displayBadge ??
+      (input.locale === "zh-CN"
+        ? "$0.00（本地 / 内网）"
+        : "$0.00 (Local / Intranet)");
+    return {
+      kind: "builtin-free",
+      label,
+      ...(cachedTokens !== undefined
+        ? { detail: `cached_tokens: ${cachedTokens}`, cachedTokens }
+        : {}),
+    };
+  }
+
+  const label =
+    input.costEstimate?.displayBadge ??
+    (usageUsd !== undefined
+      ? formatAgentUsd(usageUsd)
+      : input.locale === "zh-CN"
+        ? "内置 · 按量计费"
+        : "Built-in · Metered USD");
+  const detailParts: string[] = [];
+  if (usageUsd !== undefined) {
+    detailParts.push(formatAgentUsd(usageUsd));
+  }
+  if (cachedTokens !== undefined) {
+    detailParts.push(`cached_tokens: ${cachedTokens}`);
+  }
+  return {
+    kind: "builtin-exact",
+    label,
+    ...(detailParts.length > 0 ? { detail: detailParts.join(" · ") } : {}),
+    ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+  };
+}
+
+/**
+ * Derives the two-tier trust boundary for an approval card. Prefers typed
+ * runner metadata and falls back safely for legacy events.
+ *
+ * @param approval Approval card item or request fields.
+ * @returns `"vault-confined-mcp"` or `"external-agent-host-access"`.
+ */
+export function deriveAgentApprovalTrustBoundary(
+  approval: Pick<
+    AgentChatApprovalItem,
+    "trustBoundary" | "operationKind" | "capability" | "toolName"
+  >,
+): AgentChatApprovalTrustBoundary {
+  if (approval.trustBoundary !== undefined) {
+    return approval.trustBoundary;
+  }
+  const toolName = (approval.toolName ?? "").toLowerCase();
+  const capability = approval.capability.toLowerCase();
+  if (
+    toolName.includes("kveria-local-mcp") ||
+    toolName.startsWith("kvcs_") ||
+    toolName.startsWith("vault_") ||
+    capability.startsWith("vault:") ||
+    capability.startsWith("prompt:")
+  ) {
+    return "vault-confined-mcp";
+  }
+  return "external-agent-host-access";
+}
+
+/**
+ * Returns the localized two-tier trust badge label for approval cards.
+ *
+ * @param boundary Trust boundary classification.
+ * @param locale Active UI locale.
+ * @returns Exact badge label including square brackets.
+ */
+export function getAgentApprovalTrustBadgeLabel(
+  boundary: AgentChatApprovalTrustBoundary,
+  locale: LocaleId,
+): string {
+  if (boundary === "vault-confined-mcp") {
+    return locale === "zh-CN"
+      ? "[Vault 受控 MCP 工具]"
+      : "[Vault-Confined MCP Tool]";
+  }
+  return locale === "zh-CN"
+    ? "[外部 Agent 主机访问]"
+    : "[External Agent Host Access]";
 }
 
 /**
