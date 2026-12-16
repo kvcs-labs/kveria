@@ -84,6 +84,7 @@ import {
   computeNoteStatistics,
   getKveriaBridge,
   getWorkbenchTranslations,
+  openExternalUrlSafely,
   resolvePluginViewerTarget,
   type CommandPaletteActionItem,
   type VaultExplorerNode,
@@ -1807,6 +1808,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                                   rawSrc,
                                 )
                               }
+                              onOpenExternalUrl={openExternalUrlSafely}
                             />
                           </>
                         ) : (
@@ -3016,6 +3018,7 @@ export function FloatingWindowShell({
                   resolveImageUrl={(rawSrc) =>
                     state.resolveEditorImageUrl(floatingNotePath, rawSrc)
                   }
+                  onOpenExternalUrl={openExternalUrlSafely}
                 />
               ) : (
                 <MarkdownEditor

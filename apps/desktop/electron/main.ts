@@ -164,6 +164,7 @@ import {
   validateAgentResolveApprovalRequest,
   validateAgentStartRunRequest,
   validateAppGetGpuStatusRequest,
+  validateAppOpenExternalRequest,
   validateContextInspectSessionRequest,
   validateContextInspectSnapshotRequest,
   validateContextRollbackRevisionRequest,
@@ -231,6 +232,7 @@ import {
   type AgentListSessionsResult,
   type AgentResolveApprovalResult,
   type AgentStartRunResult,
+  type AppOpenExternalResult,
   type CompleteOnboardingDiskResult,
   type ContextInspectSessionResult,
   type ContextInspectSnapshotResult,
@@ -382,10 +384,35 @@ export interface IpcMainLike {
   removeHandler?(channel: string): void;
 }
 
-/** Minimal Electron `WebContents` push surface used for PTY event streaming. */
+/** Details passed to Electron `webContents.setWindowOpenHandler`. */
+export interface ElectronWindowOpenHandlerDetailsLike {
+  readonly url: string;
+}
+
+/** Result returned from Electron `webContents.setWindowOpenHandler`. */
+export interface ElectronWindowOpenHandlerResultLike {
+  readonly action: "allow" | "deny";
+}
+
+/** Minimal `will-navigate` event emitted by Electron `webContents`. */
+export interface ElectronWillNavigateEventLike {
+  readonly url?: string;
+  preventDefault(): void;
+}
+
+/** Minimal Electron `WebContents` surface used for events and navigation lockdown. */
 export interface ElectronWebContentsLike {
   send(channel: string, payload?: unknown): void;
   isDestroyed?(): boolean;
+  on?(
+    event: string,
+    listener: (event: ElectronWillNavigateEventLike, url?: string) => void,
+  ): void;
+  setWindowOpenHandler?(
+    handler: (
+      details: ElectronWindowOpenHandlerDetailsLike,
+    ) => ElectronWindowOpenHandlerResultLike,
+  ): void;
 }
 
 /** Minimal Electron `BrowserWindow` instance surface. */
@@ -457,13 +484,17 @@ export interface ElectronAppLike extends ElectronGpuAppLike {
   quit(): void;
 }
 
-/** Minimal Electron `shell` surface for OS Trash integration. */
+/** Minimal Electron `shell` surface for OS Trash and external URL integration. */
 export interface ElectronShellLike {
   trashItem(fullPath: string): Promise<void>;
+  openExternal?(url: string): Promise<void> | void;
 }
 
 /** Injectable OS Trash function used by `kveria:vault:trashItem`. */
 export type TrashItemFn = (targetPath: string) => Promise<void> | void;
+
+/** Injectable OS external URL opener used by `kveria:app:openExternal`. */
+export type OpenExternalFn = (url: string) => Promise<void> | void;
 
 /** Minimal Electron module shape resolved dynamically at runtime. */
 export interface ElectronModuleLike {
@@ -545,6 +576,7 @@ export interface KveriaMainHostOptions {
   readonly agentRunnerOptions?: AgentSessionRunnerOptions;
   readonly dialog?: ElectronDialogLike;
   readonly trashItemFn?: TrashItemFn;
+  readonly openExternalFn?: OpenExternalFn;
   readonly gpuStatusProvider?: () => GpuStatusSummary;
   readonly floatingWindowFactory?: FloatingWindowFactory;
   readonly watcherOptions?: KveriaMainHostWatcherOptions;
@@ -577,12 +609,32 @@ export interface KveriaMainHost {
   getWatcherStatuses(): readonly SourceRefWatcherStatus[];
   setDialog(dialog: ElectronDialogLike | null): void;
   setTrashItemFn(fn: TrashItemFn | null): void;
+  setOpenExternalFn(fn: OpenExternalFn | null): void;
   setGpuStatusProvider(provider: (() => GpuStatusSummary) | null): void;
   setFloatingWindowFactory(factory: FloatingWindowFactory | null): void;
   setWindowControlResolver(resolver: WindowControlResolver | null): void;
   attachWebContents(webContents: ElectronWebContentsLike | null): void;
   dispose(): void;
 }
+
+/** Renderer entry inputs used to derive navigation and IPC sender security policy. */
+export interface RendererSecurityPolicyOptions {
+  readonly rendererUrl?: string;
+  readonly rendererEntryPath?: string;
+  readonly expectedRendererUrl?: string;
+  readonly expectedRendererOrigin?: string;
+}
+
+/** Immutable navigation and IPC sender-frame policy bound to one renderer entry. */
+export interface RendererSecurityPolicy {
+  readonly entryUrl: URL | null;
+  readonly origin: string | null;
+  isNavigationAllowed(targetUrl: string): boolean;
+  isSenderFrameAllowed(senderFrameUrl: string | undefined): boolean;
+}
+
+/** Options accepted by `registerIpcHandlers`. */
+export type RegisterIpcHandlersOptions = RendererSecurityPolicyOptions;
 
 /** Options accepted by `launchElectronApp`. */
 export interface LaunchElectronAppOptions {
@@ -1467,6 +1519,8 @@ export function createKveriaMainHost(
   let interactivePtyApproved = false;
   let dialogProvider: ElectronDialogLike | null = options.dialog ?? null;
   let trashItemProvider: TrashItemFn | null = options.trashItemFn ?? null;
+  let openExternalProvider: OpenExternalFn | null =
+    options.openExternalFn ?? null;
   let gpuStatusProvider: (() => GpuStatusSummary) | null =
     options.gpuStatusProvider ?? null;
   let floatingWindowFactory: FloatingWindowFactory | null =
@@ -2118,6 +2172,10 @@ export function createKveriaMainHost(
 
   const setTrashItemFn = (fn: TrashItemFn | null): void => {
     trashItemProvider = fn;
+  };
+
+  const setOpenExternalFn = (fn: OpenExternalFn | null): void => {
+    openExternalProvider = fn;
   };
 
   const setGpuStatusProvider = (
@@ -6897,6 +6955,22 @@ export function createKveriaMainHost(
     return collectGpuStatusSummary(undefined, config, []);
   };
 
+  const handleAppOpenExternal = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<AppOpenExternalResult> => {
+    const req = validateAppOpenExternalRequest(payload);
+    if (openExternalProvider === null) {
+      throw new IpcProtocolError(
+        "CAPABILITY_DENIED",
+        "External link opening is unavailable in this host.",
+        IPC_CHANNELS.appOpenExternal,
+      );
+    }
+    await openExternalProvider(req.url);
+    return { opened: true };
+  };
+
   const handleWindowPopoutPanel = async (
     _event: IpcMainInvokeEventLike,
     payload?: unknown,
@@ -7147,6 +7221,7 @@ export function createKveriaMainHost(
     [IPC_CHANNELS.ptyClose]: handlePtyClose,
     [IPC_CHANNELS.ptySetApproval]: handlePtySetApproval,
     [IPC_CHANNELS.appGetGpuStatus]: handleAppGetGpuStatus,
+    [IPC_CHANNELS.appOpenExternal]: handleAppOpenExternal,
     [IPC_CHANNELS.windowPopoutPanel]: handleWindowPopoutPanel,
     [IPC_CHANNELS.windowDockBackPanel]: handleWindowDockBackPanel,
     [IPC_CHANNELS.windowMinimize]: handleWindowMinimize,
@@ -7187,6 +7262,7 @@ export function createKveriaMainHost(
     getWatcherStatuses: () => watcherManager.getStatuses(),
     setDialog,
     setTrashItemFn,
+    setOpenExternalFn,
     setGpuStatusProvider,
     setFloatingWindowFactory,
     setWindowControlResolver,
@@ -7195,21 +7271,207 @@ export function createKveriaMainHost(
   };
 }
 
+const FALLBACK_RENDERER_ENTRY_URL = "app://kveria/index.html";
+
+function parseUrlSafely(raw: string): URL | null {
+  try {
+    return new URL(raw);
+  } catch {
+    return null;
+  }
+}
+
+function matchesOriginToken(target: URL, token: string): boolean {
+  const expected = parseUrlSafely(token);
+  if (expected === null) {
+    return false;
+  }
+  if (
+    expected.protocol === "file:" ||
+    expected.protocol === "http:" ||
+    expected.protocol === "https:" ||
+    expected.protocol === "app:"
+  ) {
+    if (target.protocol !== expected.protocol) {
+      return false;
+    }
+    if (expected.protocol === "file:") {
+      return target.pathname === expected.pathname;
+    }
+    if (expected.protocol === "http:" || expected.protocol === "https:") {
+      return target.origin === expected.origin;
+    }
+    return target.host === expected.host;
+  }
+  return (
+    target.protocol === expected.protocol &&
+    target.host === expected.host &&
+    target.port === expected.port
+  );
+}
+
+/**
+ * Derives an immutable renderer navigation and IPC sender-frame policy from
+ * the configured Electron renderer entry URL or local HTML file path.
+ *
+ * @param options Configured renderer URL, local entry path, or explicit expected origin.
+ * @returns Policy permitting only the configured renderer origin/path.
+ */
+export function createRendererSecurityPolicy(
+  options: RendererSecurityPolicyOptions = {},
+): RendererSecurityPolicy {
+  const candidateUrl = options.expectedRendererUrl ?? options.rendererUrl;
+  let entryUrl: URL | null = null;
+  if (candidateUrl !== undefined && candidateUrl.trim().length > 0) {
+    entryUrl = parseUrlSafely(candidateUrl.trim());
+  } else if (
+    options.rendererEntryPath !== undefined &&
+    options.rendererEntryPath.trim().length > 0
+  ) {
+    try {
+      entryUrl = pathToFileURL(options.rendererEntryPath);
+    } catch {
+      entryUrl = null;
+    }
+  }
+  const expectedOriginToken = options.expectedRendererOrigin?.trim();
+  const origin =
+    entryUrl !== null && entryUrl.origin !== "null" ? entryUrl.origin : null;
+
+  const isNavigationAllowed = (targetUrl: string): boolean => {
+    if (entryUrl === null) {
+      return false;
+    }
+    const target = parseUrlSafely(targetUrl.trim());
+    if (
+      target === null ||
+      target.username.length > 0 ||
+      target.password.length > 0
+    ) {
+      return false;
+    }
+    if (entryUrl.protocol === "file:") {
+      return (
+        target.protocol === "file:" && target.pathname === entryUrl.pathname
+      );
+    }
+    if (entryUrl.protocol === "http:" || entryUrl.protocol === "https:") {
+      return (
+        target.origin === entryUrl.origin &&
+        target.pathname === entryUrl.pathname
+      );
+    }
+    return (
+      target.protocol === entryUrl.protocol &&
+      target.host === entryUrl.host &&
+      target.pathname === entryUrl.pathname
+    );
+  };
+
+  const isSenderFrameAllowed = (
+    senderFrameUrl: string | undefined,
+  ): boolean => {
+    if (senderFrameUrl === undefined || senderFrameUrl.trim().length === 0) {
+      return false;
+    }
+    const trimmed = senderFrameUrl.trim();
+    if (expectedOriginToken !== undefined && expectedOriginToken.length > 0) {
+      const target = parseUrlSafely(trimmed);
+      if (
+        target === null ||
+        target.username.length > 0 ||
+        target.password.length > 0
+      ) {
+        return false;
+      }
+      return matchesOriginToken(target, expectedOriginToken);
+    }
+    return isNavigationAllowed(trimmed);
+  };
+
+  return {
+    entryUrl,
+    origin,
+    isNavigationAllowed,
+    isSenderFrameAllowed,
+  };
+}
+
+/**
+ * Locks down an Electron window's `webContents` by denying all `window.open`
+ * child windows and blocking top-level navigation outside the configured
+ * renderer entry URL/path.
+ *
+ * @param window Electron `BrowserWindow` or mock exposing optional `webContents`.
+ * @param policy Renderer security policy derived from launch options.
+ */
+export function attachRendererNavigationGuards(
+  window: ElectronBrowserWindowLike,
+  policy: RendererSecurityPolicy,
+): void {
+  const webContents = window.webContents;
+  if (webContents === undefined) {
+    return;
+  }
+  webContents.setWindowOpenHandler?.(() => ({ action: "deny" }));
+  webContents.on?.("will-navigate", (event, navigationUrl) => {
+    const targetUrl =
+      typeof navigationUrl === "string"
+        ? navigationUrl
+        : typeof event.url === "string"
+          ? event.url
+          : "";
+    if (!policy.isNavigationAllowed(targetUrl)) {
+      event.preventDefault();
+    }
+  });
+}
+
 /**
  * Registers all schema-validated Kveria IPC handlers onto an Electron
- * `ipcMain`-compatible dispatcher and returns a cleanup callback.
+ * `ipcMain`-compatible dispatcher, verifying each invoke event's `senderFrame`
+ * against the expected renderer origin/URL, and returns a cleanup callback.
  *
  * @param ipcMain Electron `ipcMain` instance or in-memory test mock.
  * @param host Initialized `KveriaMainHost` instance.
+ * @param options Optional expected renderer origin/URL policy.
  * @returns Cleanup callback removing all registered handlers.
  */
 export function registerIpcHandlers(
   ipcMain: IpcMainLike,
   host: KveriaMainHost,
+  options?: RegisterIpcHandlersOptions,
 ): () => void {
+  const hasExplicitPolicy =
+    options !== undefined &&
+    (options.expectedRendererUrl !== undefined ||
+      options.expectedRendererOrigin !== undefined ||
+      options.rendererUrl !== undefined ||
+      options.rendererEntryPath !== undefined);
+  const policy = createRendererSecurityPolicy(
+    hasExplicitPolicy ? options : { rendererUrl: FALLBACK_RENDERER_ENTRY_URL },
+  );
   const channels = Object.values(IPC_CHANNELS) as IpcChannelName[];
   for (const channel of channels) {
-    ipcMain.handle(channel, host.handlers[channel]);
+    ipcMain.handle(channel, (event, payload) => {
+      const senderFrameUrl = event.senderFrame?.url;
+      if (senderFrameUrl === undefined) {
+        if (hasExplicitPolicy) {
+          throw new IpcProtocolError(
+            "CAPABILITY_DENIED",
+            `Rejected IPC "${channel}" from missing senderFrame URL.`,
+            channel,
+          );
+        }
+      } else if (!policy.isSenderFrameAllowed(senderFrameUrl)) {
+        throw new IpcProtocolError(
+          "CAPABILITY_DENIED",
+          `Rejected IPC "${channel}" from untrusted senderFrame URL "${senderFrameUrl}" (expected renderer entry ${policy.entryUrl?.href ?? "unconfigured"}).`,
+          channel,
+        );
+      }
+      return host.handlers[channel](event, payload);
+    });
   }
   return () => {
     if (typeof ipcMain.removeHandler === "function") {
@@ -7278,6 +7540,14 @@ export async function launchElectronApp(
   const switchesApplied =
     options.switchesApplied ??
     applyElectronHardwareAccelerationSwitches(electron.app, gpuConfig);
+  const rendererPolicy = createRendererSecurityPolicy({
+    ...(options.rendererUrl !== undefined
+      ? { rendererUrl: options.rendererUrl }
+      : {}),
+    ...(options.rendererEntryPath !== undefined
+      ? { rendererEntryPath: options.rendererEntryPath }
+      : {}),
+  });
 
   await electron.app.whenReady();
 
@@ -7289,6 +7559,9 @@ export async function launchElectronApp(
   }
   if (electron.shell?.trashItem !== undefined) {
     host.setTrashItemFn((targetPath) => electron.shell!.trashItem(targetPath));
+  }
+  if (electron.shell?.openExternal !== undefined) {
+    host.setOpenExternalFn((url) => electron.shell!.openExternal!(url));
   }
   host.setGpuStatusProvider(() =>
     collectGpuStatusSummary(electron.app, gpuConfig, switchesApplied),
@@ -7315,6 +7588,7 @@ export async function launchElectronApp(
     });
     popup.setMenuBarVisibility?.(false);
     popup.removeMenu?.();
+    attachRendererNavigationGuards(popup, rendererPolicy);
 
     const query = new URLSearchParams({
       floating: "1",
@@ -7338,7 +7612,16 @@ export async function launchElectronApp(
     }
   });
 
-  const rawUnregister = registerIpcHandlers(electron.ipcMain, host);
+  const expectedRendererUrl =
+    options.rendererUrl ??
+    (options.rendererEntryPath !== undefined
+      ? pathToFileURL(options.rendererEntryPath).toString()
+      : undefined);
+  const rawUnregister = registerIpcHandlers(
+    electron.ipcMain,
+    host,
+    expectedRendererUrl !== undefined ? { expectedRendererUrl } : undefined,
+  );
   const unregisterMediaProtocol =
     electron.protocol !== undefined
       ? registerMediaProtocol(electron.protocol, {
@@ -7403,6 +7686,7 @@ export async function launchElectronApp(
   });
   window.setMenuBarVisibility?.(false);
   window.removeMenu?.();
+  attachRendererNavigationGuards(window, rendererPolicy);
 
   host.setWindowControlResolver((sender) => {
     if (

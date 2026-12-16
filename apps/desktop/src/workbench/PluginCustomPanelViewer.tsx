@@ -25,6 +25,7 @@ import type { PluginViewerResolution } from "./plugin-viewer-helpers.ts";
 import { sanitizeUserErrorMessage } from "./error-sanitizer.ts";
 import {
   getKveriaBridge,
+  openExternalUrlSafely,
   type PluginRenderFileViewerResultUi,
   type PluginStructuredTreeNodeUi,
   type PluginViewerRenderPayloadUi,
@@ -260,6 +261,7 @@ function SanitizedPluginPayloadView({
           theme={theme}
           noteTitle={payload.title ?? fileName}
           showInlineTitle={false}
+          onOpenExternalUrl={openExternalUrlSafely}
         />
       </div>
     );

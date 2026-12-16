@@ -48,6 +48,9 @@ import {
   writeFileAtomicallyWithBackup,
   type ContextBridgeLike,
   type ElectronModuleLike,
+  type ElectronWillNavigateEventLike,
+  type ElectronWindowOpenHandlerDetailsLike,
+  type ElectronWindowOpenHandlerResultLike,
   type IpcErrorCode,
   type IpcMainInvokeHandler,
   type IpcMainLike,
@@ -79,7 +82,7 @@ function makeIsolatedEnv(baseDir: string) {
   } as const;
 }
 
-function createInMemoryIpcPair(): {
+function createInMemoryIpcPair(senderFrameUrl = "app://kveria/index.html"): {
   readonly ipcMain: IpcMainLike;
   readonly ipcRenderer: IpcRendererLike;
   readonly handlers: Map<string, IpcMainInvokeHandler>;
@@ -99,10 +102,7 @@ function createInMemoryIpcPair(): {
       if (handler === undefined) {
         throw new Error(`No IPC handler registered for channel: ${channel}`);
       }
-      return await handler(
-        { senderFrame: { url: "app://kveria/index.html" } },
-        payload,
-      );
+      return await handler({ senderFrame: { url: senderFrameUrl } }, payload);
     },
   };
   return { ipcMain, ipcRenderer, handlers };
@@ -192,6 +192,269 @@ describe("Electron Security & Sandbox Enforcement", () => {
     expect(DEFAULT_DESKTOP_CSP).toContain("script-src 'self'");
     expect(DEFAULT_DESKTOP_CSP).toContain("object-src 'none'");
     expect(DEFAULT_DESKTOP_CSP).toContain("base-uri 'none'");
+  });
+
+  test("denies foreign window.open and navigation on main and floating windows and rejects foreign IPC senders", async () => {
+    const tempDir = makeTempDir();
+    const env = makeIsolatedEnv(tempDir);
+    const openedExternalUrls: string[] = [];
+    const registeredHandlers = new Map<string, IpcMainInvokeHandler>();
+    const createdWindows: GuardedWebContents[] = [];
+
+    class GuardedWebContents {
+      readonly windowOpenHandlers: Array<
+        (
+          details: ElectronWindowOpenHandlerDetailsLike,
+        ) => ElectronWindowOpenHandlerResultLike
+      > = [];
+      readonly willNavigateListeners: Array<
+        (event: ElectronWillNavigateEventLike) => void
+      > = [];
+      send(): void {}
+      isDestroyed(): boolean {
+        return false;
+      }
+      setWindowOpenHandler(
+        handler: (
+          details: ElectronWindowOpenHandlerDetailsLike,
+        ) => ElectronWindowOpenHandlerResultLike,
+      ): void {
+        this.windowOpenHandlers.push(handler);
+      }
+      on(
+        event: string,
+        listener: (event: ElectronWillNavigateEventLike) => void,
+      ): void {
+        if (event === "will-navigate") {
+          this.willNavigateListeners.push(listener);
+        }
+      }
+      navigate(url: string): boolean {
+        let prevented = false;
+        for (const listener of this.willNavigateListeners) {
+          listener({
+            url,
+            preventDefault() {
+              prevented = true;
+            },
+          });
+        }
+        return prevented;
+      }
+      requestOpen(url: string): ElectronWindowOpenHandlerResultLike {
+        const handler = this.windowOpenHandlers[0];
+        if (handler === undefined) {
+          throw new Error("Missing setWindowOpenHandler registration.");
+        }
+        return handler({ url });
+      }
+    }
+
+    const mockElectron: ElectronModuleLike = {
+      app: {
+        whenReady: () => Promise.resolve(),
+        on() {},
+        quit() {},
+      },
+      BrowserWindow: class {
+        readonly webContents = new GuardedWebContents();
+        constructor() {
+          createdWindows.push(this.webContents);
+        }
+        loadURL(): Promise<void> {
+          return Promise.resolve();
+        }
+        loadFile(): Promise<void> {
+          return Promise.resolve();
+        }
+      },
+      ipcMain: {
+        handle(channel, listener) {
+          registeredHandlers.set(channel, listener);
+        },
+        removeHandler(channel) {
+          registeredHandlers.delete(channel);
+        },
+      },
+      shell: {
+        trashItem() {
+          return Promise.resolve();
+        },
+        openExternal(url: string) {
+          openedExternalUrls.push(url);
+          return Promise.resolve();
+        },
+      },
+    };
+
+    const launched = await launchElectronApp({
+      hostOptions: { env },
+      preloadPath: "/virtual/preload.js",
+      rendererUrl: "http://127.0.0.1:4179/index.html",
+      electronImporter: () => Promise.resolve(mockElectron),
+    });
+
+    expect(createdWindows).toHaveLength(1);
+    const mainWebContents = createdWindows[0]!;
+    expect(mainWebContents.windowOpenHandlers).toHaveLength(1);
+    expect(mainWebContents.requestOpen("https://evil.example/popup")).toEqual({
+      action: "deny",
+    });
+    expect(mainWebContents.navigate("https://evil.example/")).toBe(true);
+    expect(mainWebContents.navigate("file:///etc/passwd")).toBe(true);
+    expect(mainWebContents.navigate("http://127.0.0.1:4179/other.html")).toBe(
+      true,
+    );
+    expect(
+      mainWebContents.navigate("http://127.0.0.1:4179/index.html?panel=notes"),
+    ).toBe(false);
+
+    await launched.host.invoke(IPC_CHANNELS.windowPopoutPanel, {
+      panel: "notes",
+      title: "Detached Note",
+    });
+    expect(createdWindows).toHaveLength(2);
+    const floatingWebContents = createdWindows[1]!;
+    expect(floatingWebContents.windowOpenHandlers).toHaveLength(1);
+    expect(floatingWebContents.requestOpen("about:blank")).toEqual({
+      action: "deny",
+    });
+    expect(floatingWebContents.navigate("https://evil.example/")).toBe(true);
+    expect(
+      floatingWebContents.navigate(
+        "http://127.0.0.1:4179/index.html?floating=1&panel=notes",
+      ),
+    ).toBe(false);
+
+    const getGpuStatus = registeredHandlers.get(IPC_CHANNELS.appGetGpuStatus);
+    expect(getGpuStatus).toBeDefined();
+    let foreignError: unknown;
+    try {
+      await getGpuStatus!(
+        { senderFrame: { url: "https://evil.example/" } },
+        undefined,
+      );
+    } catch (error: unknown) {
+      foreignError = error;
+    }
+    expect(foreignError).toBeInstanceOf(IpcProtocolError);
+    if (foreignError instanceof IpcProtocolError) {
+      expect(foreignError.code).toBe("CAPABILITY_DENIED");
+      expect(foreignError.channel).toBe(IPC_CHANNELS.appGetGpuStatus);
+    }
+    await expectProtocolError(
+      Promise.resolve().then(() =>
+        getGpuStatus!({ senderFrame: undefined }, undefined),
+      ),
+      "CAPABILITY_DENIED",
+    );
+    const allowedGpuStatus = await getGpuStatus!(
+      { senderFrame: { url: "http://127.0.0.1:4179/index.html" } },
+      undefined,
+    );
+    expect(allowedGpuStatus).toMatchObject({
+      hardwareAccelerationEnabled: true,
+    });
+
+    const openExternal = registeredHandlers.get(IPC_CHANNELS.appOpenExternal);
+    expect(openExternal).toBeDefined();
+    const opened = await openExternal!(
+      { senderFrame: { url: "http://127.0.0.1:4179/index.html" } },
+      { url: "https://example.com/docs" },
+    );
+    expect(opened).toEqual({ opened: true });
+    expect(openedExternalUrls).toEqual(["https://example.com/docs"]);
+    await expectProtocolError(
+      Promise.resolve().then(() =>
+        openExternal!(
+          { senderFrame: { url: "http://127.0.0.1:4179/index.html" } },
+          { url: "javascript:alert(1)" },
+        ),
+      ),
+      "INVALID_PAYLOAD",
+    );
+    await expectProtocolError(
+      Promise.resolve().then(() =>
+        openExternal!(
+          { senderFrame: { url: "http://127.0.0.1:4179/index.html" } },
+          { url: "file:///etc/passwd" },
+        ),
+      ),
+      "INVALID_PAYLOAD",
+    );
+    await expectProtocolError(
+      Promise.resolve().then(() =>
+        openExternal!(
+          { senderFrame: { url: "http://127.0.0.1:4179/index.html" } },
+          { url: "https://user:secret@example.com/" },
+        ),
+      ),
+      "INVALID_PAYLOAD",
+    );
+
+    launched.unregister();
+  });
+
+  test("registerIpcHandlers rejects mismatched explicit senderFrame origins and missing external-open providers", async () => {
+    const tempDir = makeTempDir();
+    const env = makeIsolatedEnv(tempDir);
+    const host = createKveriaMainHost({ env });
+    const handlers = new Map<string, IpcMainInvokeHandler>();
+    const ipcMain: IpcMainLike = {
+      handle(channel, listener) {
+        handlers.set(channel, listener);
+      },
+      removeHandler(channel) {
+        handlers.delete(channel);
+      },
+    };
+    const unregister = registerIpcHandlers(ipcMain, host, {
+      expectedRendererUrl: "file:///virtual/index.html",
+    });
+    const pathsResolve = handlers.get(IPC_CHANNELS.pathsResolve);
+    expect(pathsResolve).toBeDefined();
+    await expectProtocolError(
+      Promise.resolve().then(() =>
+        pathsResolve!(
+          { senderFrame: { url: "file:///etc/passwd" } },
+          undefined,
+        ),
+      ),
+      "CAPABILITY_DENIED",
+    );
+    await expectProtocolError(
+      Promise.resolve().then(() =>
+        pathsResolve!(
+          { senderFrame: { url: "https://evil.example/" } },
+          undefined,
+        ),
+      ),
+      "CAPABILITY_DENIED",
+    );
+    await expectProtocolError(
+      Promise.resolve().then(() => pathsResolve!({}, undefined)),
+      "CAPABILITY_DENIED",
+    );
+    const resolved = await pathsResolve!(
+      { senderFrame: { url: "file:///virtual/index.html?floating=1" } },
+      undefined,
+    );
+    expect(resolved).toMatchObject({ isFirstLaunch: true });
+    unregister();
+
+    const pair = createInMemoryIpcPair();
+    const legacyUnregister = registerIpcHandlers(pair.ipcMain, host);
+    const api = createKveriaPreloadApi(pair.ipcRenderer);
+    await expectProtocolError(
+      api.openExternalUrl({ url: "https://example.com" }),
+      "CAPABILITY_DENIED",
+    );
+    await expectProtocolError(
+      api.openExternalUrl({ url: "kveria://anchor/doc" }),
+      "INVALID_PAYLOAD",
+    );
+    legacyUnregister();
+    host.dispose();
   });
 });
 
@@ -318,6 +581,7 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       "onVaultWatcherStatus",
       "onWindowMaximizeChanged",
       "openDialogPath",
+      "openExternalUrl",
       "openPty",
       "openVault",
       "popoutPanel",
@@ -1494,7 +1758,9 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       readonly channel: string;
       readonly payload: unknown;
     }> = [];
-    const { ipcMain, ipcRenderer } = createInMemoryIpcPair();
+    const { ipcMain, ipcRenderer } = createInMemoryIpcPair(
+      "http://127.0.0.1:4179/index.html",
+    );
     const mockElectron: ElectronModuleLike = {
       app: {
         whenReady: () => Promise.resolve(),
@@ -1936,7 +2202,9 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
   test("frameless BrowserWindow removes Chromium menu bar and validates window control IPC", async () => {
     const tempDir = makeTempDir();
     const env = makeIsolatedEnv(tempDir);
-    const { ipcMain, ipcRenderer } = createInMemoryIpcPair();
+    const { ipcMain, ipcRenderer } = createInMemoryIpcPair(
+      "http://127.0.0.1:4179/index.html",
+    );
     const menuCalls: Array<null> = [];
     const windowActions: string[] = [];
     const pushedEvents: Array<{
