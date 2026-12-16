@@ -439,6 +439,25 @@ async function readSseCompletionWithSignal(
   };
   signal.addEventListener("abort", onAbort, { once: true });
 
+  let abortRejected = false;
+  let rejectAbort: ((error: unknown) => void) | undefined;
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    rejectAbort = reject;
+  });
+  abortPromise.catch(() => {});
+  const rejectOnAbort = (): void => {
+    if (abortRejected) {
+      return;
+    }
+    abortRejected = true;
+    rejectAbort?.(createSanitizedAbortError());
+  };
+  if (signal.aborted) {
+    rejectOnAbort();
+  } else {
+    signal.addEventListener("abort", rejectOnAbort, { once: true });
+  }
+
   const processDataLine = async (rawData: string): Promise<void> => {
     const trimmed = rawData.trim();
     if (trimmed.length === 0 || trimmed === "[DONE]") {
@@ -561,7 +580,10 @@ async function readSseCompletionWithSignal(
       if (signal.aborted) {
         throw createSanitizedAbortError();
       }
-      const { value, done } = await reader.read();
+      const { value, done } = await Promise.race([reader.read(), abortPromise]);
+      if (signal.aborted) {
+        throw createSanitizedAbortError();
+      }
       if (done) {
         break;
       }
@@ -573,20 +595,37 @@ async function readSseCompletionWithSignal(
         if (line.startsWith("data:")) {
           await processDataLine(line.slice(5));
         }
+        if (signal.aborted) {
+          throw createSanitizedAbortError();
+        }
         newlineIdx = lineBuffer.indexOf("\n");
       }
     }
 
+    if (signal.aborted) {
+      throw createSanitizedAbortError();
+    }
+
     const tail = lineBuffer + decoder.decode();
     for (const rawLine of tail.split(/\r?\n/)) {
+      if (signal.aborted) {
+        throw createSanitizedAbortError();
+      }
       if (rawLine.startsWith("data:")) {
         await processDataLine(rawLine.slice(5));
       }
     }
 
+    if (signal.aborted) {
+      throw createSanitizedAbortError();
+    }
+
     const flushed = thinkFilter.flush();
     if (flushed.thinking.length > 0 && onThinkingDelta !== undefined) {
       await onThinkingDelta(flushed.thinking);
+    }
+    if (signal.aborted) {
+      throw createSanitizedAbortError();
     }
     if (flushed.text.length > 0) {
       cleanTextParts.push(flushed.text);
@@ -594,8 +633,12 @@ async function readSseCompletionWithSignal(
         await onTextDelta(flushed.text);
       }
     }
+    if (signal.aborted) {
+      throw createSanitizedAbortError();
+    }
   } finally {
     signal.removeEventListener("abort", onAbort);
+    signal.removeEventListener("abort", rejectOnAbort);
     try {
       reader.releaseLock();
     } catch {
@@ -948,12 +991,18 @@ export async function invokeOpenAiCompatibleChat(
         input.onTextDelta,
         input.onThinkingDelta,
       );
+      if (input.signal?.aborted || controller.signal.aborted) {
+        throw createSanitizedAbortError();
+      }
     } else {
       payload = await readJsonWithSignal(
         input.provider.id,
         response,
         controller.signal,
       );
+      if (input.signal?.aborted || controller.signal.aborted) {
+        throw createSanitizedAbortError();
+      }
     }
   } catch (error) {
     if (input.signal?.aborted) {
@@ -995,6 +1044,12 @@ export async function invokeOpenAiCompatibleChat(
   } finally {
     clearTimeout(timeoutHandle);
     input.signal?.removeEventListener("abort", onCallerAbort);
+  }
+
+  if (input.signal?.aborted) {
+    throw new AgentRuntimeError("ABORTED", "Agent request aborted by caller.", {
+      cause: createSanitizedAbortError(),
+    });
   }
 
   if (sseOutput !== undefined) {
