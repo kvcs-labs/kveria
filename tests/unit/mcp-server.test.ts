@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,6 +28,7 @@ import {
   assertMcpCapability,
   createKveriaMcpServer,
   executeVaultCreateNote,
+  executeVaultReadSpan,
   KveriaMcpError,
   type KveriaMcpVaultAcl,
   type McpAssertionProposal,
@@ -1279,6 +1281,53 @@ describe("Kveria Local MCP Server & kveria mcp serve CLI", () => {
     } finally {
       await client.close();
       await mcp.close();
+      fixture.ledger.close();
+      fixture.database.close();
+    }
+  });
+
+  test("vault_read_span streams past-EOF character counting on large sparse files within bounded memory", async () => {
+    const fixture = await createTestVaultFixture();
+    const sparsePath = join(fixture.mainSourceDir, "huge-sparse.bin");
+    const sparseBytes = 128 * 1024 * 1024;
+    writeFileSync(sparsePath, Buffer.alloc(0));
+    truncateSync(sparsePath, sparseBytes);
+
+    const originalAllocUnsafe = Buffer.allocUnsafe.bind(Buffer);
+    let largestAllocation = 0;
+    Buffer.allocUnsafe = ((size: number): Buffer => {
+      largestAllocation = Math.max(largestAllocation, size);
+      return originalAllocUnsafe(size);
+    }) as typeof Buffer.allocUnsafe;
+
+    try {
+      const span = executeVaultReadSpan(
+        {
+          manifest: fixture.manifest,
+          vaultDir: fixture.rootDir,
+          database: fixture.database,
+          ledger: fixture.ledger,
+          acl: makeAcl(fixture),
+          env: fixture.env,
+        },
+        {
+          sourceRefId: "src-main",
+          relativePath: "huge-sparse.bin",
+          byteOffset: sparseBytes + 1024,
+        },
+      );
+
+      expect(span.text).toBe("");
+      expect(span.charStart).toBe(sparseBytes);
+      expect(span.charEnd).toBe(sparseBytes);
+      expect(span.byteStart).toBe(sparseBytes);
+      expect(span.byteEnd).toBe(sparseBytes);
+      expect(span.totalBytes).toBe(sparseBytes);
+      expect(span.quoteSha256).toBe(computeQuoteHash(""));
+      expect(largestAllocation).toBeGreaterThan(0);
+      expect(largestAllocation).toBeLessThanOrEqual(65_536);
+    } finally {
+      Buffer.allocUnsafe = originalAllocUnsafe;
       fixture.ledger.close();
       fixture.database.close();
     }
