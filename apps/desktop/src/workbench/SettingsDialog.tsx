@@ -727,6 +727,14 @@ export function SettingsDialog({
                       <option value="system">{t.settingsThemeSystem}</option>
                       <option value="light">{t.settingsThemeLight}</option>
                       <option value="dark">{t.settingsThemeDark}</option>
+                      <option value="obsidian">
+                        {t.settingsThemeObsidian}
+                      </option>
+                      <option value="midnight">
+                        {t.settingsThemeMidnight}
+                      </option>
+                      <option value="sepia">{t.settingsThemeSepia}</option>
+                      <option value="rose">{t.settingsThemeRose}</option>
                     </select>
                   </div>
                 </div>

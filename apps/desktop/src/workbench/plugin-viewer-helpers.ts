@@ -131,11 +131,7 @@ export function resolvePluginViewerTarget(
 
   const fileName = filePath.trim().split(/[\\/]/).pop() ?? filePath;
   const extension = extractFileExtensionLower(fileName);
-  if (
-    extension.length === 0 ||
-    CORE_WORKBENCH_TEXT_EXTENSIONS.has(extension) ||
-    CORE_WORKBENCH_MEDIA_EXTENSIONS.has(extension)
-  ) {
+  if (extension.length === 0) {
     return { mode: "core-note" };
   }
 
@@ -155,6 +151,13 @@ export function resolvePluginViewerTarget(
       fileName,
       entry: allowedViewer,
     };
+  }
+
+  if (
+    CORE_WORKBENCH_TEXT_EXTENSIONS.has(extension) ||
+    CORE_WORKBENCH_MEDIA_EXTENSIONS.has(extension)
+  ) {
+    return { mode: "core-note" };
   }
 
   const confinedActive = matchingActiveViewers[0];

@@ -64,6 +64,10 @@ export function OnboardingWizard({
       { id: "system", label: t("onboardingThemeSystem") },
       { id: "light", label: t("onboardingThemeLight") },
       { id: "dark", label: t("onboardingThemeDark") },
+      { id: "obsidian", label: t("onboardingThemeObsidian") },
+      { id: "midnight", label: t("onboardingThemeMidnight") },
+      { id: "sepia", label: t("onboardingThemeSepia") },
+      { id: "rose", label: t("onboardingThemeRose") },
     ];
 
   const handleBrowseFolder = async (): Promise<void> => {

@@ -14,6 +14,10 @@ export interface TranslationCatalog {
   readonly onboardingThemeSystem: string;
   readonly onboardingThemeLight: string;
   readonly onboardingThemeDark: string;
+  readonly onboardingThemeObsidian: string;
+  readonly onboardingThemeMidnight: string;
+  readonly onboardingThemeSepia: string;
+  readonly onboardingThemeRose: string;
   readonly onboardingStepVaultTourTitle: string;
   readonly onboardingStepVaultTourBody: string;
   readonly onboardingVaultBulletCentralized: string;
@@ -69,6 +73,10 @@ export const EN_CATALOG: TranslationCatalog = {
   onboardingThemeSystem: "Follow System",
   onboardingThemeLight: "Light Paper",
   onboardingThemeDark: "Dark Graphite",
+  onboardingThemeObsidian: "Obsidian Violet",
+  onboardingThemeMidnight: "Midnight Ocean",
+  onboardingThemeSepia: "Warm Sepia",
+  onboardingThemeRose: "Rose Quartz",
   onboardingStepVaultTourTitle: "How Your Vault Works",
   onboardingStepVaultTourBody:
     "A Vault brings folders from anywhere on your computer into one workspace—without moving or copying your files.",

@@ -168,6 +168,10 @@ export interface WorkbenchTranslationCatalog {
   readonly settingsThemeSystem: string;
   readonly settingsThemeLight: string;
   readonly settingsThemeDark: string;
+  readonly settingsThemeObsidian: string;
+  readonly settingsThemeMidnight: string;
+  readonly settingsThemeSepia: string;
+  readonly settingsThemeRose: string;
   readonly settingsAccentSeedLabel: string;
   readonly settingsAccentIndigo: string;
   readonly settingsAccentBlue: string;
@@ -325,6 +329,7 @@ export interface WorkbenchTranslationCatalog {
   readonly inspectorPanelTitle: string;
   readonly inspectorOutlineHeading: string;
   readonly inspectorOutlineEmpty: string;
+  readonly inspectorMediaOutlineEmpty: string;
   readonly inspectorStatsHeading: string;
   readonly inspectorStatsWords: string;
   readonly inspectorStatsChars: string;
@@ -1016,6 +1021,10 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsThemeSystem: "Follow System",
     settingsThemeLight: "Light Paper",
     settingsThemeDark: "Dark Graphite",
+    settingsThemeObsidian: "Obsidian Violet",
+    settingsThemeMidnight: "Midnight Ocean",
+    settingsThemeSepia: "Warm Sepia",
+    settingsThemeRose: "Rose Quartz",
     settingsAccentSeedLabel: "Material 3 Accent Seed",
     settingsAccentIndigo: "Indigo",
     settingsAccentBlue: "Blue",
@@ -1194,6 +1203,8 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     inspectorPanelTitle: "Document Inspector",
     inspectorOutlineHeading: "Note Outline",
     inspectorOutlineEmpty: "Add Markdown headings (#) to build an outline.",
+    inspectorMediaOutlineEmpty:
+      "Outline is available for Markdown notes. Backlinks and Properties still describe this visual document.",
     inspectorStatsHeading: "Note Statistics",
     inspectorStatsWords: "Words",
     inspectorStatsChars: "Characters",
@@ -1930,6 +1941,10 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsThemeSystem: "跟随系统",
     settingsThemeLight: "浅色纸张",
     settingsThemeDark: "深色石墨",
+    settingsThemeObsidian: "曜石紫",
+    settingsThemeMidnight: "午夜蓝",
+    settingsThemeSepia: "暖褐纸",
+    settingsThemeRose: "玫瑰石英",
     settingsAccentSeedLabel: "Material 3 主题色种子",
     settingsAccentIndigo: "靛蓝",
     settingsAccentBlue: "晴蓝",
@@ -2100,6 +2115,8 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     inspectorPanelTitle: "文档检查器",
     inspectorOutlineHeading: "笔记大纲",
     inspectorOutlineEmpty: "添加 Markdown 标题 (#) 以生成大纲。",
+    inspectorMediaOutlineEmpty:
+      "大纲适用于 Markdown 笔记；反向链接与属性仍会描述当前视觉文档。",
     inspectorStatsHeading: "笔记统计",
     inspectorStatsWords: "词数",
     inspectorStatsChars: "字符数",

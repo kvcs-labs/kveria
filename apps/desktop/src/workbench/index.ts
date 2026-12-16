@@ -79,6 +79,13 @@ export {
   type ProfileAvatarBadgeProps,
 } from "./EmojiAvatarPicker.tsx";
 export {
+  FileTypeIcon,
+  classifyFileKind,
+  extractFileExtension,
+  type FileKind,
+  type FileTypeIconProps,
+} from "./FileTypeIcon.tsx";
+export {
   EvidenceCardListItem,
   EvidenceInspector,
   type EvidenceCardListItemProps,

@@ -48,9 +48,9 @@ import {
   IconBookOpen,
   IconClose,
   IconCommand,
-  IconCpu,
   IconExternalWindow,
   IconFileText,
+  FileTypeIcon,
   IconFolder,
   IconFolderOpen,
   IconInspector,
@@ -377,6 +377,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
 
   const stateActionsRef = useRef(state);
   stateActionsRef.current = state;
+
   const lastConsumedJumpSeqRef = useRef(0);
 
   useEffect(() => {
@@ -525,7 +526,15 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
     readonly CommandPaletteActionItem[]
   >(() => {
     const cycleTheme = () => {
-      const order: readonly ThemeMode[] = ["system", "light", "dark"];
+      const order: readonly ThemeMode[] = [
+        "system",
+        "light",
+        "dark",
+        "obsidian",
+        "midnight",
+        "sepia",
+        "rose",
+      ];
       const idx = order.indexOf(state.theme);
       const next = order[(idx + 1) % order.length] ?? "system";
       state.selectTheme(next);
@@ -726,9 +735,6 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
     }
     return state.activeNotePath.split(/[\\/]/).pop();
   }, [state.activeNotePath]);
-
-  const gpuAccelerated =
-    state.gpuStatus?.hardwareAccelerationEnabled ?? state.hardwareAcceleration;
 
   const allLeaves = useMemo(
     () => collectLeaves(state.workspaceLayout.root),
@@ -995,8 +1001,17 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                       }
                       className="kveria-topbar-tab"
                     >
-                      <span aria-hidden="true" className="shrink-0 opacity-80">
-                        {renderPanelKindIcon(tab.kind)}
+                      <span aria-hidden="true" className="shrink-0 opacity-90">
+                        {tab.kind === "notes" &&
+                        (tab.notePath ?? tab.title).match(/\.[a-zA-Z0-9]+$/) !==
+                          null ? (
+                          <FileTypeIcon
+                            filePath={tab.notePath ?? tab.title}
+                            size={13}
+                          />
+                        ) : (
+                          renderPanelKindIcon(tab.kind)
+                        )}
                       </span>
                       <span className="truncate">{displayTitle}</span>
                       {isTabDirty && (
@@ -1162,7 +1177,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
       {/* BODY: Zone 2 Ribbon + Zone 3 Explorer + Zone 4 Workspace + Inspector */}
       <div
         ref={shellColumnsRef}
-        className="flex min-h-0 flex-1 overflow-hidden"
+        className="kveria-shell-columns flex min-h-0 flex-1 overflow-hidden"
       >
         {/* ZONE 2: 44px Left Icon Ribbon */}
         <nav
@@ -1277,7 +1292,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
           <>
             <aside
               aria-label={t("workbenchSidebarTitle")}
-              className="flex min-h-0 min-w-48 shrink-0 flex-col border-r p-2.5 text-sm"
+              className="kveria-explorer-sidebar flex min-h-0 min-w-48 shrink-0 flex-col border-r p-2.5 text-sm"
               style={{
                 width: `${state.workspaceLayout.sidebarRatio * 100}%`,
                 backgroundColor: "var(--surface-panel)",
@@ -2267,8 +2282,14 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
               locale={state.locale}
               activeVault={state.activeVault}
               activeTabId={state.activeTabId}
-              documentText={state.activeDocumentText}
-              activeNotePath={state.activeNotePath}
+              documentText={
+                state.activeTabId === "reader" ? "" : state.activeDocumentText
+              }
+              activeNotePath={
+                state.activeTabId === "reader"
+                  ? state.readerSourcePath
+                  : state.activeNotePath
+              }
               explorerSources={state.explorerSources}
               evidenceCards={state.evidenceCards}
               groundedCardCount={state.groundedCardCount}
@@ -2304,7 +2325,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         data-testid="kveria-status-bar"
         className="kveria-statusbar"
       >
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
             data-testid="kveria-status-vault-health"
@@ -2344,27 +2365,25 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
               <span>{uxT.settingsAirGapHeaderBadge}</span>
             </button>
           )}
-
-          <button
-            type="button"
-            data-testid="kveria-header-gpu-badge"
-            onClick={() => state.setSettingsOpen(true, "hardware")}
-            className="kveria-statusbar-item"
-          >
-            <IconCpu size={11} />
-            <span>{gpuAccelerated ? uxT.statusGpuOn : uxT.statusGpuOff}</span>
-          </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
             data-testid="kveria-header-qcce-badge"
+            aria-label={uxT.statusBacklinksFormat.replace(
+              "{count}",
+              String(state.groundedCardCount),
+            )}
+            title={uxT.statusBacklinksFormat.replace(
+              "{count}",
+              String(state.groundedCardCount),
+            )}
             onClick={() => state.setActiveTab("evidence")}
             className="kveria-statusbar-item"
           >
-            <IconShield size={11} />
-            <span>
+            <IconShield size={12} />
+            <span className="sr-only">
               {uxT.statusBacklinksFormat.replace(
                 "{count}",
                 String(state.groundedCardCount),
@@ -2378,33 +2397,30 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
             {uxT.statusCharsFormat.replace("{count}", String(noteStats.chars))}
           </span>
 
-          <span data-testid="kveria-k5-offset">
+          <span data-testid="kveria-k5-offset" className="sr-only">
             {edT.k5ByteOffsetLabel}: {state.cursorUtf8Offset}
           </span>
 
-          {citationVerification === null ? (
-            <span data-testid="kveria-k5-badge" data-status="none">
-              {edT.k5NoCitationBadge}
-            </span>
-          ) : citationVerification.valid ? (
-            <span
-              data-testid="kveria-k5-badge"
-              data-status="verified"
-              className="font-semibold"
-              style={{ color: "var(--accent-primary)" }}
-            >
-              {edT.k5VerifiedBadge}
-            </span>
-          ) : (
-            <span
-              data-testid="kveria-k5-badge"
-              data-status="mismatch"
-              className="font-semibold"
-              style={{ color: "var(--status-danger)" }}
-            >
-              {edT.k5MismatchBadge}
-            </span>
-          )}
+          {citationVerification !== null &&
+            (citationVerification.valid ? (
+              <span
+                data-testid="kveria-k5-badge"
+                data-status="verified"
+                className="kveria-statusbar-item font-semibold"
+                style={{ color: "var(--accent-primary)" }}
+              >
+                {edT.k5VerifiedBadge}
+              </span>
+            ) : (
+              <span
+                data-testid="kveria-k5-badge"
+                data-status="mismatch"
+                className="kveria-statusbar-item font-semibold"
+                style={{ color: "var(--status-danger)" }}
+              >
+                {edT.k5MismatchBadge}
+              </span>
+            ))}
 
           <button
             type="button"

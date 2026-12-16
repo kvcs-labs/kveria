@@ -13,6 +13,7 @@ import {
   buildKveriaMediaUrl,
   createDefaultManagedVaultHomeSource,
   createDefaultProfile,
+  getDefaultAccentSeedForTheme,
   createQuickstartVaultManifest,
   detectKeybindingConflicts,
   extractVaultLinks,
@@ -3549,6 +3550,13 @@ export function createWorkbenchStore(
           const activeVault = profileResult.activeVault?.manifest ?? null;
           const initialMountReport =
             profileResult.activeVault?.mountReport ?? null;
+          const initialAgentProviderId =
+            normalized.activeProviderId !== undefined &&
+            normalized.providers.some(
+              (provider) => provider.id === normalized.activeProviderId,
+            )
+              ? normalized.activeProviderId
+              : "builtin-local";
           set((prev) => ({
             isFirstLaunch: false,
             hydrated: true,
@@ -3566,6 +3574,7 @@ export function createWorkbenchStore(
             livePreviewEnabled: nextEditorBehavior.defaultViewMode !== "source",
             keymapOverrides: normalized.keymapOverrides,
             vimPreviewEnabled: normalized.vimPreviewEnabled,
+            agentSelectedProviderId: initialAgentProviderId,
             hardwareAcceleration: normalized.hardwareAcceleration ?? true,
             privacyCostSettings: {
               ...prev.privacyCostSettings,
@@ -3679,14 +3688,35 @@ export function createWorkbenchStore(
 
       selectTheme: (nextTheme) => {
         const state = get();
+        const previousDefaultAccent = getDefaultAccentSeedForTheme(state.theme);
+        const nextAccent =
+          state.appearance.accentSeed === previousDefaultAccent
+            ? getDefaultAccentSeedForTheme(nextTheme)
+            : state.appearance.accentSeed;
+        const nextAppearance: ProfileAppearanceConfig =
+          nextAccent === state.appearance.accentSeed
+            ? state.appearance
+            : { ...state.appearance, accentSeed: nextAccent };
         set({
           theme: nextTheme,
+          appearance: nextAppearance,
           ...(state.profile !== null
-            ? { profile: { ...state.profile, theme: nextTheme } }
+            ? {
+                profile: {
+                  ...state.profile,
+                  theme: nextTheme,
+                  appearance: nextAppearance,
+                },
+              }
             : {}),
         });
         if (state.profile !== null) {
-          persistProfilePatchSafely({ theme: nextTheme });
+          persistProfilePatchSafely({
+            theme: nextTheme,
+            ...(nextAccent !== state.appearance.accentSeed
+              ? { appearance: { accentSeed: nextAccent } }
+              : {}),
+          });
         }
       },
 
@@ -8674,7 +8704,7 @@ export function createWorkbenchStore(
           id: sourceId,
           label: baseName,
           rootUri: cleanRoot,
-          includeGlobs: ["**/*.md", "**/*.txt"],
+          includeGlobs: ["**/*"],
           excludeGlobs: ["**/.git/**", "**/node_modules/**"],
           access,
           respectGitignore: true,

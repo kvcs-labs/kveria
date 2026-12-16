@@ -9,24 +9,24 @@
   --md-primary-chroma: 0.17;
 
   --md-primary: light-dark(
-    oklch(50% var(--md-primary-chroma) var(--md-primary-hue)),
-    oklch(74% calc(var(--md-primary-chroma) * 0.85) var(--md-primary-hue))
+    oklch(47% var(--md-primary-chroma) var(--md-primary-hue)),
+    oklch(76% calc(var(--md-primary-chroma) * 0.92) var(--md-primary-hue))
   );
   --md-on-primary: light-dark(
     oklch(99% 0 0),
     oklch(18% 0.03 var(--md-primary-hue))
   );
   --md-primary-container: light-dark(
-    oklch(92% calc(var(--md-primary-chroma) * 0.35) var(--md-primary-hue)),
-    oklch(32% calc(var(--md-primary-chroma) * 0.65) var(--md-primary-hue))
+    oklch(91% calc(var(--md-primary-chroma) * 0.42) var(--md-primary-hue)),
+    oklch(31% calc(var(--md-primary-chroma) * 0.76) var(--md-primary-hue))
   );
   --md-on-primary-container: light-dark(
     oklch(24% calc(var(--md-primary-chroma) * 0.85) var(--md-primary-hue)),
     oklch(94% calc(var(--md-primary-chroma) * 0.25) var(--md-primary-hue))
   );
   --md-secondary-container: light-dark(
-    oklch(93% 0.025 var(--md-primary-hue)),
-    oklch(28% 0.035 var(--md-primary-hue))
+    oklch(92.5% 0.035 var(--md-primary-hue)),
+    oklch(27% 0.05 var(--md-primary-hue))
   );
   --md-on-secondary-container: light-dark(
     oklch(26% 0.03 var(--md-primary-hue)),
@@ -34,28 +34,28 @@
   );
 
   --md-surface: light-dark(
-    oklch(98.6% 0.004 var(--md-primary-hue)),
-    oklch(15.5% 0.012 var(--md-primary-hue))
+    oklch(98.2% 0.007 var(--md-primary-hue)),
+    oklch(14.5% 0.018 var(--md-primary-hue))
   );
   --md-surface-container-lowest: light-dark(
-    oklch(100% 0 0),
-    oklch(12.5% 0.01 var(--md-primary-hue))
+    oklch(100% 0.002 var(--md-primary-hue)),
+    oklch(11.5% 0.016 var(--md-primary-hue))
   );
   --md-surface-container-low: light-dark(
-    oklch(96.8% 0.006 var(--md-primary-hue)),
-    oklch(18.5% 0.014 var(--md-primary-hue))
+    oklch(96.2% 0.01 var(--md-primary-hue)),
+    oklch(17.5% 0.022 var(--md-primary-hue))
   );
   --md-surface-container: light-dark(
-    oklch(94.8% 0.008 var(--md-primary-hue)),
-    oklch(21.5% 0.015 var(--md-primary-hue))
+    oklch(94% 0.014 var(--md-primary-hue)),
+    oklch(21% 0.028 var(--md-primary-hue))
   );
   --md-surface-container-high: light-dark(
-    oklch(92.4% 0.01 var(--md-primary-hue)),
-    oklch(25% 0.016 var(--md-primary-hue))
+    oklch(91.4% 0.018 var(--md-primary-hue)),
+    oklch(25% 0.034 var(--md-primary-hue))
   );
   --md-surface-container-highest: light-dark(
-    oklch(90% 0.012 var(--md-primary-hue)),
-    oklch(28.5% 0.017 var(--md-primary-hue))
+    oklch(88.5% 0.022 var(--md-primary-hue)),
+    oklch(29.5% 0.04 var(--md-primary-hue))
   );
 
   --md-on-surface: light-dark(
@@ -63,16 +63,16 @@
     oklch(93.5% 0.008 var(--md-primary-hue))
   );
   --md-on-surface-variant: light-dark(
-    oklch(46% 0.016 var(--md-primary-hue)),
-    oklch(73% 0.012 var(--md-primary-hue))
+    oklch(44% 0.022 var(--md-primary-hue)),
+    oklch(76% 0.022 var(--md-primary-hue))
   );
   --md-outline: light-dark(
     oklch(62% 0.014 var(--md-primary-hue)),
     oklch(54% 0.014 var(--md-primary-hue))
   );
   --md-outline-variant: light-dark(
-    oklch(86% 0.01 var(--md-primary-hue)),
-    oklch(32% 0.014 var(--md-primary-hue))
+    oklch(83% 0.02 var(--md-primary-hue)),
+    oklch(34% 0.03 var(--md-primary-hue))
   );
 
   --md-shadow-1: light-dark(
@@ -128,6 +128,143 @@
 
 [data-theme="dark"] {
   color-scheme: dark;
+}
+
+/* Richer curated theme presets (Obsidian-inspired palette) */
+[data-theme="obsidian"] {
+  color-scheme: dark;
+  --md-primary: oklch(
+    77% calc(var(--md-primary-chroma) * 1.2) var(--md-primary-hue)
+  );
+  --md-on-primary: oklch(16% 0.035 var(--md-primary-hue));
+  --md-primary-container: oklch(
+    29% calc(var(--md-primary-chroma) * 0.78) var(--md-primary-hue)
+  );
+  --md-on-primary-container: oklch(
+    95% calc(var(--md-primary-chroma) * 0.24) var(--md-primary-hue)
+  );
+  --md-secondary-container: oklch(26% 0.055 292);
+  --md-on-secondary-container: oklch(93% 0.028 292);
+  --md-surface: oklch(21% 0.035 288);
+  --md-surface-container-lowest: oklch(17% 0.03 288);
+  --md-surface-container-low: oklch(24% 0.04 288);
+  --md-surface-container: oklch(27% 0.045 288);
+  --md-surface-container-high: oklch(30% 0.05 288);
+  --md-surface-container-highest: oklch(34% 0.056 288);
+  --md-on-surface: oklch(95% 0.012 288);
+  --md-on-surface-variant: oklch(78% 0.026 288);
+  --md-outline: oklch(62% 0.036 288);
+  --md-outline-variant: oklch(39% 0.04 288);
+  --md-shadow-1: 0 1px 3px oklch(4% 0.02 288 / 0.45);
+  --md-shadow-2: 0 10px 30px oklch(4% 0.02 288 / 0.62);
+  --status-success: oklch(78% 0.16 150);
+  --status-warning: oklch(81% 0.15 76);
+  --status-danger: oklch(75% 0.19 25);
+  --surface-code: oklch(25% 0.045 288);
+  --surface-k5-highlight: oklch(42% 0.13 86 / 0.62);
+  --border-k5-highlight: oklch(80% 0.15 82);
+}
+
+[data-theme="midnight"] {
+  color-scheme: dark;
+  --md-primary: oklch(
+    78% calc(var(--md-primary-chroma) * 1.24) var(--md-primary-hue)
+  );
+  --md-on-primary: oklch(15% 0.035 var(--md-primary-hue));
+  --md-primary-container: oklch(
+    28% calc(var(--md-primary-chroma) * 0.8) var(--md-primary-hue)
+  );
+  --md-on-primary-container: oklch(
+    95% calc(var(--md-primary-chroma) * 0.24) var(--md-primary-hue)
+  );
+  --md-secondary-container: oklch(25% 0.05 245);
+  --md-on-secondary-container: oklch(93% 0.024 245);
+  --md-surface: oklch(20% 0.032 245);
+  --md-surface-container-lowest: oklch(16% 0.03 246);
+  --md-surface-container-low: oklch(23% 0.038 245);
+  --md-surface-container: oklch(26% 0.044 245);
+  --md-surface-container-high: oklch(30% 0.05 245);
+  --md-surface-container-highest: oklch(34% 0.056 245);
+  --md-on-surface: oklch(95% 0.01 245);
+  --md-on-surface-variant: oklch(78% 0.024 245);
+  --md-outline: oklch(62% 0.034 245);
+  --md-outline-variant: oklch(39% 0.04 245);
+  --md-shadow-1: 0 1px 3px oklch(4% 0.02 245 / 0.45);
+  --md-shadow-2: 0 10px 30px oklch(4% 0.02 245 / 0.62);
+  --status-success: oklch(78% 0.16 152);
+  --status-warning: oklch(81% 0.15 78);
+  --status-danger: oklch(75% 0.19 25);
+  --surface-code: oklch(24% 0.044 245);
+  --surface-k5-highlight: oklch(42% 0.12 86 / 0.6);
+  --border-k5-highlight: oklch(80% 0.14 82);
+}
+
+[data-theme="sepia"] {
+  color-scheme: light;
+  --md-primary: oklch(
+    43% calc(var(--md-primary-chroma) * 1.06) var(--md-primary-hue)
+  );
+  --md-on-primary: oklch(99% 0.006 78);
+  --md-primary-container: oklch(
+    90% calc(var(--md-primary-chroma) * 0.38) var(--md-primary-hue)
+  );
+  --md-on-primary-container: oklch(
+    25% calc(var(--md-primary-chroma) * 0.7) var(--md-primary-hue)
+  );
+  --md-secondary-container: oklch(90% 0.045 74);
+  --md-on-secondary-container: oklch(29% 0.04 68);
+  --md-surface: oklch(97% 0.022 78);
+  --md-surface-container-lowest: oklch(99.2% 0.014 78);
+  --md-surface-container-low: oklch(95% 0.028 76);
+  --md-surface-container: oklch(92.5% 0.036 74);
+  --md-surface-container-high: oklch(89.5% 0.042 72);
+  --md-surface-container-highest: oklch(86.5% 0.048 70);
+  --md-on-surface: oklch(25% 0.03 62);
+  --md-on-surface-variant: oklch(45% 0.034 66);
+  --md-outline: oklch(58% 0.034 68);
+  --md-outline-variant: oklch(80% 0.034 72);
+  --md-shadow-1: 0 1px 3px oklch(38% 0.05 70 / 0.14);
+  --md-shadow-2: 0 10px 28px oklch(38% 0.05 70 / 0.2);
+  --status-success: oklch(44% 0.14 148);
+  --status-warning: oklch(52% 0.15 68);
+  --status-danger: oklch(48% 0.19 26);
+  --surface-code: oklch(92% 0.03 72);
+  --surface-k5-highlight: oklch(91% 0.09 88 / 0.72);
+  --border-k5-highlight: oklch(55% 0.14 74);
+}
+
+[data-theme="rose"] {
+  color-scheme: light;
+  --md-primary: oklch(
+    47% calc(var(--md-primary-chroma) * 1.02) var(--md-primary-hue)
+  );
+  --md-on-primary: oklch(99% 0.006 350);
+  --md-primary-container: oklch(
+    92% calc(var(--md-primary-chroma) * 0.36) var(--md-primary-hue)
+  );
+  --md-on-primary-container: oklch(
+    27% calc(var(--md-primary-chroma) * 0.7) var(--md-primary-hue)
+  );
+  --md-secondary-container: oklch(93% 0.03 345);
+  --md-on-secondary-container: oklch(28% 0.03 348);
+  --md-surface: oklch(97.4% 0.016 350);
+  --md-surface-container-lowest: oklch(99.4% 0.009 350);
+  --md-surface-container-low: oklch(95.5% 0.024 350);
+  --md-surface-container: oklch(93.2% 0.032 348);
+  --md-surface-container-high: oklch(90.5% 0.04 348);
+  --md-surface-container-highest: oklch(87.8% 0.047 348);
+  --md-on-surface: oklch(25% 0.024 350);
+  --md-on-surface-variant: oklch(45% 0.03 350);
+  --md-outline: oklch(58% 0.03 350);
+  --md-outline-variant: oklch(80% 0.036 348);
+  --md-shadow-1: 0 1px 3px oklch(40% 0.06 350 / 0.14);
+  --md-shadow-2: 0 10px 28px oklch(40% 0.06 350 / 0.2);
+  --status-success: oklch(44% 0.14 148);
+  --status-warning: oklch(52% 0.15 68);
+  --status-danger: oklch(48% 0.19 26);
+  --surface-code: oklch(93% 0.032 348);
+  --surface-k5-highlight: oklch(93% 0.08 88 / 0.7);
+  --border-k5-highlight: oklch(55% 0.14 74);
 }
 
 [data-accent="indigo"] {
@@ -208,6 +345,20 @@ body {
   color: var(--md-on-surface);
   font-family: var(--kveria-font-ui);
   font-size: var(--kveria-font-ui-size);
+}
+
+html {
+  background-color: var(--md-surface);
+  accent-color: var(--md-primary);
+  scrollbar-color: var(--md-outline) var(--md-surface-container-low);
+}
+
+@media (forced-colors: active) {
+  .kveria-statusbar,
+  .kveria-explorer-row,
+  .kveria-file-icon {
+    forced-color-adjust: auto;
+  }
 }
 
 button,
@@ -1110,6 +1261,71 @@ dialog.kveria-map-folders-dialog[open] {
   color: var(--md-on-surface);
 }
 
+.kveria-file-icon {
+  color: var(--md-on-surface-variant);
+  line-height: 0;
+}
+
+.kveria-file-icon[data-file-kind="markdown"] {
+  color: light-dark(oklch(48% 0.17 268), oklch(80% 0.11 268));
+}
+
+.kveria-file-icon[data-file-kind="text"] {
+  color: light-dark(oklch(47% 0.07 245), oklch(78% 0.06 245));
+}
+
+.kveria-file-icon[data-file-kind="code"] {
+  color: light-dark(oklch(46% 0.13 160), oklch(79% 0.12 160));
+}
+
+.kveria-file-icon[data-file-kind="table"] {
+  color: light-dark(oklch(46% 0.13 150), oklch(79% 0.12 150));
+}
+
+.kveria-file-icon[data-file-kind="subtitle"] {
+  color: light-dark(oklch(52% 0.15 62), oklch(82% 0.12 68));
+}
+
+.kveria-file-icon[data-file-kind="json"] {
+  color: light-dark(oklch(52% 0.13 88), oklch(82% 0.13 92));
+}
+
+.kveria-file-icon[data-file-kind="config"] {
+  color: light-dark(oklch(47% 0.08 220), oklch(78% 0.08 220));
+}
+
+.kveria-file-icon[data-file-kind="image"] {
+  color: light-dark(oklch(50% 0.17 335), oklch(80% 0.12 335));
+}
+
+.kveria-file-icon[data-file-kind="pdf"] {
+  color: light-dark(oklch(49% 0.19 26), oklch(78% 0.14 28));
+}
+
+.kveria-file-icon[data-file-kind="comic"] {
+  color: light-dark(oklch(52% 0.17 38), oklch(81% 0.13 42));
+}
+
+.kveria-file-icon[data-file-kind="archive"] {
+  color: light-dark(oklch(50% 0.13 55), oklch(80% 0.12 58));
+}
+
+.kveria-file-icon[data-file-kind="audio"] {
+  color: light-dark(oklch(48% 0.15 305), oklch(79% 0.12 305));
+}
+
+.kveria-file-icon[data-file-kind="video"] {
+  color: light-dark(oklch(48% 0.16 285), oklch(79% 0.12 285));
+}
+
+.kveria-file-icon[data-file-kind="diagram"] {
+  color: light-dark(oklch(50% 0.15 72), oklch(82% 0.13 78));
+}
+
+.kveria-file-icon[data-file-kind="file"] {
+  color: var(--md-on-surface-variant);
+}
+
 .kveria-explorer-row {
   transition:
     background-color calc(140ms * var(--kveria-motion-scale, 1)) ease,
@@ -1330,6 +1546,18 @@ dialog.kveria-map-folders-dialog[open] {
   color: var(--md-on-primary-container);
 }
 
+.kveria-shell-columns {
+  position: relative;
+}
+
+@media (max-width: 960px) {
+  .kveria-document-sidebar,
+  .kveria-explorer-sidebar {
+    min-width: 10.5rem;
+    padding: 0.5rem;
+  }
+}
+
 .kveria-statusbar {
   height: 1.5rem;
   min-height: 1.5rem;
@@ -1364,14 +1592,21 @@ dialog.kveria-map-folders-dialog[open] {
 }
 
 .kveria-explorer-row-actions {
+  max-width: 0;
+  overflow: hidden;
   opacity: 0;
-  transition: opacity calc(120ms * var(--kveria-motion-scale, 1)) ease;
+  pointer-events: none;
+  transition:
+    max-width calc(120ms * var(--kveria-motion-scale, 1)) ease,
+    opacity calc(120ms * var(--kveria-motion-scale, 1)) ease;
 }
 
 .kveria-explorer-row:hover .kveria-explorer-row-actions,
 .kveria-explorer-row:focus-within .kveria-explorer-row-actions,
 .kveria-explorer-row-actions[data-open="true"] {
+  max-width: 6rem;
   opacity: 1;
+  pointer-events: auto;
 }
 
 .kveria-graph-canvas {
