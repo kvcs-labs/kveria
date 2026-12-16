@@ -11,6 +11,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -60,7 +61,9 @@ import {
 } from "@kveria/core";
 import {
   EbookParseError,
+  MAX_CBZ_INPUT_BYTES,
   MAX_EBOOK_INPUT_BYTES,
+  MAX_PDF_INPUT_BYTES,
   clampPdfPageCount,
   parseCbzArchive,
   readPdfPageCount,
@@ -159,6 +162,8 @@ import {
   IPC_CHANNELS,
   IPC_EVENT_CHANNELS,
   IpcProtocolError,
+  MAX_NOTE_CONTENT_BYTES,
+  MAX_PLUGIN_VIEWER_FILE_BYTES,
   validateAgentCancelRunRequest,
   validateAgentGetSessionHistoryRequest,
   validateAgentListSessionsRequest,
@@ -414,6 +419,100 @@ const MEDIA_EXTENSIONS: ReadonlySet<string> = new Set([
   ".wav",
   ".flac",
 ]);
+
+interface BoundedFileReadResult {
+  readonly bytes: Buffer;
+  readonly byteSize: number;
+  readonly mtimeMs: number;
+}
+
+/**
+ * Synchronously reads a regular file with a hard byte ceiling. The file is
+ * opened with `O_NOFOLLOW`, checked with `fstatSync`, and rejected with a typed
+ * `FILE_TOO_LARGE` protocol error before any byte is read when over limit.
+ *
+ * @param canonicalPath Resolved absolute file path inside an allowed Vault root.
+ * @param maxBytes Inclusive maximum number of bytes allowed to be read.
+ * @param channel Originating IPC channel for error attribution.
+ * @param subject Human-readable label used in oversize diagnostics.
+ * @returns Bounded file bytes together with observed size and modification time.
+ * @throws {IpcProtocolError} On symlink escape, non-regular files, or oversize input.
+ */
+function readBoundedFileSync(
+  canonicalPath: string,
+  maxBytes: number,
+  channel: string,
+  subject: string,
+): BoundedFileReadResult {
+  const openFlags =
+    fsConstants.O_RDONLY |
+    (typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0);
+  let fd: number;
+  try {
+    fd = openSync(canonicalPath, openFlags);
+  } catch (error: unknown) {
+    const code =
+      typeof error === "object" && error !== null && "code" in error
+        ? String((error as { readonly code?: unknown }).code)
+        : "";
+    if (code === "ELOOP") {
+      throw new IpcProtocolError(
+        "VAULT_SCOPE_VIOLATION",
+        `Symbolic link target is forbidden inside Vault scope: ${canonicalPath}`,
+        channel,
+      );
+    }
+    if (code === "ENOENT") {
+      throw new IpcProtocolError(
+        "SOURCE_NOT_FOUND",
+        `Target file does not exist: ${canonicalPath}`,
+        channel,
+      );
+    }
+    throw error;
+  }
+
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Target path is not a regular file: ${canonicalPath}`,
+        channel,
+      );
+    }
+    if (stat.size > maxBytes) {
+      throw new IpcProtocolError(
+        "FILE_TOO_LARGE",
+        `${subject} exceeds the ${maxBytes}-byte read limit (${stat.size} bytes).`,
+        channel,
+      );
+    }
+    const expectedSize = stat.size;
+    const buffer = Buffer.allocUnsafe(expectedSize);
+    let offset = 0;
+    while (offset < expectedSize) {
+      const bytesRead = readSync(
+        fd,
+        buffer,
+        offset,
+        expectedSize - offset,
+        offset,
+      );
+      if (bytesRead <= 0) {
+        break;
+      }
+      offset += bytesRead;
+    }
+    return {
+      bytes: offset === expectedSize ? buffer : buffer.subarray(0, offset),
+      byteSize: offset,
+      mtimeMs: stat.mtimeMs,
+    };
+  } finally {
+    closeSync(fd);
+  }
+}
 
 /** Minimal Electron IPC invoke event shape decoupled from Electron types. */
 export interface IpcMainInvokeEventLike {
@@ -3733,16 +3832,20 @@ export function createKveriaMainHost(
       roots,
       channel,
     );
-    const stat = statSync(canonicalPath);
-    const rawBytes = readFileSync(canonicalPath);
-    const content = rawBytes.toString("utf8");
-    const sha256 = createHash("sha256").update(rawBytes).digest("hex");
+    const file = readBoundedFileSync(
+      canonicalPath,
+      MAX_NOTE_CONTENT_BYTES,
+      channel,
+      "Note content",
+    );
+    const content = file.bytes.toString("utf8");
+    const sha256 = createHash("sha256").update(file.bytes).digest("hex");
     return {
       vaultId: manifest.id,
       filePath: canonicalPath,
       content,
-      byteSize: stat.size,
-      mtimeMs: stat.mtimeMs,
+      byteSize: file.byteSize,
+      mtimeMs: file.mtimeMs,
       sha256,
     };
   };
@@ -3789,10 +3892,18 @@ export function createKveriaMainHost(
           channel,
         );
       }
-      const rawBytes = readFileSync(fd);
+      const hash = createHash("sha256");
+      const chunk = Buffer.allocUnsafe(64 * 1024);
+      while (true) {
+        const bytesRead = readSync(fd, chunk, 0, chunk.byteLength, null);
+        if (bytesRead <= 0) {
+          break;
+        }
+        hash.update(chunk.subarray(0, bytesRead));
+      }
       return {
         exists: true,
-        sha256: createHash("sha256").update(rawBytes).digest("hex"),
+        sha256: hash.digest("hex"),
       };
     } finally {
       closeSync(fd);
@@ -5242,8 +5353,13 @@ export function createKveriaMainHost(
           roots,
           channel,
         );
-        const bytes = new Uint8Array(readFileSync(canonicalPath));
-        const archive = await parseCbzArchive(bytes);
+        const bytes = readBoundedFileSync(
+          canonicalPath,
+          MAX_CBZ_INPUT_BYTES,
+          channel,
+          "Comic archive",
+        ).bytes;
+        const archive = await parseCbzArchive(new Uint8Array(bytes));
         return {
           ...baseResult,
           pages: archive.pages,
@@ -5308,12 +5424,22 @@ export function createKveriaMainHost(
 
       let pdfBytes: Uint8Array;
       try {
-        pdfBytes = new Uint8Array(readFileSync(canonicalPdfPath));
-      } catch {
+        pdfBytes = new Uint8Array(
+          readBoundedFileSync(
+            canonicalPdfPath,
+            MAX_PDF_INPUT_BYTES,
+            channel,
+            "PDF document",
+          ).bytes,
+        );
+      } catch (error: unknown) {
         return {
           ...baseResult,
           pages: [],
-          errorMessage: "PDF media is unavailable for this document.",
+          errorMessage:
+            error instanceof IpcProtocolError
+              ? error.message
+              : "PDF media is unavailable for this document.",
         };
       }
 
@@ -5794,8 +5920,13 @@ export function createKveriaMainHost(
           roots,
           channel,
         );
-        const bytes = new Uint8Array(readFileSync(canonicalPath));
-        const archive = await parseCbzArchive(bytes);
+        const bytes = readBoundedFileSync(
+          canonicalPath,
+          MAX_CBZ_INPUT_BYTES,
+          channel,
+          "Comic archive",
+        ).bytes;
+        const archive = await parseCbzArchive(new Uint8Array(bytes));
         const page =
           archive.pages.find(
             (item) => item.label.normalize("NFC") === parsed.pageOrEntry,
@@ -6659,7 +6790,12 @@ export function createKveriaMainHost(
 
     await ensurePluginsReconciled("default");
     const extension = extname(canonicalPath).toLowerCase();
-    const rawBytes = readFileSync(canonicalPath);
+    const rawBytes = readBoundedFileSync(
+      canonicalPath,
+      MAX_PLUGIN_VIEWER_FILE_BYTES,
+      channel,
+      "Plugin file viewer input",
+    ).bytes;
     const contentText = rawBytes.toString("utf8");
     const contentBase64 = rawBytes.toString("base64");
 

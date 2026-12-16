@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import * as nodeFs from "node:fs";
 import {
   mkdirSync,
   mkdtempSync,
@@ -219,6 +220,105 @@ describe("Scoped kveria-media:// Protocol Handler", () => {
     }
 
     expect(parseHttpByteRange(null, 16)).toEqual({ kind: "none" });
+  });
+
+  test("serves Range requests by reading only requested bytes and enforces max file size before reading", async () => {
+    const baseDir = makeTempDir();
+    const pdfsDir = join(baseDir, "bounded-pdfs");
+    mkdirSync(pdfsDir, { recursive: true });
+    const filePath = join(pdfsDir, "bounded.pdf");
+    writeFileSync(filePath, TEXT_ENCODER.encode("0123456789ABCDEF"));
+
+    const vault = makeVaultManifest("bounded-vault", [
+      { id: "pdfs", rootUri: pdfsDir },
+    ]);
+    const handler = createMediaProtocolHandler({
+      getActiveVault: () => vault,
+    });
+    const url = "kveria-media://bounded-vault/pdfs/bounded.pdf";
+
+    const originalReadSync = nodeFs.readSync;
+    let readBytesTotal = 0;
+    const readFileSpy = spyOn(nodeFs, "readFileSync").mockImplementation(() => {
+      throw new Error("Whole-file read is forbidden for Range requests.");
+    });
+    const readSyncSpy = spyOn(nodeFs, "readSync").mockImplementation(((
+      fd: number,
+      buffer: NodeJS.ArrayBufferView,
+      offset: number,
+      length: number,
+      position: number | null,
+    ): number => {
+      readBytesTotal += length;
+      return originalReadSync(fd, buffer, offset, length, position);
+    }) as typeof nodeFs.readSync);
+    try {
+      const ranged = await handler.handleRequest(
+        new Request(url, { headers: { Range: "bytes=2-5" } }),
+      );
+      expect(ranged.status).toBe(206);
+      expect(await ranged.text()).toBe("2345");
+      expect(readBytesTotal).toBe(4);
+      expect(readFileSpy).not.toHaveBeenCalled();
+
+      readBytesTotal = 0;
+      const rangedHead = await handler.handleRequest(
+        new Request(url, {
+          method: "HEAD",
+          headers: { Range: "bytes=0-3" },
+        }),
+      );
+      expect(rangedHead.status).toBe(206);
+      expect(rangedHead.headers.get("content-length")).toBe("4");
+      expect(readBytesTotal).toBe(0);
+
+      const full = await handler.handleRequest(new Request(url));
+      expect(full.status).toBe(200);
+      expect(await full.text()).toBe("0123456789ABCDEF");
+      expect(readFileSpy).not.toHaveBeenCalled();
+    } finally {
+      readFileSpy.mockRestore();
+      readSyncSpy.mockRestore();
+    }
+
+    const limitedHandler = createMediaProtocolHandler({
+      getActiveVault: () => vault,
+      maxFileBytes: 8,
+    });
+    const oversizeReadFileSpy = spyOn(nodeFs, "readFileSync");
+    const oversizeReadSyncSpy = spyOn(nodeFs, "readSync");
+    try {
+      const oversized = await limitedHandler.handleRequest(new Request(url));
+      expect(oversized.status).toBe(413);
+      expect(await oversized.text()).toContain("8-byte limit");
+      expect(oversizeReadFileSpy).not.toHaveBeenCalled();
+      expect(oversizeReadSyncSpy).not.toHaveBeenCalled();
+    } finally {
+      oversizeReadFileSpy.mockRestore();
+      oversizeReadSyncSpy.mockRestore();
+    }
+
+    // Oversized SVG is rejected before sanitization reads it.
+    const svgPath = join(pdfsDir, "bounded.svg");
+    writeFileSync(
+      svgPath,
+      '<svg xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4" /></svg>',
+      "utf8",
+    );
+    const svgLimited = createMediaProtocolHandler({
+      getActiveVault: () => vault,
+      maxSvgBytes: 16,
+    });
+    const svgReadFileSpy = spyOn(nodeFs, "readFileSync");
+    try {
+      const oversizedSvg = await svgLimited.handleRequest(
+        new Request("kveria-media://bounded-vault/pdfs/bounded.svg"),
+      );
+      expect(oversizedSvg.status).toBe(413);
+      expect(svgReadFileSpy).not.toHaveBeenCalled();
+    } finally {
+      svgReadFileSpy.mockRestore();
+    }
   });
 
   test("rejects traversal, cross-vault access, unregistered sources, non-media files, file:// URLs, and symlink escapes with 403", async () => {

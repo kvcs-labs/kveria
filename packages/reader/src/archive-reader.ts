@@ -16,6 +16,9 @@ export const DEFAULT_MAX_ARCHIVE_ENTRIES = 2048;
 /** Default maximum cumulative uncompressed payload allowed per CBZ archive (250 MB). */
 export const DEFAULT_MAX_UNCOMPRESSED_BYTES = 250 * 1024 * 1024;
 
+/** Maximum raw CBZ archive input byte size accepted by host read paths (256 MiB). */
+export const MAX_CBZ_INPUT_BYTES = 256 * 1024 * 1024;
+
 /** Default maximum DEFLATE expansion ratio applied above small-entry threshold. */
 export const DEFAULT_MAX_COMPRESSION_RATIO = 200;
 

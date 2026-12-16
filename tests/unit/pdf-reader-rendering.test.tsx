@@ -131,6 +131,59 @@ describe("Desktop PDF canvas rendering integration", () => {
     }
     expect(failure).toBeInstanceOf(Error);
     expect((failure as Error).message).toContain("404");
+
+    // Oversized PDF responses reject both via Content-Length and streamed body limits.
+    let oversizedFailure: unknown;
+    try {
+      await loadPdfDocumentFromSource("kveria-media://vault/media/huge.pdf", {
+        adapter,
+        maxBytes: 8,
+        fetchImpl: (() =>
+          Promise.resolve(
+            new Response(FIXTURE_PDF_BYTES, {
+              status: 200,
+              headers: {
+                "Content-Type": "application/pdf",
+                "Content-Length": String(FIXTURE_PDF_BYTES.byteLength),
+              },
+            }),
+          )) as unknown as typeof fetch,
+      });
+    } catch (error: unknown) {
+      oversizedFailure = error;
+    }
+    expect(oversizedFailure).toBeInstanceOf(Error);
+    expect((oversizedFailure as Error).message).toContain("8-byte read limit");
+
+    let streamedFailure: unknown;
+    try {
+      await loadPdfDocumentFromSource(
+        "kveria-media://vault/media/streamed-huge.pdf",
+        {
+          adapter,
+          maxBytes: 8,
+          fetchImpl: (() => {
+            const body = new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(FIXTURE_PDF_BYTES.subarray(0, 5));
+                controller.enqueue(FIXTURE_PDF_BYTES.subarray(5, 12));
+                controller.close();
+              },
+            });
+            return Promise.resolve(
+              new Response(body, {
+                status: 200,
+                headers: { "Content-Type": "application/pdf" },
+              }),
+            );
+          }) as unknown as typeof fetch,
+        },
+      );
+    } catch (error: unknown) {
+      streamedFailure = error;
+    }
+    expect(streamedFailure).toBeInstanceOf(Error);
+    expect((streamedFailure as Error).message).toContain("8-byte read limit");
   });
 
   test("3. readPdfPageCount reads metadata and clampPdfPageCount enforces the reader cap", async () => {

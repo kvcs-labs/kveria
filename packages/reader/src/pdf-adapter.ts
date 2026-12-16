@@ -1,6 +1,9 @@
 /** Default maximum number of PDF pages exposed to the Reader for a single document. */
 export const MAX_PDF_PAGE_COUNT = 500;
 
+/** Maximum PDF input byte size accepted by host metadata and renderer fetch paths (256 MiB). */
+export const MAX_PDF_INPUT_BYTES = 256 * 1024 * 1024;
+
 /** Dimensions and scale metadata produced when rendering a PDF page to `<canvas>`. */
 export interface PdfPageRenderResult {
   readonly pageNumber: number;
