@@ -1715,6 +1715,15 @@ export interface KveriaRendererBridge {
       readonly manifestPath: string;
       readonly mountReport?: VaultMountStatusReportUi;
     } | null;
+    readonly vaultRestore?: {
+      readonly attempted: boolean;
+      readonly restored: boolean;
+      readonly failureReason?:
+        | "manifest_missing"
+        | "manifest_invalid"
+        | "manifest_unreadable"
+        | "manifest_id_mismatch";
+    };
     readonly paths: { readonly profilesDir: string };
     readonly isFirstLaunch: boolean;
   }>;

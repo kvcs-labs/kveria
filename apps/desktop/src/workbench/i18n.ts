@@ -741,6 +741,13 @@ export interface WorkbenchTranslationCatalog {
   readonly ribbonTerminal: string;
   readonly ribbonSettings: string;
   readonly explorerVaultSwitcherLabel: string;
+  readonly vaultRestoreMissingNotice: string;
+  readonly vaultRestoreInvalidNotice: string;
+  readonly vaultRestoreUnreadableNotice: string;
+  readonly vaultRestoreMismatchNotice: string;
+  readonly vaultRestoreDismissButton: string;
+  readonly workbenchRecentVaultsTitle: string;
+  readonly workbenchOpenRecentVaultLabel: string;
   readonly explorerDropOverlayTitle: string;
   readonly explorerLinkPathButton: string;
   readonly statusBarLabel: string;
@@ -1664,6 +1671,17 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     ribbonTerminal: "Agent PTY Drawer",
     ribbonSettings: "Settings & Plugins",
     explorerVaultSwitcherLabel: "Switch or open Vault",
+    vaultRestoreMissingNotice:
+      "Your last Vault manifest could not be found. It may have been moved or deleted. Open the Vault manifest again to recover it.",
+    vaultRestoreInvalidNotice:
+      "Your last Vault manifest is corrupt or failed validation. Open a valid Vault manifest again to recover your workspace.",
+    vaultRestoreUnreadableNotice:
+      "Your last Vault manifest could not be read. Check its permissions or open the manifest again to recover your workspace.",
+    vaultRestoreMismatchNotice:
+      "The saved Vault manifest no longer matches the last active Vault. Open the Vault manifest again to recover your workspace.",
+    vaultRestoreDismissButton: "Dismiss",
+    workbenchRecentVaultsTitle: "Recent Vaults",
+    workbenchOpenRecentVaultLabel: "Open recent Vault: {vaultId}",
     explorerDropOverlayTitle: "Drop files or folders to reference",
     explorerLinkPathButton: "Link Path",
     statusBarLabel: "Workspace status bar",
@@ -2555,6 +2573,17 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     ribbonTerminal: "Agent PTY 面板",
     ribbonSettings: "设置与插件",
     explorerVaultSwitcherLabel: "切换或打开 Vault",
+    vaultRestoreMissingNotice:
+      "无法找到上次打开的 Vault 清单。它可能已被移动或删除。请重新打开 Vault 清单以恢复工作区。",
+    vaultRestoreInvalidNotice:
+      "上次打开的 Vault 清单已损坏或未通过校验。请重新打开有效的 Vault 清单以恢复工作区。",
+    vaultRestoreUnreadableNotice:
+      "无法读取上次打开的 Vault 清单。请检查其访问权限，或重新打开清单以恢复工作区。",
+    vaultRestoreMismatchNotice:
+      "已保存的 Vault 清单与上次打开的 Vault 不匹配。请重新打开 Vault 清单以恢复工作区。",
+    vaultRestoreDismissButton: "关闭提示",
+    workbenchRecentVaultsTitle: "最近打开的 Vault",
+    workbenchOpenRecentVaultLabel: "打开最近的 Vault：{vaultId}",
     explorerDropOverlayTitle: "拖放文件或文件夹以关联到 Vault",
     explorerLinkPathButton: "链接路径",
     statusBarLabel: "工作区状态栏",

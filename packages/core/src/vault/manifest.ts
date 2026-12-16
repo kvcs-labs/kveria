@@ -287,6 +287,10 @@ export interface ProfileConfig {
   readonly theme: ThemeMode;
   readonly vimPreviewEnabled: boolean;
   readonly recentVaultIds: readonly string[];
+  /** Identifier of the last active Vault, restored on application restart. */
+  readonly activeVaultId?: string;
+  /** Canonical manifest path of the last active Vault, restored on restart. */
+  readonly activeVaultPath?: string;
   readonly activeProviderId?: string;
   readonly providers: readonly LlmProviderBinding[];
   readonly keymapOverrides: Readonly<Record<string, string>>;
@@ -1051,10 +1055,47 @@ function normalizeWorkspaceWmConfig(raw: unknown): WorkspaceWmConfig {
   };
 }
 
+function normalizeOptionalActiveVaultId(raw: unknown): string | undefined {
+  if (typeof raw !== "string") {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > 64 ||
+    hasControlCharsOrNul(trimmed) ||
+    !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(trimmed)
+  ) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+function normalizeOptionalActiveVaultPath(raw: unknown): string | undefined {
+  if (typeof raw !== "string") {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > 4096 ||
+    hasControlCharsOrNul(trimmed) ||
+    !/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(trimmed) ||
+    trimmed.split(/[\\/]+/).includes("..")
+  ) {
+    return undefined;
+  }
+  const lower = trimmed.toLowerCase();
+  if (!lower.endsWith(".vault.jsonc") && !lower.endsWith(".jsonc")) {
+    return undefined;
+  }
+  return trimmed;
+}
+
 /**
  * Normalizes a parsed or partial `ProfileConfig` object, backfilling default
- * appearance, editor behavior, hardware acceleration, and air-gap flags for
- * backward-compatible profile loading.
+ * appearance, editor behavior, hardware acceleration, air-gap flags, and the
+ * restart-restorable active Vault selection for backward-compatible loading.
  *
  * @param raw Raw parsed or partial profile payload.
  * @returns Normalized `ProfileConfig` with all optional customization sections populated.
@@ -1111,6 +1152,9 @@ export function normalizeProfileConfig(raw: unknown): ProfileConfig {
       ? raw.activeProviderId.trim()
       : undefined;
 
+  const activeVaultId = normalizeOptionalActiveVaultId(raw.activeVaultId);
+  const activeVaultPath = normalizeOptionalActiveVaultPath(raw.activeVaultPath);
+
   const explorerViewMode: ExplorerViewMode =
     typeof raw.explorerViewMode === "string" &&
     VALID_EXPLORER_VIEW_MODES.has(raw.explorerViewMode)
@@ -1127,6 +1171,8 @@ export function normalizeProfileConfig(raw: unknown): ProfileConfig {
         ? raw.vimPreviewEnabled
         : false,
     recentVaultIds,
+    ...(activeVaultId !== undefined ? { activeVaultId } : {}),
+    ...(activeVaultPath !== undefined ? { activeVaultPath } : {}),
     ...(activeProviderId !== undefined ? { activeProviderId } : {}),
     providers,
     keymapOverrides,
