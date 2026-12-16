@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
+import { BUILTIN_ACP_REGISTRY, validateAcpRegistryEntry } from "@kveria/agent";
 import {
   createKveriaMainHost,
   createKveriaPreloadApi,
@@ -951,7 +952,7 @@ describe("Agent Runtime Parity, Trust Badges, Billing Honesty & Command Matrix (
     expect(presets.some((p) => p.runtime === "built-in")).toBe(true);
     const acpPresets = presets.filter((p) => p.runtime === "external-acp");
     const adapterIds = acpPresets.map((preset) => preset.acpAdapterId);
-    for (const expectedId of [
+    const expectedIds = [
       "opencode",
       "cursor",
       "claude-code",
@@ -959,12 +960,49 @@ describe("Agent Runtime Parity, Trust Badges, Billing Honesty & Command Matrix (
       "gemini-cli",
       "qwen-code",
       "kimi-code",
-    ]) {
+      "github-copilot-cli",
+      "cline",
+      "kilo",
+      "goose",
+      "kiro",
+      "junie",
+      "mistral-vibe",
+      "qoder",
+      "devin",
+      "factory-droid",
+      "auggie",
+      "grok-build",
+    ];
+    for (const expectedId of expectedIds) {
       expect(adapterIds).toContain(expectedId);
     }
+    expect(new Set(adapterIds).size).toBe(adapterIds.length);
+    expect(new Set(presets.map((preset) => preset.id)).size).toBe(
+      presets.length,
+    );
     for (const preset of acpPresets) {
       expect(preset.acpAdapterId).toBeDefined();
       expect(preset.acpDeployment).toBeDefined();
+      expect(preset.acpAuthMode).toBeDefined();
+      expect(preset.kind).toBe(
+        preset.acpDeployment === "cloud-subscription" ? "cloud" : "local",
+      );
+      if (preset.acpDeployment === "cloud-subscription") {
+        expect(preset.baseUrl).toBe(`acp://${preset.acpAdapterId}`);
+      }
     }
+
+    const registryIds = BUILTIN_ACP_REGISTRY.map((entry) => entry.id);
+    expect(new Set(registryIds).size).toBe(registryIds.length);
+    for (const entry of BUILTIN_ACP_REGISTRY) {
+      expect(() => validateAcpRegistryEntry(entry)).not.toThrow();
+      const preset = acpPresets.find(
+        (candidate) => candidate.acpAdapterId === entry.id,
+      );
+      expect(preset).toBeDefined();
+      expect(preset?.acpDeployment).toBe(entry.deployment);
+      expect(preset?.acpAuthMode).toBe(entry.authMode);
+    }
+    expect(adapterIds.sort()).toEqual([...registryIds].sort());
   });
 });

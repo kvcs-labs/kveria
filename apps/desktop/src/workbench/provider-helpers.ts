@@ -3,7 +3,21 @@ import {
   type LlmProviderBinding,
   type ProviderDeploymentTier,
 } from "@kveria/core";
+import {
+  suggestUniqueProviderPresetId,
+  type LlmProviderPreset,
+} from "./provider-presets.ts";
 import type { ActivePluginContributionsUi } from "./types.ts";
+
+export {
+  LLM_PROVIDER_PRESETS,
+  LLM_PROVIDER_PRESET_CATEGORIES,
+  suggestUniqueProviderPresetId,
+  type LlmProviderPreset,
+  type LlmProviderPresetCategory,
+  type LlmProviderPresetHintKey,
+  type LlmProviderPresetId,
+} from "./provider-presets.ts";
 
 /** Editable provider binding draft stored transiently in Settings form state. */
 export interface ProviderBindingDraft {
@@ -176,6 +190,31 @@ export function validateProviderBindingDraft(
         : endpointUrl,
       ...(credentialKeyRef.length > 0 ? { credentialKeyRef } : {}),
     },
+  };
+}
+
+/**
+ * Builds an editable Add Provider form draft prefilled from a built-in preset,
+ * generating a non-colliding provider ID when the suggested ID already exists.
+ *
+ * @param preset Built-in provider template selected by the user.
+ * @param existing Existing configured provider bindings.
+ * @returns Editable draft with no secret fields populated.
+ */
+export function buildProviderPresetDraft(
+  preset: LlmProviderPreset,
+  existing: readonly Pick<LlmProviderBinding, "id">[],
+): ProviderBindingDraft {
+  return {
+    id: suggestUniqueProviderPresetId(
+      preset.id,
+      existing.map((binding) => binding.id),
+    ),
+    label: preset.label,
+    kind: preset.kind,
+    modelId: preset.modelId,
+    endpointUrl: preset.endpointUrl,
+    credentialKeyRef: preset.credentialKeyRef,
   };
 }
 

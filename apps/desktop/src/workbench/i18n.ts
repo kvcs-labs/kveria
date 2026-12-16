@@ -1,4 +1,8 @@
 import type { LocaleId } from "@kveria/core";
+import type {
+  LlmProviderPresetHintKey,
+  LlmProviderPresetId,
+} from "./provider-presets.ts";
 
 /** Complete bilingual UI catalog for the Kveria workbench UX surface. */
 export interface WorkbenchTranslationCatalog {
@@ -231,6 +235,42 @@ export interface WorkbenchTranslationCatalog {
   readonly settingsPluginProviderStateLabel: string;
   readonly settingsPluginProviderOfflineBadge: string;
   readonly settingsProviderPluginConsentHint: string;
+  readonly settingsProviderPresetLabel: string;
+  readonly settingsProviderPresetCustom: string;
+  readonly settingsProviderPresetCategoryPopular: string;
+  readonly settingsProviderPresetCategoryGateway: string;
+  readonly settingsProviderPresetCategoryChina: string;
+  readonly settingsProviderPresetCategoryLocal: string;
+  readonly settingsProviderPresetCategoryEnterprise: string;
+  readonly settingsProviderPresetLabelOpenai: string;
+  readonly settingsProviderPresetLabelOpenrouter: string;
+  readonly settingsProviderPresetLabelOpencodeZen: string;
+  readonly settingsProviderPresetLabelSiliconflowCn: string;
+  readonly settingsProviderPresetLabelSiliconflowGlobal: string;
+  readonly settingsProviderPresetLabelDashscope: string;
+  readonly settingsProviderPresetLabelMoonshotKimi: string;
+  readonly settingsProviderPresetLabelZhipuGlm: string;
+  readonly settingsProviderPresetLabelDeepseek: string;
+  readonly settingsProviderPresetLabelGroq: string;
+  readonly settingsProviderPresetLabelMistral: string;
+  readonly settingsProviderPresetLabelXai: string;
+  readonly settingsProviderPresetLabelTogetherAi: string;
+  readonly settingsProviderPresetLabelFireworksAi: string;
+  readonly settingsProviderPresetLabelCerebras: string;
+  readonly settingsProviderPresetLabelNvidiaNim: string;
+  readonly settingsProviderPresetLabelOllamaCloud: string;
+  readonly settingsProviderPresetLabelLocalOllama: string;
+  readonly settingsProviderPresetLabelLmStudio: string;
+  readonly settingsProviderPresetLabelVllmIntranet: string;
+  readonly settingsProviderPresetLabelAwsBedrock: string;
+  readonly settingsProviderPresetLabelGoogleVertex: string;
+  readonly settingsProviderPresetLabelAzureAiFoundry: string;
+  readonly settingsProviderPresetHintApiKey: string;
+  readonly settingsProviderPresetHintOpenrouter: string;
+  readonly settingsProviderPresetHintLocalNoKey: string;
+  readonly settingsProviderPresetHintBedrockRegion: string;
+  readonly settingsProviderPresetHintVertexProject: string;
+  readonly settingsProviderPresetHintAzureResource: string;
   readonly settingsAppearanceSection: string;
   readonly settingsLocaleLabel: string;
   readonly settingsThemeLabel: string;
@@ -1184,6 +1224,50 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsPluginProviderOfflineBadge: "Offline",
     settingsProviderPluginConsentHint:
       "Enable the plugin and approve its permissions in Settings → Plugins before using its LLM provider.",
+    settingsProviderPresetLabel: "Provider Preset",
+    settingsProviderPresetCustom: "Custom (enter manually)",
+    settingsProviderPresetCategoryPopular: "Popular",
+    settingsProviderPresetCategoryGateway: "Gateways & Cloud APIs",
+    settingsProviderPresetCategoryChina: "China Providers",
+    settingsProviderPresetCategoryLocal: "Local & Intranet Runtimes",
+    settingsProviderPresetCategoryEnterprise: "Enterprise Clouds",
+    settingsProviderPresetLabelOpenai: "OpenAI",
+    settingsProviderPresetLabelOpenrouter: "OpenRouter",
+    settingsProviderPresetLabelOpencodeZen: "OpenCode Zen",
+    settingsProviderPresetLabelSiliconflowCn: "SiliconFlow (China)",
+    settingsProviderPresetLabelSiliconflowGlobal: "SiliconFlow (Global)",
+    settingsProviderPresetLabelDashscope: "Alibaba Cloud Bailian / DashScope",
+    settingsProviderPresetLabelMoonshotKimi: "Moonshot Kimi",
+    settingsProviderPresetLabelZhipuGlm: "Zhipu GLM",
+    settingsProviderPresetLabelDeepseek: "DeepSeek",
+    settingsProviderPresetLabelGroq: "Groq",
+    settingsProviderPresetLabelMistral: "Mistral AI",
+    settingsProviderPresetLabelXai: "xAI",
+    settingsProviderPresetLabelTogetherAi: "Together AI",
+    settingsProviderPresetLabelFireworksAi: "Fireworks AI",
+    settingsProviderPresetLabelCerebras: "Cerebras",
+    settingsProviderPresetLabelNvidiaNim: "NVIDIA NIM",
+    settingsProviderPresetLabelOllamaCloud: "Ollama Cloud",
+    settingsProviderPresetLabelLocalOllama: "Local Ollama",
+    settingsProviderPresetLabelLmStudio: "LM Studio",
+    settingsProviderPresetLabelVllmIntranet: "vLLM (Intranet)",
+    settingsProviderPresetLabelAwsBedrock: "AWS Bedrock (OpenAI-compatible)",
+    settingsProviderPresetLabelGoogleVertex:
+      "Google Vertex AI (OpenAI-compatible)",
+    settingsProviderPresetLabelAzureAiFoundry:
+      "Azure AI Foundry / Azure OpenAI v1",
+    settingsProviderPresetHintApiKey:
+      "Enter your API key below to store it in the OS keychain, and adjust the model ID if your account uses a different one.",
+    settingsProviderPresetHintOpenrouter:
+      "Use a provider/model ID (for example openai/gpt-4o-mini) and store an OpenRouter API key below.",
+    settingsProviderPresetHintLocalNoKey:
+      "No credential key is required. Start the local OpenAI-compatible server and keep the endpoint on localhost or your intranet.",
+    settingsProviderPresetHintBedrockRegion:
+      "Replace us-east-1 with your Bedrock region, then store a Bedrock API key or SigV4-compatible gateway token below.",
+    settingsProviderPresetHintVertexProject:
+      "Replace YOUR_PROJECT and the location with your Google Cloud project and region, then store a short-lived Google OAuth access token below and re-enter it after expiry.",
+    settingsProviderPresetHintAzureResource:
+      "Replace YOUR_RESOURCE with your Azure resource name, then store an Azure API key below and use the deployment/model name.",
     settingsAppearanceSection: "Appearance & Fonts",
     settingsLocaleLabel: "Interface Language",
     settingsThemeLabel: "Color Theme",
@@ -2205,6 +2289,49 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsPluginProviderOfflineBadge: "离线",
     settingsProviderPluginConsentHint:
       "请先在 设置 → 插件 中启用插件并批准其权限，然后再使用其 LLM 模型提供方。",
+    settingsProviderPresetLabel: "提供商预设",
+    settingsProviderPresetCustom: "自定义（手动填写）",
+    settingsProviderPresetCategoryPopular: "热门",
+    settingsProviderPresetCategoryGateway: "网关与云端 API",
+    settingsProviderPresetCategoryChina: "中国区服务",
+    settingsProviderPresetCategoryLocal: "本地与内网运行时",
+    settingsProviderPresetCategoryEnterprise: "企业云平台",
+    settingsProviderPresetLabelOpenai: "OpenAI",
+    settingsProviderPresetLabelOpenrouter: "OpenRouter",
+    settingsProviderPresetLabelOpencodeZen: "OpenCode Zen",
+    settingsProviderPresetLabelSiliconflowCn: "硅基流动（中国站）",
+    settingsProviderPresetLabelSiliconflowGlobal: "硅基流动（国际站）",
+    settingsProviderPresetLabelDashscope: "阿里云百炼 / DashScope",
+    settingsProviderPresetLabelMoonshotKimi: "月之暗面 Kimi",
+    settingsProviderPresetLabelZhipuGlm: "智谱 GLM",
+    settingsProviderPresetLabelDeepseek: "DeepSeek",
+    settingsProviderPresetLabelGroq: "Groq",
+    settingsProviderPresetLabelMistral: "Mistral AI",
+    settingsProviderPresetLabelXai: "xAI",
+    settingsProviderPresetLabelTogetherAi: "Together AI",
+    settingsProviderPresetLabelFireworksAi: "Fireworks AI",
+    settingsProviderPresetLabelCerebras: "Cerebras",
+    settingsProviderPresetLabelNvidiaNim: "NVIDIA NIM",
+    settingsProviderPresetLabelOllamaCloud: "Ollama Cloud",
+    settingsProviderPresetLabelLocalOllama: "本地 Ollama",
+    settingsProviderPresetLabelLmStudio: "LM Studio",
+    settingsProviderPresetLabelVllmIntranet: "vLLM（内网）",
+    settingsProviderPresetLabelAwsBedrock: "AWS Bedrock（OpenAI 兼容）",
+    settingsProviderPresetLabelGoogleVertex: "Google Vertex AI（OpenAI 兼容）",
+    settingsProviderPresetLabelAzureAiFoundry:
+      "Azure AI Foundry / Azure OpenAI v1",
+    settingsProviderPresetHintApiKey:
+      "请在下方输入 API 密钥以保存到系统钥匙串；若账户模型不同，请调整模型 ID。",
+    settingsProviderPresetHintOpenrouter:
+      "请使用“提供商/模型”格式的模型 ID（例如 openai/gpt-4o-mini），并在下方保存 OpenRouter API 密钥。",
+    settingsProviderPresetHintLocalNoKey:
+      "无需凭据引用。请先启动本地 OpenAI 兼容服务，并保持接口地址位于本机或内网。",
+    settingsProviderPresetHintBedrockRegion:
+      "请将 us-east-1 替换为你的 Bedrock 区域，并在下方保存 Bedrock API 密钥或兼容 SigV4 的网关令牌。",
+    settingsProviderPresetHintVertexProject:
+      "请将 YOUR_PROJECT 与位置替换为你的 Google Cloud 项目和区域，在下方保存短期有效的 Google OAuth 访问令牌，并在过期后重新输入。",
+    settingsProviderPresetHintAzureResource:
+      "请将 YOUR_RESOURCE 替换为你的 Azure 资源名，在下方保存 Azure API 密钥，并使用部署名/模型名。",
     settingsAppearanceSection: "外观与字体",
     settingsLocaleLabel: "界面语言",
     settingsThemeLabel: "配色主题",
@@ -2925,6 +3052,73 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     externalDeletedRestoredNotice: "已将笔记重新保存到磁盘",
   },
 };
+
+const PROVIDER_PRESET_LABEL_KEYS: Readonly<
+  Record<LlmProviderPresetId, keyof WorkbenchTranslationCatalog>
+> = {
+  openai: "settingsProviderPresetLabelOpenai",
+  openrouter: "settingsProviderPresetLabelOpenrouter",
+  "opencode-zen": "settingsProviderPresetLabelOpencodeZen",
+  "siliconflow-cn": "settingsProviderPresetLabelSiliconflowCn",
+  "siliconflow-global": "settingsProviderPresetLabelSiliconflowGlobal",
+  dashscope: "settingsProviderPresetLabelDashscope",
+  "moonshot-kimi": "settingsProviderPresetLabelMoonshotKimi",
+  "zhipu-glm": "settingsProviderPresetLabelZhipuGlm",
+  deepseek: "settingsProviderPresetLabelDeepseek",
+  groq: "settingsProviderPresetLabelGroq",
+  mistral: "settingsProviderPresetLabelMistral",
+  xai: "settingsProviderPresetLabelXai",
+  "together-ai": "settingsProviderPresetLabelTogetherAi",
+  "fireworks-ai": "settingsProviderPresetLabelFireworksAi",
+  cerebras: "settingsProviderPresetLabelCerebras",
+  "nvidia-nim": "settingsProviderPresetLabelNvidiaNim",
+  "ollama-cloud": "settingsProviderPresetLabelOllamaCloud",
+  "local-ollama": "settingsProviderPresetLabelLocalOllama",
+  "lm-studio": "settingsProviderPresetLabelLmStudio",
+  "vllm-intranet": "settingsProviderPresetLabelVllmIntranet",
+  "aws-bedrock": "settingsProviderPresetLabelAwsBedrock",
+  "google-vertex": "settingsProviderPresetLabelGoogleVertex",
+  "azure-ai-foundry": "settingsProviderPresetLabelAzureAiFoundry",
+};
+
+const PROVIDER_PRESET_HINT_KEYS: Readonly<
+  Record<LlmProviderPresetHintKey, keyof WorkbenchTranslationCatalog>
+> = {
+  apiKey: "settingsProviderPresetHintApiKey",
+  openrouter: "settingsProviderPresetHintOpenrouter",
+  localNoKey: "settingsProviderPresetHintLocalNoKey",
+  bedrockRegion: "settingsProviderPresetHintBedrockRegion",
+  vertexProject: "settingsProviderPresetHintVertexProject",
+  azureResource: "settingsProviderPresetHintAzureResource",
+};
+
+/**
+ * Resolves the localized display label for a built-in LLM provider preset.
+ *
+ * @param presetId Stable provider preset identifier.
+ * @param locale Active UI locale (`"en"` or `"zh-CN"`).
+ * @returns Localized provider preset display label.
+ */
+export function getProviderPresetLabel(
+  presetId: LlmProviderPresetId,
+  locale: LocaleId,
+): string {
+  return getWorkbenchTranslations(locale)[PROVIDER_PRESET_LABEL_KEYS[presetId]];
+}
+
+/**
+ * Resolves the localized hint for a built-in LLM provider preset.
+ *
+ * @param hintKey Stable preset hint identifier.
+ * @param locale Active UI locale (`"en"` or `"zh-CN"`).
+ * @returns Localized helper text describing values the user may need to edit.
+ */
+export function getProviderPresetHint(
+  hintKey: LlmProviderPresetHintKey,
+  locale: LocaleId,
+): string {
+  return getWorkbenchTranslations(locale)[PROVIDER_PRESET_HINT_KEYS[hintKey]];
+}
 
 /**
  * Resolves the bilingual translation catalog for Kveria workbench components.
