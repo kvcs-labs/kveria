@@ -2938,6 +2938,62 @@ export function createWorkbenchStore(
     };
   };
 
+  const resolveDefaultAgentSessionPreset = (
+    profile: ProfileConfig | null,
+    contributions: ActivePluginContributionsUi,
+    preferredProviderId: string,
+    runtimeKind?: string | null,
+  ): AgentProviderPreset => {
+    const presets = resolveAgentProviderPresets(profile, contributions);
+    const selected =
+      presets.find((preset) => preset.id === preferredProviderId) ??
+      presets.find(
+        (preset) =>
+          profile?.activeProviderId !== undefined &&
+          preset.id === profile.activeProviderId,
+      ) ??
+      presets[0]!;
+    if (runtimeKind === undefined || runtimeKind === null) {
+      return selected;
+    }
+    const normalizedRuntime = normalizeAgentRuntimeKind(runtimeKind);
+    if (selected.runtime === normalizedRuntime) {
+      return selected;
+    }
+    return findAgentPresetForRuntime(presets, normalizedRuntime) ?? selected;
+  };
+
+  const applyPresetToSessionState = (
+    session: AgentChatSessionState,
+    match: AgentProviderPreset,
+    options: {
+      readonly markCustomized: boolean;
+      readonly respectCustomization: boolean;
+    },
+  ): AgentChatSessionState => {
+    if (options.respectCustomization && session.providerCustomized === true) {
+      return session;
+    }
+    const providerUnchanged =
+      session.providerId === match.id &&
+      session.model === match.model &&
+      session.runtimeKind === match.runtime;
+    if (
+      providerUnchanged &&
+      (!options.markCustomized || session.providerCustomized === true)
+    ) {
+      return session;
+    }
+    return {
+      ...session,
+      providerId: match.id,
+      model: match.model,
+      runtimeKind: match.runtime,
+      ...(options.markCustomized ? { providerCustomized: true } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+  };
+
   const rebindPinnedAgentTabInLayout = (
     root: LayoutNode,
     targetLeafId: string | undefined,
@@ -3016,40 +3072,44 @@ export function createWorkbenchStore(
   const applyAgentProviderSelection = (
     match: AgentProviderPreset,
     targetSessionId?: string,
+    options: { readonly profileDriven?: boolean } = {},
   ): void => {
+    const profileDriven = options.profileDriven === true;
     set((prev) => {
       const resolvedId = targetSessionId ?? prev.activeAgentSessionId;
+      const existingSession = prev.agentSessionStatesById[resolvedId];
       const currentSession =
-        prev.agentSessionStatesById[resolvedId] ??
-        makeEmptyAgentSessionState(resolvedId);
+        existingSession ?? makeEmptyAgentSessionState(resolvedId);
       const isPrimary = resolvedId === prev.activeAgentSessionId;
-      const updatedSession: AgentChatSessionState = {
-        ...currentSession,
-        providerId: match.id,
-        model: match.model,
-        runtimeKind: match.runtime,
-        providerCustomized: true,
-        updatedAt: new Date().toISOString(),
-      };
+      const updatedSession = applyPresetToSessionState(currentSession, match, {
+        markCustomized: !profileDriven,
+        respectCustomization: profileDriven,
+      });
+      const sessionStateChanged =
+        existingSession === undefined || updatedSession !== existingSession;
       return {
         ...(isPrimary
           ? {
               agentSelectedProviderId: match.id,
-              agentProviderCustomized: true,
+              ...(!profileDriven ? { agentProviderCustomized: true } : {}),
               privacyCostSettings: {
                 ...prev.privacyCostSettings,
                 agentRuntime: match.runtime,
               },
             }
           : {}),
-        agentSessionStatesById: {
-          ...prev.agentSessionStatesById,
-          [resolvedId]: updatedSession,
-        },
-        agentSessions: upsertAgentSessionSummary(
-          prev.agentSessions,
-          updatedSession,
-        ),
+        ...(sessionStateChanged
+          ? {
+              agentSessionStatesById: {
+                ...prev.agentSessionStatesById,
+                [resolvedId]: updatedSession,
+              },
+              agentSessions: upsertAgentSessionSummary(
+                prev.agentSessions,
+                updatedSession,
+              ),
+            }
+          : {}),
       };
     });
   };
@@ -3637,44 +3697,94 @@ export function createWorkbenchStore(
             )
               ? normalized.activeProviderId
               : "builtin-local";
-          set((prev) => ({
-            isFirstLaunch: false,
-            hydrated: true,
-            profile: normalized,
-            profileDir: `${profileResult.paths.profilesDir}/${normalized.id}`,
-            locale: normalized.locale,
-            theme: normalized.theme,
-            appearance: nextAppearance,
-            editorBehavior: nextEditorBehavior,
-            workspaceWm: nextWorkspaceWm,
-            avatar: normalized.avatar ?? { ...DEFAULT_PROFILE_AVATAR },
-            itemCustomizations: normalized.itemCustomizations ?? {},
-            fileGroups: normalized.fileGroups ?? [],
-            explorerViewMode: normalized.explorerViewMode ?? "tree",
-            livePreviewEnabled: nextEditorBehavior.defaultViewMode !== "source",
-            keymapOverrides: normalized.keymapOverrides,
-            vimPreviewEnabled: normalized.vimPreviewEnabled,
-            agentSelectedProviderId: initialAgentProviderId,
-            hardwareAcceleration: normalized.hardwareAcceleration ?? true,
-            privacyCostSettings: {
-              ...prev.privacyCostSettings,
-              airGapped: normalized.airGapped ?? false,
-            },
-            activeVault,
-            vaultRestoreNotice,
-            vaultMountReport: initialMountReport,
-            mapFoldersDialogOpen: false,
-            mapFoldersAutoPrompted: false,
-            mapFoldersError: null,
-            ...(activeVault !== null
-              ? {
-                  attachmentStorageMode:
-                    getVaultAttachmentStorageMode(activeVault),
-                  compressOversizedImages:
-                    getVaultCompressOversizedImages(activeVault),
-                }
-              : {}),
-          }));
+          const initialAgentPresets = resolveAgentProviderPresets(
+            normalized,
+            get().activePluginContributions,
+          );
+          const initialAgentPreset =
+            initialAgentPresets.find(
+              (preset) => preset.id === initialAgentProviderId,
+            ) ?? initialAgentPresets[0]!;
+          set((prev) => {
+            const candidateSessionIds = Array.from(
+              new Set([prev.activeAgentSessionId, DEFAULT_AGENT_SESSION_ID]),
+            );
+            let nextSessionStates = prev.agentSessionStatesById;
+            let nextSessionSummaries = prev.agentSessions;
+            for (const sessionId of candidateSessionIds) {
+              const existingSession = prev.agentSessionStatesById[sessionId];
+              if (existingSession === undefined) {
+                continue;
+              }
+              const updatedSession = applyPresetToSessionState(
+                existingSession,
+                initialAgentPreset,
+                {
+                  markCustomized: false,
+                  respectCustomization: true,
+                },
+              );
+              if (updatedSession === existingSession) {
+                continue;
+              }
+              nextSessionStates = {
+                ...nextSessionStates,
+                [sessionId]: updatedSession,
+              };
+              nextSessionSummaries = upsertAgentSessionSummary(
+                nextSessionSummaries,
+                updatedSession,
+              );
+            }
+            const sessionsChanged =
+              nextSessionStates !== prev.agentSessionStatesById;
+            return {
+              isFirstLaunch: false,
+              hydrated: true,
+              profile: normalized,
+              profileDir: `${profileResult.paths.profilesDir}/${normalized.id}`,
+              locale: normalized.locale,
+              theme: normalized.theme,
+              appearance: nextAppearance,
+              editorBehavior: nextEditorBehavior,
+              workspaceWm: nextWorkspaceWm,
+              avatar: normalized.avatar ?? { ...DEFAULT_PROFILE_AVATAR },
+              itemCustomizations: normalized.itemCustomizations ?? {},
+              fileGroups: normalized.fileGroups ?? [],
+              explorerViewMode: normalized.explorerViewMode ?? "tree",
+              livePreviewEnabled:
+                nextEditorBehavior.defaultViewMode !== "source",
+              keymapOverrides: normalized.keymapOverrides,
+              vimPreviewEnabled: normalized.vimPreviewEnabled,
+              agentSelectedProviderId: initialAgentProviderId,
+              hardwareAcceleration: normalized.hardwareAcceleration ?? true,
+              privacyCostSettings: {
+                ...prev.privacyCostSettings,
+                airGapped: normalized.airGapped ?? false,
+                agentRuntime: initialAgentPreset.runtime,
+              },
+              activeVault,
+              vaultRestoreNotice,
+              vaultMountReport: initialMountReport,
+              mapFoldersDialogOpen: false,
+              mapFoldersAutoPrompted: false,
+              mapFoldersError: null,
+              ...(sessionsChanged
+                ? {
+                    agentSessionStatesById: nextSessionStates,
+                    agentSessions: nextSessionSummaries,
+                  }
+                : {}),
+              ...(activeVault !== null
+                ? {
+                    attachmentStorageMode:
+                      getVaultAttachmentStorageMode(activeVault),
+                    compressOversizedImages:
+                      getVaultCompressOversizedImages(activeVault),
+                  }
+                : {}),
+            };
+          });
 
           if (activeVault !== null) {
             if (bridge.scanVaultTree !== undefined) {
@@ -11790,7 +11900,9 @@ export function createWorkbenchStore(
             ? presets.find((preset) => preset.id === nextActive)
             : undefined) ?? presets[0];
         if (targetPreset !== undefined) {
-          applyAgentProviderSelection(targetPreset, undefined);
+          applyAgentProviderSelection(targetPreset, undefined, {
+            profileDriven: true,
+          });
         } else {
           set({
             agentSelectedProviderId: previousSelected,
@@ -11877,7 +11989,9 @@ export function createWorkbenchStore(
             ? presets.find((preset) => preset.id === nextActive)
             : undefined) ?? presets[0];
         if (targetPreset !== undefined) {
-          applyAgentProviderSelection(targetPreset, undefined);
+          applyAgentProviderSelection(targetPreset, undefined, {
+            profileDriven: true,
+          });
         } else {
           set({
             agentSelectedProviderId: previousSelected,
@@ -11943,7 +12057,9 @@ export function createWorkbenchStore(
         );
         const match = presets.find((preset) => preset.id === providerId);
         if (match !== undefined) {
-          applyAgentProviderSelection(match, undefined);
+          applyAgentProviderSelection(match, undefined, {
+            profileDriven: true,
+          });
         }
         return true;
       },
@@ -12596,13 +12712,19 @@ export function createWorkbenchStore(
         const existing = state.agentSessionStatesById[sessionId];
         if (existing === undefined) {
           const summary = state.agentSessions.find((s) => s.id === sessionId);
+          const seededPreset = resolveDefaultAgentSessionPreset(
+            state.profile,
+            state.activePluginContributions,
+            state.agentSelectedProviderId,
+            summary?.runtimeKind,
+          );
           const seeded = makeEmptyAgentSessionState(
             sessionId,
             summary?.title ?? sessionId,
             {
-              runtimeKind: normalizeAgentRuntimeKind(
-                summary?.runtimeKind ?? "built-in",
-              ),
+              providerId: seededPreset.id,
+              model: seededPreset.model,
+              runtimeKind: seededPreset.runtime,
               createdAt: summary?.createdAt ?? new Date().toISOString(),
               updatedAt: summary?.updatedAt ?? new Date().toISOString(),
               ...(summary?.activeRunId !== undefined
@@ -12664,7 +12786,10 @@ export function createWorkbenchStore(
       createNewAgentSession: (options = {}) => {
         const state = get();
         const sessionId = createAgentId("sess");
-        const presets = resolveAgentProviderPresets(state.profile);
+        const presets = resolveAgentProviderPresets(
+          state.profile,
+          state.activePluginContributions,
+        );
         const preset =
           presets.find((p) => p.id === state.agentSelectedProviderId) ??
           presets[0]!;
@@ -13069,6 +13194,15 @@ export function createWorkbenchStore(
             ];
             for (const item of res.sessions) {
               const existing = nextMap[item.id];
+              const seededPreset =
+                existing === undefined
+                  ? resolveDefaultAgentSessionPreset(
+                      prev.profile,
+                      prev.activePluginContributions,
+                      prev.agentSelectedProviderId,
+                      item.runtimeKind,
+                    )
+                  : undefined;
               const merged: AgentChatSessionState =
                 existing !== undefined
                   ? {
@@ -13084,7 +13218,9 @@ export function createWorkbenchStore(
                         : {}),
                     }
                   : makeEmptyAgentSessionState(item.id, item.title || item.id, {
-                      runtimeKind: normalizeAgentRuntimeKind(item.runtimeKind),
+                      providerId: seededPreset!.id,
+                      model: seededPreset!.model,
+                      runtimeKind: seededPreset!.runtime,
                       createdAt: item.createdAt,
                       updatedAt: item.updatedAt,
                       ...(item.activeRunId !== undefined
