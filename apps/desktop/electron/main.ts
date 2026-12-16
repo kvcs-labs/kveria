@@ -2826,7 +2826,7 @@ export function createKveriaMainHost(
       id: sourceId,
       label: cleanLabel,
       rootUri: trimmedRootUri,
-      includeGlobs: req.includeGlobs ?? ["**/*.md", "**/*.txt"],
+      includeGlobs: req.includeGlobs ?? ["**/*"],
       excludeGlobs: req.excludeGlobs ?? ["**/.git/**", "**/node_modules/**"],
       access: req.access,
       respectGitignore: true,

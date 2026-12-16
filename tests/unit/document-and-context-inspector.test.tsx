@@ -334,6 +334,60 @@ function seedInspectionState(
 }
 
 describe("Document Inspector Sidebar (Outline / Backlinks / Properties)", () => {
+  test("reader media documents resolve explorer properties and avoid stale note outline", () => {
+    const mediaSources: readonly VaultExplorerNode[] = [
+      {
+        id: "src-media",
+        parentId: null,
+        name: "reader-media",
+        path: "/vault/reader-media",
+        kind: "folder",
+        status: "synced",
+        sourceRefId: "reader-media",
+        expanded: true,
+        children: [
+          {
+            id: "media-comic",
+            parentId: "src-media",
+            name: "comic.cbz",
+            path: "/vault/reader-media/comic.cbz",
+            kind: "media",
+            status: "synced",
+            sourceRefId: "reader-media",
+          },
+        ],
+      },
+    ];
+    const properties = buildDocumentProperties({
+      documentText: "",
+      activeNotePath: "comic.cbz",
+      explorerSources: mediaSources,
+      evidenceCards: [],
+    });
+    expect(properties.kind).toBe("media");
+    expect(properties.sourceRefId).toBe("reader-media");
+    expect(properties.status).toBe("synced");
+
+    const html = renderToStaticMarkup(
+      <DocumentInspectorPanel
+        locale="en"
+        activeVault={makeVault()}
+        activeTabId="reader"
+        documentText=""
+        activeNotePath="comic.cbz"
+        explorerSources={mediaSources}
+        evidenceCards={[]}
+        groundedCardCount={0}
+        onSelectHeading={() => undefined}
+        onJumpToEvidenceCard={() => undefined}
+        onOpenBacklink={() => undefined}
+      />,
+    );
+    expect(html).toContain("Outline is available for Markdown notes.");
+    expect(html).not.toContain("KVCS K-5 Character Offset Specification");
+    expect(html).toContain("comic.cbz");
+  });
+
   test("renders ARIA tabs with Outline default, derived backlinks, and document properties", () => {
     const sources = makeExplorerSources();
     const evidenceCards = [makeEvidenceCard()];
@@ -694,6 +748,64 @@ describe("Two-Layer Context Inspector UI, Redact Toggle, Rollback, Compaction & 
     }
     expect(html).not.toContain('data-testid="kveria-context-zone1-sha256"');
     expect(html).not.toContain('data-testid="kveria-context-zone-meters"');
+  });
+
+  test("treats built-in snapshots with provider adapterId as Built-in (not External ACP)", () => {
+    const store = createWorkbenchStore({ isFirstLaunch: false, locale: "en" });
+    const sessionId = "sess-builtin-inspect";
+    const builtInSnapshot = makeSnapshot({
+      id: "snap-builtin",
+      sessionId,
+      turnId: "turn-builtin-1",
+      runtimeKind: "builtin",
+      adapterId: "opencode-go",
+      billingMode: "local-free",
+    });
+    const session: ContextInspectSessionResult = {
+      vaultId: "quickstart",
+      sessionId,
+      contentRedacted: true,
+      pinnedPromptRevisionSha256: null,
+      activePromptRevisionSha256: "2".repeat(64),
+      pendingBoundaryRevisionSha256: null,
+      snapshots: [builtInSnapshot],
+      compactionLogs: [],
+      promptRevisions: [],
+      totals: {
+        snapshotCount: 1,
+        totalEstimatedCostUsd: 0,
+        totalActualCostUsd: 0,
+        totalCacheHitSavingsUsd: 0,
+        totalInputTokens: 1000,
+        totalOutputTokens: 100,
+        totalCachedTokens: 600,
+        totalSpilledBlobs: 1,
+        compactionCount: 0,
+        totalFreedBytes: 0,
+      },
+    };
+    const snapshotResult: ContextInspectSnapshotResult = {
+      vaultId: "quickstart",
+      sessionId,
+      turnId: "turn-builtin-1",
+      contentRedacted: true,
+      snapshot: builtInSnapshot,
+      compactionLogs: [],
+      contextRefs: [],
+      toolCalls: [],
+    };
+    seedInspectionState(store, sessionId, session, snapshotResult, {
+      redactContent: true,
+    });
+    const html = renderToStaticMarkup(
+      <ContextInspectorPanel state={store.getState()} sessionId={sessionId} />,
+    );
+    expect(html).toContain("Built-in Agent");
+    expect(html).not.toContain("External ACP");
+    expect(html).not.toContain("ACP Reported Usage");
+    expect(html).not.toContain(
+      'data-testid="kveria-context-acp-no-byte-telemetry"',
+    );
   });
 
   test("wires bridge inspect redaction, turn selection, rollback action, and standalone panel opening", async () => {

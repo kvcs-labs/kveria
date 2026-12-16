@@ -8,7 +8,11 @@
     if (
       savedTheme === "light" ||
       savedTheme === "dark" ||
-      savedTheme === "system"
+      savedTheme === "system" ||
+      savedTheme === "obsidian" ||
+      savedTheme === "midnight" ||
+      savedTheme === "sepia" ||
+      savedTheme === "rose"
     ) {
       document.documentElement.dataset.theme = savedTheme;
     }

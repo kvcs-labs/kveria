@@ -490,6 +490,13 @@ export function createOpenAiL1DocumentExtractor(
       ...(options.fetchFn !== undefined ? { fetchFn: options.fetchFn } : {}),
     });
 
+    if (completion.finishReason === "length") {
+      throw new AgentRuntimeError(
+        "PROVIDER_ERROR",
+        "L1 extraction response was truncated before valid grounded JSON completed; retry or raise the per-document output budget.",
+        { fallbackReason: "provider-error", retryable: false },
+      );
+    }
     const payload = parseL1ExtractionPayload(completion.content);
     const effectiveDate = nowIso().slice(0, 10);
     const kvcsOps = buildL1ExtractionGraphOps(item, payload, effectiveDate);

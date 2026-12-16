@@ -202,6 +202,10 @@ const VALID_THEMES: ReadonlySet<ThemeMode> = new Set([
   "system",
   "light",
   "dark",
+  "obsidian",
+  "midnight",
+  "sepia",
+  "rose",
 ]);
 const VAULT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 

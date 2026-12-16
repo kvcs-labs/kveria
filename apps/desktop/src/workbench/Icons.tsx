@@ -11,7 +11,15 @@ import {
   Cpu,
   Crosshair,
   ExternalLink,
+  FileArchive,
+  FileAudio,
+  FileCode2,
+  FileCog,
+  FileJson,
+  FileQuestion,
+  FileSpreadsheet,
   FileText,
+  FileVideo,
   Folder,
   FolderOpen,
   Image,
@@ -24,6 +32,7 @@ import {
   MoreHorizontal,
   Network,
   Palette,
+  Captions,
   PanelLeft,
   PanelRight,
   Pencil,
@@ -103,6 +112,33 @@ export const IconFileText = wrapLucideIcon(FileText);
 
 /** Visual reader media file icon. */
 export const IconImage = wrapLucideIcon(Image);
+
+/** Format-aware code file icon. */
+export const IconFileCode = wrapLucideIcon(FileCode2);
+
+/** Format-aware JSON data file icon. */
+export const IconFileJson = wrapLucideIcon(FileJson);
+
+/** Format-aware spreadsheet / delimited table icon. */
+export const IconFileSpreadsheet = wrapLucideIcon(FileSpreadsheet);
+
+/** Format-aware audio file icon. */
+export const IconFileAudio = wrapLucideIcon(FileAudio);
+
+/** Format-aware video file icon. */
+export const IconFileVideo = wrapLucideIcon(FileVideo);
+
+/** Format-aware archive file icon. */
+export const IconFileArchive = wrapLucideIcon(FileArchive);
+
+/** Format-aware configuration file icon. */
+export const IconFileCog = wrapLucideIcon(FileCog);
+
+/** Format-aware subtitle / captions file icon. */
+export const IconCaptions = wrapLucideIcon(Captions);
+
+/** Generic fallback file icon. */
+export const IconFileGeneric = wrapLucideIcon(FileQuestion);
 
 /** Plus icon. */
 export const IconPlus = wrapLucideIcon(Plus);

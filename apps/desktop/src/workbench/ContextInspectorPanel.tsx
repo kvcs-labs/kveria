@@ -100,10 +100,7 @@ function getCitedSpans(
 }
 
 function isAcpSnapshot(snapshot: AgentContextSnapshotUi | null): boolean {
-  return (
-    snapshot !== null &&
-    (snapshot.runtimeKind === "acp" || snapshot.adapterId !== null)
-  );
+  return snapshot !== null && snapshot.runtimeKind === "acp";
 }
 
 function ZoneMeter(props: {

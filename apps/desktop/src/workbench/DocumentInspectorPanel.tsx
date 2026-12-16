@@ -338,6 +338,34 @@ export function computeDocumentBacklinks(
  * @param input Active document, Explorer tree, and Evidence cards.
  * @returns Immutable `DocumentPropertiesSummary`.
  */
+function findNodeByPathSuffix(
+  nodes: readonly VaultExplorerNode[],
+  targetPath: string,
+): VaultExplorerNode | null {
+  const normalizedTarget = normalizePosixPath(targetPath).toLowerCase();
+  const visit = (
+    entries: readonly VaultExplorerNode[],
+  ): VaultExplorerNode | null => {
+    for (const entry of entries) {
+      const normalizedPath = normalizePosixPath(entry.path).toLowerCase();
+      if (
+        normalizedPath === normalizedTarget ||
+        normalizedPath.endsWith(`/${normalizedTarget}`)
+      ) {
+        return entry;
+      }
+      if (entry.children !== undefined) {
+        const nested = visit(entry.children);
+        if (nested !== null) {
+          return nested;
+        }
+      }
+    }
+    return null;
+  };
+  return visit(nodes);
+}
+
 export function buildDocumentProperties(input: {
   readonly documentText: string;
   readonly activeNotePath: string | null;
@@ -352,7 +380,8 @@ export function buildDocumentProperties(input: {
     activeNotePath === null ? 0 : extractVaultLinks(documentText).length;
   const node =
     activeNotePath !== null
-      ? findNodeByPath(explorerSources, activeNotePath)
+      ? (findNodeByPath(explorerSources, activeNotePath) ??
+        findNodeByPathSuffix(explorerSources, activeNotePath))
       : null;
   const matchingCard =
     activeNotePath !== null
@@ -493,8 +522,8 @@ export function DocumentInspectorPanel({
       data-testid="kveria-document-inspector"
       className={
         widthStyle !== undefined
-          ? "min-w-48 shrink-0 space-y-3 border-l p-3 text-xs"
-          : "w-72 shrink-0 space-y-3 border-l p-3 text-xs"
+          ? "kveria-document-sidebar min-w-48 shrink-0 space-y-3 border-l p-3 text-xs"
+          : "kveria-document-sidebar w-72 shrink-0 space-y-3 border-l p-3 text-xs"
       }
       style={{
         ...(widthStyle !== undefined ? { width: widthStyle } : {}),
@@ -553,7 +582,9 @@ export function DocumentInspectorPanel({
             </h3>
             {outline.length === 0 ? (
               <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                {t.inspectorOutlineEmpty}
+                {activeTabId === "reader"
+                  ? t.inspectorMediaOutlineEmpty
+                  : t.inspectorOutlineEmpty}
               </p>
             ) : (
               <ul className="space-y-1">

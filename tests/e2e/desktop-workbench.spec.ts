@@ -938,10 +938,11 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     await page.getByTestId("kveria-toggle-inspector").click();
     await expect(page.getByTestId("kveria-document-inspector")).toBeVisible();
 
-    // 4) Clickable GPU pill opens Settings Hardware & Diagnostics, toggles GPU acceleration.
-    await page.getByTestId("kveria-header-gpu-badge").click();
+    // 4) Settings -> Hardware & Diagnostics shows live GPU status and toggles GPU acceleration.
+    await page.getByTestId("kveria-ribbon-settings").click();
     const dialog = page.getByTestId("kveria-settings-dialog");
     await expect(dialog).toBeVisible();
+    await dialog.getByTestId("kveria-settings-nav-hardware").click();
     await expect(dialog.getByTestId("kveria-gpu-status-summary")).toBeVisible();
     await dialog.getByTestId("kveria-hardware-accel-switch").click();
     await expect(
@@ -1145,6 +1146,9 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     const treeTab = explorer.getByTestId("kveria-explorer-mode-tree");
     await expect(treeTab).toHaveAttribute("aria-selected", "true");
 
+    await explorer
+      .getByTestId("kveria-explorer-row-note-quickstart-guide")
+      .hover();
     await explorer
       .getByTestId("kveria-explorer-customize-note-quickstart-guide")
       .click();

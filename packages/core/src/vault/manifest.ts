@@ -6,7 +6,8 @@ import {
 } from "./path-utils.ts";
 
 /** Supported appearance modes in user profiles. */
-export type ThemeMode = "system" | "light" | "dark";
+export type ThemeMode =
+  "system" | "light" | "dark" | "obsidian" | "midnight" | "sepia" | "rose";
 
 /** Built-in Material 3 preset accent color seeds for desktop theming. */
 export type PresetAccentSeedId =
@@ -27,6 +28,31 @@ export const PRESET_ACCENT_HEX_MAP: Readonly<
   amber: "#c48216",
   slate: "#646978",
 };
+
+/** Signature accent seed paired with each theme preset. */
+export const DEFAULT_ACCENT_SEED_BY_THEME: Readonly<
+  Record<ThemeMode, PresetAccentSeedId>
+> = {
+  system: "indigo",
+  light: "indigo",
+  dark: "indigo",
+  obsidian: "indigo",
+  midnight: "blue",
+  sepia: "amber",
+  rose: "rose",
+};
+
+/**
+ * Resolves the signature accent seed for a theme preset.
+ *
+ * @param theme Active theme mode.
+ * @returns Preset accent seed associated with the theme.
+ */
+export function getDefaultAccentSeedForTheme(
+  theme: ThemeMode,
+): PresetAccentSeedId {
+  return DEFAULT_ACCENT_SEED_BY_THEME[theme];
+}
 
 /** Supported workbench interface layout density modes. */
 export type InterfaceDensity = "comfortable" | "compact";
@@ -333,6 +359,10 @@ const VALID_THEME_MODES: ReadonlySet<string> = new Set([
   "system",
   "light",
   "dark",
+  "obsidian",
+  "midnight",
+  "sepia",
+  "rose",
 ]);
 const VALID_WORKSPACE_MOD_KEYS: ReadonlySet<string> = new Set(["Alt", "Meta"]);
 const VALID_EXPLORER_VIEW_MODES: ReadonlySet<string> = new Set([
@@ -1139,7 +1169,10 @@ export function createDefaultProfile(
     recentVaultIds: [],
     providers: [],
     keymapOverrides: {},
-    appearance: { ...DEFAULT_PROFILE_APPEARANCE },
+    appearance: {
+      ...DEFAULT_PROFILE_APPEARANCE,
+      accentSeed: getDefaultAccentSeedForTheme(options.theme),
+    },
     editorBehavior: { ...DEFAULT_PROFILE_EDITOR_BEHAVIOR },
     workspaceWm: { ...DEFAULT_WORKSPACE_WM_CONFIG },
     avatar: normalizeProfileAvatarConfig(options.avatar),

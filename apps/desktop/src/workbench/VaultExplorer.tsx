@@ -22,6 +22,7 @@ import {
   type VaultNewFilePlacement,
 } from "@kveria/core";
 import { ACCENT_SEED_LIST, EmojiAvatarPicker } from "./EmojiAvatarPicker.tsx";
+import { FileTypeIcon } from "./FileTypeIcon.tsx";
 import { getWorkbenchTranslations } from "./i18n.ts";
 import {
   IconBoxes,
@@ -29,10 +30,8 @@ import {
   IconChevronDown,
   IconChevronRight,
   IconEdit,
-  IconFileText,
   IconFolder,
   IconFolderOpen,
-  IconImage,
   IconListTree,
   IconMoreHorizontal,
   IconPlus,
@@ -972,19 +971,7 @@ export function VaultExplorer({
         </span>
       );
     }
-    return (
-      <span
-        aria-hidden="true"
-        className="inline-flex min-w-4 items-center justify-center"
-        style={{ color: "var(--text-muted)" }}
-      >
-        {node.kind === "media" ? (
-          <IconImage size={14} />
-        ) : (
-          <IconFileText size={14} />
-        )}
-      </span>
-    );
+    return <FileTypeIcon filePath={node.path || node.name} size={14} />;
   };
 
   const startNodeDrag = (
@@ -1152,7 +1139,7 @@ export function VaultExplorer({
           onDragOver={handleFolderDragOver}
           onDragLeave={handleFolderDragLeave}
           onDrop={handleFolderDrop}
-          className="kveria-explorer-row flex flex-wrap items-center justify-between gap-1 rounded-lg px-1.5 py-1 transition-colors"
+          className="kveria-explorer-row flex flex-nowrap items-center justify-between gap-1 rounded-lg px-1.5 py-1 transition-colors"
           style={{
             paddingLeft: `${indentPx + 6}px`,
             ...(customTint !== undefined && isValidHexColor(customTint)
@@ -1263,7 +1250,7 @@ export function VaultExplorer({
                 onClick={() =>
                   isFolder ? onToggleFolder(node.id) : onSelectNode(node.id)
                 }
-                className="inline-flex min-h-6 min-w-6 flex-1 items-center gap-1.5 truncate text-left text-xs font-medium"
+                className="inline-flex min-h-6 min-w-0 flex-1 items-center gap-1.5 truncate text-left text-xs font-medium"
                 title={node.path}
               >
                 {isFolder &&
@@ -2465,7 +2452,7 @@ export function VaultExplorer({
           </span>
           <span className="truncate font-semibold">{vaultName}</span>
         </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-1">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1">
           {onOpenMapFolders !== undefined && (
             <button
               type="button"

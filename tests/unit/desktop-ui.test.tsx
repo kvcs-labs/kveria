@@ -32,7 +32,8 @@ describe("Desktop React 19 UI Surface", () => {
     expect(activeHtml).toContain('data-testid="kveria-left-ribbon"');
     expect(activeHtml).toContain('data-testid="kveria-ribbon-palette"');
     expect(activeHtml).toContain('data-testid="kveria-status-bar"');
-    expect(activeHtml).toContain('data-testid="kveria-header-gpu-badge"');
+    expect(activeHtml).not.toContain('data-testid="kveria-header-gpu-badge"');
+    expect(activeHtml).toContain('data-testid="kveria-header-qcce-badge"');
     expect(activeHtml).toContain('data-testid="kveria-header-save-note"');
     expect(activeHtml).toContain('data-testid="kveria-document-inspector"');
     expect(activeHtml).toContain(
