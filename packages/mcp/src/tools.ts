@@ -15,6 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import {
   checkCaseOnlyPathCollision,
   computeQuoteHash,
@@ -59,6 +60,8 @@ import {
 
 /** Hard ceiling for `vault_read_span` reads in bytes (64 KiB). */
 export const MAX_MCP_SPAN_BYTES = 65_536;
+
+const PAST_EOF_CHAR_COUNT_CHUNK_BYTES = 64 * 1024;
 
 const DEFAULT_MAX_CARDS = 8;
 const DEFAULT_MAX_CONTEXT_BYTES = 4096;
@@ -426,6 +429,34 @@ function readExactBoundedPrefix(fd: number, byteCount: number): Buffer {
     totalRead += bytesRead;
   }
   return buffer.subarray(0, totalRead);
+}
+
+function countBoundedPrefixUtf16Length(fd: number, byteCount: number): number {
+  if (byteCount <= 0) {
+    return 0;
+  }
+  const decoder = new StringDecoder("utf8");
+  const chunk = Buffer.allocUnsafe(
+    Math.min(PAST_EOF_CHAR_COUNT_CHUNK_BYTES, byteCount),
+  );
+  let totalRead = 0;
+  let charCount = 0;
+  while (totalRead < byteCount) {
+    const bytesRead = readSync(
+      fd,
+      chunk,
+      0,
+      Math.min(chunk.length, byteCount - totalRead),
+      totalRead,
+    );
+    if (bytesRead === 0) {
+      break;
+    }
+    charCount += decoder.write(chunk.subarray(0, bytesRead)).length;
+    totalRead += bytesRead;
+  }
+  charCount += decoder.end().length;
+  return charCount;
 }
 
 /**
@@ -1082,7 +1113,9 @@ export async function executeKvcsProposeAssertion(
  * file inside an allowed `SourceRef` root after enforcing traversal, sensitive
  * pattern, and `realpathSync` symlink-confinement checks.
  *
- * Complexity: Time `O(B)` where `B <= min(byteEnd, totalBytes)`, Space `O(B)`.
+ * Complexity: Time `O(B)` where `B <= min(byteEnd, totalBytes)` and Space
+ * `O(B)`. Past-EOF queries stream the file in bounded chunks with `O(1)` extra
+ * space to compute the UTF-16 character offset.
  *
  * @param options Active MCP server Vault, database, ledger, and ACL options.
  * @param input Target `sourceRefId`, `relativePath`, `byteOffset`, and `maxBytes`.
@@ -1253,8 +1286,7 @@ export function executeVaultReadSpan(
     if (totalBytes === 0 || requestedOffset >= totalBytes) {
       let charStart = 0;
       if (totalBytes > 0 && requestedOffset >= totalBytes) {
-        const prefixBuf = readExactBoundedPrefix(fd, totalBytes);
-        charStart = prefixBuf.toString("utf8").length;
+        charStart = countBoundedPrefixUtf16Length(fd, totalBytes);
       }
       return {
         vaultId: options.manifest.id,
