@@ -12,7 +12,13 @@
       savedTheme === "obsidian" ||
       savedTheme === "midnight" ||
       savedTheme === "sepia" ||
-      savedTheme === "rose"
+      savedTheme === "rose" ||
+      savedTheme === "nord" ||
+      savedTheme === "tokyo-night" ||
+      savedTheme === "gruvbox" ||
+      savedTheme === "catppuccin" ||
+      savedTheme === "solarized" ||
+      savedTheme === "everforest"
     ) {
       document.documentElement.dataset.theme = savedTheme;
     }

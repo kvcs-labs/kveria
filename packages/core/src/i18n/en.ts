@@ -18,6 +18,12 @@ export interface TranslationCatalog {
   readonly onboardingThemeMidnight: string;
   readonly onboardingThemeSepia: string;
   readonly onboardingThemeRose: string;
+  readonly onboardingThemeNord: string;
+  readonly onboardingThemeTokyoNight: string;
+  readonly onboardingThemeGruvbox: string;
+  readonly onboardingThemeCatppuccin: string;
+  readonly onboardingThemeSolarized: string;
+  readonly onboardingThemeEverforest: string;
   readonly onboardingStepVaultTourTitle: string;
   readonly onboardingStepVaultTourBody: string;
   readonly onboardingVaultBulletCentralized: string;
@@ -77,6 +83,12 @@ export const EN_CATALOG: TranslationCatalog = {
   onboardingThemeMidnight: "Midnight Ocean",
   onboardingThemeSepia: "Warm Sepia",
   onboardingThemeRose: "Rose Quartz",
+  onboardingThemeNord: "Nord Frost",
+  onboardingThemeTokyoNight: "Tokyo Night",
+  onboardingThemeGruvbox: "Gruvbox Warm",
+  onboardingThemeCatppuccin: "Catppuccin Mocha",
+  onboardingThemeSolarized: "Solarized Light",
+  onboardingThemeEverforest: "Everforest Pine",
   onboardingStepVaultTourTitle: "How Your Vault Works",
   onboardingStepVaultTourBody:
     "A Vault brings folders from anywhere on your computer into one workspace—without moving or copying your files.",

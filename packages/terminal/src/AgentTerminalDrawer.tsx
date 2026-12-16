@@ -129,9 +129,20 @@ const XTERM_SHADOW_STYLES = `
 }
 `;
 
+const DARK_TERMINAL_THEMES: ReadonlySet<ThemeMode> = new Set<ThemeMode>([
+  "dark",
+  "obsidian",
+  "midnight",
+  "nord",
+  "tokyo-night",
+  "gruvbox",
+  "catppuccin",
+  "everforest",
+]);
+
 function resolveXtermTheme(theme: ThemeMode): ITheme {
   const prefersDark =
-    theme === "dark" ||
+    DARK_TERMINAL_THEMES.has(theme) ||
     (theme === "system" &&
       typeof window !== "undefined" &&
       window.matchMedia?.("(prefers-color-scheme: dark)").matches === true);

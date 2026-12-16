@@ -305,16 +305,42 @@ export function renderTexToSvgDataUrl(
   }
 }
 
+const DARK_FORMULA_THEMES: ReadonlySet<ThemeMode> = new Set<ThemeMode>([
+  "dark",
+  "obsidian",
+  "midnight",
+  "nord",
+  "tokyo-night",
+  "gruvbox",
+  "catppuccin",
+  "everforest",
+]);
+
 function resolveFormulaInkColor(theme: ThemeMode | undefined): string {
-  if (theme === "dark") {
+  if (theme !== undefined && DARK_FORMULA_THEMES.has(theme)) {
     return "#e2e8f0";
   }
-  if (theme === "light") {
+  if (
+    theme === "light" ||
+    theme === "sepia" ||
+    theme === "rose" ||
+    theme === "solarized"
+  ) {
     return "#1e293b";
   }
   if (typeof document !== "undefined") {
-    if (document.documentElement.dataset.theme === "dark") {
+    const datasetTheme = document.documentElement.dataset.theme as
+      ThemeMode | undefined;
+    if (datasetTheme !== undefined && DARK_FORMULA_THEMES.has(datasetTheme)) {
       return "#e2e8f0";
+    }
+    if (
+      datasetTheme === "light" ||
+      datasetTheme === "sepia" ||
+      datasetTheme === "rose" ||
+      datasetTheme === "solarized"
+    ) {
+      return "#1e293b";
     }
     if (
       typeof window !== "undefined" &&

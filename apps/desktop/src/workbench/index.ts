@@ -85,6 +85,7 @@ export {
   type FileKind,
   type FileTypeIconProps,
 } from "./FileTypeIcon.tsx";
+export { ThemePicker, type ThemePickerProps } from "./ThemePicker.tsx";
 export {
   EvidenceCardListItem,
   EvidenceInspector,

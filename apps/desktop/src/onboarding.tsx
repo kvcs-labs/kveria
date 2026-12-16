@@ -3,7 +3,6 @@ import {
   DEFAULT_PROFILE_AVATAR,
   createTranslator,
   type LocaleId,
-  type ThemeMode,
 } from "@kveria/core";
 import type { OnboardingStep, WorkbenchState } from "./store.ts";
 import {
@@ -12,6 +11,7 @@ import {
 } from "./workbench/EmojiAvatarPicker.tsx";
 import { getWorkbenchTranslations } from "./workbench/i18n.ts";
 import { IconCheck, IconFolderOpen } from "./workbench/Icons.tsx";
+import { ThemePicker } from "./workbench/ThemePicker.tsx";
 import { getKveriaBridge } from "./workbench/types.ts";
 
 /** Props accepted by `OnboardingWizard`. */
@@ -57,17 +57,6 @@ export function OnboardingWizard({
     [
       { id: "en", label: t("onboardingLanguageEnLabel") },
       { id: "zh-CN", label: t("onboardingLanguageZhCnLabel") },
-    ];
-
-  const themes: readonly { readonly id: ThemeMode; readonly label: string }[] =
-    [
-      { id: "system", label: t("onboardingThemeSystem") },
-      { id: "light", label: t("onboardingThemeLight") },
-      { id: "dark", label: t("onboardingThemeDark") },
-      { id: "obsidian", label: t("onboardingThemeObsidian") },
-      { id: "midnight", label: t("onboardingThemeMidnight") },
-      { id: "sepia", label: t("onboardingThemeSepia") },
-      { id: "rose", label: t("onboardingThemeRose") },
     ];
 
   const handleBrowseFolder = async (): Promise<void> => {
@@ -155,27 +144,28 @@ export function OnboardingWizard({
             <p className="text-sm" style={{ color: "var(--text-muted)" }}>
               {t("onboardingStepThemeBody")}
             </p>
-            <div className="grid grid-cols-3 gap-3" role="radiogroup">
-              {themes.map((item) => {
-                const selected = state.theme === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() => state.selectTheme(item.id)}
-                    className="kveria-choice-card px-3.5 py-2.5 text-sm font-medium"
-                  >
-                    <span>{item.label}</span>
-                    {selected && (
-                      <span className="inline-flex shrink-0">
-                        <IconCheck size={15} />
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+            <ThemePicker
+              locale={state.locale}
+              selectedTheme={state.theme}
+              ariaLabel={t("onboardingStepThemeTitle")}
+              testIdPrefix="kveria-theme-option"
+              labels={{
+                system: t("onboardingThemeSystem"),
+                light: t("onboardingThemeLight"),
+                dark: t("onboardingThemeDark"),
+                obsidian: t("onboardingThemeObsidian"),
+                midnight: t("onboardingThemeMidnight"),
+                sepia: t("onboardingThemeSepia"),
+                rose: t("onboardingThemeRose"),
+                nord: t("onboardingThemeNord"),
+                "tokyo-night": t("onboardingThemeTokyoNight"),
+                gruvbox: t("onboardingThemeGruvbox"),
+                catppuccin: t("onboardingThemeCatppuccin"),
+                solarized: t("onboardingThemeSolarized"),
+                everforest: t("onboardingThemeEverforest"),
+              }}
+              onSelectTheme={(nextTheme) => state.selectTheme(nextTheme)}
+            />
 
             <div className="space-y-2 pt-2">
               <div className="flex items-center gap-2 text-xs font-semibold">

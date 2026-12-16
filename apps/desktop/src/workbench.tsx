@@ -8,11 +8,11 @@ import {
   type ReactNode,
 } from "react";
 import {
+  THEME_MODES,
   createTranslator,
   getSourceRefAccess,
   resolveKeybindings,
   type SourceRefAccessMode,
-  type ThemeMode,
   type VaultManifest,
 } from "@kveria/core";
 import {
@@ -526,17 +526,8 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
     readonly CommandPaletteActionItem[]
   >(() => {
     const cycleTheme = () => {
-      const order: readonly ThemeMode[] = [
-        "system",
-        "light",
-        "dark",
-        "obsidian",
-        "midnight",
-        "sepia",
-        "rose",
-      ];
-      const idx = order.indexOf(state.theme);
-      const next = order[(idx + 1) % order.length] ?? "system";
+      const idx = THEME_MODES.indexOf(state.theme);
+      const next = THEME_MODES[(idx + 1) % THEME_MODES.length] ?? "system";
       state.selectTheme(next);
     };
 

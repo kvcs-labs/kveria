@@ -328,6 +328,18 @@ describe("Workbench UX (VaultExplorer, EvidenceInspector, RecoveryBar, SettingsD
     store.getState().setSettingsSection("privacy");
     const privacyZhHtml = renderToStaticMarkup(<KveriaApp store={store} />);
     expect(privacyZhHtml).toContain("离线 / 仅内网隔离模式");
+
+    store.getState().setSettingsSection("appearance");
+    store.getState().selectTheme("tokyo-night");
+    const appearanceZhHtml = renderToStaticMarkup(<KveriaApp store={store} />);
+    expect(appearanceZhHtml).toContain(
+      'data-testid="kveria-theme-option-tokyo-night"',
+    );
+    expect(appearanceZhHtml).toMatch(
+      /data-testid="kveria-theme-option-tokyo-night"[^>]*aria-pressed="true"/,
+    );
+    expect(appearanceZhHtml).toContain("东京夜色");
+    expect(appearanceZhHtml).toContain("北欧霜蓝");
   });
 
   test("7. redacts quoted secrets, inline async frames, and /usr|/nix paths; rolls back rejected bridge mutations", async () => {
@@ -1094,6 +1106,24 @@ describe("Workbench UX (VaultExplorer, EvidenceInspector, RecoveryBar, SettingsD
         for (const term of forbiddenJargon) {
           expect(obHtml).not.toContain(term);
         }
+        if (step === "theme") {
+          expect(obHtml).toContain('data-testid="kveria-theme-option-nord"');
+          expect(obHtml).toContain(
+            'data-testid="kveria-theme-option-tokyo-night"',
+          );
+          expect(obHtml).toContain(
+            'data-testid="kveria-theme-option-everforest"',
+          );
+          const selectedTheme = obStore.getState().theme;
+          expect(obHtml).toMatch(
+            new RegExp(
+              `data-testid="kveria-theme-option-${selectedTheme}"[^>]*aria-pressed="true"`,
+            ),
+          );
+          expect(obHtml).toContain(
+            locale === "en" ? "Tokyo Night" : "东京夜色",
+          );
+        }
       }
     }
 
@@ -1370,6 +1400,17 @@ describe("Workbench UX (VaultExplorer, EvidenceInspector, RecoveryBar, SettingsD
       expect(sHtml).toContain(
         `data-testid="kveria-settings-section-${activeSection}"`,
       );
+      if (activeSection === "appearance") {
+        expect(sHtml).toContain('role="group"');
+        expect(sHtml).toContain('aria-label="Color Theme"');
+        expect(sHtml).toContain('data-testid="kveria-theme-option-nord"');
+        expect(sHtml).toContain(
+          'data-testid="kveria-theme-option-tokyo-night"',
+        );
+        expect(sHtml).toMatch(
+          /data-testid="kveria-theme-option-light"[^>]*aria-pressed="true"/,
+        );
+      }
       for (const other of sections) {
         if (other !== activeSection) {
           expect(sHtml).not.toContain(

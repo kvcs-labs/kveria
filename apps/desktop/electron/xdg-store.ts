@@ -22,6 +22,7 @@ import {
   resolveKveriaPaths,
   resolveProfilePaths,
   SUPPORTED_LOCALES,
+  THEME_MODES,
   validateVaultManifest,
   type EnvMap,
   type KeybindingEntry,
@@ -198,15 +199,7 @@ export interface XdgPersistenceStore {
   ): RelocateVaultSourceResult;
 }
 
-const VALID_THEMES: ReadonlySet<ThemeMode> = new Set([
-  "system",
-  "light",
-  "dark",
-  "obsidian",
-  "midnight",
-  "sepia",
-  "rose",
-]);
+const VALID_THEMES: ReadonlySet<ThemeMode> = new Set<ThemeMode>(THEME_MODES);
 const VAULT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 function assertSupportedLocale(locale: unknown): asserts locale is LocaleId {

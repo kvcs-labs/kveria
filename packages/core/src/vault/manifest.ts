@@ -7,7 +7,56 @@ import {
 
 /** Supported appearance modes in user profiles. */
 export type ThemeMode =
-  "system" | "light" | "dark" | "obsidian" | "midnight" | "sepia" | "rose";
+  | "system"
+  | "light"
+  | "dark"
+  | "obsidian"
+  | "midnight"
+  | "sepia"
+  | "rose"
+  | "nord"
+  | "tokyo-night"
+  | "gruvbox"
+  | "catppuccin"
+  | "solarized"
+  | "everforest";
+
+/** Ordered list of built-in theme presets used by pickers and theme cycling. */
+export const THEME_MODES: readonly ThemeMode[] = [
+  "system",
+  "light",
+  "dark",
+  "obsidian",
+  "midnight",
+  "sepia",
+  "rose",
+  "nord",
+  "tokyo-night",
+  "gruvbox",
+  "catppuccin",
+  "solarized",
+  "everforest",
+];
+
+/** Theme presets that always render with a dark color scheme. */
+export const DARK_THEME_MODES: readonly ThemeMode[] = [
+  "dark",
+  "obsidian",
+  "midnight",
+  "nord",
+  "tokyo-night",
+  "gruvbox",
+  "catppuccin",
+  "everforest",
+];
+
+/** Theme presets that always render with a light color scheme. */
+export const LIGHT_THEME_MODES: readonly ThemeMode[] = [
+  "light",
+  "sepia",
+  "rose",
+  "solarized",
+];
 
 /** Built-in Material 3 preset accent color seeds for desktop theming. */
 export type PresetAccentSeedId =
@@ -40,6 +89,12 @@ export const DEFAULT_ACCENT_SEED_BY_THEME: Readonly<
   midnight: "blue",
   sepia: "amber",
   rose: "rose",
+  nord: "teal",
+  "tokyo-night": "blue",
+  gruvbox: "amber",
+  catppuccin: "indigo",
+  solarized: "blue",
+  everforest: "emerald",
 };
 
 /**
@@ -366,15 +421,7 @@ const VALID_VIEW_MODES: ReadonlySet<string> = new Set([
   "source",
   "reading",
 ]);
-const VALID_THEME_MODES: ReadonlySet<string> = new Set([
-  "system",
-  "light",
-  "dark",
-  "obsidian",
-  "midnight",
-  "sepia",
-  "rose",
-]);
+const VALID_THEME_MODES: ReadonlySet<string> = new Set<string>(THEME_MODES);
 const VALID_WORKSPACE_MOD_KEYS: ReadonlySet<string> = new Set(["Alt", "Meta"]);
 const VALID_EXPLORER_VIEW_MODES: ReadonlySet<string> = new Set([
   "tree",

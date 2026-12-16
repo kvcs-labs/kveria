@@ -19,6 +19,12 @@ export const ZH_CN_CATALOG: TranslationCatalog = {
   onboardingThemeMidnight: "午夜蓝",
   onboardingThemeSepia: "暖褐纸",
   onboardingThemeRose: "玫瑰石英",
+  onboardingThemeNord: "北欧霜蓝",
+  onboardingThemeTokyoNight: "东京夜色",
+  onboardingThemeGruvbox: "复古暖棕",
+  onboardingThemeCatppuccin: "摩卡卡布奇诺",
+  onboardingThemeSolarized: "日晒浅色",
+  onboardingThemeEverforest: "常青松林",
   onboardingStepVaultTourTitle: "认识你的 Vault 知识库",
   onboardingStepVaultTourBody:
     "Vault 可以把电脑里不同文件夹的笔记和资料汇总到一起，无需移动或复制原文件。",
