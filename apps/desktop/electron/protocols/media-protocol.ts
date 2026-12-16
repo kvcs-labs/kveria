@@ -1,4 +1,15 @@
-import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import {
+  closeSync,
+  constants as fsConstants,
+  createReadStream,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
+import { Readable } from "node:stream";
 import {
   extname,
   isAbsolute,
@@ -29,6 +40,17 @@ export const KVERIA_MEDIA_SCHEME = "kveria-media" as const;
 /** Canonical IPC channel resolving a visual region anchor onto a scoped `kveria-media://` URL. */
 export const MEDIA_RESOLVE_REGION_CHANNEL =
   "kveria:media:resolveRegion" as const;
+
+/** Default maximum media file byte size served through `kveria-media://` (256 MiB). */
+export const MAX_MEDIA_FILE_BYTES = 256 * 1024 * 1024;
+
+/** Maximum SVG input byte size accepted for whole-file sanitization (4 MiB). */
+export const MAX_SVG_MEDIA_BYTES = 4 * 1024 * 1024;
+
+/** Maximum cumulative sanitized SVG bytes retained in the bounded protocol cache (32 MiB). */
+export const MAX_SVG_SANITIZE_CACHE_BYTES = 32 * 1024 * 1024;
+
+const MAX_SVG_SANITIZE_CACHE_ENTRIES = 64;
 
 /** Strict allowlist mapping safe media file extensions to canonical MIME types. */
 export const SAFE_MEDIA_MIME_TYPES = {
@@ -152,6 +174,8 @@ export interface MediaProtocolHandlerOptions {
   readonly resolveVaultBaseDir?: (vaultId: string) => string | null;
   readonly rootResolver?: (rootUri: string) => string;
   readonly env?: EnvMap;
+  readonly maxFileBytes?: number;
+  readonly maxSvgBytes?: number;
 }
 
 /** Scoped `kveria-media://` protocol handler and region resolver instance. */
@@ -489,6 +513,8 @@ interface ResolvedMediaFile {
   readonly realTarget: string;
   readonly relativeSegments: readonly string[];
   readonly mimeType: MediaMimeType;
+  readonly size: number;
+  readonly mtimeMs: number;
 }
 
 type MediaResolutionOutcome =
@@ -628,6 +654,8 @@ function resolveScopedMediaFile(
       realTarget,
       relativeSegments,
       mimeType,
+      size: targetStat.size,
+      mtimeMs: targetStat.mtimeMs,
     },
   };
 }
@@ -1205,6 +1233,51 @@ export function resolveMediaRegion(
 }
 
 /**
+ * Reads only the requested byte range from a regular file using `openSync` and
+ * `readSync`, avoiding any whole-file allocation.
+ *
+ * @param filePath Resolved regular file path.
+ * @param start Inclusive zero-based start offset.
+ * @param length Number of bytes to read.
+ * @returns Bytes read from the requested range (shorter only if EOF is reached).
+ */
+function readFileRangeSync(
+  filePath: string,
+  start: number,
+  length: number,
+): Uint8Array {
+  if (length <= 0) {
+    return new Uint8Array(0);
+  }
+  const openFlags =
+    fsConstants.O_RDONLY |
+    (typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0);
+  const fd = openSync(filePath, openFlags);
+  try {
+    const buffer = Buffer.allocUnsafe(length);
+    let offset = 0;
+    while (offset < length) {
+      const bytesRead = readSync(
+        fd,
+        buffer,
+        offset,
+        length - offset,
+        start + offset,
+      );
+      if (bytesRead <= 0) {
+        break;
+      }
+      offset += bytesRead;
+    }
+    return offset === length
+      ? new Uint8Array(buffer)
+      : new Uint8Array(buffer.subarray(0, offset));
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
  * Creates a dependency-injected `kveria-media://` handler that strictly confines
  * media reads to verified `SourceRef` roots, sanitizes SVG payloads against XSS,
  * and serves HTTP `206` / `416` byte ranges.
@@ -1215,6 +1288,59 @@ export function resolveMediaRegion(
 export function createMediaProtocolHandler(
   options: MediaProtocolHandlerOptions,
 ): MediaProtocolHandler {
+  const maxFileBytes =
+    options.maxFileBytes !== undefined &&
+    Number.isSafeInteger(options.maxFileBytes) &&
+    options.maxFileBytes > 0
+      ? options.maxFileBytes
+      : MAX_MEDIA_FILE_BYTES;
+  const maxSvgBytes =
+    options.maxSvgBytes !== undefined &&
+    Number.isSafeInteger(options.maxSvgBytes) &&
+    options.maxSvgBytes > 0
+      ? options.maxSvgBytes
+      : MAX_SVG_MEDIA_BYTES;
+  const svgCache = new Map<string, Uint8Array>();
+  let svgCacheBytes = 0;
+
+  const getSanitizedSvgBytes = (
+    realTarget: string,
+    size: number,
+    mtimeMs: number,
+  ): Uint8Array => {
+    const cacheKey = `${realTarget}\0${size}\0${mtimeMs}`;
+    const cached = svgCache.get(cacheKey);
+    if (cached !== undefined) {
+      svgCache.delete(cacheKey);
+      svgCache.set(cacheKey, cached);
+      return cached;
+    }
+    const sanitized = sanitizeSvgBytes(
+      new Uint8Array(readFileSync(realTarget)),
+    );
+    if (sanitized.byteLength > MAX_SVG_SANITIZE_CACHE_BYTES) {
+      return sanitized;
+    }
+    while (
+      svgCache.size > 0 &&
+      (svgCache.size >= MAX_SVG_SANITIZE_CACHE_ENTRIES ||
+        svgCacheBytes + sanitized.byteLength > MAX_SVG_SANITIZE_CACHE_BYTES)
+    ) {
+      const oldestKey = svgCache.keys().next().value;
+      if (oldestKey === undefined) {
+        break;
+      }
+      const oldest = svgCache.get(oldestKey);
+      svgCache.delete(oldestKey);
+      if (oldest !== undefined) {
+        svgCacheBytes -= oldest.byteLength;
+      }
+    }
+    svgCache.set(cacheKey, sanitized);
+    svgCacheBytes += sanitized.byteLength;
+    return sanitized;
+  };
+
   const handleRequestSync = (request: Request | string): Response => {
     const rawUrl = typeof request === "string" ? request : request.url;
     const method =
@@ -1241,34 +1367,61 @@ export function createMediaProtocolHandler(
       return createErrorResponse(resolution.status, resolution.reason);
     }
 
-    const rawBytes = new Uint8Array(readFileSync(resolution.file.realTarget));
-    const payloadBytes =
-      resolution.file.mimeType === "image/svg+xml"
-        ? sanitizeSvgBytes(rawBytes)
-        : rawBytes;
-    const totalLength = payloadBytes.byteLength;
+    const file = resolution.file;
+    if (file.size > maxFileBytes) {
+      return createErrorResponse(
+        413,
+        `Media file exceeds the ${maxFileBytes}-byte limit.`,
+      );
+    }
+    const isSvg = file.mimeType === "image/svg+xml";
+    if (isSvg && file.size > maxSvgBytes) {
+      return createErrorResponse(
+        413,
+        `SVG media exceeds the ${maxSvgBytes}-byte sanitization limit.`,
+      );
+    }
 
     const rangeHeader =
       typeof request === "string" ? null : request.headers.get("range");
-    const parsedRange = parseHttpByteRange(rangeHeader, totalLength);
 
-    if (parsedRange.kind === "unsatisfiable") {
-      return createErrorResponse(416, "Range Not Satisfiable", {
-        "Content-Range": `bytes */${totalLength}`,
-        "Accept-Ranges": "bytes",
-      });
-    }
-
-    if (parsedRange.kind === "satisfiable") {
-      const { start, end } = parsedRange;
-      const slice = payloadBytes.subarray(start, end + 1);
-      const body = method === "HEAD" ? null : new Uint8Array(slice);
+    if (isSvg) {
+      const payloadBytes = getSanitizedSvgBytes(
+        file.realTarget,
+        file.size,
+        file.mtimeMs,
+      );
+      const totalLength = payloadBytes.byteLength;
+      const parsedRange = parseHttpByteRange(rangeHeader, totalLength);
+      if (parsedRange.kind === "unsatisfiable") {
+        return createErrorResponse(416, "Range Not Satisfiable", {
+          "Content-Range": `bytes */${totalLength}`,
+          "Accept-Ranges": "bytes",
+        });
+      }
+      if (parsedRange.kind === "satisfiable") {
+        const { start, end } = parsedRange;
+        const slice = payloadBytes.subarray(start, end + 1);
+        const body = method === "HEAD" ? null : new Uint8Array(slice);
+        return new Response(body, {
+          status: 206,
+          headers: {
+            "Content-Type": file.mimeType,
+            "Content-Range": `bytes ${start}-${end}/${totalLength}`,
+            "Content-Length": String(slice.byteLength),
+            "Accept-Ranges": "bytes",
+            "X-Content-Type-Options": "nosniff",
+            "Access-Control-Allow-Origin": "*",
+            "Cache-Control": "private, no-store",
+          },
+        });
+      }
+      const body = method === "HEAD" ? null : new Uint8Array(payloadBytes);
       return new Response(body, {
-        status: 206,
+        status: 200,
         headers: {
-          "Content-Type": resolution.file.mimeType,
-          "Content-Range": `bytes ${start}-${end}/${totalLength}`,
-          "Content-Length": String(slice.byteLength),
+          "Content-Type": file.mimeType,
+          "Content-Length": String(totalLength),
           "Accept-Ranges": "bytes",
           "X-Content-Type-Options": "nosniff",
           "Access-Control-Allow-Origin": "*",
@@ -1277,11 +1430,87 @@ export function createMediaProtocolHandler(
       });
     }
 
-    const body = method === "HEAD" ? null : new Uint8Array(payloadBytes);
+    const totalLength = file.size;
+    const parsedRange = parseHttpByteRange(rangeHeader, totalLength);
+    if (parsedRange.kind === "unsatisfiable") {
+      return createErrorResponse(416, "Range Not Satisfiable", {
+        "Content-Range": `bytes */${totalLength}`,
+        "Accept-Ranges": "bytes",
+      });
+    }
+    if (parsedRange.kind === "satisfiable") {
+      const { start, end } = parsedRange;
+      const length = end - start + 1;
+      if (method === "HEAD") {
+        return new Response(null, {
+          status: 206,
+          headers: {
+            "Content-Type": file.mimeType,
+            "Content-Range": `bytes ${start}-${end}/${totalLength}`,
+            "Content-Length": String(length),
+            "Accept-Ranges": "bytes",
+            "X-Content-Type-Options": "nosniff",
+            "Access-Control-Allow-Origin": "*",
+            "Cache-Control": "private, no-store",
+          },
+        });
+      }
+      let rangeBytes: Uint8Array;
+      try {
+        rangeBytes = readFileRangeSync(file.realTarget, start, length);
+      } catch {
+        return createErrorResponse(404, "Media file is unavailable.");
+      }
+      return new Response(new Uint8Array(rangeBytes), {
+        status: 206,
+        headers: {
+          "Content-Type": file.mimeType,
+          "Content-Range": `bytes ${start}-${end}/${totalLength}`,
+          "Content-Length": String(rangeBytes.byteLength),
+          "Accept-Ranges": "bytes",
+          "X-Content-Type-Options": "nosniff",
+          "Access-Control-Allow-Origin": "*",
+          "Cache-Control": "private, no-store",
+        },
+      });
+    }
+    if (method === "HEAD") {
+      return new Response(null, {
+        status: 200,
+        headers: {
+          "Content-Type": file.mimeType,
+          "Content-Length": String(totalLength),
+          "Accept-Ranges": "bytes",
+          "X-Content-Type-Options": "nosniff",
+          "Access-Control-Allow-Origin": "*",
+          "Cache-Control": "private, no-store",
+        },
+      });
+    }
+    if (totalLength === 0) {
+      return new Response(new Uint8Array(0), {
+        status: 200,
+        headers: {
+          "Content-Type": file.mimeType,
+          "Content-Length": "0",
+          "Accept-Ranges": "bytes",
+          "X-Content-Type-Options": "nosniff",
+          "Access-Control-Allow-Origin": "*",
+          "Cache-Control": "private, no-store",
+        },
+      });
+    }
+    const stream = createReadStream(file.realTarget, {
+      start: 0,
+      end: totalLength - 1,
+    });
+    const body = Readable.toWeb(
+      stream,
+    ) as unknown as ReadableStream<Uint8Array>;
     return new Response(body, {
       status: 200,
       headers: {
-        "Content-Type": resolution.file.mimeType,
+        "Content-Type": file.mimeType,
         "Content-Length": String(totalLength),
         "Accept-Ranges": "bytes",
         "X-Content-Type-Options": "nosniff",

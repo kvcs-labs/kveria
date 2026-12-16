@@ -1,4 +1,5 @@
 import {
+  MAX_PDF_INPUT_BYTES,
   createPdfJsRenderAdapter,
   type PdfDocumentHandle,
   type PdfRenderAdapter,
@@ -12,6 +13,69 @@ export interface LoadPdfDocumentOptions {
   readonly baseUri?: string;
   readonly fetchImpl?: typeof fetch;
   readonly adapter?: PdfRenderAdapter;
+  readonly maxBytes?: number;
+}
+
+/**
+ * Reads a fetch response body as bytes while enforcing a hard byte limit,
+ * rejecting oversized `Content-Length` headers before consuming the stream.
+ *
+ * @param response Successful fetch response for a PDF document.
+ * @param maxBytes Inclusive maximum number of bytes allowed.
+ * @returns Collected PDF bytes within the configured limit.
+ * @throws {Error} If the declared or streamed body exceeds `maxBytes`.
+ */
+async function readBoundedResponseBytes(
+  response: Response,
+  maxBytes: number,
+): Promise<Uint8Array> {
+  const contentLengthHeader = response.headers.get("content-length");
+  if (contentLengthHeader !== null) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      throw new Error(
+        `PDF document exceeds the ${maxBytes}-byte read limit (${declared} bytes).`,
+      );
+    }
+  }
+  if (response.body === null) {
+    return new Uint8Array(0);
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      if (value === undefined) {
+        continue;
+      }
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        try {
+          await reader.cancel();
+        } catch {
+          // Ignore stream cancellation errors after exceeding the limit.
+        }
+        throw new Error(
+          `PDF document exceeds the ${maxBytes}-byte read limit.`,
+        );
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return combined;
 }
 
 /**
@@ -64,7 +128,13 @@ export async function loadPdfDocumentFromSource(
       `Unable to fetch PDF document (${response.status} ${response.statusText}).`,
     );
   }
-  const bytes = new Uint8Array(await response.arrayBuffer());
+  const maxBytes =
+    options.maxBytes !== undefined &&
+    Number.isSafeInteger(options.maxBytes) &&
+    options.maxBytes > 0
+      ? options.maxBytes
+      : MAX_PDF_INPUT_BYTES;
+  const bytes = await readBoundedResponseBytes(response, maxBytes);
   const adapter =
     options.adapter ??
     createPdfJsRenderAdapter({

@@ -39,6 +39,7 @@ export {
   DEFAULT_MAX_ARCHIVE_ENTRIES,
   DEFAULT_MAX_COMPRESSION_RATIO,
   DEFAULT_MAX_UNCOMPRESSED_BYTES,
+  MAX_CBZ_INPUT_BYTES,
   parseCbzArchive,
   type ParseCbzOptions,
 } from "./archive-reader.ts";
@@ -68,6 +69,7 @@ export {
   type SpreadPageSlot,
 } from "./overlay-geometry.ts";
 export {
+  MAX_PDF_INPUT_BYTES,
   MAX_PDF_PAGE_COUNT,
   clampPdfPageCount,
   createPdfJsRenderAdapter,

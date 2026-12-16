@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import * as nodeFs from "node:fs";
 import {
   existsSync,
   mkdirSync,
@@ -41,6 +42,8 @@ import {
   IPC_CHANNELS,
   IpcProtocolError,
   launchElectronApp,
+  MAX_NOTE_CONTENT_BYTES,
+  MAX_PLUGIN_VIEWER_FILE_BYTES,
   parseJsoncContent,
   registerIpcHandlers,
   resolveGpuAccelerationConfig,
@@ -1603,6 +1606,76 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       api.createFolder({ parentDir: tempDir, folderName: "escape-dir" }),
       "VAULT_SCOPE_VIOLATION",
     );
+
+    host.dispose();
+  });
+
+  test("bounds note reads and plugin viewer input with FILE_TOO_LARGE before reading bytes", async () => {
+    const tempDir = makeTempDir();
+    const env = makeIsolatedEnv(tempDir);
+    const host = createKveriaMainHost({
+      env,
+      nowIso: () => "2026-12-14T12:00:00.000Z",
+      watcherOptions: { enabled: false },
+    });
+    const { ipcMain, ipcRenderer } = createInMemoryIpcPair();
+    registerIpcHandlers(ipcMain, host);
+    const api = createKveriaPreloadApi(ipcRenderer);
+
+    const created = await api.createVault({
+      name: "Bounded Reads Vault",
+      createdAt: "2026-12-14T12:00:00.000Z",
+    });
+    await api.openVault({ vaultIdOrPath: created.manifest.id });
+
+    // Normal note reads remain intact.
+    const normalNotePath = join(created.rootDir, "normal.md");
+    writeFileSync(
+      normalNotePath,
+      "# Normal\n\nBounded read baseline.\n",
+      "utf8",
+    );
+    const normalRead = await api.readNote({ filePath: normalNotePath });
+    expect(normalRead.content).toContain("Bounded read baseline.");
+
+    // Oversized note rejects with typed FILE_TOO_LARGE without calling fs read APIs.
+    const oversizedNotePath = join(created.rootDir, "oversized.md");
+    writeFileSync(oversizedNotePath, "# Oversized note\n", "utf8");
+    truncateSync(oversizedNotePath, MAX_NOTE_CONTENT_BYTES + 1);
+    const readFileSpy = spyOn(nodeFs, "readFileSync");
+    const readSyncSpy = spyOn(nodeFs, "readSync");
+    try {
+      await expectProtocolError(
+        api.readNote({ filePath: oversizedNotePath }),
+        "FILE_TOO_LARGE",
+      );
+      expect(readFileSpy).not.toHaveBeenCalled();
+      expect(readSyncSpy).not.toHaveBeenCalled();
+    } finally {
+      readFileSpy.mockRestore();
+      readSyncSpy.mockRestore();
+    }
+
+    // Oversized plugin viewer input rejects before reading or base64 encoding bytes.
+    const oversizedViewerPath = join(created.rootDir, "oversized.excalidraw");
+    writeFileSync(oversizedViewerPath, "{}", "utf8");
+    truncateSync(oversizedViewerPath, MAX_PLUGIN_VIEWER_FILE_BYTES + 1);
+    const viewerReadSyncSpy = spyOn(nodeFs, "readSync");
+    const viewerReadFileSpy = spyOn(nodeFs, "readFileSync");
+    try {
+      await expectProtocolError(
+        api.renderPluginFileViewer({
+          pluginId: "org.kveria.oversized-test",
+          viewerId: "viewer",
+          filePath: oversizedViewerPath,
+        }),
+        "FILE_TOO_LARGE",
+      );
+      expect(viewerReadSyncSpy).not.toHaveBeenCalled();
+    } finally {
+      viewerReadSyncSpy.mockRestore();
+      viewerReadFileSpy.mockRestore();
+    }
 
     host.dispose();
   });

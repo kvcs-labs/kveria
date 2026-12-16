@@ -168,6 +168,7 @@ export type IpcErrorCode =
   | "KEYBINDING_CONFLICT"
   | "FILE_NOT_FOUND"
   | "FILE_EXISTS"
+  | "FILE_TOO_LARGE"
   | "SAVE_CONFLICT"
   | "VAULT_NOT_FOUND"
   | "VAULT_SCOPE_VIOLATION"
@@ -1414,7 +1415,11 @@ const MAX_ATTACHMENT_BASE64_LENGTH =
 const STRICT_BASE64_RE =
   /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const WINDOWS_ILLEGAL_SEGMENT_CHARS_RE = /[<>:"|?*]/;
-const MAX_NOTE_CONTENT_BYTES = 16 * 1024 * 1024;
+/** Maximum UTF-8 byte size accepted when saving or reading a Vault note (16 MiB). */
+export const MAX_NOTE_CONTENT_BYTES = 16 * 1024 * 1024;
+
+/** Maximum raw byte size handed to a plugin file viewer before UTF-8/base64 encoding (16 MiB). */
+export const MAX_PLUGIN_VIEWER_FILE_BYTES = 16 * 1024 * 1024;
 const FORBIDDEN_PROTO_KEYS: ReadonlySet<string> = new Set([
   "__proto__",
   "constructor",
