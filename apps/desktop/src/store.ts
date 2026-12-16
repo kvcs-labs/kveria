@@ -401,6 +401,7 @@ export interface WorkbenchState {
   readonly evidenceFilter: EvidenceFilter;
   readonly recoveryNotice: string | null;
   readonly recoveryError: string | null;
+  readonly vaultRestoreNotice: string | null;
   readonly recoveryBarOpen: boolean;
   readonly vaultMountReport: VaultMountStatusReportUi | null;
   readonly mapFoldersDialogOpen: boolean;
@@ -526,6 +527,7 @@ export interface WorkbenchState {
     leafId?: string,
   ) => void;
   dismissNoteSaveNotice: () => void;
+  dismissVaultRestoreNotice: () => void;
   setLivePreviewEnabled: (enabled: boolean) => void;
   toggleLivePreview: () => void;
   setCursorUtf8Offset: (offset: number) => void;
@@ -1203,6 +1205,24 @@ function createInitialVaultData(
     evidenceCards,
     groundedCardCount: countGroundedEvidenceCards(evidenceCards),
   };
+}
+
+function resolveVaultRestoreNotice(
+  locale: LocaleId,
+  failureReason: string | undefined,
+): string {
+  const t = getWorkbenchTranslations(locale);
+  switch (failureReason) {
+    case "manifest_missing":
+      return t.vaultRestoreMissingNotice;
+    case "manifest_invalid":
+      return t.vaultRestoreInvalidNotice;
+    case "manifest_id_mismatch":
+      return t.vaultRestoreMismatchNotice;
+    case "manifest_unreadable":
+    default:
+      return t.vaultRestoreUnreadableNotice;
+  }
 }
 
 function translateKnownBanner(
@@ -3501,6 +3521,7 @@ export function createWorkbenchStore(
       evidenceFilter: "all",
       recoveryNotice: null,
       recoveryError: null,
+      vaultRestoreNotice: null,
       recoveryBarOpen: false,
       vaultMountReport: null,
       mapFoldersDialogOpen: false,
@@ -3572,6 +3593,14 @@ export function createWorkbenchStore(
           const activeVault = profileResult.activeVault?.manifest ?? null;
           const initialMountReport =
             profileResult.activeVault?.mountReport ?? null;
+          const vaultRestoreNotice =
+            profileResult.vaultRestore?.attempted === true &&
+            profileResult.vaultRestore.restored === false
+              ? resolveVaultRestoreNotice(
+                  normalized.locale,
+                  profileResult.vaultRestore.failureReason,
+                )
+              : null;
           const initialAgentProviderId =
             normalized.activeProviderId !== undefined &&
             normalized.providers.some(
@@ -3603,6 +3632,7 @@ export function createWorkbenchStore(
               airGapped: normalized.airGapped ?? false,
             },
             activeVault,
+            vaultRestoreNotice,
             vaultMountReport: initialMountReport,
             mapFoldersDialogOpen: false,
             mapFoldersAutoPrompted: false,
@@ -3689,6 +3719,11 @@ export function createWorkbenchStore(
           ),
           pluginError: translateKnownBanner(
             state.pluginError,
+            state.locale,
+            nextLocale,
+          ),
+          vaultRestoreNotice: translateKnownBanner(
+            state.vaultRestoreNotice,
             state.locale,
             nextLocale,
           ),
@@ -5286,6 +5321,10 @@ export function createWorkbenchStore(
 
       dismissNoteSaveNotice: () => {
         set({ noteSaveNotice: null });
+      },
+
+      dismissVaultRestoreNotice: () => {
+        set({ vaultRestoreNotice: null });
       },
 
       handleVaultExternalChange: (event) => {
@@ -7036,6 +7075,7 @@ export function createWorkbenchStore(
               unusedAttachmentsError: null,
               recoveryNotice: null,
               recoveryError: null,
+              vaultRestoreNotice: null,
               ...clearedGraphState(),
             });
             await syncVaultTreeFromBridge(bridge, res.manifest.id);

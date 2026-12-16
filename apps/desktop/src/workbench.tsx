@@ -1434,6 +1434,28 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                 >
                   {t("workbenchEmptyBody", { profileDir: state.profileDir })}
                 </p>
+                {state.vaultRestoreNotice !== null && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    data-testid="kveria-vault-restore-notice"
+                    className="mt-3 flex items-start justify-between gap-2 rounded-lg border p-3 text-xs"
+                    style={{
+                      backgroundColor: "var(--surface-elevated)",
+                      borderColor: "var(--accent-primary)",
+                    }}
+                  >
+                    <span>{state.vaultRestoreNotice}</span>
+                    <button
+                      type="button"
+                      data-testid="kveria-vault-restore-notice-dismiss"
+                      onClick={() => state.dismissVaultRestoreNotice()}
+                      className="kveria-btn shrink-0 px-2.5 py-1 text-[11px]"
+                    >
+                      {uxT.vaultRestoreDismissButton}
+                    </button>
+                  </div>
+                )}
                 <div className="mt-4 flex flex-wrap gap-3">
                   <button
                     type="button"
@@ -1476,6 +1498,36 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                     {t("workbenchOpenVaultButton")}
                   </button>
                 </div>
+
+                {(state.profile?.recentVaultIds.length ?? 0) > 0 && (
+                  <div
+                    data-testid="kveria-empty-recent-vaults"
+                    className="mt-4"
+                  >
+                    <p className="text-xs font-semibold">
+                      {uxT.workbenchRecentVaultsTitle}
+                    </p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {state.profile?.recentVaultIds.map((vaultId) => (
+                        <button
+                          key={vaultId}
+                          type="button"
+                          data-testid={`kveria-empty-recent-vault-${vaultId}`}
+                          aria-label={uxT.workbenchOpenRecentVaultLabel.replace(
+                            "{vaultId}",
+                            vaultId,
+                          )}
+                          onClick={() => {
+                            void state.openVaultFromDisk(vaultId);
+                          }}
+                          className="kveria-btn min-h-7 px-3 py-1 text-xs"
+                        >
+                          {vaultId}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {emptyActionMode !== "none" && (
                   <form

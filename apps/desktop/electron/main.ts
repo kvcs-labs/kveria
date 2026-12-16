@@ -270,6 +270,8 @@ import {
   type VaultReadNoteResult,
   type VaultReadVisualDocumentResult,
   type VaultRenameItemResult,
+  type VaultRestoreFailureReason,
+  type VaultRestoreResult,
   type VaultSaveAttachmentResult,
   type VaultSaveNoteResult,
   type VaultScannedExplorerNode,
@@ -584,6 +586,34 @@ interface ScopedVaultRoot {
 function canonicalizeManifestPath(targetPath: string): string {
   const absolute = resolve(targetPath);
   return existsSync(absolute) ? realpathSync(absolute) : absolute;
+}
+
+function classifyVaultRestoreError(error: unknown): VaultRestoreFailureReason {
+  const code =
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { readonly code?: unknown }).code !== undefined
+      ? String((error as { readonly code?: unknown }).code)
+      : "";
+  if (code === "ENOENT") {
+    return "manifest_missing";
+  }
+  if (
+    code === "EACCES" ||
+    code === "EPERM" ||
+    code === "EIO" ||
+    code === "EISDIR" ||
+    code === "ENOTDIR" ||
+    code === "ELOOP"
+  ) {
+    return "manifest_unreadable";
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  if (message.toLowerCase().includes("not found")) {
+    return "manifest_missing";
+  }
+  return "manifest_invalid";
 }
 
 function resolveVaultRootUri(
@@ -2012,10 +2042,82 @@ export function createKveriaMainHost(
     void pluginManager.dispose();
   };
 
-  const setActiveVault = (
+  const activeVaultRestoreAttemptedProfiles = new Set<string>();
+  const vaultRestoreFailureByProfile = new Map<string, VaultRestoreResult>();
+
+  const persistActiveVaultSelection = (
+    profileId: string,
     manifest: VaultManifest | null,
-    manifestPath: string | null = null,
-    syncWatchers = true,
+    manifestPath: string | null,
+  ): void => {
+    try {
+      const existing = readSafeProfileForPlugins(profileId);
+      if (existing === null) {
+        return;
+      }
+      let nextActiveVaultPath: string | undefined;
+      if (manifest !== null) {
+        const canonicalizeSafeManifestPath = (
+          candidatePath: string,
+        ): string => {
+          const canonicalPath = canonicalizeManifestPath(candidatePath);
+          const lower = canonicalPath.toLowerCase();
+          return lower.endsWith(".vault.jsonc") || lower.endsWith(".jsonc")
+            ? canonicalPath
+            : resolve(candidatePath);
+        };
+        if (manifestPath !== null && manifestPath.trim().length > 0) {
+          nextActiveVaultPath = canonicalizeSafeManifestPath(manifestPath);
+        } else {
+          try {
+            const resolved = store.resolveVaultManifestPath(manifest.id);
+            if (existsSync(resolved)) {
+              nextActiveVaultPath = canonicalizeSafeManifestPath(resolved);
+            }
+          } catch {
+            nextActiveVaultPath = undefined;
+          }
+        }
+      }
+      const nextRecentVaultIds =
+        manifest === null
+          ? [...existing.recentVaultIds]
+          : [
+              manifest.id,
+              ...existing.recentVaultIds.filter((id) => id !== manifest.id),
+            ].slice(0, 64);
+      const activeUnchanged =
+        existing.activeVaultId === manifest?.id &&
+        existing.activeVaultPath === nextActiveVaultPath;
+      const recentUnchanged =
+        existing.recentVaultIds.length === nextRecentVaultIds.length &&
+        existing.recentVaultIds.every(
+          (id, index) => id === nextRecentVaultIds[index],
+        );
+      if (activeUnchanged && recentUnchanged) {
+        return;
+      }
+      store.saveProfile(
+        normalizeProfileConfig({
+          ...existing,
+          activeVaultId: manifest?.id,
+          activeVaultPath: nextActiveVaultPath,
+          recentVaultIds: nextRecentVaultIds,
+        }),
+      );
+    } catch {
+      // Active Vault persistence is best effort and must never break IPC.
+    }
+  };
+
+  const clearPersistedActiveVaultSelection = (profileId: string): void => {
+    persistActiveVaultSelection(profileId, null, null);
+  };
+
+  const applyActiveVaultState = (
+    manifest: VaultManifest | null,
+    manifestPath: string | null,
+    syncWatchers: boolean,
   ): void => {
     if (
       activeVaultManifest !== null &&
@@ -2029,6 +2131,138 @@ export function createKveriaMainHost(
     if (syncWatchers) {
       syncActiveVaultWatchers();
     }
+  };
+
+  const setActiveVault = (
+    manifest: VaultManifest | null,
+    manifestPath: string | null = null,
+    syncWatchers = true,
+  ): void => {
+    applyActiveVaultState(manifest, manifestPath, syncWatchers);
+    if (manifest !== null) {
+      vaultRestoreFailureByProfile.delete("default");
+    }
+    persistActiveVaultSelection("default", manifest, manifestPath);
+  };
+
+  const tryOpenRestoreCandidate = (
+    reference: string,
+    savedVaultId: string | undefined,
+  ):
+    | {
+        readonly ok: true;
+        readonly opened: {
+          readonly manifest: VaultManifest;
+          readonly manifestPath: string;
+        };
+      }
+    | {
+        readonly ok: false;
+        readonly reason: VaultRestoreFailureReason;
+        readonly manifestPath?: string;
+      } => {
+    let manifestPath: string;
+    try {
+      manifestPath = store.resolveVaultManifestPath(reference);
+    } catch {
+      return { ok: false, reason: "manifest_invalid" };
+    }
+    if (!existsSync(manifestPath)) {
+      return { ok: false, reason: "manifest_missing", manifestPath };
+    }
+    let opened: {
+      readonly manifest: VaultManifest;
+      readonly manifestPath: string;
+    };
+    try {
+      opened = store.openVaultManifest(manifestPath);
+    } catch (error: unknown) {
+      return {
+        ok: false,
+        reason: classifyVaultRestoreError(error),
+        manifestPath,
+      };
+    }
+    if (savedVaultId !== undefined && opened.manifest.id !== savedVaultId) {
+      return {
+        ok: false,
+        reason: "manifest_id_mismatch",
+        manifestPath: opened.manifestPath,
+      };
+    }
+    return { ok: true, opened };
+  };
+
+  const restorePersistedActiveVault = (
+    profileId: string,
+    profile: ProfileConfig | null,
+  ): VaultRestoreResult | undefined => {
+    if (profile === null) {
+      return undefined;
+    }
+    const savedVaultId = profile.activeVaultId;
+    const savedVaultPath = profile.activeVaultPath;
+    if (savedVaultId === undefined && savedVaultPath === undefined) {
+      return undefined;
+    }
+
+    const candidates: string[] = [];
+    if (savedVaultPath !== undefined) {
+      candidates.push(savedVaultPath);
+    }
+    if (savedVaultId !== undefined) {
+      try {
+        const idPath = store.resolveVaultManifestPath(savedVaultId);
+        if (!candidates.some((candidate) => candidate === idPath)) {
+          candidates.push(idPath);
+        }
+      } catch {
+        // Invalid saved identifiers are handled as a restore failure below.
+      }
+    }
+
+    let failureReason: VaultRestoreFailureReason = "manifest_invalid";
+    let failureManifestPath = savedVaultPath;
+    for (let index = 0; index < candidates.length; index += 1) {
+      const candidate = candidates[index]!;
+      const result = tryOpenRestoreCandidate(candidate, savedVaultId);
+      if (result.ok) {
+        const { manifest, manifestPath } = result.opened;
+        applyActiveVaultState(manifest, manifestPath, true);
+        persistActiveVaultSelection(profileId, manifest, manifestPath);
+        vaultRestoreFailureByProfile.delete(profileId);
+        return {
+          attempted: true,
+          restored: true,
+          vaultId: manifest.id,
+          manifestPath,
+        };
+      }
+      failureReason = result.reason;
+      if (result.manifestPath !== undefined) {
+        failureManifestPath = result.manifestPath;
+      }
+      const canFallbackToSavedId =
+        index === 0 &&
+        candidates.length > 1 &&
+        result.reason === "manifest_missing";
+      if (!canFallbackToSavedId) {
+        break;
+      }
+    }
+
+    clearPersistedActiveVaultSelection(profileId);
+    const failure: VaultRestoreResult = {
+      attempted: true,
+      restored: false,
+      ...(savedVaultId !== undefined ? { vaultId: savedVaultId } : {}),
+      ...(failureManifestPath !== undefined
+        ? { manifestPath: failureManifestPath }
+        : {}),
+      failureReason,
+    };
+    vaultRestoreFailureByProfile.set(profileId, failure);
+    return failure;
   };
 
   const resolveScopedVaultManifest = (
@@ -6163,8 +6397,28 @@ export function createKveriaMainHost(
   ): ProfileGetResult => {
     const req = validateProfileGetRequest(payload);
     const profileId = req.profileId ?? "default";
-    const profile = store.readProfile(profileId);
+    let profile = store.readProfile(profileId);
     const keybindings = store.readKeybindings(profileId);
+    let vaultRestore: VaultRestoreResult | undefined;
+    if (
+      activeVaultManifest === null &&
+      !activeVaultRestoreAttemptedProfiles.has(profileId)
+    ) {
+      activeVaultRestoreAttemptedProfiles.add(profileId);
+      vaultRestore = restorePersistedActiveVault(profileId, profile);
+      if (vaultRestore !== undefined) {
+        try {
+          const refreshedProfile = store.readProfile(profileId);
+          if (refreshedProfile !== null) {
+            profile = refreshedProfile;
+          }
+        } catch {
+          // Preserve the original profile snapshot if re-reading fails.
+        }
+      }
+    } else if (activeVaultManifest === null) {
+      vaultRestore = vaultRestoreFailureByProfile.get(profileId);
+    }
     const activeVault: VaultOpenResult | null =
       activeVaultManifest !== null
         ? (() => {
@@ -6186,6 +6440,7 @@ export function createKveriaMainHost(
       profile,
       keybindings,
       activeVault,
+      ...(vaultRestore !== undefined ? { vaultRestore } : {}),
       paths: store.resolvePaths(),
       isFirstLaunch: store.isFirstLaunch(),
     };

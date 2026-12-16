@@ -256,11 +256,28 @@ export interface ProfileGetRequest {
   readonly profileId?: string;
 }
 
+/** Reason why a saved active Vault could not be restored at startup. */
+export type VaultRestoreFailureReason =
+  | "manifest_missing"
+  | "manifest_invalid"
+  | "manifest_unreadable"
+  | "manifest_id_mismatch";
+
+/** Startup Vault restore outcome returned alongside `profile:get`. */
+export interface VaultRestoreResult {
+  readonly attempted: boolean;
+  readonly restored: boolean;
+  readonly vaultId?: string;
+  readonly manifestPath?: string;
+  readonly failureReason?: VaultRestoreFailureReason;
+}
+
 /** Response returned by `kveria:profile:get`. */
 export interface ProfileGetResult {
   readonly profile: ProfileConfig | null;
   readonly keybindings: ProfileKeybindingsDocument | null;
   readonly activeVault: VaultOpenResult | null;
+  readonly vaultRestore?: VaultRestoreResult;
   readonly paths: KveriaPaths;
   readonly isFirstLaunch: boolean;
 }

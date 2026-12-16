@@ -659,7 +659,14 @@ export function createXdgPersistenceStore(
     });
     const profile: ProfileConfig =
       quickstartVault !== null
-        ? { ...baseProfile, recentVaultIds: [quickstartVault.id] }
+        ? {
+            ...baseProfile,
+            recentVaultIds: [quickstartVault.id],
+            activeVaultId: quickstartVault.id,
+            ...(quickstartVaultFile !== null
+              ? { activeVaultPath: quickstartVaultFile }
+              : {}),
+          }
         : baseProfile;
 
     writeFileAtomicallyWithBackup(
