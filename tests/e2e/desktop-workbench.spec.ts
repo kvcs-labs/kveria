@@ -4359,4 +4359,121 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });
+
+  test("KVR-0085 clears provider API secret and form state when closing Settings or leaving AI Providers", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page);
+    await completeOnboardingToQuickstart(page);
+    const abandonedSecret = "dummy-abandoned-provider-secret";
+    const abandonedEditSecret = "dummy-abandoned-edit-secret";
+
+    await page.getByRole("button", { name: "Settings & Plugins" }).click();
+    const dialog = page.getByTestId("kveria-settings-dialog");
+    await expect(dialog).toBeVisible();
+    await dialog.getByTestId("kveria-settings-nav-providers").click();
+    const section = dialog.getByTestId("kveria-settings-section-providers");
+    await expect(section).toBeVisible();
+
+    // Start an Add Provider form, enter a secret, then close Settings without saving.
+    await section.getByTestId("kveria-provider-add-button").click();
+    await expect(section.getByTestId("kveria-provider-form")).toBeVisible();
+    await section.getByTestId("kveria-provider-id-input").fill("abandoned");
+    await section
+      .getByTestId("kveria-provider-secret-input")
+      .fill(abandonedSecret);
+    await expect(
+      section.getByTestId("kveria-provider-secret-input"),
+    ).toHaveValue(abandonedSecret);
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(dialog).not.toBeVisible();
+
+    // Reopen Settings: the abandoned form is closed and no secret remains in the DOM.
+    await page.getByTestId("kveria-ribbon-settings").click();
+    const reopenedDialog = page.getByTestId("kveria-settings-dialog");
+    await expect(reopenedDialog).toBeVisible();
+    await reopenedDialog.getByTestId("kveria-settings-nav-providers").click();
+    const reopenedSection = reopenedDialog.getByTestId(
+      "kveria-settings-section-providers",
+    );
+    await expect(reopenedSection).toBeVisible();
+    await expect(
+      reopenedSection.getByTestId("kveria-provider-form"),
+    ).toHaveCount(0);
+    await expect(
+      reopenedSection.getByTestId("kveria-provider-secret-input"),
+    ).toHaveCount(0);
+    expect(await page.locator("body").innerHTML()).not.toContain(
+      abandonedSecret,
+    );
+
+    // Opening Add Provider after the abandoned form yields empty form fields and secret.
+    await reopenedSection.getByTestId("kveria-provider-add-button").click();
+    await expect(
+      reopenedSection.getByTestId("kveria-provider-id-input"),
+    ).toHaveValue("");
+    await expect(
+      reopenedSection.getByTestId("kveria-provider-secret-input"),
+    ).toHaveValue("");
+
+    // Leaving the AI Providers section after entering a secret also clears the form.
+    await reopenedSection
+      .getByTestId("kveria-provider-id-input")
+      .fill("abandoned-edit");
+    await reopenedSection
+      .getByTestId("kveria-provider-secret-input")
+      .fill(abandonedEditSecret);
+    await reopenedDialog.getByTestId("kveria-settings-nav-editor").click();
+    await expect(
+      reopenedDialog.getByTestId("kveria-settings-section-editor"),
+    ).toBeVisible();
+    expect(await page.locator("body").innerHTML()).not.toContain(
+      abandonedEditSecret,
+    );
+    await reopenedDialog.getByTestId("kveria-settings-nav-providers").click();
+    const returnedSection = reopenedDialog.getByTestId(
+      "kveria-settings-section-providers",
+    );
+    await expect(
+      returnedSection.getByTestId("kveria-provider-form"),
+    ).toHaveCount(0);
+    await returnedSection.getByTestId("kveria-provider-add-button").click();
+    await expect(
+      returnedSection.getByTestId("kveria-provider-id-input"),
+    ).toHaveValue("");
+    await expect(
+      returnedSection.getByTestId("kveria-provider-secret-input"),
+    ).toHaveValue("");
+
+    // Escape closes the dialog and clears a pending secret just like the Close button.
+    await returnedSection
+      .getByTestId("kveria-provider-secret-input")
+      .fill(abandonedSecret);
+    await page.keyboard.press("Escape");
+    await expect(reopenedDialog).not.toBeVisible();
+    expect(await page.locator("body").innerHTML()).not.toContain(
+      abandonedSecret,
+    );
+    await page.getByTestId("kveria-ribbon-settings").click();
+    const finalDialog = page.getByTestId("kveria-settings-dialog");
+    await expect(finalDialog).toBeVisible();
+    await finalDialog.getByTestId("kveria-settings-nav-providers").click();
+    const finalSection = finalDialog.getByTestId(
+      "kveria-settings-section-providers",
+    );
+    await expect(finalSection.getByTestId("kveria-provider-form")).toHaveCount(
+      0,
+    );
+    await expect(
+      finalSection.getByTestId("kveria-provider-secret-input"),
+    ).toHaveCount(0);
+
+    const mockLog = await readMockLog(page);
+    expect(mockLog.credentialRequests).toEqual([]);
+    expect(JSON.stringify(mockLog)).not.toContain(abandonedSecret);
+    expect(JSON.stringify(mockLog)).not.toContain(abandonedEditSecret);
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
 });

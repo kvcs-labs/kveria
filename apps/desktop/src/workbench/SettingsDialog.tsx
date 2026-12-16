@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -469,6 +470,24 @@ export function SettingsDialog({
     null,
   );
 
+  const resetProviderForm = useCallback((): void => {
+    setProviderEditingId(null);
+    setProviderPresetId("");
+    setProviderForm(EMPTY_PROVIDER_DRAFT);
+    setProviderFieldErrors({});
+    setProviderLocalError(null);
+    setProviderFormOpen(false);
+    if (providerSecretInputRef.current !== null) {
+      providerSecretInputRef.current.value = "";
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open || activeSection !== "providers") {
+      resetProviderForm();
+    }
+  }, [open, activeSection, resetProviderForm]);
+
   useEffect(() => {
     const el = dialogRef.current;
     if (el === null || typeof window === "undefined") {
@@ -727,18 +746,6 @@ export function SettingsDialog({
     (preset) => preset.id === providerPresetId,
   );
 
-  const resetProviderForm = (): void => {
-    setProviderEditingId(null);
-    setProviderPresetId("");
-    setProviderForm(EMPTY_PROVIDER_DRAFT);
-    setProviderFieldErrors({});
-    setProviderLocalError(null);
-    setProviderFormOpen(false);
-    if (providerSecretInputRef.current !== null) {
-      providerSecretInputRef.current.value = "";
-    }
-  };
-
   const handleProviderPresetChange = (presetId: string): void => {
     setProviderPresetId(presetId);
     setProviderFieldErrors({});
@@ -767,6 +774,9 @@ export function SettingsDialog({
     setProviderFieldErrors({});
     setProviderLocalError(null);
     setProviderFormOpen(true);
+    if (providerSecretInputRef.current !== null) {
+      providerSecretInputRef.current.value = "";
+    }
   };
 
   const openEditProviderForm = (binding: LlmProviderBinding): void => {
@@ -890,6 +900,11 @@ export function SettingsDialog({
     [activeContributions, plugins],
   );
 
+  const handleRequestClose = (): void => {
+    resetProviderForm();
+    onClose();
+  };
+
   const hasNativeDialog = getKveriaBridge()?.openDialogPath !== undefined;
   const pendingConsentPlugin =
     pendingConsentPluginId !== null
@@ -906,11 +921,11 @@ export function SettingsDialog({
         data-testid="kveria-settings-dialog"
         onCancel={(event) => {
           event.preventDefault();
-          onClose();
+          handleRequestClose();
         }}
         onClose={() => {
           if (open) {
-            onClose();
+            handleRequestClose();
           }
         }}
         className="kveria-settings-dialog mx-auto my-auto h-[min(42rem,86vh)] w-full max-w-5xl overflow-hidden border p-0"
@@ -930,7 +945,7 @@ export function SettingsDialog({
           <button
             type="button"
             autoFocus
-            onClick={onClose}
+            onClick={handleRequestClose}
             className="kveria-btn min-h-7 min-w-6 px-3.5 py-1 text-xs font-semibold"
           >
             {t.settingsCloseButton}
