@@ -5,6 +5,14 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
+import { resolve, sep } from "node:path";
+import {
+  copyNodePtyRuntimeToDesktopDist,
+  resolveElectronBinary,
+  runNodePtyElectronSmoke,
+  validateNodePtyInstallation,
+  verifyNodePtyRuntimeLoad,
+} from "./node-pty-runtime.ts";
 
 const ROOT = import.meta.dir + "/..";
 
@@ -154,7 +162,7 @@ await bundleEntry(
   `${ROOT}/apps/desktop/electron/entry.ts`,
   `${ROOT}/apps/desktop/dist`,
   "node",
-  ["electron", "@kvcs/core", "node:sqlite", "bun:sqlite"],
+  ["electron", "@kvcs/core", "node-pty", "node:sqlite", "bun:sqlite"],
   "esm",
   "electron-main.mjs",
 );
@@ -211,6 +219,36 @@ if (existsSync(kvcsCoreSource)) {
     dereference: true,
     force: true,
   });
+}
+
+const nodePtyInstallation = validateNodePtyInstallation(ROOT);
+verifyNodePtyRuntimeLoad(ROOT);
+const stagedNodePtyDir = copyNodePtyRuntimeToDesktopDist(
+  ROOT,
+  nodePtyInstallation,
+);
+const electronBinary = resolveElectronBinary();
+if (electronBinary !== null) {
+  const smokeResult = runNodePtyElectronSmoke(
+    electronBinary,
+    `${ROOT}/apps/desktop/dist/electron-main.mjs`,
+  );
+  if (
+    !resolve(smokeResult.resolvedPath).startsWith(
+      `${resolve(stagedNodePtyDir)}${sep}`,
+    )
+  ) {
+    throw new Error(
+      `Electron resolved node-pty outside the staged desktop dist: ${smokeResult.resolvedPath}`,
+    );
+  }
+  console.log(
+    `Verified node-pty ${nodePtyInstallation.version} with Electron ${smokeResult.electronVersion} (N-API ${smokeResult.napiVersion}).`,
+  );
+} else {
+  console.log(
+    "Electron binary not found; staged node-pty native addon but skipped Electron runtime smoke check.",
+  );
 }
 
 console.log("Kveria monorepo build complete.");

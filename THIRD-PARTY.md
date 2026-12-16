@@ -5,6 +5,7 @@ Runtime dependencies shipped or consumed by `@kveria/*` packages:
 | Package         | Version  | License      | Purpose                                                                                        |
 | :-------------- | :------- | :----------- | :--------------------------------------------------------------------------------------------- |
 | `@kvcs/core`    | `0.0.2`  | `Apache-2.0` | Rust/WASM KVCS ledger engine, QCCE closure builder, TMS impact analyzer, and `doctor` verifier |
+| `node-pty`      | `1.1.0`  | `MIT`        | Native pseudo-terminal backend for the opt-in Agent Terminal drawer                            |
 | `react`         | `19.3.1` | `MIT`        | UI component runtime for `@kveria/desktop`                                                     |
 | `react-dom`     | `19.3.1` | `MIT`        | DOM renderer for `@kveria/desktop`                                                             |
 | `zustand`       | `5.1.0`  | `MIT`        | Lightweight reactive store for UI & multi-Vault state                                          |
