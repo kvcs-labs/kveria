@@ -87,6 +87,35 @@ export interface CompanionMarkdownOptions {
   readonly includeMachineOcrWhenVerified?: boolean;
 }
 
+/** Safe preview resolution status for a `kveria://anchor/...` citation link. */
+export type VisualAnchorPreviewKind = "image" | "comic" | "pdf" | "unavailable";
+
+/**
+ * Safe, renderer-consumable preview descriptor resolved from a
+ * `kveria://anchor/<doc_id>?page=...&bbox=...` citation link. Never contains
+ * arbitrary filesystem paths; media is served only via scoped `kveria-media://`
+ * URLs or sanitized raster data URLs.
+ */
+export interface VisualAnchorPreview {
+  readonly uri: string;
+  readonly docId: string;
+  readonly pageOrEntry: string;
+  readonly pageIndex: number;
+  readonly normalizedBbox: VisualAnnotationBbox;
+  readonly anchorId?: string;
+  readonly kind: VisualAnchorPreviewKind;
+  readonly mimeType?: string;
+  readonly mediaUrl?: string;
+  readonly previewDataUrl?: string;
+  readonly imageWidth?: number;
+  readonly imageHeight?: number;
+  readonly sourceLabel?: string;
+  readonly marginNote?: string;
+  readonly ocrText?: string;
+  readonly ocrProvenance?: VisualAnnotationOcrProvenance;
+  readonly reason?: string;
+}
+
 const KVERIA_ANCHOR_PREFIX = "kveria://anchor/";
 const MAX_KVERIA_ANCHOR_URI_LENGTH = 4096;
 const SAFE_DOC_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
@@ -227,6 +256,53 @@ export function normalizePageOrEntry(pageOrEntry: string | number): string {
     throw new Error("pageOrEntry must be non-empty.");
   }
   return normalized;
+}
+
+/**
+ * Converts a `pageOrEntry` descriptor (`"1"`, `"0"`, or archive entry name such
+ * as `"pages/003.png"`) into a zero-based page index. Numeric positive values
+ * are treated as 1-based page numbers; trailing digits in entry names are used
+ * as a fallback.
+ *
+ * @param pageOrEntry 0-based/1-based page descriptor or archive entry name.
+ * @returns Non-negative zero-based page index.
+ */
+export function parsePageOrEntryIndex(pageOrEntry: string | number): number {
+  const normalized = normalizePageOrEntry(pageOrEntry);
+  if (NON_NEGATIVE_INT_RE.test(normalized)) {
+    const parsed = Number.parseInt(normalized, 10);
+    return parsed === 0 ? 0 : Math.max(0, parsed - 1);
+  }
+  let digitScan = normalized;
+  const lastDot = digitScan.lastIndexOf(".");
+  if (lastDot > 0 && lastDot < digitScan.length - 1) {
+    const suffix = digitScan.slice(lastDot + 1);
+    let suffixIsDigits = true;
+    for (let i = 0; i < suffix.length; i += 1) {
+      const code = suffix.charCodeAt(i);
+      if (code < 0x30 || code > 0x39) {
+        suffixIsDigits = false;
+        break;
+      }
+    }
+    if (!suffixIsDigits) {
+      digitScan = digitScan.slice(0, lastDot);
+    }
+  }
+  const end = digitScan.length;
+  let start = end;
+  while (start > 0) {
+    const code = digitScan.charCodeAt(start - 1);
+    if (code < 0x30 || code > 0x39) {
+      break;
+    }
+    start -= 1;
+  }
+  if (start < end) {
+    const parsed = Number.parseInt(digitScan.slice(start, end), 10);
+    return parsed === 0 ? 0 : Math.max(0, parsed - 1);
+  }
+  return 0;
 }
 
 /**

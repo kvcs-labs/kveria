@@ -62,6 +62,10 @@ import type {
   QuickstartVaultRequest,
   ReconcileVaultResult,
   RelocateVaultSourceResult,
+  VisualAnchorPreview,
+  VaultAnnotationMutationResult,
+  VaultApplyMachineOcrRequest,
+  VaultApplyUserOcrCorrectionRequest,
   VaultAttachSourceRequest,
   VaultAttachSourceResult,
   VaultCreateFolderRequest,
@@ -70,8 +74,11 @@ import type {
   VaultCreateNoteResult,
   VaultCreateRequest,
   VaultCreateResult,
+  VaultDeleteAnnotationRequest,
   VaultDetachSourceRequest,
   VaultDetachSourceResult,
+  VaultExportCompanionNoteRequest,
+  VaultExportCompanionNoteResult,
   VaultExternalChangeEvent,
   VaultFindUnusedAttachmentsRequest,
   VaultFindUnusedAttachmentsResult,
@@ -87,12 +94,17 @@ import type {
   VaultMoveItemResult,
   VaultOpenRequest,
   VaultOpenResult,
+  VaultReadAnnotationsRequest,
+  VaultReadAnnotationsResult,
   VaultReadNoteRequest,
   VaultReadNoteResult,
+  VaultReadVisualDocumentRequest,
+  VaultReadVisualDocumentResult,
   VaultReconcileRequest,
   VaultRelocateSourceRequest,
   VaultRenameItemRequest,
   VaultRenameItemResult,
+  VaultResolveAnchorPreviewRequest,
   VaultSaveAttachmentRequest,
   VaultSaveAttachmentResult,
   VaultSaveNoteRequest,
@@ -106,6 +118,7 @@ import type {
   VaultUpdateAttachmentSettingsRequest,
   VaultUpdateAttachmentSettingsResult,
   VaultUpdateSettingsRequest,
+  VaultUpsertAnnotationRequest,
   VaultUpdateSettingsResult,
   VaultWatcherStatusEvent,
   WindowControlActionResult,
@@ -187,6 +200,30 @@ export interface KveriaPreloadApi {
   updateVaultAttachmentSettings(
     request: VaultUpdateAttachmentSettingsRequest,
   ): Promise<VaultUpdateAttachmentSettingsResult>;
+  readVisualDocument(
+    request: VaultReadVisualDocumentRequest,
+  ): Promise<VaultReadVisualDocumentResult>;
+  readAnnotations(
+    request: VaultReadAnnotationsRequest,
+  ): Promise<VaultReadAnnotationsResult>;
+  upsertAnnotation(
+    request: VaultUpsertAnnotationRequest,
+  ): Promise<VaultAnnotationMutationResult>;
+  applyUserOcrCorrection(
+    request: VaultApplyUserOcrCorrectionRequest,
+  ): Promise<VaultAnnotationMutationResult>;
+  applyMachineOcr(
+    request: VaultApplyMachineOcrRequest,
+  ): Promise<VaultAnnotationMutationResult>;
+  deleteAnnotation(
+    request: VaultDeleteAnnotationRequest,
+  ): Promise<VaultAnnotationMutationResult>;
+  exportCompanionNote(
+    request: VaultExportCompanionNoteRequest,
+  ): Promise<VaultExportCompanionNoteResult>;
+  resolveAnchorPreview(
+    request: VaultResolveAnchorPreviewRequest,
+  ): Promise<VisualAnchorPreview>;
   vaultGrep(request: VaultGrepRequest): Promise<VaultGrepResponse>;
   projectGraph(request?: GraphProjectRequest): Promise<GraphProjectResponse>;
   queryQcce(request: QcceQueryRequest): Promise<QcceQueryResponse>;
@@ -405,6 +442,46 @@ export function createKveriaPreloadApi(
     updateVaultAttachmentSettings: (request) =>
       invokeChannel<VaultUpdateAttachmentSettingsResult>(
         IPC_CHANNELS.vaultUpdateAttachmentSettings,
+        request,
+      ),
+    readVisualDocument: (request) =>
+      invokeChannel<VaultReadVisualDocumentResult>(
+        IPC_CHANNELS.vaultReadVisualDocument,
+        request,
+      ),
+    readAnnotations: (request) =>
+      invokeChannel<VaultReadAnnotationsResult>(
+        IPC_CHANNELS.vaultReadAnnotations,
+        request,
+      ),
+    upsertAnnotation: (request) =>
+      invokeChannel<VaultAnnotationMutationResult>(
+        IPC_CHANNELS.vaultUpsertAnnotation,
+        request,
+      ),
+    applyUserOcrCorrection: (request) =>
+      invokeChannel<VaultAnnotationMutationResult>(
+        IPC_CHANNELS.vaultApplyUserOcrCorrection,
+        request,
+      ),
+    applyMachineOcr: (request) =>
+      invokeChannel<VaultAnnotationMutationResult>(
+        IPC_CHANNELS.vaultApplyMachineOcr,
+        request,
+      ),
+    deleteAnnotation: (request) =>
+      invokeChannel<VaultAnnotationMutationResult>(
+        IPC_CHANNELS.vaultDeleteAnnotation,
+        request,
+      ),
+    exportCompanionNote: (request) =>
+      invokeChannel<VaultExportCompanionNoteResult>(
+        IPC_CHANNELS.vaultExportCompanionNote,
+        request,
+      ),
+    resolveAnchorPreview: (request) =>
+      invokeChannel<VisualAnchorPreview>(
+        IPC_CHANNELS.vaultResolveAnchorPreview,
         request,
       ),
     vaultGrep: (request) =>

@@ -1813,6 +1813,12 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                                   rawSrc,
                                 )
                               }
+                              resolveAnchorPreview={(uri) =>
+                                state.resolveAnchorPreview(uri)
+                              }
+                              onJumpToAnchor={(uri) => {
+                                void state.jumpToVisualAnchorUri(uri);
+                              }}
                               onChange={(nextText) =>
                                 state.setNoteBufferText(
                                   tab.notePath ?? state.activeNotePath,
@@ -1892,8 +1898,11 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                         <h1 className="sr-only">{t("appTitle")}</h1>
                         <MultimodalReader
                           locale={state.locale}
+                          docId={state.readerDocId ?? undefined}
+                          sourcePath={state.readerSourcePath ?? undefined}
                           pages={state.readerPages}
                           anchors={state.readerAnchors}
+                          annotations={state.readerAnnotations}
                           bookmarks={state.readerBookmarks}
                           currentPage={state.readerCurrentPage}
                           zoomPercent={state.readerZoomPercent}
@@ -1901,6 +1910,8 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                           twoPageSpread={state.readerTwoPageSpread}
                           activeVisualAnchorId={state.activeVisualAnchorId}
                           errorMessage={state.readerErrorMessage}
+                          notice={state.readerNotice}
+                          pendingHighlight={state.readerPendingHighlight}
                           onPageChange={(page) =>
                             state.setReaderCurrentPage(page)
                           }
@@ -1923,6 +1934,36 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                           onJumpToBookmark={(bm) =>
                             state.jumpToVisualBookmark(bm.id)
                           }
+                          onSaveAnnotation={async (input) => {
+                            await state.saveReaderAnnotation(input);
+                          }}
+                          onDeleteAnnotation={async (anchorId) => {
+                            await state.deleteReaderAnnotation(anchorId);
+                          }}
+                          onApplyUserOcrCorrection={async (
+                            anchorId,
+                            userCorrectedText,
+                          ) => {
+                            await state.applyReaderUserOcrCorrection(
+                              anchorId,
+                              userCorrectedText,
+                            );
+                          }}
+                          onApplyMachineOcr={async (
+                            anchorId,
+                            machineOcrText,
+                          ) => {
+                            await state.applyReaderMachineOcr(
+                              anchorId,
+                              machineOcrText,
+                            );
+                          }}
+                          onExportCompanionNote={async (options) => {
+                            await state.exportReaderCompanionNote(options);
+                          }}
+                          onCopyAnchorLink={async (uri) => {
+                            await state.copyReaderAnchorLink(uri);
+                          }}
                         />
                       </>
                     );
@@ -2901,6 +2942,12 @@ export function FloatingWindowShell({
                   resolveImageUrl={(rawSrc) =>
                     state.resolveEditorImageUrl(floatingNotePath, rawSrc)
                   }
+                  resolveAnchorPreview={(uri) =>
+                    state.resolveAnchorPreview(uri)
+                  }
+                  onJumpToAnchor={(uri) => {
+                    void state.jumpToVisualAnchorUri(uri);
+                  }}
                   onChange={(nextText) =>
                     state.setNoteBufferText(floatingNotePath, nextText)
                   }
@@ -2951,8 +2998,11 @@ export function FloatingWindowShell({
         {params.panel === "reader" && (
           <MultimodalReader
             locale={state.locale}
+            docId={state.readerDocId ?? undefined}
+            sourcePath={state.readerSourcePath ?? undefined}
             pages={state.readerPages}
             anchors={state.readerAnchors}
+            annotations={state.readerAnnotations}
             bookmarks={state.readerBookmarks}
             currentPage={state.readerCurrentPage}
             zoomPercent={state.readerZoomPercent}
@@ -2960,6 +3010,8 @@ export function FloatingWindowShell({
             twoPageSpread={state.readerTwoPageSpread}
             activeVisualAnchorId={state.activeVisualAnchorId}
             errorMessage={state.readerErrorMessage}
+            notice={state.readerNotice}
+            pendingHighlight={state.readerPendingHighlight}
             onPageChange={(page) => state.setReaderCurrentPage(page)}
             onZoomChange={(zoom) => state.setReaderZoomPercent(zoom)}
             onDirectionChange={(dir) => state.setReaderDirection(dir)}
@@ -2972,6 +3024,27 @@ export function FloatingWindowShell({
             onAddBookmark={(bm) => state.addVisualBookmark(bm)}
             onRemoveBookmark={(bmId) => state.removeVisualBookmark(bmId)}
             onJumpToBookmark={(bm) => state.jumpToVisualBookmark(bm.id)}
+            onSaveAnnotation={async (input) => {
+              await state.saveReaderAnnotation(input);
+            }}
+            onDeleteAnnotation={async (anchorId) => {
+              await state.deleteReaderAnnotation(anchorId);
+            }}
+            onApplyUserOcrCorrection={async (anchorId, userCorrectedText) => {
+              await state.applyReaderUserOcrCorrection(
+                anchorId,
+                userCorrectedText,
+              );
+            }}
+            onApplyMachineOcr={async (anchorId, machineOcrText) => {
+              await state.applyReaderMachineOcr(anchorId, machineOcrText);
+            }}
+            onExportCompanionNote={async (options) => {
+              await state.exportReaderCompanionNote(options);
+            }}
+            onCopyAnchorLink={async (uri) => {
+              await state.copyReaderAnchorLink(uri);
+            }}
           />
         )}
         {params.panel === "evidence" && (

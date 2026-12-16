@@ -1,5 +1,13 @@
 export { DEMO_READER_ANCHORS, DEMO_READER_PAGES } from "./demo-sample.ts";
 export {
+  buildReaderAnchorFromAnnotation,
+  computeNormalizedSelectionBbox,
+  getAnnotationDisplayExcerpt,
+  mergeAnnotationsIntoReaderAnchors,
+  normalizeBboxToTuple,
+  resolveReaderPageIndex,
+} from "./annotations.ts";
+export {
   DEFAULT_MAX_ARCHIVE_ENTRIES,
   DEFAULT_MAX_COMPRESSION_RATIO,
   DEFAULT_MAX_UNCOMPRESSED_BYTES,
