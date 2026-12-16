@@ -1321,6 +1321,7 @@ describe("Workbench UX (VaultExplorer, EvidenceInspector, RecoveryBar, SettingsD
       "editor",
       "hotkeys",
       "privacy",
+      "providers",
       "plugins",
       "hardware",
     ] as const;

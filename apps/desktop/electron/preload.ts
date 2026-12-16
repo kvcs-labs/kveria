@@ -15,6 +15,12 @@ import type {
   CompleteOnboardingDiskResult,
   ContextInspectSessionRequest,
   ContextInspectSessionResult,
+  CredentialDeleteRequest,
+  CredentialDeleteResult,
+  CredentialListRequest,
+  CredentialListResult,
+  CredentialStoreRequest,
+  CredentialStoreResult,
   ContextInspectSnapshotRequest,
   ContextInspectSnapshotResult,
   ContextRollbackRevisionRequest,
@@ -253,6 +259,15 @@ export interface KveriaPreloadApi {
   openDialogPath(request: DialogOpenPathRequest): Promise<DialogOpenPathResult>;
   getProfile(request?: ProfileGetRequest): Promise<ProfileGetResult>;
   updateProfile(request: ProfileUpdateRequest): Promise<ProfileUpdateResult>;
+  storeCredential(
+    request: CredentialStoreRequest,
+  ): Promise<CredentialStoreResult>;
+  deleteCredential(
+    request: CredentialDeleteRequest,
+  ): Promise<CredentialDeleteResult>;
+  listCredentials(
+    request?: CredentialListRequest,
+  ): Promise<CredentialListResult>;
   openPty(request: PtyOpenRequest): Promise<PtyOpenResult>;
   writePty(request: PtyWriteRequest): Promise<void>;
   resizePty(request: PtyResizeRequest): Promise<void>;
@@ -536,6 +551,18 @@ export function createKveriaPreloadApi(
       invokeChannel<ProfileGetResult>(IPC_CHANNELS.profileGet, request),
     updateProfile: (request) =>
       invokeChannel<ProfileUpdateResult>(IPC_CHANNELS.profileUpdate, request),
+    storeCredential: (request) =>
+      invokeChannel<CredentialStoreResult>(
+        IPC_CHANNELS.credentialStore,
+        request,
+      ),
+    deleteCredential: (request) =>
+      invokeChannel<CredentialDeleteResult>(
+        IPC_CHANNELS.credentialDelete,
+        request,
+      ),
+    listCredentials: (request) =>
+      invokeChannel<CredentialListResult>(IPC_CHANNELS.credentialList, request),
     openPty: (request) =>
       invokeChannel<PtyOpenResult>(IPC_CHANNELS.ptyOpen, request),
     writePty: (request) => invokeChannel<void>(IPC_CHANNELS.ptyWrite, request),

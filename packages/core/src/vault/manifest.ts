@@ -272,11 +272,18 @@ export interface VaultManifest {
 
 /** Default LLM provider descriptor stored inside a user profile. */
 export interface LlmProviderBinding {
+  /** Stable provider identifier referenced by `activeProviderId`. */
   readonly id: string;
+  /** Provider origin (`builtin` or plugin-contributed `plugin` binding). */
   readonly kind: "builtin" | "plugin";
+  /** Optional non-sensitive display label. */
+  readonly label?: string;
+  /** Model identifier requested from the endpoint. */
   readonly modelId: string;
+  /** OpenAI-compatible HTTP(S) endpoint base URL. */
   readonly endpointUrl: string;
-  readonly credentialKeyRef: string;
+  /** Opaque OS keychain credential reference (never a raw secret). */
+  readonly credentialKeyRef?: string;
 }
 
 /** User profile document persisted under `$KVERIA_CONFIG_PATH/profiles/<id>/profile.json`. */
@@ -1092,6 +1099,82 @@ function normalizeOptionalActiveVaultPath(raw: unknown): string | undefined {
   return trimmed;
 }
 
+const PROVIDER_BINDING_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
+const CREDENTIAL_KEY_REF_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
+
+function normalizeProviderBindings(raw: unknown): LlmProviderBinding[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const out: LlmProviderBinding[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (!isPlainRecord(entry)) {
+      continue;
+    }
+    const id = typeof entry.id === "string" ? entry.id.trim() : "";
+    if (!PROVIDER_BINDING_ID_RE.test(id) || seen.has(id)) {
+      continue;
+    }
+    const kind = entry.kind === "plugin" ? "plugin" : "builtin";
+    const modelId =
+      typeof entry.modelId === "string" ? entry.modelId.trim() : "";
+    const endpointUrl =
+      typeof entry.endpointUrl === "string" ? entry.endpointUrl.trim() : "";
+    const hasControlChars = (value: string): boolean => {
+      for (let i = 0; i < value.length; i += 1) {
+        const code = value.charCodeAt(i);
+        if (code <= 0x1f || code === 0x7f) {
+          return true;
+        }
+      }
+      return false;
+    };
+    if (
+      modelId.length === 0 ||
+      hasControlChars(modelId) ||
+      endpointUrl.length === 0 ||
+      hasControlChars(endpointUrl)
+    ) {
+      continue;
+    }
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(endpointUrl);
+    } catch {
+      continue;
+    }
+    if (
+      (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") ||
+      parsedUrl.username.length > 0 ||
+      parsedUrl.password.length > 0
+    ) {
+      continue;
+    }
+    const label =
+      typeof entry.label === "string" &&
+      entry.label.trim().length > 0 &&
+      !hasControlChars(entry.label)
+        ? entry.label.trim().slice(0, 80)
+        : undefined;
+    const credentialKeyRef =
+      typeof entry.credentialKeyRef === "string" &&
+      CREDENTIAL_KEY_REF_RE.test(entry.credentialKeyRef.trim())
+        ? entry.credentialKeyRef.trim()
+        : undefined;
+    seen.add(id);
+    out.push({
+      id,
+      kind,
+      ...(label !== undefined ? { label } : {}),
+      modelId,
+      endpointUrl,
+      ...(credentialKeyRef !== undefined ? { credentialKeyRef } : {}),
+    });
+  }
+  return out;
+}
+
 /**
  * Normalizes a parsed or partial `ProfileConfig` object, backfilling default
  * appearance, editor behavior, hardware acceleration, air-gap flags, and the
@@ -1124,11 +1207,7 @@ export function normalizeProfileConfig(raw: unknown): ProfileConfig {
         .filter((item) => item.length > 0 && !item.includes("\0"))
     : [];
 
-  const providers: LlmProviderBinding[] = Array.isArray(raw.providers)
-    ? (raw.providers.filter((entry) =>
-        isPlainRecord(entry),
-      ) as unknown as LlmProviderBinding[])
-    : [];
+  const providers = normalizeProviderBindings(raw.providers);
 
   const keymapOverrides: Record<string, string> = {};
   if (isPlainRecord(raw.keymapOverrides)) {

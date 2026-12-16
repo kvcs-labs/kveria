@@ -28,6 +28,13 @@ interface RecordedBridgeState {
   readonly ptyCloses: Array<{ readonly sessionId: string }>;
   readonly ptyApprovals: Array<{ readonly approved: boolean }>;
   readonly profileUpdates: Array<Record<string, unknown>>;
+  readonly credentialRequests: Array<{
+    readonly keyRef: string;
+    readonly secretLength: number;
+    readonly providerId?: string;
+    readonly label?: string;
+  }>;
+  readonly credentialDeletes: Array<string>;
   readonly popouts: Array<{
     readonly panel: string;
     readonly title: string;
@@ -82,9 +89,25 @@ async function installDeterministicKveriaBridge(
       ptyCloses: [],
       ptyApprovals: [],
       profileUpdates: [],
+      credentialRequests: [],
+      credentialDeletes: [],
       popouts: [],
       windowActions: [],
     };
+
+    const storedCredentials = new Map<
+      string,
+      {
+        readonly keyRef: string;
+        readonly profileId: string;
+        readonly providerId?: string;
+        readonly headerName: string;
+        readonly scheme: "Bearer" | "Raw";
+        readonly label?: string;
+        readonly createdAt: string;
+        readonly updatedAt: string;
+      }
+    >();
 
     const bridge = {
       relocateVaultSource(request: {
@@ -173,6 +196,45 @@ async function installDeterministicKveriaBridge(
       updateProfile(request: Record<string, unknown>) {
         mockLog.profileUpdates.push(request);
         return Promise.resolve({ profile: request });
+      },
+      storeCredential(request: {
+        readonly keyRef: string;
+        readonly secret: string;
+        readonly providerId?: string;
+        readonly label?: string;
+        readonly headerName?: string;
+        readonly scheme?: "Bearer" | "Raw";
+      }) {
+        mockLog.credentialRequests.push({
+          keyRef: request.keyRef,
+          secretLength: request.secret.length,
+          ...(request.providerId !== undefined
+            ? { providerId: request.providerId }
+            : {}),
+          ...(request.label !== undefined ? { label: request.label } : {}),
+        });
+        const entry = {
+          keyRef: request.keyRef,
+          profileId: "default",
+          ...(request.providerId !== undefined
+            ? { providerId: request.providerId }
+            : {}),
+          headerName: request.headerName ?? "Authorization",
+          scheme: request.scheme ?? "Bearer",
+          ...(request.label !== undefined ? { label: request.label } : {}),
+          createdAt: "2026-12-16T00:00:00.000Z",
+          updatedAt: "2026-12-16T00:00:00.000Z",
+        };
+        storedCredentials.set(request.keyRef, entry);
+        return Promise.resolve({ entry });
+      },
+      deleteCredential(request: { readonly keyRef: string }) {
+        const deleted = storedCredentials.delete(request.keyRef);
+        mockLog.credentialDeletes.push(request.keyRef);
+        return Promise.resolve({ keyRef: request.keyRef, deleted });
+      },
+      listCredentials() {
+        return Promise.resolve({ entries: [...storedCredentials.values()] });
       },
       popoutPanel(request: {
         readonly panel: string;
@@ -3652,6 +3714,224 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     await expect(
       page.getByTestId("kveria-agent-plugin-provider-badge"),
     ).toContainText("Format & Local LLM Suite");
+
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
+  test("KVR-0071 Settings -> AI Providers adds/edits/removes bindings, stores only key refs, enforces Air-Gap, and drives Agent Chat selection", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page);
+    await completeOnboardingToQuickstart(page);
+    const secret = "dummy-credential-value-for-e2e";
+
+    await page.getByRole("button", { name: "Settings & Plugins" }).click();
+    const dialog = page.getByTestId("kveria-settings-dialog");
+    await expect(dialog).toBeVisible();
+    await dialog.getByTestId("kveria-settings-nav-providers").click();
+    const section = dialog.getByTestId("kveria-settings-section-providers");
+    await expect(section).toBeVisible();
+    await expect(
+      section.getByRole("heading", { name: "AI Providers" }),
+    ).toBeVisible();
+    await expect(
+      section.getByTestId("kveria-provider-empty-state"),
+    ).toBeVisible();
+    await expect(
+      section.getByTestId("kveria-active-provider-select"),
+    ).toBeDisabled();
+
+    // Add a local Ollama-style provider with a stored keychain reference.
+    await section.getByTestId("kveria-provider-add-button").click();
+    const form = section.getByTestId("kveria-provider-form");
+    await expect(form).toBeVisible();
+    await expect(section.getByLabel("Provider Kind")).toBeVisible();
+    await section.getByTestId("kveria-provider-id-input").fill("local-ollama");
+    await section
+      .getByTestId("kveria-provider-label-input")
+      .fill("Local Ollama");
+    await section
+      .getByTestId("kveria-provider-endpoint-input")
+      .fill("http://127.0.0.1:11434/v1");
+    await section
+      .getByTestId("kveria-provider-model-input")
+      .fill("qwen2.5-coder");
+    await section
+      .getByTestId("kveria-provider-credential-ref-input")
+      .fill("kveria.provider.default.local-ollama");
+    await expect(
+      section.getByTestId("kveria-provider-tier-badge"),
+    ).toContainText("Local-only");
+    await section.getByTestId("kveria-provider-secret-input").fill(secret);
+    await section.getByTestId("kveria-provider-save-button").click();
+    const localEntry = section.getByTestId(
+      "kveria-provider-entry-local-ollama",
+    );
+    await expect(localEntry).toBeVisible();
+    await expect(localEntry).toContainText("Local Ollama");
+    await expect(localEntry).toContainText("Local-only");
+    await expect(localEntry).toContainText("qwen2.5-coder");
+    await expect(
+      section.getByTestId("kveria-provider-active-badge-local-ollama"),
+    ).toBeVisible();
+    await expect(
+      section.getByTestId("kveria-provider-credential-status-local-ollama"),
+    ).toContainText("Key stored in OS keychain");
+    await expect(section.getByTestId("kveria-provider-form")).toHaveCount(0);
+    await expect(
+      section.getByTestId("kveria-provider-secret-input"),
+    ).toHaveCount(0);
+
+    // Edit the provider's label and model.
+    await section.getByTestId("kveria-provider-edit-local-ollama").click();
+    await section
+      .getByTestId("kveria-provider-label-input")
+      .fill("Local Ollama Fast");
+    await section.getByTestId("kveria-provider-model-input").fill("qwen3:8b");
+    await section.getByTestId("kveria-provider-save-button").click();
+    await expect(localEntry).toContainText("Local Ollama Fast");
+    await expect(localEntry).toContainText("qwen3:8b");
+
+    // Add a cloud provider; adding makes it active.
+    await section.getByTestId("kveria-provider-add-button").click();
+    await section.getByTestId("kveria-provider-id-input").fill("cloud-openai");
+    await section
+      .getByTestId("kveria-provider-label-input")
+      .fill("Cloud OpenAI");
+    await section
+      .getByTestId("kveria-provider-endpoint-input")
+      .fill("https://api.example.com/v1");
+    await section.getByTestId("kveria-provider-model-input").fill("gpt-4.1");
+    await expect(
+      section.getByTestId("kveria-provider-tier-badge"),
+    ).toContainText("Cloud");
+    await section.getByTestId("kveria-provider-save-button").click();
+    const cloudEntry = section.getByTestId(
+      "kveria-provider-entry-cloud-openai",
+    );
+    await expect(cloudEntry).toBeVisible();
+    await expect(
+      section.getByTestId("kveria-provider-active-badge-cloud-openai"),
+    ).toBeVisible();
+
+    // Switch active provider back to local.
+    await section.getByTestId("kveria-provider-activate-local-ollama").click();
+    await expect(
+      section.getByTestId("kveria-provider-active-badge-local-ollama"),
+    ).toBeVisible();
+    await expect(
+      section.getByTestId("kveria-provider-active-badge-cloud-openai"),
+    ).toHaveCount(0);
+
+    // Agent Chat provider selector reflects the active profile provider.
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(dialog).not.toBeVisible();
+    await page.keyboard.press("Control+Shift+P");
+    const palette = page.getByTestId("kveria-command-palette");
+    await palette.getByRole("searchbox").fill("Switch to Agent Multiplexer");
+    await page.keyboard.press("Enter");
+    const agentProviderSelect = page.getByTestId(
+      "kveria-agent-provider-select",
+    );
+    await expect(agentProviderSelect).toHaveValue("local-ollama");
+
+    // Enable Air-Gap and verify cloud provider blocking inline.
+    await page.getByTestId("kveria-ribbon-settings").click();
+    const dialogAgain = page.getByTestId("kveria-settings-dialog");
+    await dialogAgain.getByTestId("kveria-settings-nav-privacy").click();
+    await dialogAgain
+      .getByRole("switch", { name: "Air-Gapped / Intranet-Only Mode" })
+      .click();
+    await expect(dialogAgain.getByTestId("kveria-airgap-notice")).toBeVisible();
+    await dialogAgain.getByTestId("kveria-settings-nav-providers").click();
+    const sectionAgain = dialogAgain.getByTestId(
+      "kveria-settings-section-providers",
+    );
+    await expect(
+      sectionAgain.getByTestId("kveria-providers-airgap-notice"),
+    ).toBeVisible();
+    await expect(
+      sectionAgain.getByTestId("kveria-provider-airgap-block-cloud-openai"),
+    ).toContainText("Cloud providers are blocked");
+
+    // Attempting to activate cloud under Air-Gap fails with an inline error.
+    await sectionAgain
+      .getByTestId("kveria-provider-activate-cloud-openai")
+      .click();
+    await expect(
+      sectionAgain.getByTestId("kveria-provider-error"),
+    ).toContainText("Air-Gapped");
+    await expect(
+      sectionAgain.getByTestId("kveria-provider-active-badge-local-ollama"),
+    ).toBeVisible();
+
+    // Adding a cloud provider under Air-Gap fails inline and keeps the form open.
+    await sectionAgain.getByTestId("kveria-provider-add-button").click();
+    await sectionAgain
+      .getByTestId("kveria-provider-id-input")
+      .fill("cloud-blocked");
+    await sectionAgain
+      .getByTestId("kveria-provider-endpoint-input")
+      .fill("https://api.example.com/v1");
+    await sectionAgain
+      .getByTestId("kveria-provider-model-input")
+      .fill("gpt-4.1");
+    await sectionAgain.getByTestId("kveria-provider-save-button").click();
+    await expect(
+      sectionAgain.getByTestId("kveria-provider-error-airgap"),
+    ).toContainText("Cloud providers are blocked");
+    await expect(
+      sectionAgain.getByTestId("kveria-provider-form"),
+    ).toBeVisible();
+    await sectionAgain.getByTestId("kveria-provider-cancel-button").click();
+
+    // Delete stored credential reference and remove both providers.
+    await sectionAgain
+      .getByTestId("kveria-provider-delete-credential-local-ollama")
+      .click();
+    await expect(
+      sectionAgain.getByTestId(
+        "kveria-provider-credential-status-local-ollama",
+      ),
+    ).toContainText("Key not stored in OS keychain");
+    await sectionAgain
+      .getByTestId("kveria-provider-remove-cloud-openai")
+      .click();
+    await expect(
+      sectionAgain.getByTestId("kveria-provider-entry-cloud-openai"),
+    ).toHaveCount(0);
+    await sectionAgain
+      .getByTestId("kveria-provider-remove-local-ollama")
+      .click();
+    await expect(
+      sectionAgain.getByTestId("kveria-provider-empty-state"),
+    ).toBeVisible();
+
+    const mockLog = await readMockLog(page);
+    expect(mockLog.credentialRequests).toHaveLength(1);
+    expect(mockLog.credentialRequests[0]).toMatchObject({
+      keyRef: "kveria.provider.default.local-ollama",
+      secretLength: secret.length,
+      providerId: "local-ollama",
+    });
+    expect(mockLog.credentialDeletes).toEqual([
+      "kveria.provider.default.local-ollama",
+    ]);
+    const profileUpdatesJson = JSON.stringify(mockLog.profileUpdates);
+    expect(profileUpdatesJson).not.toContain(secret);
+    expect(profileUpdatesJson).not.toContain('"secret"');
+    expect(profileUpdatesJson).not.toContain('"apiKey"');
+    expect(JSON.stringify(mockLog)).not.toContain(secret);
+    expect(mockLog.profileUpdates.length).toBeGreaterThanOrEqual(4);
+    const lastUpdate = mockLog.profileUpdates[
+      mockLog.profileUpdates.length - 1
+    ] as {
+      readonly providers?: readonly unknown[];
+      readonly activeProviderId?: string | null;
+    };
+    expect(lastUpdate.providers).toEqual([]);
+    expect(lastUpdate.activeProviderId).toBeNull();
 
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);

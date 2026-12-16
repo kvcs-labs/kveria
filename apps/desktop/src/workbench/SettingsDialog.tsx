@@ -18,6 +18,7 @@ import {
   type FindUnusedVaultAttachmentsResult,
   type InterfaceDensity,
   type LineWidthMode,
+  type LlmProviderBinding,
   type LocaleId,
   type MotionSpeedMode,
   type PresetAccentSeedId,
@@ -46,13 +47,18 @@ import {
   IconKeyboard,
   IconPalette,
   IconPlug,
+  IconPlus,
   IconShield,
+  IconSparkles,
+  IconTrash,
 } from "./Icons.tsx";
 import { PluginConsentDialog } from "./PluginConsentDialog.tsx";
 import {
   getKveriaBridge,
   type ActivePluginContributionsUi,
   type AgentRuntimePreference,
+  type CredentialMetadataUi,
+  type CredentialStoreRequestUi,
   type GpuStatusSummary,
   type InstalledPluginEntry,
   type PluginActivationStatus,
@@ -60,6 +66,35 @@ import {
   type PrivacyCostSettings,
   type SettingsSectionId,
 } from "./types.ts";
+import {
+  classifyProviderEndpointForUi,
+  describePluginProviderVisibility,
+  getProviderDisplayLabel,
+  validateProviderBindingDraft,
+  type ProviderBindingDraft,
+  type ProviderDraftField,
+  type ProviderValidationErrorCode,
+} from "./provider-helpers.ts";
+
+const EMPTY_PROVIDER_DRAFT: ProviderBindingDraft = {
+  id: "",
+  label: "",
+  kind: "builtin",
+  modelId: "",
+  endpointUrl: "",
+  credentialKeyRef: "",
+};
+
+function buildSuggestedPluginProviderId(
+  pluginId: string,
+  providerId: string,
+): string {
+  const raw = `${pluginId}.${providerId}`
+    .replace(/[^a-zA-Z0-9._:-]+/g, "-")
+    .replace(/^[^a-zA-Z0-9]+/, "")
+    .slice(0, 64);
+  return raw.length > 0 ? raw : "plugin-provider";
+}
 
 /** Props accepted by `SettingsDialog`. */
 export interface SettingsDialogProps {
@@ -110,6 +145,27 @@ export interface SettingsDialogProps {
   readonly onToggleHardwareAcceleration: (enabled: boolean) => void;
   readonly onRunVaultDoctor: () => void;
   readonly onUpdatePrivacyCost: (patch: Partial<PrivacyCostSettings>) => void;
+  readonly providers?: readonly LlmProviderBinding[];
+  readonly activeProviderId?: string | null;
+  readonly credentialRefs?: readonly CredentialMetadataUi[];
+  readonly providerNotice?: string | null;
+  readonly providerError?: string | null;
+  readonly onSaveProvider?: (
+    binding: LlmProviderBinding,
+    options?: {
+      readonly previousId?: string | null;
+      readonly makeActive?: boolean;
+    },
+  ) => Promise<boolean> | void;
+  readonly onRemoveProvider?: (providerId: string) => Promise<boolean> | void;
+  readonly onSelectActiveProvider?: (
+    providerId: string,
+  ) => Promise<boolean> | void;
+  readonly onStoreCredential?: (
+    input: CredentialStoreRequestUi,
+  ) => Promise<boolean> | void;
+  readonly onDeleteCredential?: (keyRef: string) => Promise<boolean> | void;
+  readonly onClearProviderFeedback?: () => void;
   readonly onTogglePlugin: (pluginId: string) => void;
   readonly onTogglePluginVault?: (
     pluginId: string,
@@ -249,14 +305,15 @@ function getActivationStatusBadgeMeta(
 }
 
 /**
- * Material Design 3 sidebar-tabbed native modal `<dialog>` housing 6 organized
+ * Material Design 3 sidebar-tabbed native modal `<dialog>` housing 7 organized
  * customization & governance sections (Obsidian-style single-pane rendering):
  * 1. Appearance & Fonts
  * 2. Editor & Files
  * 3. Hotkeys (backed by `@kveria/core` conflict detection)
  * 4. Privacy, Cost & AI
- * 5. Plugins (.kvpkg with native Electron picker fallback)
- * 6. Hardware & Diagnostics (live `GpuStatusSummary`, GPU toggle, Vault Doctor)
+ * 5. AI Providers (profile provider bindings, credentials, plugin providers)
+ * 6. Plugins (.kvpkg with native Electron picker fallback)
+ * 7. Hardware & Diagnostics (live `GpuStatusSummary`, GPU toggle, Vault Doctor)
  *
  * Renders strictly the currently active section in the right-side tabpanel with
  * roving-tabindex keyboard navigation (`ArrowUp`/`ArrowDown`/`Home`/`End`) on
@@ -303,6 +360,17 @@ export function SettingsDialog({
   onToggleHardwareAcceleration,
   onRunVaultDoctor,
   onUpdatePrivacyCost,
+  providers = [],
+  activeProviderId = null,
+  credentialRefs = [],
+  providerNotice = null,
+  providerError = null,
+  onSaveProvider,
+  onRemoveProvider,
+  onSelectActiveProvider,
+  onStoreCredential,
+  onDeleteCredential,
+  onClearProviderFeedback,
   onTogglePlugin,
   onTogglePluginVault,
   onRetryPlugin,
@@ -359,6 +427,14 @@ export function SettingsDialog({
   const confirmUsdId = useId();
   const turnCapUsdId = useId();
   const runtimeSelectId = useId();
+  const activeProviderSelectId = useId();
+  const providerIdInputId = useId();
+  const providerLabelInputId = useId();
+  const providerKindSelectId = useId();
+  const providerEndpointInputId = useId();
+  const providerModelInputId = useId();
+  const providerCredentialRefInputId = useId();
+  const providerSecretInputId = useId();
   const kvpkgInputId = useId();
   const kvpkgPickerId = useId();
   const hardwareSwitchId = useId();
@@ -366,6 +442,19 @@ export function SettingsDialog({
   const wmDragToDockSwitchId = useId();
 
   const [kvpkgPathInput, setKvpkgPathInput] = useState("");
+  const [providerFormOpen, setProviderFormOpen] = useState(false);
+  const [providerEditingId, setProviderEditingId] = useState<string | null>(
+    null,
+  );
+  const [providerForm, setProviderForm] =
+    useState<ProviderBindingDraft>(EMPTY_PROVIDER_DRAFT);
+  const [providerFieldErrors, setProviderFieldErrors] = useState<
+    Partial<Record<ProviderDraftField, ProviderValidationErrorCode>>
+  >({});
+  const [providerLocalError, setProviderLocalError] = useState<string | null>(
+    null,
+  );
+  const providerSecretInputRef = useRef<HTMLInputElement | null>(null);
   const [hotkeyDrafts, setHotkeyDrafts] = useState<Record<string, string>>({});
   const [hotkeyFormatError, setHotkeyFormatError] = useState<string | null>(
     null,
@@ -496,6 +585,7 @@ export function SettingsDialog({
     { id: "editor", label: t.settingsNavEditor, icon: IconEdit },
     { id: "hotkeys", label: t.settingsNavHotkeys, icon: IconKeyboard },
     { id: "privacy", label: t.settingsNavPrivacy, icon: IconShield },
+    { id: "providers", label: t.settingsNavProviders, icon: IconSparkles },
     { id: "plugins", label: t.settingsNavPlugins, icon: IconPlug },
     { id: "hardware", label: t.settingsNavHardware, icon: IconCpu },
   ];
@@ -566,6 +656,187 @@ export function SettingsDialog({
         {checked ? t.settingsStateOn : t.settingsStateOff}
       </button>
     </div>
+  );
+
+  const providerErrorMessage = (code: ProviderValidationErrorCode): string => {
+    switch (code) {
+      case "id_required":
+        return t.settingsProviderErrorIdRequired;
+      case "id_invalid":
+        return t.settingsProviderErrorInvalidId;
+      case "id_duplicate":
+        return t.settingsProviderErrorDuplicateId;
+      case "model_required":
+        return t.settingsProviderErrorModelRequired;
+      case "endpoint_required":
+        return t.settingsProviderErrorEndpointRequired;
+      case "invalid_url":
+        return t.settingsProviderErrorInvalidUrl;
+      case "unsupported_scheme":
+        return t.settingsProviderErrorUnsupportedScheme;
+      case "embedded_credentials":
+        return t.settingsProviderErrorEmbeddedCredentials;
+      case "credential_ref_invalid":
+        return t.settingsProviderErrorCredentialRefInvalid;
+      case "air_gap_blocked":
+        return t.settingsProviderErrorAirGapBlocked;
+    }
+  };
+
+  const providerTierLabel = (endpointUrl: string): string => {
+    const tier = classifyProviderEndpointForUi(endpointUrl);
+    switch (tier) {
+      case "local":
+        return t.settingsProviderTierLocal;
+      case "intranet":
+        return t.settingsProviderTierIntranet;
+      case "cloud":
+        return t.settingsProviderTierCloud;
+      default:
+        return t.settingsProviderTierInvalid;
+    }
+  };
+
+  const resetProviderForm = (): void => {
+    setProviderEditingId(null);
+    setProviderForm(EMPTY_PROVIDER_DRAFT);
+    setProviderFieldErrors({});
+    setProviderLocalError(null);
+    setProviderFormOpen(false);
+    if (providerSecretInputRef.current !== null) {
+      providerSecretInputRef.current.value = "";
+    }
+  };
+
+  const openAddProviderForm = (
+    prefill?: Partial<ProviderBindingDraft>,
+  ): void => {
+    onClearProviderFeedback?.();
+    setProviderEditingId(null);
+    setProviderForm({ ...EMPTY_PROVIDER_DRAFT, ...prefill });
+    setProviderFieldErrors({});
+    setProviderLocalError(null);
+    setProviderFormOpen(true);
+  };
+
+  const openEditProviderForm = (binding: LlmProviderBinding): void => {
+    onClearProviderFeedback?.();
+    setProviderEditingId(binding.id);
+    setProviderForm({
+      id: binding.id,
+      label: binding.label ?? "",
+      kind: binding.kind,
+      modelId: binding.modelId,
+      endpointUrl: binding.endpointUrl,
+      credentialKeyRef: binding.credentialKeyRef ?? "",
+    });
+    setProviderFieldErrors({});
+    setProviderLocalError(null);
+    setProviderFormOpen(true);
+    if (providerSecretInputRef.current !== null) {
+      providerSecretInputRef.current.value = "";
+    }
+  };
+
+  const handleStoreCredential = async (): Promise<void> => {
+    const keyRef = providerForm.credentialKeyRef.trim();
+    const secret = providerSecretInputRef.current?.value ?? "";
+    if (keyRef.length === 0) {
+      setProviderFieldErrors((prev) => ({
+        ...prev,
+        credentialKeyRef: "credential_ref_invalid",
+      }));
+      return;
+    }
+    if (secret.trim().length === 0) {
+      setProviderLocalError(t.settingsProviderErrorSecretRequired);
+      return;
+    }
+    setProviderLocalError(null);
+    if (onStoreCredential === undefined) {
+      setProviderLocalError(t.settingsProviderErrorKeychainUnavailable);
+      return;
+    }
+    const ok = await onStoreCredential({
+      keyRef,
+      secret,
+      ...(providerForm.id.trim().length > 0
+        ? { providerId: providerForm.id.trim() }
+        : {}),
+      ...(providerForm.label.trim().length > 0
+        ? { label: providerForm.label.trim() }
+        : {}),
+    });
+    if (ok !== false) {
+      if (providerSecretInputRef.current !== null) {
+        providerSecretInputRef.current.value = "";
+      }
+      setProviderFieldErrors((prev) => {
+        const next = { ...prev };
+        delete next.credentialKeyRef;
+        return next;
+      });
+    }
+  };
+
+  const handleProviderFormSubmit = async (
+    event: FormEvent<HTMLFormElement>,
+  ): Promise<void> => {
+    event.preventDefault();
+    const validation = validateProviderBindingDraft(providerForm, {
+      existing: providers,
+      editingId: providerEditingId,
+      airGapped: privacyCost.airGapped,
+    });
+    setProviderFieldErrors(validation.errors);
+    if (validation.normalized === undefined) {
+      return;
+    }
+    const secret = providerSecretInputRef.current?.value ?? "";
+    if (secret.trim().length > 0) {
+      if (validation.normalized.credentialKeyRef === undefined) {
+        setProviderFieldErrors((prev) => ({
+          ...prev,
+          credentialKeyRef: "credential_ref_invalid",
+        }));
+        return;
+      }
+      if (onStoreCredential === undefined) {
+        setProviderLocalError(t.settingsProviderErrorKeychainUnavailable);
+        return;
+      }
+      const stored = await onStoreCredential({
+        keyRef: validation.normalized.credentialKeyRef,
+        secret,
+        providerId: validation.normalized.id,
+        ...(validation.normalized.label !== undefined
+          ? { label: validation.normalized.label }
+          : {}),
+      });
+      if (stored === false) {
+        return;
+      }
+      if (providerSecretInputRef.current !== null) {
+        providerSecretInputRef.current.value = "";
+      }
+    }
+    const saved = await onSaveProvider?.(validation.normalized, {
+      previousId: providerEditingId,
+      makeActive:
+        providerEditingId === null ||
+        (activeProviderId !== null && activeProviderId === providerEditingId),
+    });
+    if (saved === false) {
+      return;
+    }
+    resetProviderForm();
+  };
+
+  const effectiveActiveProviderId =
+    activeProviderId ?? providers[0]?.id ?? null;
+  const pluginProviderVisibility = useMemo(
+    () => describePluginProviderVisibility(activeContributions, plugins),
+    [activeContributions, plugins],
   );
 
   const hasNativeDialog = getKveriaBridge()?.openDialogPath !== undefined;
@@ -1933,7 +2204,876 @@ export function SettingsDialog({
               </section>
             )}
 
-            {/* Section 5: Plugins (.kvpkg) */}
+            {/* Section 5: AI Providers */}
+            {activeSection === "providers" && (
+              <section
+                data-testid="kveria-settings-section-providers"
+                aria-label={t.settingsProvidersSection}
+                className="kveria-card space-y-4 p-4"
+              >
+                <div className="space-y-1">
+                  <h2 className="text-sm font-semibold">
+                    {t.settingsProvidersSection}
+                  </h2>
+                  <p style={{ color: "var(--text-muted)" }}>
+                    {t.settingsProvidersIntro}
+                  </p>
+                </div>
+
+                {privacyCost.airGapped && (
+                  <p
+                    role="status"
+                    data-testid="kveria-providers-airgap-notice"
+                    className="rounded-lg border px-3 py-2 text-xs"
+                    style={{
+                      backgroundColor: "var(--surface-k5-highlight)",
+                      borderColor: "var(--border-k5-highlight)",
+                    }}
+                  >
+                    {t.settingsProvidersAirGapNotice}
+                  </p>
+                )}
+
+                <div
+                  className="space-y-2 rounded-lg border p-3"
+                  style={{
+                    backgroundColor: "var(--surface-panel)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <label
+                    htmlFor={activeProviderSelectId}
+                    className="block font-semibold"
+                  >
+                    {t.settingsActiveProviderLabel}
+                  </label>
+                  <select
+                    id={activeProviderSelectId}
+                    data-testid="kveria-active-provider-select"
+                    value={effectiveActiveProviderId ?? ""}
+                    disabled={providers.length === 0}
+                    onChange={(event) => {
+                      const nextId = event.target.value;
+                      if (nextId.length > 0) {
+                        void onSelectActiveProvider?.(nextId);
+                      }
+                    }}
+                    className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
+                    style={{
+                      backgroundColor: "var(--surface-canvas)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                  >
+                    {providers.length === 0 ? (
+                      <option value="">{t.settingsActiveProviderNone}</option>
+                    ) : (
+                      providers.map((binding) => (
+                        <option key={binding.id} value={binding.id}>
+                          {getProviderDisplayLabel(binding)} — {binding.modelId}{" "}
+                          ({providerTierLabel(binding.endpointUrl)})
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+
+                {(providerNotice !== null || providerError !== null) && (
+                  <div className="space-y-2">
+                    {providerNotice !== null && (
+                      <p
+                        role="status"
+                        data-testid="kveria-provider-notice"
+                        className="rounded-lg border px-3 py-2 text-xs"
+                        style={{
+                          backgroundColor: "var(--surface-panel)",
+                          borderColor: "var(--accent-primary)",
+                        }}
+                      >
+                        {providerNotice}
+                      </p>
+                    )}
+                    {providerError !== null && (
+                      <p
+                        role="alert"
+                        data-testid="kveria-provider-error"
+                        className="rounded-lg border px-3 py-2 text-xs"
+                        style={{
+                          backgroundColor: "var(--surface-panel)",
+                          borderColor: "var(--status-danger)",
+                          color: "var(--status-danger)",
+                        }}
+                      >
+                        {providerError}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold">
+                    {t.settingsProviderListHeading}
+                  </h3>
+                  <button
+                    type="button"
+                    data-testid="kveria-provider-add-button"
+                    onClick={() => openAddProviderForm()}
+                    className="kveria-btn kveria-btn-primary inline-flex min-h-7 items-center gap-1.5 px-3 py-1 text-xs font-semibold"
+                  >
+                    <IconPlus size={14} />
+                    <span>{t.settingsProviderAddButton}</span>
+                  </button>
+                </div>
+
+                {providerFormOpen && (
+                  <form
+                    data-testid="kveria-provider-form"
+                    onSubmit={(event) => {
+                      void handleProviderFormSubmit(event);
+                    }}
+                    className="space-y-3 rounded-lg border p-3"
+                    style={{
+                      backgroundColor: "var(--surface-panel)",
+                      borderColor: "var(--accent-primary)",
+                    }}
+                  >
+                    <h3 className="text-xs font-semibold">
+                      {providerEditingId !== null
+                        ? t.settingsProviderFormEditTitle
+                        : t.settingsProviderFormAddTitle}
+                    </h3>
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label
+                          htmlFor={providerIdInputId}
+                          className="mb-1 block font-medium"
+                        >
+                          {t.settingsProviderIdLabel}
+                        </label>
+                        <input
+                          id={providerIdInputId}
+                          type="text"
+                          data-testid="kveria-provider-id-input"
+                          value={providerForm.id}
+                          placeholder={t.settingsProviderIdPlaceholder}
+                          aria-invalid={providerFieldErrors.id !== undefined}
+                          onChange={(event) =>
+                            setProviderForm((prev) => ({
+                              ...prev,
+                              id: event.target.value,
+                            }))
+                          }
+                          className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
+                          style={{
+                            backgroundColor: "var(--surface-canvas)",
+                            borderColor:
+                              providerFieldErrors.id !== undefined
+                                ? "var(--status-danger)"
+                                : "var(--border-subtle)",
+                          }}
+                        />
+                        {providerFieldErrors.id !== undefined && (
+                          <p
+                            role="alert"
+                            data-testid="kveria-provider-error-id"
+                            className="mt-1 text-[11px]"
+                            style={{ color: "var(--status-danger)" }}
+                          >
+                            {providerErrorMessage(providerFieldErrors.id)}
+                          </p>
+                        )}
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor={providerLabelInputId}
+                          className="mb-1 block font-medium"
+                        >
+                          {t.settingsProviderLabelLabel}
+                        </label>
+                        <input
+                          id={providerLabelInputId}
+                          type="text"
+                          data-testid="kveria-provider-label-input"
+                          value={providerForm.label}
+                          placeholder={t.settingsProviderLabelPlaceholder}
+                          onChange={(event) =>
+                            setProviderForm((prev) => ({
+                              ...prev,
+                              label: event.target.value,
+                            }))
+                          }
+                          className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
+                          style={{
+                            backgroundColor: "var(--surface-canvas)",
+                            borderColor: "var(--border-subtle)",
+                          }}
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor={providerKindSelectId}
+                          className="mb-1 block font-medium"
+                        >
+                          {t.settingsProviderKindLabel}
+                        </label>
+                        <select
+                          id={providerKindSelectId}
+                          data-testid="kveria-provider-kind-select"
+                          value={providerForm.kind}
+                          onChange={(event) =>
+                            setProviderForm((prev) => ({
+                              ...prev,
+                              kind:
+                                event.target.value === "plugin"
+                                  ? "plugin"
+                                  : "builtin",
+                            }))
+                          }
+                          className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
+                          style={{
+                            backgroundColor: "var(--surface-canvas)",
+                            borderColor: "var(--border-subtle)",
+                            color: "var(--text-primary)",
+                          }}
+                        >
+                          <option value="builtin">
+                            {t.settingsProviderKindBuiltin}
+                          </option>
+                          <option value="plugin">
+                            {t.settingsProviderKindPlugin}
+                          </option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor={providerModelInputId}
+                          className="mb-1 block font-medium"
+                        >
+                          {t.settingsProviderModelLabel}
+                        </label>
+                        <input
+                          id={providerModelInputId}
+                          type="text"
+                          data-testid="kveria-provider-model-input"
+                          value={providerForm.modelId}
+                          placeholder={t.settingsProviderModelPlaceholder}
+                          aria-invalid={
+                            providerFieldErrors.modelId !== undefined
+                          }
+                          onChange={(event) =>
+                            setProviderForm((prev) => ({
+                              ...prev,
+                              modelId: event.target.value,
+                            }))
+                          }
+                          className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
+                          style={{
+                            backgroundColor: "var(--surface-canvas)",
+                            borderColor:
+                              providerFieldErrors.modelId !== undefined
+                                ? "var(--status-danger)"
+                                : "var(--border-subtle)",
+                          }}
+                        />
+                        {providerFieldErrors.modelId !== undefined && (
+                          <p
+                            role="alert"
+                            data-testid="kveria-provider-error-model"
+                            className="mt-1 text-[11px]"
+                            style={{ color: "var(--status-danger)" }}
+                          >
+                            {providerErrorMessage(providerFieldErrors.modelId)}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor={providerEndpointInputId}
+                        className="mb-1 block font-medium"
+                      >
+                        {t.settingsProviderEndpointLabel}
+                      </label>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          id={providerEndpointInputId}
+                          type="url"
+                          data-testid="kveria-provider-endpoint-input"
+                          value={providerForm.endpointUrl}
+                          placeholder={t.settingsProviderEndpointPlaceholder}
+                          aria-invalid={
+                            providerFieldErrors.endpointUrl !== undefined ||
+                            providerFieldErrors.airGap !== undefined
+                          }
+                          onChange={(event) =>
+                            setProviderForm((prev) => ({
+                              ...prev,
+                              endpointUrl: event.target.value,
+                            }))
+                          }
+                          className="min-h-8 min-w-52 flex-1 rounded-lg border px-2.5 py-1 font-mono text-xs"
+                          style={{
+                            backgroundColor: "var(--surface-canvas)",
+                            borderColor:
+                              providerFieldErrors.endpointUrl !== undefined ||
+                              providerFieldErrors.airGap !== undefined
+                                ? "var(--status-danger)"
+                                : "var(--border-subtle)",
+                          }}
+                        />
+                        <span
+                          data-testid="kveria-provider-tier-badge"
+                          className="rounded-full border px-2 py-0.5 text-[11px] font-semibold"
+                          style={{
+                            borderColor: "var(--border-subtle)",
+                            backgroundColor: "var(--surface-elevated)",
+                          }}
+                        >
+                          {t.settingsProviderTierLabel}:{" "}
+                          {providerTierLabel(providerForm.endpointUrl)}
+                        </span>
+                      </div>
+                      {providerFieldErrors.endpointUrl !== undefined && (
+                        <p
+                          role="alert"
+                          data-testid="kveria-provider-error-endpoint"
+                          className="mt-1 text-[11px]"
+                          style={{ color: "var(--status-danger)" }}
+                        >
+                          {providerErrorMessage(
+                            providerFieldErrors.endpointUrl,
+                          )}
+                        </p>
+                      )}
+                      {providerFieldErrors.airGap !== undefined && (
+                        <p
+                          role="alert"
+                          data-testid="kveria-provider-error-airgap"
+                          className="mt-1 text-[11px]"
+                          style={{ color: "var(--status-danger)" }}
+                        >
+                          {providerErrorMessage(providerFieldErrors.airGap)}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label
+                          htmlFor={providerCredentialRefInputId}
+                          className="mb-1 block font-medium"
+                        >
+                          {t.settingsProviderCredentialRefLabel}
+                        </label>
+                        <input
+                          id={providerCredentialRefInputId}
+                          type="text"
+                          data-testid="kveria-provider-credential-ref-input"
+                          value={providerForm.credentialKeyRef}
+                          placeholder={
+                            t.settingsProviderCredentialRefPlaceholder
+                          }
+                          aria-invalid={
+                            providerFieldErrors.credentialKeyRef !== undefined
+                          }
+                          onChange={(event) =>
+                            setProviderForm((prev) => ({
+                              ...prev,
+                              credentialKeyRef: event.target.value,
+                            }))
+                          }
+                          className="min-h-8 w-full rounded-lg border px-2.5 py-1 font-mono text-xs"
+                          style={{
+                            backgroundColor: "var(--surface-canvas)",
+                            borderColor:
+                              providerFieldErrors.credentialKeyRef !== undefined
+                                ? "var(--status-danger)"
+                                : "var(--border-subtle)",
+                          }}
+                        />
+                        {providerFieldErrors.credentialKeyRef !== undefined && (
+                          <p
+                            role="alert"
+                            data-testid="kveria-provider-error-credential-ref"
+                            className="mt-1 text-[11px]"
+                            style={{ color: "var(--status-danger)" }}
+                          >
+                            {providerErrorMessage(
+                              providerFieldErrors.credentialKeyRef,
+                            )}
+                          </p>
+                        )}
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor={providerSecretInputId}
+                          className="mb-1 block font-medium"
+                        >
+                          {t.settingsProviderSecretLabel}
+                        </label>
+                        <input
+                          id={providerSecretInputId}
+                          ref={providerSecretInputRef}
+                          type="password"
+                          autoComplete="off"
+                          spellCheck={false}
+                          data-testid="kveria-provider-secret-input"
+                          placeholder={t.settingsProviderSecretPlaceholder}
+                          className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
+                          style={{
+                            backgroundColor: "var(--surface-canvas)",
+                            borderColor: "var(--border-subtle)",
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    <p
+                      className="text-[11px]"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      {t.settingsProviderSecretHint}
+                    </p>
+
+                    {providerLocalError !== null && (
+                      <p
+                        role="alert"
+                        data-testid="kveria-provider-local-error"
+                        className="rounded border px-2.5 py-1.5 text-xs"
+                        style={{
+                          borderColor: "var(--status-danger)",
+                          color: "var(--status-danger)",
+                        }}
+                      >
+                        {providerLocalError}
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        data-testid="kveria-provider-store-credential-button"
+                        onClick={() => {
+                          void handleStoreCredential();
+                        }}
+                        className="kveria-btn min-h-8 px-3 py-1 text-xs font-semibold"
+                      >
+                        {t.settingsProviderStoreCredentialButton}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="kveria-provider-cancel-button"
+                        onClick={resetProviderForm}
+                        className="kveria-btn min-h-8 px-3 py-1 text-xs"
+                      >
+                        {t.settingsProviderCancelButton}
+                      </button>
+                      <button
+                        type="submit"
+                        data-testid="kveria-provider-save-button"
+                        className="kveria-btn kveria-btn-primary min-h-8 px-3.5 py-1 text-xs font-semibold"
+                      >
+                        {t.settingsProviderSaveButton}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {providers.length === 0 ? (
+                  <p
+                    data-testid="kveria-provider-empty-state"
+                    className="rounded-lg border px-3 py-4 text-center text-xs"
+                    style={{
+                      backgroundColor: "var(--surface-panel)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-muted)",
+                    }}
+                  >
+                    {t.settingsProviderEmptyState}
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {providers.map((binding) => {
+                      const tier = classifyProviderEndpointForUi(
+                        binding.endpointUrl,
+                      );
+                      const isActive = binding.id === effectiveActiveProviderId;
+                      const credentialEntry =
+                        binding.credentialKeyRef !== undefined
+                          ? credentialRefs.find(
+                              (entry) =>
+                                entry.keyRef === binding.credentialKeyRef,
+                            )
+                          : undefined;
+                      const blockedByAirGap =
+                        privacyCost.airGapped && tier === "cloud";
+                      return (
+                        <article
+                          key={binding.id}
+                          data-testid={`kveria-provider-entry-${binding.id}`}
+                          data-provider-tier={tier}
+                          data-provider-active={isActive ? "true" : "false"}
+                          className="space-y-2 rounded-lg border p-3"
+                          style={{
+                            backgroundColor: "var(--surface-panel)",
+                            borderColor: isActive
+                              ? "var(--accent-primary)"
+                              : "var(--border-subtle)",
+                          }}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-semibold">
+                                {getProviderDisplayLabel(binding)}
+                              </span>
+                              <span
+                                className="rounded border px-1.5 py-0.5 font-mono text-[11px]"
+                                style={{
+                                  borderColor: "var(--border-subtle)",
+                                }}
+                              >
+                                {binding.id}
+                              </span>
+                              <span
+                                className="rounded border px-1.5 py-0.5 text-[11px]"
+                                style={{
+                                  borderColor: "var(--border-subtle)",
+                                }}
+                              >
+                                {binding.kind === "plugin"
+                                  ? t.settingsProviderKindPlugin
+                                  : t.settingsProviderKindBuiltin}
+                              </span>
+                              <span
+                                data-testid={`kveria-provider-tier-${binding.id}`}
+                                className="rounded border px-1.5 py-0.5 text-[11px]"
+                                style={{
+                                  borderColor: blockedByAirGap
+                                    ? "var(--status-danger)"
+                                    : "var(--border-subtle)",
+                                  color: blockedByAirGap
+                                    ? "var(--status-danger)"
+                                    : undefined,
+                                }}
+                              >
+                                {providerTierLabel(binding.endpointUrl)}
+                              </span>
+                              {isActive && (
+                                <span
+                                  data-testid={`kveria-provider-active-badge-${binding.id}`}
+                                  className="rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                                  style={{
+                                    backgroundColor: "var(--accent-primary)",
+                                    color: "var(--md-on-primary)",
+                                  }}
+                                >
+                                  {t.settingsProviderActiveBadge}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {!isActive && (
+                                <button
+                                  type="button"
+                                  data-testid={`kveria-provider-activate-${binding.id}`}
+                                  onClick={() => {
+                                    void onSelectActiveProvider?.(binding.id);
+                                  }}
+                                  className="kveria-btn min-h-7 px-2.5 py-1 text-xs font-semibold"
+                                >
+                                  {t.settingsProviderSetActiveButton}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                data-testid={`kveria-provider-edit-${binding.id}`}
+                                onClick={() => openEditProviderForm(binding)}
+                                className="kveria-btn inline-flex min-h-7 items-center gap-1 px-2.5 py-1 text-xs"
+                              >
+                                <IconEdit size={13} />
+                                <span>{t.settingsProviderEditButton}</span>
+                              </button>
+                              <button
+                                type="button"
+                                data-testid={`kveria-provider-remove-${binding.id}`}
+                                onClick={() => {
+                                  void onRemoveProvider?.(binding.id);
+                                }}
+                                className="kveria-btn inline-flex min-h-7 items-center gap-1 px-2.5 py-1 text-xs"
+                                style={{
+                                  borderColor: "var(--status-danger)",
+                                  color: "var(--status-danger)",
+                                }}
+                              >
+                                <IconTrash size={13} />
+                                <span>{t.settingsProviderRemoveButton}</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="grid gap-1.5 text-[11px] sm:grid-cols-2">
+                            <div>
+                              <span style={{ color: "var(--text-muted)" }}>
+                                {t.settingsProviderModelLabel}:{" "}
+                              </span>
+                              <span className="font-mono">
+                                {binding.modelId}
+                              </span>
+                            </div>
+                            <div className="break-all">
+                              <span style={{ color: "var(--text-muted)" }}>
+                                {t.settingsProviderEndpointLabel}:{" "}
+                              </span>
+                              <span className="font-mono">
+                                {binding.endpointUrl}
+                              </span>
+                            </div>
+                            <div>
+                              <span style={{ color: "var(--text-muted)" }}>
+                                {t.settingsProviderCredentialRefLabel}:{" "}
+                              </span>
+                              {binding.credentialKeyRef !== undefined &&
+                              binding.credentialKeyRef.length > 0 ? (
+                                <>
+                                  <span className="font-mono">
+                                    {binding.credentialKeyRef}
+                                  </span>
+                                  <span
+                                    data-testid={`kveria-provider-credential-status-${binding.id}`}
+                                    className="ml-1.5"
+                                    style={{
+                                      color:
+                                        credentialEntry !== undefined
+                                          ? "var(--status-success)"
+                                          : "var(--status-warning)",
+                                    }}
+                                  >
+                                    {credentialEntry !== undefined
+                                      ? t.settingsProviderCredentialStored
+                                      : t.settingsProviderCredentialMissing}
+                                  </span>
+                                </>
+                              ) : (
+                                <span style={{ color: "var(--text-muted)" }}>
+                                  {t.settingsProviderCredentialUnconfigured}
+                                </span>
+                              )}
+                            </div>
+                            {binding.credentialKeyRef !== undefined &&
+                              binding.credentialKeyRef.length > 0 &&
+                              credentialEntry !== undefined && (
+                                <div>
+                                  <button
+                                    type="button"
+                                    data-testid={`kveria-provider-delete-credential-${binding.id}`}
+                                    onClick={() => {
+                                      void onDeleteCredential?.(
+                                        binding.credentialKeyRef!,
+                                      );
+                                    }}
+                                    className="kveria-btn min-h-7 px-2.5 py-1 text-[11px]"
+                                    style={{
+                                      borderColor: "var(--status-danger)",
+                                      color: "var(--status-danger)",
+                                    }}
+                                  >
+                                    {t.settingsProviderCredentialDeleteButton}
+                                  </button>
+                                </div>
+                              )}
+                          </div>
+
+                          {blockedByAirGap && (
+                            <p
+                              role="alert"
+                              data-testid={`kveria-provider-airgap-block-${binding.id}`}
+                              className="rounded border px-2.5 py-1.5 text-[11px]"
+                              style={{
+                                borderColor: "var(--status-danger)",
+                                color: "var(--status-danger)",
+                              }}
+                            >
+                              {t.settingsProviderErrorAirGapBlocked}
+                            </p>
+                          )}
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div
+                  className="space-y-2 rounded-lg border p-3"
+                  style={{
+                    backgroundColor: "var(--surface-panel)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <h3 className="text-xs font-semibold">
+                    {t.settingsPluginProvidersHeading}
+                  </h3>
+                  {pluginProviderVisibility.activeProviders.length === 0 &&
+                  pluginProviderVisibility.pendingPlugins.length === 0 ? (
+                    <p
+                      data-testid="kveria-provider-plugin-empty"
+                      className="text-[11px]"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      {t.settingsPluginProvidersEmpty}
+                    </p>
+                  ) : (
+                    <div
+                      data-testid="kveria-provider-plugin-list"
+                      className="space-y-2"
+                    >
+                      {pluginProviderVisibility.activeProviders.map((entry) => {
+                        const pluginEntry = plugins.find(
+                          (plugin) => plugin.id === entry.pluginId,
+                        );
+                        const pluginStatus =
+                          pluginEntry !== undefined
+                            ? resolvePluginActivationStatus(pluginEntry)
+                            : "active";
+                        const statusMeta = getActivationStatusBadgeMeta(
+                          pluginStatus,
+                          locale,
+                        );
+                        return (
+                          <article
+                            key={`${entry.pluginId}:${entry.providerId}`}
+                            data-testid={`kveria-provider-plugin-entry-${entry.pluginId}-${entry.providerId}`}
+                            data-plugin-state={pluginStatus}
+                            className="space-y-1.5 rounded-lg border p-2.5 text-[11px]"
+                            style={{
+                              backgroundColor: "var(--surface-canvas)",
+                              borderColor: "var(--border-subtle)",
+                            }}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-semibold">
+                                  {entry.providerLabel}
+                                </span>
+                                <span
+                                  className="rounded border px-1.5 py-0.5"
+                                  style={{
+                                    borderColor: "var(--border-subtle)",
+                                  }}
+                                >
+                                  {entry.pluginName}
+                                </span>
+                                <span
+                                  className="rounded border px-1.5 py-0.5"
+                                  style={{
+                                    borderColor: "var(--border-subtle)",
+                                  }}
+                                >
+                                  {providerTierLabel(
+                                    entry.baseUrl ?? "http://127.0.0.1/plugin",
+                                  )}
+                                </span>
+                                {entry.offlineMode && (
+                                  <span
+                                    className="rounded border px-1.5 py-0.5"
+                                    style={{
+                                      borderColor: "var(--border-subtle)",
+                                    }}
+                                  >
+                                    {t.settingsPluginProviderOfflineBadge}
+                                  </span>
+                                )}
+                                <span className="rounded-full border px-2 py-0.5 font-semibold">
+                                  {statusMeta.icon} {statusMeta.label}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                data-testid={`kveria-provider-plugin-add-${entry.pluginId}-${entry.providerId}`}
+                                onClick={() =>
+                                  openAddProviderForm({
+                                    id: buildSuggestedPluginProviderId(
+                                      entry.pluginId,
+                                      entry.providerId,
+                                    ),
+                                    label: entry.providerLabel,
+                                    kind: "plugin",
+                                    modelId:
+                                      entry.models[0] ?? entry.providerId,
+                                    endpointUrl:
+                                      entry.baseUrl ??
+                                      "http://127.0.0.1/plugin/v1",
+                                  })
+                                }
+                                className="kveria-btn min-h-7 px-2.5 py-1 text-[11px] font-semibold"
+                              >
+                                {t.settingsPluginProviderAddButton}
+                              </button>
+                            </div>
+                            <div className="font-mono">
+                              {entry.providerId}
+                              {entry.baseUrl !== undefined
+                                ? ` · ${entry.baseUrl}`
+                                : ""}
+                              {entry.models.length > 0
+                                ? ` · ${entry.models.join(", ")}`
+                                : ""}
+                            </div>
+                          </article>
+                        );
+                      })}
+                      {pluginProviderVisibility.pendingPlugins.map((entry) => {
+                        const stateLabel =
+                          entry.state === "consent_required"
+                            ? t.settingsPluginStatusConsentRequired
+                            : entry.state === "escalation_paused"
+                              ? t.settingsPluginStatusEscalationPaused
+                              : entry.state === "error"
+                                ? t.settingsPluginStatusError
+                                : t.settingsPluginStatusDisabled;
+                        return (
+                          <article
+                            key={`pending:${entry.pluginId}`}
+                            data-testid={`kveria-provider-plugin-pending-${entry.pluginId}`}
+                            data-plugin-state={entry.state}
+                            className="space-y-1 rounded-lg border p-2.5 text-[11px]"
+                            style={{
+                              backgroundColor: "var(--surface-canvas)",
+                              borderColor: "var(--border-subtle)",
+                            }}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-semibold">
+                                {entry.pluginName}
+                              </span>
+                              <span
+                                className="rounded-full border px-2 py-0.5 font-semibold"
+                                style={{
+                                  borderColor: "var(--border-subtle)",
+                                }}
+                              >
+                                {t.settingsPluginProviderStateLabel}:{" "}
+                                {stateLabel}
+                              </span>
+                            </div>
+                            <p style={{ color: "var(--text-muted)" }}>
+                              {t.settingsProviderPluginConsentHint}
+                            </p>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </section>
+            )}
+
+            {/* Section 6: Plugins (.kvpkg) */}
             {activeSection === "plugins" && (
               <section
                 data-testid="kveria-settings-section-plugins"
@@ -2383,7 +3523,7 @@ export function SettingsDialog({
               </section>
             )}
 
-            {/* Section 6: Hardware & Diagnostics */}
+            {/* Section 7: Hardware & Diagnostics */}
             {activeSection === "hardware" && (
               <section
                 data-testid="kveria-settings-section-hardware"

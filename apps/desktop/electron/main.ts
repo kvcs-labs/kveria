@@ -32,6 +32,7 @@ import {
   buildKveriaAnchorUri,
   createDefaultManagedVaultHomeSource,
   createDefaultProfile,
+  classifyProviderEndpointTier,
   createQuickstartVaultManifest,
   DEFAULT_KEYBINDINGS,
   detectKeybindingConflicts,
@@ -46,6 +47,7 @@ import {
   validateVaultManifest,
   type AgentProviderConfig,
   type AgentProviderKind,
+  type LlmProviderBinding,
   type EnvMap,
   type KveriaPaths,
   type ProfileConfig,
@@ -129,7 +131,10 @@ import {
   type VaultTargetErrorCode,
   type VisualAnchorRecord,
 } from "@kveria/storage";
-import { createOpenAiL1DocumentExtractor } from "@kveria/agent";
+import {
+  createOpenAiL1DocumentExtractor,
+  type AgentFetchFn,
+} from "@kveria/agent";
 import {
   createAgentSessionRunner,
   type AgentSessionRunner,
@@ -156,6 +161,9 @@ import {
   validateContextInspectSessionRequest,
   validateContextInspectSnapshotRequest,
   validateContextRollbackRevisionRequest,
+  validateCredentialDeleteRequest,
+  validateCredentialListRequest,
+  validateCredentialStoreRequest,
   validateDialogOpenPathRequest,
   validateDoctorRunRequest,
   validateGraphProjectRequest,
@@ -221,6 +229,9 @@ import {
   type ContextInspectSessionResult,
   type ContextInspectSnapshotResult,
   type ContextRollbackRevisionResult,
+  type CredentialDeleteResult,
+  type CredentialListResult,
+  type CredentialStoreResult,
   type DialogOpenPathResult,
   type DoctorRunResponse,
   type GraphLayerMode,
@@ -302,6 +313,13 @@ import {
   DEFAULT_DESKTOP_CSP,
   ELECTRON_SANDBOX_WEB_PREFERENCES,
 } from "./security.ts";
+import {
+  createCredentialVault,
+  createHostScopedFetch,
+  CredentialVaultError,
+  type CredentialVault,
+  type SafeStorageAdapter,
+} from "./security/index.ts";
 import {
   createXdgPersistenceStore,
   writeFileAtomicallyClean,
@@ -446,6 +464,7 @@ export interface ElectronModuleLike {
   readonly dialog?: ElectronDialogLike;
   readonly shell?: ElectronShellLike;
   readonly protocol?: ElectronProtocolLike;
+  readonly safeStorage?: SafeStorageAdapter;
   readonly session?: {
     readonly defaultSession?: {
       readonly webRequest?: {
@@ -520,6 +539,8 @@ export interface KveriaMainHostOptions {
   readonly floatingWindowFactory?: FloatingWindowFactory;
   readonly watcherOptions?: KveriaMainHostWatcherOptions;
   readonly pluginOptions?: KveriaMainHostPluginOptions;
+  readonly credentialVault?: CredentialVault;
+  readonly safeStorage?: SafeStorageAdapter;
 }
 
 /** Resolver returning the sender `BrowserWindow` for window control IPC handlers. */
@@ -728,39 +749,7 @@ function resolveQcceAsOfCommitSeq(input: {
 }
 
 function classifyDesktopProviderKind(endpointUrl: string): AgentProviderKind {
-  let parsed: URL;
-  try {
-    parsed = new URL(endpointUrl);
-  } catch {
-    return "cloud";
-  }
-  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  if (
-    host === "localhost" ||
-    host === "127.0.0.1" ||
-    host === "::1" ||
-    host.endsWith(".localhost") ||
-    host.endsWith(".local") ||
-    host.endsWith(".internal") ||
-    host === "0.0.0.0"
-  ) {
-    return "local";
-  }
-  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (ipv4 !== null) {
-    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
-    if (
-      a === 10 ||
-      a === 127 ||
-      a === 0 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168)
-    ) {
-      return "intranet";
-    }
-  }
-  return "cloud";
+  return classifyProviderEndpointTier(endpointUrl);
 }
 
 function buildDesktopProviderConfigFromBinding(
@@ -772,7 +761,9 @@ function buildDesktopProviderConfigFromBinding(
     kind,
     baseUrl: binding.endpointUrl,
     model: binding.modelId,
-    credentialKeyRef: binding.credentialKeyRef,
+    ...(binding.credentialKeyRef !== undefined
+      ? { credentialKeyRef: binding.credentialKeyRef }
+      : {}),
     featureFlags: {
       toolCalling: true,
       structuredJson: false,
@@ -1421,6 +1412,34 @@ function mapAnnotationErrorToIpc(
   return new IpcProtocolError("INVALID_PAYLOAD", msg, channel);
 }
 
+function mapCredentialVaultError(error: unknown, channel: string): never {
+  if (error instanceof CredentialVaultError) {
+    if (error.code === "SAFE_STORAGE_UNAVAILABLE") {
+      throw new IpcProtocolError(
+        "SAFE_STORAGE_UNAVAILABLE",
+        error.message,
+        channel,
+      );
+    }
+    if (error.code === "CREDENTIAL_NOT_FOUND") {
+      throw new IpcProtocolError(
+        "CREDENTIAL_NOT_FOUND",
+        error.message,
+        channel,
+      );
+    }
+    if (error.code === "VAULT_CORRUPTED") {
+      throw new IpcProtocolError("INTERNAL_ERROR", error.message, channel);
+    }
+    throw new IpcProtocolError("INVALID_PAYLOAD", error.message, channel);
+  }
+  const message =
+    error instanceof Error
+      ? error.message
+      : "Credential vault operation failed.";
+  throw new IpcProtocolError("INTERNAL_ERROR", message, channel);
+}
+
 /**
  * Instantiates the Kveria Electron main-process host tracking active Vault
  * confinement and providing schema-validated handlers for all IPC channels.
@@ -1469,6 +1488,83 @@ export function createKveriaMainHost(
       return store.readProfile(profileId);
     } catch {
       return null;
+    }
+  };
+
+  const credentialVault: CredentialVault =
+    options.credentialVault ??
+    createCredentialVault({
+      env,
+      ...(options.safeStorage !== undefined
+        ? { safeStorage: options.safeStorage }
+        : {}),
+    });
+  const scopedNetworkAllow: string[] = ["127.0.0.1", "localhost"];
+  const hostScopedFetch = createHostScopedFetch({
+    vault: credentialVault,
+    networkAllow: scopedNetworkAllow,
+    policy: { allowInsecureHttp: true },
+  });
+  const refreshScopedNetworkAllow = (
+    extraProvider?: AgentProviderConfig,
+  ): void => {
+    const hosts = new Set<string>(["127.0.0.1", "localhost"]);
+    const addHost = (endpointUrl: string | undefined): void => {
+      if (endpointUrl === undefined) {
+        return;
+      }
+      try {
+        const parsed = new URL(endpointUrl.trim());
+        const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+        if (host.length > 0 && !host.includes(":")) {
+          hosts.add(host);
+        }
+      } catch {
+        // Invalid URLs never enter the allowlist.
+      }
+    };
+    const profile = readSafeProfileForPlugins("default");
+    for (const binding of profile?.providers ?? []) {
+      addHost(binding.endpointUrl);
+    }
+    addHost(extraProvider?.baseUrl);
+    scopedNetworkAllow.splice(0, scopedNetworkAllow.length, ...hosts);
+  };
+  const credentialAwareFetch = ((
+    first: string | Parameters<typeof hostScopedFetch>[0],
+    second?: string | RequestInit,
+    third?: RequestInit,
+  ): Promise<Response> => {
+    if (typeof first === "string") {
+      return fetch(first, second as RequestInit | undefined);
+    }
+    refreshScopedNetworkAllow();
+    return hostScopedFetch(first, second as string, third);
+  }) as AgentFetchFn;
+  const attachProviderCredentialHandle = (
+    provider: AgentProviderConfig | undefined,
+    channel: string,
+  ): AgentProviderConfig | undefined => {
+    if (provider === undefined) {
+      return undefined;
+    }
+    if (
+      provider.credentialKeyRef === undefined ||
+      provider.credentialKeyRef.trim().length === 0
+    ) {
+      return provider;
+    }
+    try {
+      const handle = credentialVault.createCredentialHandle(
+        provider.credentialKeyRef.trim(),
+        { profileId: "default" },
+      );
+      return {
+        ...provider,
+        credentials: handle,
+      };
+    } catch (error: unknown) {
+      mapCredentialVaultError(error, channel);
     }
   };
 
@@ -1609,6 +1705,7 @@ export function createKveriaMainHost(
           ? { manifest: activeVaultManifest, manifestPath: activeVaultPath }
           : null,
       getActiveProfile: () => store.readProfile("default"),
+      fetchFn: credentialAwareFetch,
       reconcileVaultForAgent: async ({ vault, targetedManifest }) => {
         await ensurePluginsReconciled("default");
         const vaultBaseDir =
@@ -5752,8 +5849,13 @@ export function createKveriaMainHost(
         channel,
       );
     }
+    refreshScopedNetworkAllow(resolved.provider);
+    const providerWithCredentials = attachProviderCredentialHandle(
+      resolved.provider,
+      channel,
+    );
     return {
-      provider: resolved.provider,
+      provider: providerWithCredentials ?? resolved.provider,
       providerConfigured: resolved.providerConfigured,
       airGapped,
     };
@@ -5843,6 +5945,7 @@ export function createKveriaMainHost(
       async ({ database, ledger }) => {
         const extractor = createOpenAiL1DocumentExtractor({
           provider,
+          fetchFn: credentialAwareFetch,
           ...(nowIso !== undefined ? { nowIso } : {}),
         });
         const queue = createL1ExtractionQueue({
@@ -6485,6 +6588,54 @@ export function createKveriaMainHost(
       );
     }
 
+    const nextProviders: readonly LlmProviderBinding[] =
+      req.providers !== undefined ? req.providers : normalizedBase.providers;
+    const requestedActiveProviderId =
+      req.activeProviderId !== undefined
+        ? req.activeProviderId === null
+          ? undefined
+          : req.activeProviderId
+        : normalizedBase.activeProviderId;
+    const nextActiveProviderId =
+      requestedActiveProviderId !== undefined &&
+      nextProviders.some(
+        (provider) => provider.id === requestedActiveProviderId,
+      )
+        ? requestedActiveProviderId
+        : undefined;
+    const effectiveAirGapped =
+      req.airGapped ?? normalizedBase.airGapped ?? false;
+    if (
+      effectiveAirGapped &&
+      (req.providers !== undefined || typeof req.activeProviderId === "string")
+    ) {
+      const previousById = new Map(
+        normalizedBase.providers.map((provider) => [provider.id, provider]),
+      );
+      for (const provider of nextProviders) {
+        const previous = previousById.get(provider.id);
+        const isUnchangedExisting =
+          previous !== undefined &&
+          previous.kind === provider.kind &&
+          previous.endpointUrl === provider.endpointUrl &&
+          previous.modelId === provider.modelId &&
+          previous.label === provider.label &&
+          previous.credentialKeyRef === provider.credentialKeyRef;
+        if (
+          classifyProviderEndpointTier(provider.endpointUrl) === "cloud" &&
+          (req.providers !== undefined
+            ? !isUnchangedExisting || provider.id === req.activeProviderId
+            : provider.id === req.activeProviderId)
+        ) {
+          throw new IpcProtocolError(
+            "AIR_GAP_BLOCKED",
+            `Cloud provider "${provider.id}" is blocked while Air-Gapped mode is active.`,
+            channel,
+          );
+        }
+      }
+    }
+
     const nextProfile: ProfileConfig = normalizeProfileConfig({
       ...normalizedBase,
       id: profileId,
@@ -6525,6 +6676,10 @@ export function createKveriaMainHost(
       ...(req.explorerViewMode !== undefined
         ? { explorerViewMode: req.explorerViewMode }
         : {}),
+      providers: nextProviders,
+      ...(nextActiveProviderId !== undefined
+        ? { activeProviderId: nextActiveProviderId }
+        : {}),
       keymapOverrides: nextKeymapOverrides,
       ...(req.hardwareAcceleration !== undefined
         ? { hardwareAcceleration: req.hardwareAcceleration }
@@ -6537,21 +6692,31 @@ export function createKveriaMainHost(
         ? { recentVaultIds: req.recentVaultIds }
         : {}),
     });
+    // Ensure a cleared or stale activeProviderId is never persisted.
+    const persistedProfile: ProfileConfig = normalizeProfileConfig({
+      ...nextProfile,
+      activeProviderId: nextActiveProviderId,
+    });
 
-    const profileFile = store.saveProfile(nextProfile);
+    const profileFile = store.saveProfile(persistedProfile);
+    refreshScopedNetworkAllow();
     const keybindings: ProfileKeybindingsDocument = {
       schemaVersion: 1,
-      overrides: nextProfile.keymapOverrides,
+      overrides: persistedProfile.keymapOverrides,
       bindings:
         effectiveBindings.length > 0 ? effectiveBindings : DEFAULT_KEYBINDINGS,
     };
     const keybindingsFile = store.saveKeybindings(profileId, keybindings);
 
-    if (req.airGapped !== undefined || req.globalPluginsEnabled !== undefined) {
+    if (
+      req.airGapped !== undefined ||
+      req.globalPluginsEnabled !== undefined ||
+      req.providers !== undefined
+    ) {
       pluginReconcileContextKey = null;
       try {
         await pluginManager.updateProfilePolicy(
-          buildProfilePluginPolicy(profileId, nextProfile),
+          buildProfilePluginPolicy(profileId, persistedProfile),
         );
       } catch {
         // Per-plugin faults remain isolated inside PluginLifecycleManager.
@@ -6559,11 +6724,62 @@ export function createKveriaMainHost(
     }
 
     return {
-      profile: nextProfile,
+      profile: persistedProfile,
       profileFile,
       keybindings,
       keybindingsFile,
     };
+  };
+
+  const handleCredentialStore = (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): CredentialStoreResult => {
+    const channel = IPC_CHANNELS.credentialStore;
+    const req = validateCredentialStoreRequest(payload);
+    try {
+      const entry = credentialVault.storeCredential(req.keyRef, req.secret, {
+        ...(req.profileId !== undefined ? { profileId: req.profileId } : {}),
+        ...(req.providerId !== undefined ? { providerId: req.providerId } : {}),
+        ...(req.label !== undefined ? { label: req.label } : {}),
+        ...(req.headerName !== undefined ? { headerName: req.headerName } : {}),
+        ...(req.scheme !== undefined ? { scheme: req.scheme } : {}),
+      });
+      return { entry };
+    } catch (error: unknown) {
+      mapCredentialVaultError(error, channel);
+    }
+  };
+
+  const handleCredentialDelete = (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): CredentialDeleteResult => {
+    const channel = IPC_CHANNELS.credentialDelete;
+    const req = validateCredentialDeleteRequest(payload);
+    try {
+      return {
+        keyRef: req.keyRef,
+        deleted: credentialVault.deleteCredential(req.keyRef),
+      };
+    } catch (error: unknown) {
+      mapCredentialVaultError(error, channel);
+    }
+  };
+
+  const handleCredentialList = (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): CredentialListResult => {
+    const channel = IPC_CHANNELS.credentialList;
+    const req = validateCredentialListRequest(payload);
+    try {
+      return {
+        entries: credentialVault.listCredentialRefs(req.profileId),
+      };
+    } catch (error: unknown) {
+      mapCredentialVaultError(error, channel);
+    }
   };
 
   const handlePtyOpen = async (
@@ -6744,9 +6960,16 @@ export function createKveriaMainHost(
     _event: IpcMainInvokeEventLike,
     payload?: unknown,
   ): Promise<AgentStartRunResult> => {
+    const channel = IPC_CHANNELS.agentStartRun;
     const req = validateAgentStartRunRequest(payload);
+    refreshScopedNetworkAllow(req.provider);
+    const provider = attachProviderCredentialHandle(req.provider, channel);
+    const enrichedReq =
+      provider !== undefined && provider !== req.provider
+        ? { ...req, provider }
+        : req;
     await ensurePluginsReconciled("default");
-    return await agentRunner.startRun(req);
+    return await agentRunner.startRun(enrichedReq);
   };
 
   const handleAgentCancelRun = async (
@@ -6856,6 +7079,9 @@ export function createKveriaMainHost(
     [IPC_CHANNELS.dialogOpenPath]: handleDialogOpenPath,
     [IPC_CHANNELS.profileGet]: handleProfileGet,
     [IPC_CHANNELS.profileUpdate]: handleProfileUpdate,
+    [IPC_CHANNELS.credentialStore]: handleCredentialStore,
+    [IPC_CHANNELS.credentialDelete]: handleCredentialDelete,
+    [IPC_CHANNELS.credentialList]: handleCredentialList,
     [IPC_CHANNELS.ptyOpen]: handlePtyOpen,
     [IPC_CHANNELS.ptyWrite]: handlePtyWrite,
     [IPC_CHANNELS.ptyResize]: handlePtyResize,
@@ -6974,7 +7200,16 @@ export async function launchElectronApp(
   const electron = await importElectron();
 
   const env = options.hostOptions?.env ?? process.env;
-  const host = options.host ?? createKveriaMainHost(options.hostOptions);
+  const host =
+    options.host ??
+    createKveriaMainHost({
+      ...options.hostOptions,
+      ...(options.hostOptions?.safeStorage === undefined &&
+      options.hostOptions?.credentialVault === undefined &&
+      electron.safeStorage !== undefined
+        ? { safeStorage: electron.safeStorage }
+        : {}),
+    });
   const gpuConfig =
     options.gpuConfig ??
     resolveGpuAccelerationConfig(

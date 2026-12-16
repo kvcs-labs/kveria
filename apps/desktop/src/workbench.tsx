@@ -2639,6 +2639,23 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
           void state.runRecoveryAction("verify-citations");
         }}
         onUpdatePrivacyCost={(patch) => state.updatePrivacyCostSettings(patch)}
+        providers={state.profile?.providers ?? []}
+        activeProviderId={state.profile?.activeProviderId ?? null}
+        credentialRefs={state.credentialRefs}
+        providerNotice={state.providerNotice}
+        providerError={state.providerError}
+        onSaveProvider={(binding, options) =>
+          state.saveProviderBinding(binding, options)
+        }
+        onRemoveProvider={(providerId) =>
+          state.removeProviderBinding(providerId)
+        }
+        onSelectActiveProvider={(providerId) =>
+          state.selectActiveProvider(providerId)
+        }
+        onStoreCredential={(input) => state.storeProviderCredential(input)}
+        onDeleteCredential={(keyRef) => state.deleteProviderCredential(keyRef)}
+        onClearProviderFeedback={() => state.clearProviderFeedback()}
         onTogglePlugin={(pluginId) => {
           void state.togglePluginEnabled(pluginId);
         }}

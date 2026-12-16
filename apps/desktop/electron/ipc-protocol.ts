@@ -40,6 +40,7 @@ import {
   parseKveriaAnchorUri,
   resolveSafeAttachmentType,
   SUPPORTED_LOCALES,
+  validateProviderEndpointUrl,
   validateSafeAnchorId,
   validateSafeAnnotationDocId,
   validateSafeRegexPattern,
@@ -56,6 +57,7 @@ import {
   type InterfaceDensity,
   type KveriaPaths,
   type LineWidthMode,
+  type LlmProviderBinding,
   type LocaleId,
   type MotionSpeedMode,
   type PluginCredentialHandle,
@@ -127,6 +129,10 @@ import {
 } from "./ipc-channels.ts";
 import type { GpuStatusSummary } from "./gpu-config.ts";
 import type {
+  CredentialAuthScheme,
+  CredentialMetadata,
+} from "./security/credential-vault.ts";
+import type {
   CompleteOnboardingDiskInput,
   CompleteOnboardingDiskResult,
   ProfileKeybindingsDocument,
@@ -178,6 +184,8 @@ export type IpcErrorCode =
   | "AIR_GAP_BLOCKED"
   | "PROVIDER_NOT_CONFIGURED"
   | "COST_CONFIRMATION_DECLINED"
+  | "SAFE_STORAGE_UNAVAILABLE"
+  | "CREDENTIAL_NOT_FOUND"
   | "INTERNAL_ERROR";
 
 /** Typed error thrown when IPC payload validation or host execution fails. */
@@ -302,6 +310,45 @@ export interface ProfileUpdateRequest {
   readonly airGapped?: boolean;
   readonly globalPluginsEnabled?: boolean;
   readonly recentVaultIds?: readonly string[];
+  readonly providers?: readonly LlmProviderBinding[];
+  readonly activeProviderId?: string | null;
+}
+
+/** Request payload accepted by `kveria:credential:store`. */
+export interface CredentialStoreRequest {
+  readonly profileId?: string;
+  readonly keyRef: string;
+  readonly secret: string;
+  readonly providerId?: string;
+  readonly label?: string;
+  readonly headerName?: string;
+  readonly scheme?: CredentialAuthScheme;
+}
+
+/** Response returned by `kveria:credential:store`. */
+export interface CredentialStoreResult {
+  readonly entry: CredentialMetadata;
+}
+
+/** Request payload accepted by `kveria:credential:delete`. */
+export interface CredentialDeleteRequest {
+  readonly keyRef: string;
+}
+
+/** Response returned by `kveria:credential:delete`. */
+export interface CredentialDeleteResult {
+  readonly keyRef: string;
+  readonly deleted: boolean;
+}
+
+/** Request payload accepted by `kveria:credential:list`. */
+export interface CredentialListRequest {
+  readonly profileId?: string;
+}
+
+/** Response returned by `kveria:credential:list`. */
+export interface CredentialListResult {
+  readonly entries: readonly CredentialMetadata[];
 }
 
 /** Response returned by `kveria:profile:update`. */
@@ -3336,6 +3383,329 @@ function validateFileGroups(
   return out;
 }
 
+const PROFILE_PROVIDER_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
+const CREDENTIAL_KEY_REF_IPC_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
+const CREDENTIAL_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,64}$/;
+const MAX_CREDENTIAL_SECRET_CHARS = 16_384;
+const PROFILE_PROVIDER_ALLOWED_KEYS: ReadonlySet<string> = new Set([
+  "id",
+  "kind",
+  "label",
+  "modelId",
+  "endpointUrl",
+  "credentialKeyRef",
+]);
+
+function validateProfileProviderBinding(
+  raw: unknown,
+  index: number,
+  channel: string,
+): LlmProviderBinding {
+  const rec = assertPlainObject(raw, channel);
+  for (const key of Object.keys(rec)) {
+    if (FORBIDDEN_CREDENTIAL_SECRET_KEY_RE.test(key)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `providers[${index}] must not contain raw secret field "${key}".`,
+        channel,
+      );
+    }
+    if (!PROFILE_PROVIDER_ALLOWED_KEYS.has(key)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `providers[${index}] contains unsupported field "${key}".`,
+        channel,
+      );
+    }
+  }
+  const id = requireNonEmptyString(rec, "id", channel);
+  if (!PROFILE_PROVIDER_ID_RE.test(id) || FORBIDDEN_PROTO_KEYS.has(id)) {
+    throw new IpcProtocolError(
+      "INVALID_IDENTIFIER",
+      `Invalid providers[${index}].id: "${id}".`,
+      channel,
+    );
+  }
+  const kind = requireNonEmptyString(rec, "kind", channel);
+  if (kind !== "builtin" && kind !== "plugin") {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Unsupported providers[${index}].kind: "${kind}".`,
+      channel,
+    );
+  }
+  let label: string | undefined;
+  if (rec.label !== undefined) {
+    if (typeof rec.label !== "string") {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `providers[${index}].label must be a string.`,
+        channel,
+      );
+    }
+    assertNoControlOrNul(rec.label, `providers[${index}].label`, channel);
+    const trimmedLabel = rec.label.trim();
+    if (trimmedLabel.length > 80) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `providers[${index}].label must not exceed 80 characters.`,
+        channel,
+      );
+    }
+    if (trimmedLabel.length > 0) {
+      label = trimmedLabel;
+    }
+  }
+  const modelId = requireNonEmptyString(rec, "modelId", channel);
+  if (modelId.length > 128) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `providers[${index}].modelId must not exceed 128 characters.`,
+      channel,
+    );
+  }
+  const endpointUrl = requireNonEmptyString(rec, "endpointUrl", channel);
+  if (endpointUrl.length > 2048) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `providers[${index}].endpointUrl must not exceed 2048 characters.`,
+      channel,
+    );
+  }
+  const endpointValidation = validateProviderEndpointUrl(endpointUrl);
+  if (!endpointValidation.ok) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `providers[${index}].endpointUrl is invalid (${endpointValidation.code}).`,
+      channel,
+    );
+  }
+  let credentialKeyRef: string | undefined;
+  if (rec.credentialKeyRef !== undefined) {
+    if (typeof rec.credentialKeyRef !== "string") {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `providers[${index}].credentialKeyRef must be a string.`,
+        channel,
+      );
+    }
+    assertNoControlOrNul(
+      rec.credentialKeyRef,
+      `providers[${index}].credentialKeyRef`,
+      channel,
+    );
+    const trimmedRef = rec.credentialKeyRef.trim();
+    if (trimmedRef.length > 0) {
+      if (!CREDENTIAL_KEY_REF_IPC_RE.test(trimmedRef)) {
+        throw new IpcProtocolError(
+          "INVALID_IDENTIFIER",
+          `Invalid providers[${index}].credentialKeyRef: "${trimmedRef}".`,
+          channel,
+        );
+      }
+      credentialKeyRef = trimmedRef;
+    }
+  }
+  return {
+    id,
+    kind,
+    ...(label !== undefined ? { label } : {}),
+    modelId,
+    endpointUrl: endpointValidation.endpointUrl,
+    ...(credentialKeyRef !== undefined ? { credentialKeyRef } : {}),
+  };
+}
+
+function validateProfileProviders(
+  raw: unknown,
+  channel: string,
+): readonly LlmProviderBinding[] {
+  if (!Array.isArray(raw) || raw.length > 64) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "providers must be an array of at most 64 provider bindings.",
+      channel,
+    );
+  }
+  const seenIds = new Set<string>();
+  const out: LlmProviderBinding[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const binding = validateProfileProviderBinding(raw[i], i, channel);
+    if (seenIds.has(binding.id)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Duplicate providers id: "${binding.id}".`,
+        channel,
+      );
+    }
+    seenIds.add(binding.id);
+    out.push(binding);
+  }
+  return out;
+}
+
+/**
+ * Validates payload for `kveria:credential:store`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `CredentialStoreRequest`.
+ * @throws {IpcProtocolError} If keyRef, secret, metadata, or scheme is invalid.
+ */
+export function validateCredentialStoreRequest(
+  payload: unknown,
+): CredentialStoreRequest {
+  const channel = IPC_CHANNELS.credentialStore;
+  const record = assertPlainObject(payload, channel);
+  const profileId = optionalNonEmptyString(record, "profileId", channel);
+  if (profileId !== undefined && !VAULT_ID_RE.test(profileId)) {
+    throw new IpcProtocolError(
+      "INVALID_IDENTIFIER",
+      `Invalid credential profileId: "${profileId}".`,
+      channel,
+    );
+  }
+  const keyRef = requireNonEmptyString(record, "keyRef", channel);
+  if (!CREDENTIAL_KEY_REF_IPC_RE.test(keyRef)) {
+    throw new IpcProtocolError(
+      "INVALID_IDENTIFIER",
+      "credential keyRef must match /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.",
+      channel,
+    );
+  }
+  if (typeof record.secret !== "string" || record.secret.length === 0) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "credential secret must be a non-empty string.",
+      channel,
+    );
+  }
+  if (
+    record.secret.length > MAX_CREDENTIAL_SECRET_CHARS ||
+    /[\r\n\0]/.test(record.secret)
+  ) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "credential secret must be a single-line value within 16384 characters.",
+      channel,
+    );
+  }
+  const providerId = optionalNonEmptyString(record, "providerId", channel);
+  if (providerId !== undefined && providerId.length > 64) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "credential providerId must not exceed 64 characters.",
+      channel,
+    );
+  }
+  let label: string | undefined;
+  if (record.label !== undefined) {
+    if (typeof record.label !== "string") {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "credential label must be a string.",
+        channel,
+      );
+    }
+    assertNoControlOrNul(record.label, "credential label", channel);
+    const trimmedLabel = record.label.trim();
+    if (trimmedLabel.length > 80) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "credential label must not exceed 80 characters.",
+        channel,
+      );
+    }
+    if (trimmedLabel.length > 0) {
+      label = trimmedLabel;
+    }
+  }
+  let headerName: string | undefined;
+  if (record.headerName !== undefined) {
+    if (
+      typeof record.headerName !== "string" ||
+      !CREDENTIAL_HEADER_NAME_RE.test(record.headerName)
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "credential headerName must be a valid HTTP token.",
+        channel,
+      );
+    }
+    headerName = record.headerName;
+  }
+  let scheme: CredentialAuthScheme | undefined;
+  if (record.scheme !== undefined) {
+    if (record.scheme !== "Bearer" && record.scheme !== "Raw") {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        'credential scheme must be "Bearer" or "Raw".',
+        channel,
+      );
+    }
+    scheme = record.scheme;
+  }
+  return {
+    ...(profileId !== undefined ? { profileId } : {}),
+    keyRef,
+    secret: record.secret,
+    ...(providerId !== undefined ? { providerId } : {}),
+    ...(label !== undefined ? { label } : {}),
+    ...(headerName !== undefined ? { headerName } : {}),
+    ...(scheme !== undefined ? { scheme } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:credential:delete`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `CredentialDeleteRequest`.
+ * @throws {IpcProtocolError} If `keyRef` is missing or malformed.
+ */
+export function validateCredentialDeleteRequest(
+  payload: unknown,
+): CredentialDeleteRequest {
+  const channel = IPC_CHANNELS.credentialDelete;
+  const record = assertPlainObject(payload, channel);
+  const keyRef = requireNonEmptyString(record, "keyRef", channel);
+  if (!CREDENTIAL_KEY_REF_IPC_RE.test(keyRef)) {
+    throw new IpcProtocolError(
+      "INVALID_IDENTIFIER",
+      "credential keyRef must match /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.",
+      channel,
+    );
+  }
+  return { keyRef };
+}
+
+/**
+ * Validates payload for `kveria:credential:list`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `CredentialListRequest`.
+ * @throws {IpcProtocolError} If `profileId` is malformed.
+ */
+export function validateCredentialListRequest(
+  payload: unknown,
+): CredentialListRequest {
+  const channel = IPC_CHANNELS.credentialList;
+  if (payload === undefined) {
+    return {};
+  }
+  const record = assertPlainObject(payload, channel);
+  const profileId = optionalNonEmptyString(record, "profileId", channel);
+  if (profileId !== undefined && !VAULT_ID_RE.test(profileId)) {
+    throw new IpcProtocolError(
+      "INVALID_IDENTIFIER",
+      `Invalid credential profileId: "${profileId}".`,
+      channel,
+    );
+  }
+  return {
+    ...(profileId !== undefined ? { profileId } : {}),
+  };
+}
+
 /**
  * Validates payload for `kveria:profile:update`.
  *
@@ -3543,6 +3913,50 @@ export function validateProfileUpdateRequest(
     explorerViewMode = mode as ExplorerViewMode;
   }
 
+  const providers =
+    record.providers !== undefined
+      ? validateProfileProviders(record.providers, channel)
+      : undefined;
+  let activeProviderId: string | null | undefined;
+  if (record.activeProviderId !== undefined) {
+    if (record.activeProviderId === null) {
+      activeProviderId = null;
+    } else {
+      if (typeof record.activeProviderId !== "string") {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          "activeProviderId must be a string or null when provided.",
+          channel,
+        );
+      }
+      assertNoControlOrNul(
+        record.activeProviderId,
+        "activeProviderId",
+        channel,
+      );
+      const trimmedActive = record.activeProviderId.trim();
+      if (!PROFILE_PROVIDER_ID_RE.test(trimmedActive)) {
+        throw new IpcProtocolError(
+          "INVALID_IDENTIFIER",
+          `Invalid activeProviderId: "${record.activeProviderId}".`,
+          channel,
+        );
+      }
+      activeProviderId = trimmedActive;
+    }
+  }
+  if (
+    providers !== undefined &&
+    typeof activeProviderId === "string" &&
+    !providers.some((provider) => provider.id === activeProviderId)
+  ) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `activeProviderId "${activeProviderId}" does not match any configured provider.`,
+      channel,
+    );
+  }
+
   return {
     ...(profileId !== undefined ? { profileId } : {}),
     ...(locale !== undefined ? { locale } : {}),
@@ -3560,6 +3974,8 @@ export function validateProfileUpdateRequest(
     ...(airGapped !== undefined ? { airGapped } : {}),
     ...(globalPluginsEnabled !== undefined ? { globalPluginsEnabled } : {}),
     ...(recentVaultIds !== undefined ? { recentVaultIds } : {}),
+    ...(providers !== undefined ? { providers } : {}),
+    ...(activeProviderId !== undefined ? { activeProviderId } : {}),
   };
 }
 

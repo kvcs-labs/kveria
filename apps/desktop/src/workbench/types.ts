@@ -5,6 +5,7 @@ import type {
   DocMediaKind,
   ExplorerViewMode,
   FindUnusedVaultAttachmentsResult,
+  LlmProviderBinding,
   LocaleId,
   ProfileAppearanceConfig,
   ProfileAvatarConfig,
@@ -904,9 +905,54 @@ export interface PluginRenderFileViewerResultUi {
   readonly payload: PluginViewerRenderPayloadUi;
 }
 
-/** Six navigation sections rendered inside `SettingsDialog`. */
+/** Seven navigation sections rendered inside `SettingsDialog`. */
 export type SettingsSectionId =
-  "appearance" | "editor" | "hotkeys" | "privacy" | "plugins" | "hardware";
+  | "appearance"
+  | "editor"
+  | "hotkeys"
+  | "privacy"
+  | "providers"
+  | "plugins"
+  | "hardware";
+
+/** Non-sensitive credential metadata mirrored from host `CredentialVault`. */
+export interface CredentialMetadataUi {
+  readonly keyRef: string;
+  readonly profileId: string;
+  readonly providerId?: string;
+  readonly headerName: string;
+  readonly scheme: "Bearer" | "Raw";
+  readonly label?: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/** Request payload forwarded to host `kveria:credential:store`. */
+export interface CredentialStoreRequestUi {
+  readonly profileId?: string;
+  readonly keyRef: string;
+  readonly secret: string;
+  readonly providerId?: string;
+  readonly label?: string;
+  readonly headerName?: string;
+  readonly scheme?: "Bearer" | "Raw";
+}
+
+/** Non-sensitive store response returned by `kveria:credential:store`. */
+export interface CredentialStoreResultUi {
+  readonly entry: CredentialMetadataUi;
+}
+
+/** Response returned by `kveria:credential:delete`. */
+export interface CredentialDeleteResultUi {
+  readonly keyRef: string;
+  readonly deleted: boolean;
+}
+
+/** Response returned by `kveria:credential:list`. */
+export interface CredentialListResultUi {
+  readonly entries: readonly CredentialMetadataUi[];
+}
 
 /** Runtime GPU feature status summary returned by `kveria:app:getGpuStatus`. */
 export interface GpuStatusSummary {
@@ -1745,9 +1791,20 @@ export interface KveriaRendererBridge {
     readonly hardwareAcceleration?: boolean;
     readonly airGapped?: boolean;
     readonly recentVaultIds?: readonly string[];
+    readonly providers?: readonly LlmProviderBinding[];
+    readonly activeProviderId?: string | null;
   }) => Promise<{
     readonly profile: ProfileConfig;
   }>;
+  readonly storeCredential?: (
+    request: CredentialStoreRequestUi,
+  ) => Promise<CredentialStoreResultUi>;
+  readonly deleteCredential?: (request: {
+    readonly keyRef: string;
+  }) => Promise<CredentialDeleteResultUi>;
+  readonly listCredentials?: (request?: {
+    readonly profileId?: string;
+  }) => Promise<CredentialListResultUi>;
   readonly getGpuStatus?: () => Promise<GpuStatusSummary>;
   readonly popoutPanel?: (request: {
     readonly panel:
