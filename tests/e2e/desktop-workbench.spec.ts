@@ -4051,6 +4051,151 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     expect(tracker.pageErrors).toEqual([]);
   });
 
+  test("KVR-0074 selects built-in LLM provider and ACP agent presets with safe prefill and zero console/CSP errors", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page);
+    await completeOnboardingToQuickstart(page);
+    const secret = "dummy-preset-credential-value-for-e2e";
+
+    await page.getByRole("button", { name: "Settings & Plugins" }).click();
+    const dialog = page.getByTestId("kveria-settings-dialog");
+    await expect(dialog).toBeVisible();
+    await dialog.getByTestId("kveria-settings-nav-providers").click();
+    const section = dialog.getByTestId("kveria-settings-section-providers");
+    await expect(section).toBeVisible();
+
+    // Add Provider exposes the localized preset picker and prefills editable fields.
+    await section.getByTestId("kveria-provider-add-button").click();
+    const presetSelect = section.getByLabel("Provider Preset");
+    await expect(presetSelect).toBeVisible();
+    await expect(presetSelect).toHaveValue("");
+    await presetSelect.selectOption("openrouter");
+    await expect(section.getByTestId("kveria-provider-id-input")).toHaveValue(
+      "openrouter",
+    );
+    await expect(
+      section.getByTestId("kveria-provider-label-input"),
+    ).toHaveValue("OpenRouter");
+    await expect(
+      section.getByTestId("kveria-provider-endpoint-input"),
+    ).toHaveValue("https://openrouter.ai/api/v1");
+    await expect(
+      section.getByTestId("kveria-provider-model-input"),
+    ).toHaveValue("openai/gpt-4o-mini");
+    await expect(
+      section.getByTestId("kveria-provider-credential-ref-input"),
+    ).toHaveValue("kveria.provider.openrouter");
+    await expect(
+      section.getByTestId("kveria-provider-tier-badge"),
+    ).toContainText("Cloud");
+    await expect(
+      section.getByTestId("kveria-provider-preset-hint"),
+    ).toContainText("provider/model");
+    await expect(
+      section.getByTestId("kveria-provider-secret-input"),
+    ).toHaveValue("");
+
+    // Enterprise presets show replacement hints; local presets omit credential key refs.
+    await presetSelect.selectOption("aws-bedrock");
+    await expect(section.getByTestId("kveria-provider-id-input")).toHaveValue(
+      "aws-bedrock",
+    );
+    await expect(
+      section.getByTestId("kveria-provider-endpoint-input"),
+    ).toHaveValue("https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1");
+    await expect(
+      section.getByTestId("kveria-provider-preset-hint"),
+    ).toContainText("us-east-1");
+    await presetSelect.selectOption("local-ollama");
+    await expect(section.getByTestId("kveria-provider-id-input")).toHaveValue(
+      "local-ollama",
+    );
+    await expect(
+      section.getByTestId("kveria-provider-credential-ref-input"),
+    ).toHaveValue("");
+    await expect(
+      section.getByTestId("kveria-provider-preset-hint"),
+    ).toContainText("No credential key is required");
+
+    // Save an OpenRouter preset with a credential stored by reference only.
+    await presetSelect.selectOption("openrouter");
+    await section.getByTestId("kveria-provider-secret-input").fill(secret);
+    await section.getByTestId("kveria-provider-save-button").click();
+    const entry = section.getByTestId("kveria-provider-entry-openrouter");
+    await expect(entry).toBeVisible();
+    await expect(entry).toContainText("OpenRouter");
+    await expect(entry).toContainText("openai/gpt-4o-mini");
+    await expect(
+      section.getByTestId("kveria-provider-credential-status-openrouter"),
+    ).toContainText("Key stored in OS keychain");
+    await expect(
+      section.getByTestId("kveria-provider-active-badge-openrouter"),
+    ).toBeVisible();
+
+    // Selecting the same preset again generates a non-colliding provider ID.
+    await section.getByTestId("kveria-provider-add-button").click();
+    await section
+      .getByTestId("kveria-provider-preset-select")
+      .selectOption("openrouter");
+    await expect(section.getByTestId("kveria-provider-id-input")).toHaveValue(
+      "openrouter-2",
+    );
+    await expect(
+      section.getByTestId("kveria-provider-label-input"),
+    ).toHaveValue("OpenRouter");
+    await section.getByTestId("kveria-provider-cancel-button").click();
+
+    // New built-in ACP presets appear in Agent Chat and switch runtime when selected.
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await page.keyboard.press("Control+Shift+P");
+    const palette = page.getByTestId("kveria-command-palette");
+    await expect(palette).toBeVisible();
+    await palette.getByRole("searchbox").fill("Switch to Agent Multiplexer");
+    await page.keyboard.press("Enter");
+    const providerSelect = page.getByTestId("kveria-agent-provider-select");
+    await expect(providerSelect).toBeVisible();
+    const acpOptions = await providerSelect
+      .locator("option")
+      .evaluateAll((options) =>
+        options.map((option) =>
+          option instanceof HTMLOptionElement ? option.value : "",
+        ),
+      );
+    expect(acpOptions).toContain("external-acp-github-copilot-cli");
+    expect(acpOptions).toContain("external-acp-factory-droid");
+    expect(acpOptions).toContain("external-acp-grok-build");
+    await providerSelect.selectOption("external-acp-github-copilot-cli");
+    await expect(providerSelect).toHaveValue("external-acp-github-copilot-cli");
+    await expect(page.getByTestId("kveria-agent-runtime-select")).toHaveValue(
+      "external-acp",
+    );
+    await expect(page.getByTestId("kveria-agent-billing-badge")).toContainText(
+      "External Subscription / ACP Managed",
+    );
+
+    const mockLog = await readMockLog(page);
+    expect(mockLog.credentialRequests).toHaveLength(1);
+    expect(mockLog.credentialRequests[0]).toMatchObject({
+      keyRef: "kveria.provider.openrouter",
+      secretLength: secret.length,
+      providerId: "openrouter",
+      label: "OpenRouter",
+    });
+    const profileUpdatesJson = JSON.stringify(mockLog.profileUpdates);
+    expect(profileUpdatesJson).toContain('"id":"openrouter"');
+    expect(profileUpdatesJson).toContain(
+      '"endpointUrl":"https://openrouter.ai/api/v1"',
+    );
+    expect(profileUpdatesJson).not.toContain(secret);
+    expect(profileUpdatesJson).not.toContain('"secret"');
+    expect(JSON.stringify(mockLog)).not.toContain(secret);
+
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
+
   test("KVR-0073 restores the persisted active profile provider into the default Agent Chat session after restart and sends runs with it", async ({
     page,
   }) => {

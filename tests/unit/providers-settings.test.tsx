@@ -6,15 +6,25 @@ import { renderToStaticMarkup } from "react-dom/server";
 import {
   classifyProviderEndpointTier,
   normalizeProfileConfig,
+  validateProviderEndpointUrl,
   type LlmProviderBinding,
 } from "@kveria/core";
 import { KveriaApp } from "../../apps/desktop/src/app.tsx";
 import { createWorkbenchStore } from "../../apps/desktop/src/store.ts";
 import { AgentChatPanel } from "../../apps/desktop/src/workbench/AgentChatPanel.tsx";
 import { resolveAgentProviderPresets } from "../../apps/desktop/src/workbench/agent-chat-helpers.ts";
+import {
+  getProviderPresetHint,
+  getProviderPresetLabel,
+  getWorkbenchTranslations,
+} from "../../apps/desktop/src/workbench/i18n.ts";
 import { resolveActiveExtractionProvider } from "../../apps/desktop/src/workbench/l1-extraction-helpers.ts";
 import {
+  LLM_PROVIDER_PRESETS,
+  LLM_PROVIDER_PRESET_CATEGORIES,
+  buildProviderPresetDraft,
   describePluginProviderVisibility,
+  suggestUniqueProviderPresetId,
   validateProviderBindingDraft,
 } from "../../apps/desktop/src/workbench/provider-helpers.ts";
 import {
@@ -1051,5 +1061,166 @@ describe("AI Providers settings, validation, credentials, and active provider se
     expect(
       store.getState().agentSessionStatesById[defaultSessionId]!.model,
     ).toBe("deepseek-v4-flash");
+  });
+
+  test("9. built-in LLM provider preset catalog covers curated vendors, prefills valid drafts, avoids ID collisions, and localizes labels/hints", () => {
+    const requiredEndpoints: Readonly<Record<string, string>> = {
+      openai: "https://api.openai.com/v1",
+      openrouter: "https://openrouter.ai/api/v1",
+      "opencode-zen": "https://opencode.ai/zen/v1",
+      "siliconflow-cn": "https://api.siliconflow.cn/v1",
+      "siliconflow-global": "https://api.siliconflow.com/v1",
+      dashscope: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "moonshot-kimi": "https://api.moonshot.cn/v1",
+      "zhipu-glm": "https://open.bigmodel.cn/api/paas/v4",
+      deepseek: "https://api.deepseek.com/v1",
+      groq: "https://api.groq.com/openai/v1",
+      mistral: "https://api.mistral.ai/v1",
+      xai: "https://api.x.ai/v1",
+      "together-ai": "https://api.together.xyz/v1",
+      "fireworks-ai": "https://api.fireworks.ai/inference/v1",
+      cerebras: "https://api.cerebras.ai/v1",
+      "nvidia-nim": "https://integrate.api.nvidia.com/v1",
+      "ollama-cloud": "https://ollama.com/v1",
+      "local-ollama": "http://127.0.0.1:11434/v1",
+      "lm-studio": "http://127.0.0.1:1234/v1",
+      "vllm-intranet": "http://127.0.0.1:8000/v1",
+      "aws-bedrock":
+        "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1",
+      "google-vertex":
+        "https://aiplatform.googleapis.com/v1/projects/YOUR_PROJECT/locations/global/endpoints/openapi",
+      "azure-ai-foundry": "https://YOUR_RESOURCE.openai.azure.com/openai/v1",
+    };
+
+    const ids: readonly string[] = LLM_PROVIDER_PRESETS.map(
+      (preset) => preset.id,
+    );
+    expect(new Set(ids).size).toBe(ids.length);
+    expect([...ids].sort()).toEqual(Object.keys(requiredEndpoints).sort());
+    for (const [id, endpoint] of Object.entries(requiredEndpoints)) {
+      expect(
+        LLM_PROVIDER_PRESETS.find((preset) => preset.id === id)?.endpointUrl,
+      ).toBe(endpoint);
+    }
+    for (const category of LLM_PROVIDER_PRESET_CATEGORIES) {
+      expect(
+        LLM_PROVIDER_PRESETS.some((preset) => preset.category === category),
+      ).toBe(true);
+    }
+
+    const credentialRefs = LLM_PROVIDER_PRESETS.filter(
+      (preset) => preset.credentialKeyRef.length > 0,
+    ).map((preset) => preset.credentialKeyRef);
+    expect(new Set(credentialRefs).size).toBe(credentialRefs.length);
+
+    for (const preset of LLM_PROVIDER_PRESETS) {
+      expect(preset.kind).toBe("builtin");
+      expect(preset.label.trim().length).toBeGreaterThan(0);
+      expect(preset.modelId.trim().length).toBeGreaterThan(0);
+      if (preset.category === "local") {
+        expect(preset.credentialKeyRef).toBe("");
+      } else {
+        expect(preset.credentialKeyRef).toBe(`kveria.provider.${preset.id}`);
+      }
+
+      const endpoint = validateProviderEndpointUrl(preset.endpointUrl);
+      expect(endpoint.ok).toBe(true);
+      if (endpoint.ok) {
+        expect(endpoint.tier).toBe(
+          preset.category === "local" ? "local" : "cloud",
+        );
+      }
+
+      const draft = buildProviderPresetDraft(preset, []);
+      expect(draft).toEqual({
+        id: preset.id,
+        label: preset.label,
+        kind: "builtin",
+        modelId: preset.modelId,
+        endpointUrl: preset.endpointUrl,
+        credentialKeyRef: preset.credentialKeyRef,
+      });
+      const validation = validateProviderBindingDraft(draft, {
+        existing: [],
+        airGapped: false,
+      });
+      expect(validation.errors).toEqual({});
+      expect(validation.normalized).toBeDefined();
+      expect(validation.tier).toBe(
+        preset.category === "local" ? "local" : "cloud",
+      );
+
+      for (const locale of ["en", "zh-CN"] as const) {
+        const translations = getWorkbenchTranslations(locale);
+        expect(
+          getProviderPresetLabel(preset.id, locale).length,
+        ).toBeGreaterThan(0);
+        expect(
+          getProviderPresetHint(preset.hintKey, locale).length,
+        ).toBeGreaterThan(0);
+        expect(translations.settingsProviderPresetLabel.length).toBeGreaterThan(
+          0,
+        );
+        expect(
+          translations.settingsProviderPresetCustom.length,
+        ).toBeGreaterThan(0);
+      }
+    }
+
+    // Selecting a preset that collides with an existing provider id appends a numeric suffix.
+    const openAiPreset = LLM_PROVIDER_PRESETS.find(
+      (preset) => preset.id === "openai",
+    )!;
+    const existingBindings: readonly LlmProviderBinding[] = [
+      {
+        id: "openai",
+        kind: "builtin",
+        modelId: "gpt-4.1-mini",
+        endpointUrl: "https://api.openai.com/v1",
+      },
+      {
+        id: "openai-2",
+        kind: "builtin",
+        modelId: "gpt-4.1-mini",
+        endpointUrl: "https://api.openai.com/v1",
+      },
+    ];
+    const draftWithCollision = buildProviderPresetDraft(
+      openAiPreset,
+      existingBindings,
+    );
+    expect(draftWithCollision.id).toBe("openai-3");
+    expect(
+      validateProviderBindingDraft(draftWithCollision, {
+        existing: existingBindings,
+        airGapped: false,
+      }).errors,
+    ).toEqual({});
+    const longBase = "a".repeat(64);
+    const suffixedLongId = suggestUniqueProviderPresetId(longBase, [longBase]);
+    expect(suffixedLongId.length).toBeLessThanOrEqual(64);
+    expect(suffixedLongId.endsWith("-2")).toBe(true);
+
+    // Air-Gap blocks cloud presets while keeping local presets usable.
+    const cloudDraft = buildProviderPresetDraft(
+      LLM_PROVIDER_PRESETS.find((preset) => preset.id === "openrouter")!,
+      [],
+    );
+    expect(
+      validateProviderBindingDraft(cloudDraft, {
+        existing: [],
+        airGapped: true,
+      }).errors.airGap,
+    ).toBe("air_gap_blocked");
+    const localDraft = buildProviderPresetDraft(
+      LLM_PROVIDER_PRESETS.find((preset) => preset.id === "local-ollama")!,
+      [],
+    );
+    expect(
+      validateProviderBindingDraft(localDraft, {
+        existing: [],
+        airGapped: true,
+      }).errors,
+    ).toEqual({});
   });
 });

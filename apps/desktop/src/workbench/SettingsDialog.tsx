@@ -39,6 +39,8 @@ import {
 } from "./EmojiAvatarPicker.tsx";
 import {
   describePluginCapabilityPlainLanguage,
+  getProviderPresetHint,
+  getProviderPresetLabel,
   getWorkbenchTranslations,
 } from "./i18n.ts";
 import {
@@ -68,10 +70,14 @@ import {
   type SettingsSectionId,
 } from "./types.ts";
 import {
+  LLM_PROVIDER_PRESETS,
+  LLM_PROVIDER_PRESET_CATEGORIES,
+  buildProviderPresetDraft,
   classifyProviderEndpointForUi,
   describePluginProviderVisibility,
   getProviderDisplayLabel,
   validateProviderBindingDraft,
+  type LlmProviderPresetCategory,
   type ProviderBindingDraft,
   type ProviderDraftField,
   type ProviderValidationErrorCode,
@@ -428,6 +434,8 @@ export function SettingsDialog({
   const turnCapUsdId = useId();
   const runtimeSelectId = useId();
   const activeProviderSelectId = useId();
+  const providerPresetSelectId = useId();
+  const providerPresetHintId = useId();
   const providerIdInputId = useId();
   const providerLabelInputId = useId();
   const providerKindSelectId = useId();
@@ -446,6 +454,7 @@ export function SettingsDialog({
   const [providerEditingId, setProviderEditingId] = useState<string | null>(
     null,
   );
+  const [providerPresetId, setProviderPresetId] = useState<string>("");
   const [providerForm, setProviderForm] =
     useState<ProviderBindingDraft>(EMPTY_PROVIDER_DRAFT);
   const [providerFieldErrors, setProviderFieldErrors] = useState<
@@ -697,8 +706,30 @@ export function SettingsDialog({
     }
   };
 
+  const providerPresetCategoryLabel = (
+    category: LlmProviderPresetCategory,
+  ): string => {
+    switch (category) {
+      case "popular":
+        return t.settingsProviderPresetCategoryPopular;
+      case "gateway":
+        return t.settingsProviderPresetCategoryGateway;
+      case "china":
+        return t.settingsProviderPresetCategoryChina;
+      case "local":
+        return t.settingsProviderPresetCategoryLocal;
+      case "enterprise":
+        return t.settingsProviderPresetCategoryEnterprise;
+    }
+  };
+
+  const selectedProviderPreset = LLM_PROVIDER_PRESETS.find(
+    (preset) => preset.id === providerPresetId,
+  );
+
   const resetProviderForm = (): void => {
     setProviderEditingId(null);
+    setProviderPresetId("");
     setProviderForm(EMPTY_PROVIDER_DRAFT);
     setProviderFieldErrors({});
     setProviderLocalError(null);
@@ -708,11 +739,30 @@ export function SettingsDialog({
     }
   };
 
+  const handleProviderPresetChange = (presetId: string): void => {
+    setProviderPresetId(presetId);
+    setProviderFieldErrors({});
+    setProviderLocalError(null);
+    if (providerSecretInputRef.current !== null) {
+      providerSecretInputRef.current.value = "";
+    }
+    if (presetId.length === 0) {
+      setProviderForm(EMPTY_PROVIDER_DRAFT);
+      return;
+    }
+    const preset = LLM_PROVIDER_PRESETS.find((entry) => entry.id === presetId);
+    if (preset === undefined) {
+      return;
+    }
+    setProviderForm(buildProviderPresetDraft(preset, providers));
+  };
+
   const openAddProviderForm = (
     prefill?: Partial<ProviderBindingDraft>,
   ): void => {
     onClearProviderFeedback?.();
     setProviderEditingId(null);
+    setProviderPresetId("");
     setProviderForm({ ...EMPTY_PROVIDER_DRAFT, ...prefill });
     setProviderFieldErrors({});
     setProviderLocalError(null);
@@ -722,6 +772,7 @@ export function SettingsDialog({
   const openEditProviderForm = (binding: LlmProviderBinding): void => {
     onClearProviderFeedback?.();
     setProviderEditingId(binding.id);
+    setProviderPresetId("");
     setProviderForm({
       id: binding.id,
       label: binding.label ?? "",
@@ -2334,6 +2385,73 @@ export function SettingsDialog({
                         ? t.settingsProviderFormEditTitle
                         : t.settingsProviderFormAddTitle}
                     </h3>
+
+                    {providerEditingId === null && (
+                      <div>
+                        <label
+                          htmlFor={providerPresetSelectId}
+                          className="mb-1 block font-medium"
+                        >
+                          {t.settingsProviderPresetLabel}
+                        </label>
+                        <select
+                          id={providerPresetSelectId}
+                          data-testid="kveria-provider-preset-select"
+                          value={providerPresetId}
+                          aria-describedby={
+                            selectedProviderPreset !== undefined
+                              ? providerPresetHintId
+                              : undefined
+                          }
+                          onChange={(event) =>
+                            handleProviderPresetChange(event.target.value)
+                          }
+                          className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
+                          style={{
+                            backgroundColor: "var(--surface-canvas)",
+                            borderColor: "var(--border-subtle)",
+                            color: "var(--text-primary)",
+                          }}
+                        >
+                          <option value="">
+                            {t.settingsProviderPresetCustom}
+                          </option>
+                          {LLM_PROVIDER_PRESET_CATEGORIES.map((category) => {
+                            const entries = LLM_PROVIDER_PRESETS.filter(
+                              (preset) => preset.category === category,
+                            );
+                            if (entries.length === 0) {
+                              return null;
+                            }
+                            return (
+                              <optgroup
+                                key={category}
+                                label={providerPresetCategoryLabel(category)}
+                              >
+                                {entries.map((preset) => (
+                                  <option key={preset.id} value={preset.id}>
+                                    {getProviderPresetLabel(preset.id, locale)}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            );
+                          })}
+                        </select>
+                        {selectedProviderPreset !== undefined && (
+                          <p
+                            id={providerPresetHintId}
+                            data-testid="kveria-provider-preset-hint"
+                            className="mt-1 text-[11px]"
+                            style={{ color: "var(--text-muted)" }}
+                          >
+                            {getProviderPresetHint(
+                              selectedProviderPreset.hintKey,
+                              locale,
+                            )}
+                          </p>
+                        )}
+                      </div>
+                    )}
 
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div>

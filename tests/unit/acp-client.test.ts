@@ -228,7 +228,7 @@ function createMockAcpAgent(
 }
 
 describe("ACP Registry, Probing, and Local MCP Injection", () => {
-  test("built-in ACP registry covers all 7 official adapters and merges intranet overrides deterministically", () => {
+  test("built-in ACP registry covers all official adapters and merges intranet overrides deterministically", () => {
     const ids = BUILTIN_ACP_REGISTRY.map((entry) => entry.id);
     expect(ids).toEqual([
       "cursor",
@@ -238,6 +238,18 @@ describe("ACP Registry, Probing, and Local MCP Injection", () => {
       "qwen-code",
       "kimi-code",
       "opencode",
+      "github-copilot-cli",
+      "cline",
+      "kilo",
+      "goose",
+      "kiro",
+      "junie",
+      "mistral-vibe",
+      "qoder",
+      "devin",
+      "factory-droid",
+      "auggie",
+      "grok-build",
     ]);
 
     const cursorEntry = BUILTIN_ACP_REGISTRY.find((e) => e.id === "cursor");
@@ -255,6 +267,24 @@ describe("ACP Registry, Probing, and Local MCP Injection", () => {
     const opencodeEntry = BUILTIN_ACP_REGISTRY.find((e) => e.id === "opencode");
     expect(opencodeEntry?.deployment).toBe("local-only");
     expect(opencodeEntry?.authMode).toBe("local-or-subscription");
+
+    const copilotEntry = BUILTIN_ACP_REGISTRY.find(
+      (e) => e.id === "github-copilot-cli",
+    );
+    expect(copilotEntry?.command).toBe("copilot");
+    expect(copilotEntry?.args).toEqual(["--acp"]);
+    expect(copilotEntry?.deployment).toBe("cloud-subscription");
+    expect(copilotEntry?.authMode).toBe("external-subscription");
+
+    const droidEntry = BUILTIN_ACP_REGISTRY.find(
+      (e) => e.id === "factory-droid",
+    );
+    expect(droidEntry?.command).toBe("droid");
+    expect(droidEntry?.args).toEqual(["exec", "--output-format", "acp-daemon"]);
+
+    const grokEntry = BUILTIN_ACP_REGISTRY.find((e) => e.id === "grok-build");
+    expect(grokEntry?.command).toBe("grok");
+    expect(grokEntry?.args).toEqual(["agent", "stdio"]);
 
     const merged = mergeAcpRegistries(BUILTIN_ACP_REGISTRY, [
       {
@@ -275,7 +305,7 @@ describe("ACP Registry, Probing, and Local MCP Injection", () => {
       },
     ]);
 
-    expect(merged).toHaveLength(8);
+    expect(merged).toHaveLength(BUILTIN_ACP_REGISTRY.length + 1);
     expect(merged.find((e) => e.id === "opencode")?.displayName).toBe(
       "OpenCode Intranet",
     );
