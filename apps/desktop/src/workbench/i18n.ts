@@ -335,6 +335,100 @@ export interface WorkbenchTranslationCatalog {
   readonly inspectorVaultHeading: string;
   readonly inspectorVaultSourcesCount: string;
   readonly inspectorNoVault: string;
+  readonly documentInspectorTablistLabel: string;
+  readonly documentInspectorTabOutline: string;
+  readonly documentInspectorTabBacklinks: string;
+  readonly documentInspectorTabProperties: string;
+  readonly documentInspectorBacklinksHeading: string;
+  readonly documentInspectorBacklinksEmpty: string;
+  readonly documentInspectorBacklinkOpen: string;
+  readonly documentInspectorPropertiesHeading: string;
+  readonly documentInspectorPropPath: string;
+  readonly documentInspectorPropType: string;
+  readonly documentInspectorPropDocId: string;
+  readonly documentInspectorPropSource: string;
+  readonly documentInspectorPropStatus: string;
+  readonly documentInspectorPropHeadings: string;
+  readonly documentInspectorPropLinks: string;
+  readonly documentInspectorPropUnavailable: string;
+  readonly documentInspectorTypeNote: string;
+  readonly documentInspectorTypeMedia: string;
+  readonly contextInspectorTitle: string;
+  readonly contextInspectorRedactToggle: string;
+  readonly contextInspectorRedactedOn: string;
+  readonly contextInspectorRedactedOff: string;
+  readonly contextInspectorRefresh: string;
+  readonly contextInspectorLoading: string;
+  readonly contextInspectorEmpty: string;
+  readonly contextInspectorLayer1Title: string;
+  readonly contextInspectorLayer1Subtitle: string;
+  readonly contextInspectorLayer2Title: string;
+  readonly contextInspectorLayer2Subtitle: string;
+  readonly contextInspectorCitedSpansHeading: string;
+  readonly contextInspectorCitedSpansEmpty: string;
+  readonly contextInspectorEstimatedCost: string;
+  readonly contextInspectorActualCost: string;
+  readonly contextInspectorCacheSavings: string;
+  readonly contextInspectorCachedTokensFormat: string;
+  readonly contextInspectorAcpReportedUsage: string;
+  readonly contextInspectorAcpManaged: string;
+  readonly contextInspectorLocalFree: string;
+  readonly contextInspectorNoCostData: string;
+  readonly contextInspectorNotReported: string;
+  readonly contextInspectorRuntimeBuiltin: string;
+  readonly contextInspectorRuntimeAcp: string;
+  readonly contextInspectorOpenStandalone: string;
+  readonly contextInspectorClose: string;
+  readonly contextInspectorTurnSelectorLabel: string;
+  readonly contextInspectorTurnButtonFormat: string;
+  readonly contextInspectorZoneMetersHeading: string;
+  readonly contextInspectorZone1a: string;
+  readonly contextInspectorZone1b: string;
+  readonly contextInspectorZone2: string;
+  readonly contextInspectorZone3: string;
+  readonly contextInspectorZoneBytesFormat: string;
+  readonly contextInspectorZoneUnbudgeted: string;
+  readonly contextInspectorZone1Sha: string;
+  readonly contextInspectorRevisionHeading: string;
+  readonly contextInspectorPinnedRevision: string;
+  readonly contextInspectorActiveRevision: string;
+  readonly contextInspectorPendingRevision: string;
+  readonly contextInspectorRevisionNone: string;
+  readonly contextInspectorRevisionParent: string;
+  readonly contextInspectorRevisionDiffFormat: string;
+  readonly contextInspectorRevisionRollback: string;
+  readonly contextInspectorRevisionActiveBadge: string;
+  readonly contextInspectorRevisionPinnedBadge: string;
+  readonly contextInspectorRevisionPendingBadge: string;
+  readonly contextInspectorRevisionRulesHidden: string;
+  readonly contextInspectorRollbackNoticeFormat: string;
+  readonly contextInspectorCompactionTimelineHeading: string;
+  readonly contextInspectorCompactionEmpty: string;
+  readonly contextInspectorCompactionActionNone: string;
+  readonly contextInspectorCompactionActionCompact: string;
+  readonly contextInspectorCompactionActionSpill: string;
+  readonly contextInspectorCompactionActionTruncate: string;
+  readonly contextInspectorCompactionSummaryFormat: string;
+  readonly contextInspectorCacheComparisonHeading: string;
+  readonly contextInspectorEstimatedInputTokens: string;
+  readonly contextInspectorProviderCachedTokens: string;
+  readonly contextInspectorProviderInputTokens: string;
+  readonly contextInspectorProviderOutputTokens: string;
+  readonly contextInspectorCacheRatioFormat: string;
+  readonly contextInspectorRawTextHeading: string;
+  readonly contextInspectorRawTextRedacted: string;
+  readonly contextInspectorRawTextMissing: string;
+  readonly contextInspectorRawTextCollapsedHint: string;
+  readonly contextInspectorToolCallsHeading: string;
+  readonly contextInspectorContextRefsHeading: string;
+  readonly contextInspectorAcpLayer2Notice: string;
+  readonly contextInspectorAcpActivityHeading: string;
+  readonly contextInspectorAcpAdapterLabel: string;
+  readonly contextInspectorAcpTouchedDocsFormat: string;
+  readonly contextInspectorAcpToolActivityFormat: string;
+  readonly contextInspectorAcpNoByteTelemetry: string;
+  readonly contextInspectorSnapshotMetadataHeading: string;
+  readonly contextInspectorByteCountsFormat: string;
   readonly commandPaletteTitle: string;
   readonly commandPaletteQuickOpenTitle: string;
   readonly commandPaletteSearchLabel: string;
@@ -395,6 +489,43 @@ export interface WorkbenchTranslationCatalog {
   readonly qcceEmptyQueryResult: string;
   readonly qcceEmptyQueryHint: string;
   readonly qcceMetaSummaryFormat: string;
+  readonly l1ExtractDialogTitle: string;
+  readonly l1ExtractDialogDescription: string;
+  readonly l1ExtractScopeLabel: string;
+  readonly l1ExtractEligibleCountLabel: string;
+  readonly l1ExtractExcludedCountLabel: string;
+  readonly l1ExtractExcludedHeading: string;
+  readonly l1ExtractExcludedEmpty: string;
+  readonly l1ExtractExcludedReasonCode: string;
+  readonly l1ExtractExcludedReasonSpreadsheet: string;
+  readonly l1ExtractExcludedReasonOther: string;
+  readonly l1ExtractEstimateLabel: string;
+  readonly l1ExtractProviderLabel: string;
+  readonly l1ExtractCostLocalNote: string;
+  readonly l1ExtractCostPaidNote: string;
+  readonly l1ExtractAutoToggleLabel: string;
+  readonly l1ExtractAutoToggleDescription: string;
+  readonly l1ExtractAutoDisabledPaidNote: string;
+  readonly l1ExtractCancelButton: string;
+  readonly l1ExtractConfirmButton: string;
+  readonly l1ExtractConfirmCountFormat: string;
+  readonly l1ExtractRunningLabel: string;
+  readonly l1ExtractEmptyPlanNote: string;
+  readonly l1ExtractNoProviderNote: string;
+  readonly l1ExtractScopeVaultLabel: string;
+  readonly l1ExtractScopeQueryHitsLabel: string;
+  readonly l1ExtractPromptTitleFormat: string;
+  readonly l1ExtractPromptBody: string;
+  readonly l1ExtractPromptAnswerNowButton: string;
+  readonly l1ExtractPromptExtractButton: string;
+  readonly l1ExtractPromptEstimatingLabel: string;
+  readonly l1ExtractPromptDismissLabel: string;
+  readonly l1ExtractResultNoticeFormat: string;
+  readonly l1ExtractErrorNoticeFormat: string;
+  readonly l1ExtractLocalFreeBadge: string;
+  readonly l1ExtractPaidBadgeFormat: string;
+  readonly l1ExtractRetryButton: string;
+  readonly l1ExtractContextAction: string;
   readonly commandCmdQcceSearch: string;
   readonly agentsSynthesisQueueTitle: string;
   readonly agentsSynthesisQueueSubtitle: string;
@@ -413,6 +544,12 @@ export interface WorkbenchTranslationCatalog {
   readonly editorReadingModeBadge: string;
   readonly commandCmdSwitchNotes: string;
   readonly commandCmdSwitchReader: string;
+  readonly readerCompanionNoteExported: string;
+  readonly readerCompanionNoteExportFailed: string;
+  readonly readerAnnotationSaveFailed: string;
+  readonly readerAnchorLinkCopied: string;
+  readonly readerAnchorJumpFailed: string;
+  readonly readerVisualDocumentLoadFailed: string;
   readonly commandCmdSwitchEvidence: string;
   readonly commandCmdSwitchAgents: string;
   readonly commandCmdNewNote: string;
@@ -421,6 +558,7 @@ export interface WorkbenchTranslationCatalog {
   readonly commandCmdToggleTheme: string;
   readonly commandCmdToggleSidebar: string;
   readonly commandCmdToggleInspector: string;
+  readonly commandCmdOpenContextInspector: string;
   readonly commandCmdToggleVim: string;
   readonly commandCmdToggleLivePreview: string;
   readonly commandCmdToggleTerminal: string;
@@ -619,7 +757,11 @@ export interface WorkbenchTranslationCatalog {
   readonly agentComposerLabel: string;
   readonly agentComposerPlaceholder: string;
   readonly agentComposerCostFormat: string;
+  readonly agentComposerAcpCostFormat: string;
   readonly agentSlashMenuLabel: string;
+  readonly agentSlashUnsupportedBadge: string;
+  readonly agentsRuntimeBuiltInGroup: string;
+  readonly agentsRuntimeAcpGroup: string;
   readonly agentEmptyTitle: string;
   readonly agentEmptyHint: string;
   readonly agentUserBadge: string;
@@ -632,6 +774,8 @@ export interface WorkbenchTranslationCatalog {
   readonly agentToolStatusError: string;
   readonly agentToolStatusDenied: string;
   readonly agentApprovalTitle: string;
+  readonly agentApprovalTrustVaultMcp: string;
+  readonly agentApprovalTrustExternalHost: string;
   readonly agentApprovalApproveOnce: string;
   readonly agentApprovalAllowSession: string;
   readonly agentApprovalDeny: string;
@@ -639,6 +783,10 @@ export interface WorkbenchTranslationCatalog {
   readonly agentCitationsHeading: string;
   readonly agentCitationJumpButton: string;
   readonly agentUsageActualFormat: string;
+  readonly agentUsageActualCachedFormat: string;
+  readonly agentContextBadgeLabel: string;
+  readonly agentContextBadgeTokensFormat: string;
+  readonly agentContextPopoverLabel: string;
   readonly agentForkedBadge: string;
   readonly agentGoalLabel: string;
   readonly agentSkillsLabel: string;
@@ -1029,7 +1177,7 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsDoctorHint:
       "Checks SQLite ledger integrity, KVCS horizons, and UTF-8 K-5 citation offsets.",
     headerToggleSidebar: "Toggle Explorer Sidebar",
-    headerToggleInspector: "Toggle Context Inspector",
+    headerToggleInspector: "Toggle Document Inspector",
     headerSaveButton: "Save",
     headerSavedBadge: "Saved",
     headerUnsavedBadge: "Unsaved",
@@ -1043,7 +1191,7 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     emptyCreateVaultSubmit: "Create Vault",
     onboardingBrowseFolderButton: "Browse Vault Folder",
     onboardingSelectedFolderLabel: "Selected Vault folder",
-    inspectorPanelTitle: "Context Inspector",
+    inspectorPanelTitle: "Document Inspector",
     inspectorOutlineHeading: "Note Outline",
     inspectorOutlineEmpty: "Add Markdown headings (#) to build an outline.",
     inspectorStatsHeading: "Note Statistics",
@@ -1055,7 +1203,114 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     inspectorGroundEmpty: "No grounded K-5 evidence cards yet.",
     inspectorVaultHeading: "Active Vault",
     inspectorVaultSourcesCount: "Source folders",
-    inspectorNoVault: "Open a Vault to inspect outlines and evidence.",
+    inspectorNoVault:
+      "Open a Vault to inspect document outline, backlinks, and properties.",
+    documentInspectorTablistLabel: "Document Inspector sections",
+    documentInspectorTabOutline: "Outline",
+    documentInspectorTabBacklinks: "Backlinks",
+    documentInspectorTabProperties: "Properties",
+    documentInspectorBacklinksHeading: "Backlinks ({count})",
+    documentInspectorBacklinksEmpty: "No notes link to this document yet.",
+    documentInspectorBacklinkOpen: "Open source note",
+    documentInspectorPropertiesHeading: "Document Properties",
+    documentInspectorPropPath: "Path",
+    documentInspectorPropType: "Type",
+    documentInspectorPropDocId: "Document ID",
+    documentInspectorPropSource: "Source",
+    documentInspectorPropStatus: "Status",
+    documentInspectorPropHeadings: "Headings",
+    documentInspectorPropLinks: "Outgoing links",
+    documentInspectorPropUnavailable: "Unavailable",
+    documentInspectorTypeNote: "Markdown note",
+    documentInspectorTypeMedia: "Media",
+    contextInspectorTitle: "Context Inspector",
+    contextInspectorRedactToggle: "Redact Content",
+    contextInspectorRedactedOn: "Content redacted",
+    contextInspectorRedactedOff: "Content visible locally",
+    contextInspectorRefresh: "Refresh context telemetry",
+    contextInspectorLoading: "Loading context telemetry...",
+    contextInspectorEmpty:
+      "No context snapshots recorded for this session yet.",
+    contextInspectorLayer1Title: "Layer 1 · Summary",
+    contextInspectorLayer1Subtitle:
+      "Plain-language cited notes, estimated vs. actual cost, and cache hit savings.",
+    contextInspectorLayer2Title: "Layer 2 · Byte & Cache Audit",
+    contextInspectorLayer2Subtitle:
+      "Expand for Zone byte meters, hashes, pinned prompt revisions, compaction timeline, and raw preview.",
+    contextInspectorCitedSpansHeading: "Cited note spans ({count})",
+    contextInspectorCitedSpansEmpty: "No cited note spans recorded.",
+    contextInspectorEstimatedCost: "Estimated cost",
+    contextInspectorActualCost: "Actual cost",
+    contextInspectorCacheSavings: "Cache hit savings",
+    contextInspectorCachedTokensFormat:
+      "{cached} cached / {input} input tokens",
+    contextInspectorAcpReportedUsage: "ACP Reported Usage",
+    contextInspectorAcpManaged: "[External Subscription / ACP Managed]",
+    contextInspectorLocalFree: "$0.00 (Local / Intranet)",
+    contextInspectorNoCostData: "No cost reported",
+    contextInspectorNotReported: "Not reported",
+    contextInspectorRuntimeBuiltin: "Built-in Agent",
+    contextInspectorRuntimeAcp: "External ACP",
+    contextInspectorOpenStandalone: "Open Standalone Panel",
+    contextInspectorClose: "Close",
+    contextInspectorTurnSelectorLabel: "Inspect turn",
+    contextInspectorTurnButtonFormat: "Turn {turn}",
+    contextInspectorZoneMetersHeading: "Zone Byte Meters",
+    contextInspectorZone1a: "Zone 1a (Protocol + Tools)",
+    contextInspectorZone1b: "Zone 1b (Policy Rules)",
+    contextInspectorZone2: "Zone 2 (Snapshot)",
+    contextInspectorZone3: "Zone 3 (Dialogue)",
+    contextInspectorZoneBytesFormat: "{used} / {budget} B",
+    contextInspectorZoneUnbudgeted: "{used} B (no budget)",
+    contextInspectorZone1Sha: "Zone 1 SHA-256",
+    contextInspectorRevisionHeading: "Prompt Revisions",
+    contextInspectorPinnedRevision: "Pinned revision",
+    contextInspectorActiveRevision: "Active revision",
+    contextInspectorPendingRevision: "Next-boundary revision",
+    contextInspectorRevisionNone: "None",
+    contextInspectorRevisionParent: "Parent",
+    contextInspectorRevisionDiffFormat:
+      "+{added} / -{removed} lines ({unchanged} unchanged)",
+    contextInspectorRevisionRollback: "Rollback to this revision",
+    contextInspectorRevisionActiveBadge: "Active",
+    contextInspectorRevisionPinnedBadge: "Pinned to session",
+    contextInspectorRevisionPendingBadge: "Pending boundary",
+    contextInspectorRevisionRulesHidden: "Rule text hidden by Redact Content.",
+    contextInspectorRollbackNoticeFormat: "Rolled back to {revision}",
+    contextInspectorCompactionTimelineHeading: "Compaction & Spill Timeline",
+    contextInspectorCompactionEmpty: "No compaction or spill events recorded.",
+    contextInspectorCompactionActionNone: "None",
+    contextInspectorCompactionActionCompact: "Compact",
+    contextInspectorCompactionActionSpill: "Spill",
+    contextInspectorCompactionActionTruncate: "Truncate",
+    contextInspectorCompactionSummaryFormat:
+      "{before} B → {after} B · freed {freed} B",
+    contextInspectorCacheComparisonHeading:
+      "Local Estimate vs Provider Cache Report",
+    contextInspectorEstimatedInputTokens: "Estimated input tokens",
+    contextInspectorProviderCachedTokens: "Provider cached_tokens",
+    contextInspectorProviderInputTokens: "Provider input tokens",
+    contextInspectorProviderOutputTokens: "Provider output tokens",
+    contextInspectorCacheRatioFormat: "Cache read ratio: {percent}%",
+    contextInspectorRawTextHeading: "Raw Prompt Preview",
+    contextInspectorRawTextRedacted:
+      "Raw prompt preview is hidden while Redact Content is on.",
+    contextInspectorRawTextMissing:
+      "No raw prompt preview blob is stored for this turn.",
+    contextInspectorRawTextCollapsedHint:
+      "Collapsed by default. Expand to view cross-document prompt text (secrets and host paths remain scrubbed).",
+    contextInspectorToolCallsHeading: "Tool Activity ({count})",
+    contextInspectorContextRefsHeading: "ContextRef Handoffs ({count})",
+    contextInspectorAcpLayer2Notice:
+      "Byte-level Zone meters are available for Built-in Agent only. Showing honest Vault/MCP activity summary for this ACP session.",
+    contextInspectorAcpActivityHeading: "Vault/MCP Activity",
+    contextInspectorAcpAdapterLabel: "Adapter",
+    contextInspectorAcpTouchedDocsFormat: "Touched documents: {count}",
+    contextInspectorAcpToolActivityFormat: "Tool calls: {count}",
+    contextInspectorAcpNoByteTelemetry:
+      "Byte-level Zone telemetry is not reported by ACP adapters.",
+    contextInspectorSnapshotMetadataHeading: "Snapshot Metadata",
+    contextInspectorByteCountsFormat: "{bytes} B · {hash}",
     commandPaletteTitle: "Command Palette",
     commandPaletteQuickOpenTitle: "Quick Open Vault Note",
     commandPaletteSearchLabel: "Search commands or Vault notes",
@@ -1123,6 +1378,52 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     qcceEmptyQueryHint:
       "Try fewer keywords, clear the point-in-time filter, or switch to Exact Text.",
     qcceMetaSummaryFormat: "{count} evidence cards · Point #{seq}",
+    l1ExtractDialogTitle: "Review L1 Semantic Extraction",
+    l1ExtractDialogDescription:
+      "No model runs until you confirm. Raw code and spreadsheet files stay L0-indexed and are excluded by default.",
+    l1ExtractScopeLabel: "Scope",
+    l1ExtractEligibleCountLabel: "Eligible documents",
+    l1ExtractExcludedCountLabel: "Excluded documents",
+    l1ExtractExcludedHeading: "Excluded from L1 extraction",
+    l1ExtractExcludedEmpty: "No documents are excluded in this scope.",
+    l1ExtractExcludedReasonCode: "Raw code file (L0 only)",
+    l1ExtractExcludedReasonSpreadsheet: "Spreadsheet (L0 only)",
+    l1ExtractExcludedReasonOther: "Excluded by policy (L0 only)",
+    l1ExtractEstimateLabel: "Upfront cost estimate",
+    l1ExtractProviderLabel: "Provider",
+    l1ExtractCostLocalNote: "Free local/intranet model — $0 estimated spend.",
+    l1ExtractCostPaidNote:
+      "Metered provider — spend occurs only after you confirm below.",
+    l1ExtractAutoToggleLabel: "Auto-extract new files",
+    l1ExtractAutoToggleDescription:
+      "Only available for free local/intranet models. Paid cloud extraction is never started automatically on file drop.",
+    l1ExtractAutoDisabledPaidNote:
+      "Disabled because the active provider is a paid or cloud model.",
+    l1ExtractCancelButton: "Cancel",
+    l1ExtractConfirmButton: "Extract documents",
+    l1ExtractConfirmCountFormat: "Extract {count} documents",
+    l1ExtractRunningLabel: "Extracting...",
+    l1ExtractEmptyPlanNote:
+      "No eligible documents are pending extraction in this scope.",
+    l1ExtractNoProviderNote:
+      "No LLM provider is configured. Configure a provider before running paid extraction.",
+    l1ExtractScopeVaultLabel: "Entire Vault",
+    l1ExtractScopeQueryHitsLabel: "{count} query hit documents",
+    l1ExtractPromptTitleFormat:
+      "{count} matching documents are not L1-extracted yet",
+    l1ExtractPromptBody:
+      "Answer now from bounded L0 text spans at $0, or extract these hit documents first.",
+    l1ExtractPromptAnswerNowButton: "Answer now from L0 text spans ($0)",
+    l1ExtractPromptExtractButton: "Extract {count} hit docs (est. {estimate})",
+    l1ExtractPromptEstimatingLabel: "Estimating...",
+    l1ExtractPromptDismissLabel: "Dismiss",
+    l1ExtractResultNoticeFormat:
+      "L1 extraction finished: {processed} processed, {failed} failed.",
+    l1ExtractErrorNoticeFormat: "L1 extraction failed: {message}",
+    l1ExtractLocalFreeBadge: "$0 (Local / Intranet)",
+    l1ExtractPaidBadgeFormat: "~${min}–${max}",
+    l1ExtractRetryButton: "Retry",
+    l1ExtractContextAction: "Extract L1 (Semantic)...",
     commandCmdQcceSearch: "Search: Ask Vault (Evidence Search)",
     agentsSynthesisQueueTitle: "Prepared Evidence Synthesis Prompt",
     agentsSynthesisQueueSubtitle:
@@ -1143,6 +1444,12 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     editorReadingModeBadge: "Reading Mode",
     commandCmdSwitchNotes: "Switch to Knowledge View",
     commandCmdSwitchReader: "Switch to Multimodal Reader",
+    readerCompanionNoteExported: "Companion note exported to {path}",
+    readerCompanionNoteExportFailed: "Unable to export the companion note.",
+    readerAnnotationSaveFailed: "Unable to save portable visual annotation.",
+    readerAnchorLinkCopied: "Anchor link copied to clipboard.",
+    readerAnchorJumpFailed: "Unable to jump to the visual anchor.",
+    readerVisualDocumentLoadFailed: "Unable to load the visual document.",
     commandCmdSwitchEvidence: "Switch to QCCE Evidence",
     commandCmdSwitchAgents: "Switch to Agent Multiplexer",
     commandCmdNewNote: "Create New Note",
@@ -1150,7 +1457,8 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     commandCmdOpenFolderVault: "Open Local Folder as Vault",
     commandCmdToggleTheme: "Cycle Color Theme (System / Light / Dark)",
     commandCmdToggleSidebar: "Toggle Vault Explorer Sidebar",
-    commandCmdToggleInspector: "Toggle Context Inspector Panel",
+    commandCmdToggleInspector: "Toggle Document Inspector Sidebar",
+    commandCmdOpenContextInspector: "Open Context Inspector Panel",
     commandCmdToggleVim: "Toggle Vim Preview Mode",
     commandCmdToggleLivePreview: "Toggle Markdown Live Preview",
     commandCmdToggleTerminal: "Toggle Agent PTY Drawer",
@@ -1184,7 +1492,7 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     wmDockZoneTop: "Top Split",
     wmDockZoneBottom: "Bottom Split",
     wmResizeLeftSidebar: "Resize Vault Explorer sidebar",
-    wmResizeRightInspector: "Resize Context Inspector panel",
+    wmResizeRightInspector: "Resize Document Inspector sidebar",
     wmResizeSplitDivider: "Resize split pane divider",
     wmFloatingClose: "Close Floating Window",
     wmFloatingWindowBadge: "Floating Surface",
@@ -1366,7 +1674,11 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     agentComposerPlaceholder:
       "Ask about your Vault, or type / for commands (/fork, /rewind, /compact, /skills, /goal)...",
     agentComposerCostFormat: "Est. ~{tokens} tokens · {badge}",
+    agentComposerAcpCostFormat: "ACP est. ~{tokens} tokens · {badge}",
     agentSlashMenuLabel: "Agent slash commands",
+    agentSlashUnsupportedBadge: "Built-in only",
+    agentsRuntimeBuiltInGroup: "Built-in Agent",
+    agentsRuntimeAcpGroup: "External ACP Agents",
     agentEmptyTitle: "Start a grounded Vault conversation",
     agentEmptyHint:
       "Responses cite verified K-5 note spans and render Markdown + LaTeX math. Use /fork to branch side-by-side.",
@@ -1380,6 +1692,8 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     agentToolStatusError: "Error",
     agentToolStatusDenied: "Denied",
     agentApprovalTitle: "Permission Request",
+    agentApprovalTrustVaultMcp: "[Vault-Confined MCP Tool]",
+    agentApprovalTrustExternalHost: "[External Agent Host Access]",
     agentApprovalApproveOnce: "Approve Once",
     agentApprovalAllowSession: "Allow Session",
     agentApprovalDeny: "Deny",
@@ -1387,6 +1701,11 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     agentCitationsHeading: "Cited Sources ({count})",
     agentCitationJumpButton: "Jump to Quote",
     agentUsageActualFormat: "Actual: {tokens} tokens · ${cost}",
+    agentUsageActualCachedFormat:
+      "Actual: {tokens} tokens · ${cost} · cached_tokens: {cached}",
+    agentContextBadgeLabel: "Context",
+    agentContextBadgeTokensFormat: "{tokens} tok",
+    agentContextPopoverLabel: "Context Inspector",
     agentForkedBadge: "Forked branch",
     agentGoalLabel: "Goal",
     agentSkillsLabel: "Skills",
@@ -1764,7 +2083,7 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsDoctorHint:
       "检查 SQLite 账本完整性、KVCS 提交边界以及 K-5 UTF-8 引用偏移。",
     headerToggleSidebar: "切换左侧浏览器",
-    headerToggleInspector: "切换右侧上下文检查器",
+    headerToggleInspector: "切换右侧文档检查器",
     headerSaveButton: "保存",
     headerSavedBadge: "已保存",
     headerUnsavedBadge: "未保存",
@@ -1778,7 +2097,7 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     emptyCreateVaultSubmit: "创建 Vault",
     onboardingBrowseFolderButton: "浏览 Vault 文件夹",
     onboardingSelectedFolderLabel: "已选 Vault 文件夹",
-    inspectorPanelTitle: "上下文检查器",
+    inspectorPanelTitle: "文档检查器",
     inspectorOutlineHeading: "笔记大纲",
     inspectorOutlineEmpty: "添加 Markdown 标题 (#) 以生成大纲。",
     inspectorStatsHeading: "笔记统计",
@@ -1790,7 +2109,107 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     inspectorGroundEmpty: "暂无已落地的 K-5 证据卡。",
     inspectorVaultHeading: "当前 Vault",
     inspectorVaultSourcesCount: "源文件夹数",
-    inspectorNoVault: "打开 Vault 以查看大纲与可信证据。",
+    inspectorNoVault: "打开 Vault 以查看文档大纲、反向链接与属性。",
+    documentInspectorTablistLabel: "文档检查器分区",
+    documentInspectorTabOutline: "大纲",
+    documentInspectorTabBacklinks: "反向链接",
+    documentInspectorTabProperties: "属性",
+    documentInspectorBacklinksHeading: "反向链接 ({count})",
+    documentInspectorBacklinksEmpty: "暂无论文链接到此文档。",
+    documentInspectorBacklinkOpen: "打开来源笔记",
+    documentInspectorPropertiesHeading: "文档属性",
+    documentInspectorPropPath: "路径",
+    documentInspectorPropType: "类型",
+    documentInspectorPropDocId: "文档 ID",
+    documentInspectorPropSource: "来源",
+    documentInspectorPropStatus: "状态",
+    documentInspectorPropHeadings: "标题数",
+    documentInspectorPropLinks: "出链数",
+    documentInspectorPropUnavailable: "不可用",
+    documentInspectorTypeNote: "Markdown 笔记",
+    documentInspectorTypeMedia: "媒体",
+    contextInspectorTitle: "上下文检查器",
+    contextInspectorRedactToggle: "屏蔽内容",
+    contextInspectorRedactedOn: "内容已屏蔽",
+    contextInspectorRedactedOff: "本地显示内容",
+    contextInspectorRefresh: "刷新上下文遥测",
+    contextInspectorLoading: "正在加载上下文遥测...",
+    contextInspectorEmpty: "此会话尚无上下文快照记录。",
+    contextInspectorLayer1Title: "第一层 · 摘要",
+    contextInspectorLayer1Subtitle:
+      "用通俗语言展示引用笔记、预估与实际费用以及缓存节省。",
+    contextInspectorLayer2Title: "第二层 · 字节与缓存审计",
+    contextInspectorLayer2Subtitle:
+      "展开查看 Zone 字节计量、哈希、固定提示词版本、压缩时间线与原始预览。",
+    contextInspectorCitedSpansHeading: "引用的笔记片段 ({count})",
+    contextInspectorCitedSpansEmpty: "未记录引用的笔记片段。",
+    contextInspectorEstimatedCost: "预估费用",
+    contextInspectorActualCost: "实际费用",
+    contextInspectorCacheSavings: "缓存命中节省",
+    contextInspectorCachedTokensFormat: "{cached} 缓存 / {input} 输入 tokens",
+    contextInspectorAcpReportedUsage: "ACP 上报用量",
+    contextInspectorAcpManaged: "[外部订阅 / ACP 管理]",
+    contextInspectorLocalFree: "$0.00（本地 / 内网）",
+    contextInspectorNoCostData: "未上报费用",
+    contextInspectorNotReported: "未上报",
+    contextInspectorRuntimeBuiltin: "内置 Agent",
+    contextInspectorRuntimeAcp: "外部 ACP",
+    contextInspectorOpenStandalone: "打开独立面板",
+    contextInspectorClose: "关闭",
+    contextInspectorTurnSelectorLabel: "查看轮次",
+    contextInspectorTurnButtonFormat: "第 {turn} 轮",
+    contextInspectorZoneMetersHeading: "分区字节计量",
+    contextInspectorZone1a: "Zone 1a（协议与工具）",
+    contextInspectorZone1b: "Zone 1b（策略规则）",
+    contextInspectorZone2: "Zone 2（快照）",
+    contextInspectorZone3: "Zone 3（对话）",
+    contextInspectorZoneBytesFormat: "{used} / {budget} B",
+    contextInspectorZoneUnbudgeted: "{used} B（无预算）",
+    contextInspectorZone1Sha: "Zone 1 SHA-256",
+    contextInspectorRevisionHeading: "提示词版本",
+    contextInspectorPinnedRevision: "固定版本",
+    contextInspectorActiveRevision: "当前版本",
+    contextInspectorPendingRevision: "下一边界版本",
+    contextInspectorRevisionNone: "无",
+    contextInspectorRevisionParent: "父版本",
+    contextInspectorRevisionDiffFormat:
+      "+{added} / -{removed} 行（{unchanged} 行未变）",
+    contextInspectorRevisionRollback: "回滚到此版本",
+    contextInspectorRevisionActiveBadge: "当前",
+    contextInspectorRevisionPinnedBadge: "已固定到会话",
+    contextInspectorRevisionPendingBadge: "待边界生效",
+    contextInspectorRevisionRulesHidden: "规则文本已被内容屏蔽。",
+    contextInspectorRollbackNoticeFormat: "已回滚到 {revision}",
+    contextInspectorCompactionTimelineHeading: "压缩与溢出时间线",
+    contextInspectorCompactionEmpty: "暂无压缩或溢出记录。",
+    contextInspectorCompactionActionNone: "无",
+    contextInspectorCompactionActionCompact: "压缩",
+    contextInspectorCompactionActionSpill: "溢出",
+    contextInspectorCompactionActionTruncate: "截断",
+    contextInspectorCompactionSummaryFormat:
+      "{before} B → {after} B · 释放 {freed} B",
+    contextInspectorCacheComparisonHeading: "本地估算与提供方缓存报告",
+    contextInspectorEstimatedInputTokens: "预估输入 tokens",
+    contextInspectorProviderCachedTokens: "提供方 cached_tokens",
+    contextInspectorProviderInputTokens: "提供方输入 tokens",
+    contextInspectorProviderOutputTokens: "提供方输出 tokens",
+    contextInspectorCacheRatioFormat: "缓存读取比例：{percent}%",
+    contextInspectorRawTextHeading: "原始提示词预览",
+    contextInspectorRawTextRedacted: "开启内容屏蔽时，原始提示词预览将被隐藏。",
+    contextInspectorRawTextMissing: "此轮未存储原始提示词预览。",
+    contextInspectorRawTextCollapsedHint:
+      "默认折叠。展开可查看跨文档提示词文本（密钥与主机路径仍会被清理）。",
+    contextInspectorToolCallsHeading: "工具活动 ({count})",
+    contextInspectorContextRefsHeading: "ContextRef 交接 ({count})",
+    contextInspectorAcpLayer2Notice:
+      "字节级 Zone 计量仅适用于内置 Agent。以下显示此 ACP 会话的真实 Vault/MCP 活动摘要。",
+    contextInspectorAcpActivityHeading: "Vault/MCP 活动",
+    contextInspectorAcpAdapterLabel: "适配器",
+    contextInspectorAcpTouchedDocsFormat: "涉及文档：{count}",
+    contextInspectorAcpToolActivityFormat: "工具调用：{count}",
+    contextInspectorAcpNoByteTelemetry: "ACP 适配器不会上报字节级 Zone 遥测。",
+    contextInspectorSnapshotMetadataHeading: "快照元数据",
+    contextInspectorByteCountsFormat: "{bytes} B · {hash}",
     commandPaletteTitle: "命令面板",
     commandPaletteQuickOpenTitle: "快速打开 Vault 笔记",
     commandPaletteSearchLabel: "搜索命令或 Vault 笔记",
@@ -1855,6 +2274,48 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     qcceEmptyQueryHint:
       "请尝试减少关键词、清除时间点筛选，或切换到精确文本搜索。",
     qcceMetaSummaryFormat: "{count} 条证据卡片 · 时间点 #{seq}",
+    l1ExtractDialogTitle: "确认 L1 语义抽取",
+    l1ExtractDialogDescription:
+      "在您确认前不会调用任何模型。代码与表格文件仍仅建立 L0 索引，默认不参与抽取。",
+    l1ExtractScopeLabel: "范围",
+    l1ExtractEligibleCountLabel: "可抽取文档",
+    l1ExtractExcludedCountLabel: "已排除文档",
+    l1ExtractExcludedHeading: "不参与 L1 抽取的文档",
+    l1ExtractExcludedEmpty: "当前范围内没有被排除的文档。",
+    l1ExtractExcludedReasonCode: "代码文件（仅 L0 索引）",
+    l1ExtractExcludedReasonSpreadsheet: "表格文件（仅 L0 索引）",
+    l1ExtractExcludedReasonOther: "按策略排除（仅 L0 索引）",
+    l1ExtractEstimateLabel: "预估费用",
+    l1ExtractProviderLabel: "模型提供方",
+    l1ExtractCostLocalNote: "本地/内网免费模型——预计费用 $0。",
+    l1ExtractCostPaidNote: "计费模型——仅在您确认后才会产生费用。",
+    l1ExtractAutoToggleLabel: "自动抽取新文件",
+    l1ExtractAutoToggleDescription:
+      "仅对本地/内网免费模型可用。文件放入时绝不会自动启动付费云端抽取。",
+    l1ExtractAutoDisabledPaidNote:
+      "当前模型属于付费或云端模型，已禁用自动抽取。",
+    l1ExtractCancelButton: "取消",
+    l1ExtractConfirmButton: "开始抽取",
+    l1ExtractConfirmCountFormat: "抽取 {count} 篇文档",
+    l1ExtractRunningLabel: "抽取中...",
+    l1ExtractEmptyPlanNote: "当前范围内没有待抽取的可抽取文档。",
+    l1ExtractNoProviderNote: "尚未配置 LLM 提供方，请先配置后再运行付费抽取。",
+    l1ExtractScopeVaultLabel: "整个 Vault",
+    l1ExtractScopeQueryHitsLabel: "{count} 篇命中查询的文档",
+    l1ExtractPromptTitleFormat: "有 {count} 篇命中文档尚未完成 L1 抽取",
+    l1ExtractPromptBody:
+      "可立即使用 L0 原文片段以 $0 回答，或先抽取这些命中文档。",
+    l1ExtractPromptAnswerNowButton: "立即基于 L0 原文片段回答（$0）",
+    l1ExtractPromptExtractButton: "抽取 {count} 篇命中文档（预计 {estimate}）",
+    l1ExtractPromptEstimatingLabel: "正在估算...",
+    l1ExtractPromptDismissLabel: "忽略",
+    l1ExtractResultNoticeFormat:
+      "L1 抽取完成：已处理 {processed} 篇，失败 {failed} 篇。",
+    l1ExtractErrorNoticeFormat: "L1 抽取失败：{message}",
+    l1ExtractLocalFreeBadge: "$0（本地 / 内网）",
+    l1ExtractPaidBadgeFormat: "约 ${min}–${max}",
+    l1ExtractRetryButton: "重试",
+    l1ExtractContextAction: "抽取 L1 语义...",
     commandCmdQcceSearch: "搜索：向 Vault 提问（证据检索）",
     agentsSynthesisQueueTitle: "待确认的证据综合提示词",
     agentsSynthesisQueueSubtitle: "请在调用模型前检查以下可信证据上下文。",
@@ -1874,6 +2335,12 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     editorReadingModeBadge: "阅读视图",
     commandCmdSwitchNotes: "切换到知识视图",
     commandCmdSwitchReader: "切换到多模态阅读器",
+    readerCompanionNoteExported: "伴随笔记已导出至 {path}",
+    readerCompanionNoteExportFailed: "无法导出伴随笔记。",
+    readerAnnotationSaveFailed: "无法保存可移植视觉标注。",
+    readerAnchorLinkCopied: "已复制定位链接到剪贴板。",
+    readerAnchorJumpFailed: "无法跳转到视觉定位锚点。",
+    readerVisualDocumentLoadFailed: "无法加载视觉文档。",
     commandCmdSwitchEvidence: "切换到 QCCE 证据链",
     commandCmdSwitchAgents: "切换到 Agent 终端监控",
     commandCmdNewNote: "新建笔记",
@@ -1881,7 +2348,8 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     commandCmdOpenFolderVault: "打开本地文件夹作为 Vault",
     commandCmdToggleTheme: "切换配色主题（跟随系统 / 浅色 / 深色）",
     commandCmdToggleSidebar: "切换 Vault 浏览器侧边栏",
-    commandCmdToggleInspector: "切换右侧上下文检查器",
+    commandCmdToggleInspector: "切换右侧文档检查器侧边栏",
+    commandCmdOpenContextInspector: "打开上下文检查器面板",
     commandCmdToggleVim: "切换 Vim 文本预览模式",
     commandCmdToggleLivePreview: "切换 Markdown 实时预览",
     commandCmdToggleTerminal: "切换 Agent PTY 面板",
@@ -1914,7 +2382,7 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     wmDockZoneTop: "顶部分屏",
     wmDockZoneBottom: "底部分屏",
     wmResizeLeftSidebar: "调整左侧浏览器宽度",
-    wmResizeRightInspector: "调整右侧检查器宽度",
+    wmResizeRightInspector: "调整右侧文档检查器宽度",
     wmResizeSplitDivider: "调整分屏面板分隔条",
     wmFloatingClose: "关闭浮动窗口",
     wmFloatingWindowBadge: "浮动面板",
@@ -2090,7 +2558,11 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     agentComposerPlaceholder:
       "围绕 Vault 提问，或输入 / 呼出命令菜单（/fork、/rewind、/compact、/skills、/goal）...",
     agentComposerCostFormat: "预计 ~{tokens} tokens · {badge}",
+    agentComposerAcpCostFormat: "ACP 预计 ~{tokens} tokens · {badge}",
     agentSlashMenuLabel: "Agent 斜杠命令菜单",
+    agentSlashUnsupportedBadge: "仅内置 Agent",
+    agentsRuntimeBuiltInGroup: "内置 Agent",
+    agentsRuntimeAcpGroup: "外部 ACP Agent",
     agentEmptyTitle: "开始基于 Vault 证据的对话",
     agentEmptyHint:
       "回答将附带可点击的 K-5 证据引用，并流式渲染 Markdown 与 LaTeX 公式。输入 /fork 可并排创建分支。",
@@ -2104,6 +2576,8 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     agentToolStatusError: "失败",
     agentToolStatusDenied: "已拒绝",
     agentApprovalTitle: "权限请求",
+    agentApprovalTrustVaultMcp: "[Vault 受控 MCP 工具]",
+    agentApprovalTrustExternalHost: "[外部 Agent 主机访问]",
     agentApprovalApproveOnce: "允许本次",
     agentApprovalAllowSession: "本会话始终允许",
     agentApprovalDeny: "拒绝",
@@ -2111,6 +2585,11 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     agentCitationsHeading: "引用来源 ({count})",
     agentCitationJumpButton: "跳转到原文",
     agentUsageActualFormat: "实际消耗: {tokens} tokens · ${cost}",
+    agentUsageActualCachedFormat:
+      "实际消耗: {tokens} tokens · ${cost} · cached_tokens: {cached}",
+    agentContextBadgeLabel: "上下文",
+    agentContextBadgeTokensFormat: "{tokens} tok",
+    agentContextPopoverLabel: "上下文检查器",
     agentForkedBadge: "分支会话",
     agentGoalLabel: "目标",
     agentSkillsLabel: "技能",

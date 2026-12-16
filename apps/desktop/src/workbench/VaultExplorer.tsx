@@ -49,6 +49,7 @@ import {
   type DroppedFileEntry,
   type EvidenceCard,
   type ExplorerNodeKind,
+  type L1ExtractionScopeUi,
   type ExplorerSourceStatus,
   type PendingCrossSourceMovePrompt,
   type VaultExplorerNode,
@@ -283,6 +284,7 @@ export interface VaultExplorerProps {
   readonly onDeleteFileGroup?: (groupId: string) => void;
   readonly onSelectEvidenceCard?: (cardId: string) => void;
   readonly onFindUnusedAttachments?: () => void;
+  readonly onExtractL1Scope?: (scope: L1ExtractionScopeUi) => void;
 }
 
 function getStatusBadgeLabel(
@@ -354,6 +356,7 @@ export function VaultExplorer({
   onToggleGroupMembership,
   onDeleteFileGroup,
   onFindUnusedAttachments,
+  onExtractL1Scope,
 }: VaultExplorerProps) {
   const t = getWorkbenchTranslations(locale);
   const searchInputId = useId();
@@ -2513,45 +2516,96 @@ export function VaultExplorer({
           }}
         >
           {contextMenu.groupId !== undefined ? (
-            <button
-              type="button"
-              role="menuitem"
-              data-testid="kveria-context-action-ungroup"
-              onClick={() => {
-                const targetGroupId = contextMenu.groupId!;
-                const targetPath = contextMenu.node.path;
-                setContextMenu(null);
-                onToggleGroupMembership?.(targetGroupId, targetPath);
-              }}
-              className="kveria-graph-menu-item"
-            >
-              <IconTag size={13} />
-              <span>{t.explorerRemoveFromGroupAction}</span>
-            </button>
+            <>
+              {onExtractL1Scope !== undefined && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="kveria-context-action-extract-l1-group"
+                  onClick={() => {
+                    const targetGroupId = contextMenu.groupId!;
+                    const targetPath = contextMenu.node.path;
+                    const group = fileGroups.find(
+                      (item) => item.id === targetGroupId,
+                    );
+                    setContextMenu(null);
+                    onExtractL1Scope({
+                      kind: "group",
+                      label: group?.name ?? contextMenu.node.name,
+                      itemPaths:
+                        group !== undefined && group.memberPaths.length > 0
+                          ? [...group.memberPaths]
+                          : [targetPath],
+                    });
+                  }}
+                  className="kveria-graph-menu-item"
+                >
+                  <IconSparkles size={13} />
+                  <span>{t.l1ExtractContextAction}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="kveria-context-action-ungroup"
+                onClick={() => {
+                  const targetGroupId = contextMenu.groupId!;
+                  const targetPath = contextMenu.node.path;
+                  setContextMenu(null);
+                  onToggleGroupMembership?.(targetGroupId, targetPath);
+                }}
+                className="kveria-graph-menu-item"
+              >
+                <IconTag size={13} />
+                <span>{t.explorerRemoveFromGroupAction}</span>
+              </button>
+            </>
           ) : contextMenu.node.parentId === null ? (
-            <button
-              type="button"
-              role="menuitem"
-              data-testid="kveria-context-action-detach"
-              disabled={
-                nodes.filter((n) => n.parentId === null).length <= 1 ||
-                onDetachSource === undefined
-              }
-              title={
-                nodes.filter((n) => n.parentId === null).length <= 1
-                  ? t.explorerDetachSourceLastTooltip
-                  : t.explorerDetachSourceAction
-              }
-              onClick={() => {
-                const sourceId = contextMenu.node.sourceRefId;
-                setContextMenu(null);
-                onDetachSource?.(sourceId);
-              }}
-              className="kveria-graph-menu-item disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <IconFolder size={13} />
-              <span>{t.explorerDetachSourceAction}</span>
-            </button>
+            <>
+              {onExtractL1Scope !== undefined && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="kveria-context-action-extract-l1-source"
+                  onClick={() => {
+                    const sourceNode = contextMenu.node;
+                    setContextMenu(null);
+                    onExtractL1Scope({
+                      kind: "source",
+                      label: sourceNode.name,
+                      sourceRefId: sourceNode.sourceRefId,
+                    });
+                  }}
+                  className="kveria-graph-menu-item"
+                >
+                  <IconSparkles size={13} />
+                  <span>{t.l1ExtractContextAction}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="kveria-context-action-detach"
+                disabled={
+                  nodes.filter((n) => n.parentId === null).length <= 1 ||
+                  onDetachSource === undefined
+                }
+                title={
+                  nodes.filter((n) => n.parentId === null).length <= 1
+                    ? t.explorerDetachSourceLastTooltip
+                    : t.explorerDetachSourceAction
+                }
+                onClick={() => {
+                  const sourceId = contextMenu.node.sourceRefId;
+                  setContextMenu(null);
+                  onDetachSource?.(sourceId);
+                }}
+                className="kveria-graph-menu-item disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <IconFolder size={13} />
+                <span>{t.explorerDetachSourceAction}</span>
+              </button>
+            </>
           ) : (
             (() => {
               const ctxNode = contextMenu.node;
@@ -2560,6 +2614,28 @@ export function VaultExplorer({
               const isCtxReadOnly = ctxAccess === "read-only";
               return (
                 <>
+                  {ctxNode.kind === "folder" &&
+                    onExtractL1Scope !== undefined && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="kveria-context-action-extract-l1"
+                        onClick={() => {
+                          const folderNode = ctxNode;
+                          setContextMenu(null);
+                          onExtractL1Scope({
+                            kind: "folder",
+                            label: folderNode.name,
+                            sourceRefId: folderNode.sourceRefId,
+                            itemPaths: [folderNode.path],
+                          });
+                        }}
+                        className="kveria-graph-menu-item"
+                      >
+                        <IconSparkles size={13} />
+                        <span>{t.l1ExtractContextAction}</span>
+                      </button>
+                    )}
                   {onRenameItem !== undefined && (
                     <button
                       type="button"

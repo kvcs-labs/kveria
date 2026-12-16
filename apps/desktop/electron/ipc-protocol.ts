@@ -35,14 +35,21 @@ import {
   MAX_ATTACHMENT_BINARY_BYTES,
   normalizeAccentSeed,
   normalizeChord,
+  normalizePageOrEntry,
+  normalizeVisualAnnotationEntry,
+  parseKveriaAnchorUri,
   resolveSafeAttachmentType,
   SUPPORTED_LOCALES,
+  validateSafeAnchorId,
+  validateSafeAnnotationDocId,
   validateSafeRegexPattern,
+  validateVisualAnnotationBbox,
   type AccentSeedId,
   type AgentProviderConfig,
   type AgentProviderKind,
   type CapabilityGrantMode,
   type CornerStyle,
+  type DocMediaKind,
   type EditorDefaultViewMode,
   type ExplorerViewMode,
   type FindUnusedVaultAttachmentsResult,
@@ -71,8 +78,12 @@ import {
   type VaultLinkUpdatePolicy,
   type VaultManifest,
   type VaultNewFilePlacement,
+  type VisualAnnotationEntry,
+  type VisualAnnotationInput,
+  type VisualAnnotationSidecar,
   type WorkspaceWmConfig,
 } from "@kveria/core";
+import type { ReaderPageItem, ReadingDirection } from "@kveria/reader";
 import type {
   ActivePluginContributionsCatalog,
   CapabilityConsentSummaryItem,
@@ -85,7 +96,13 @@ import type {
   PluginViewerAvailabilityHint,
   PluginViewerRenderPayload,
 } from "@kveria/plugin-host";
-import type { KvcsQcceQueryResult, VaultCoverageTier } from "@kveria/retrieval";
+import type {
+  AutoExtractPolicyDecision,
+  KvcsQcceQueryResult,
+  L1ExtractionBatchPlan,
+  L1ExtractionJobResult,
+  VaultCoverageTier,
+} from "@kveria/retrieval";
 import type {
   CoalescedFilesystemEvent,
   DoctorReport,
@@ -122,6 +139,12 @@ export {
   type IpcChannelName,
   type IpcEventChannelName,
 };
+export type {
+  VisualAnchorPreview,
+  VisualAnnotationEntry,
+  VisualAnnotationInput,
+  VisualAnnotationSidecar,
+} from "@kveria/core";
 
 /** Structured error codes emitted by IPC schema validation and host handlers. */
 export type IpcErrorCode =
@@ -153,6 +176,8 @@ export type IpcErrorCode =
   | "AGENT_APPROVAL_REQUIRED"
   | "AGENT_CONFLICT"
   | "AIR_GAP_BLOCKED"
+  | "PROVIDER_NOT_CONFIGURED"
+  | "COST_CONFIRMATION_DECLINED"
   | "INTERNAL_ERROR";
 
 /** Typed error thrown when IPC payload validation or host execution fails. */
@@ -311,6 +336,7 @@ export interface VaultScannedExplorerNode {
   readonly documentText?: string;
   readonly readerPageIndex?: number;
   readonly readerAnchorId?: string;
+  readonly docId?: string;
   readonly children?: readonly VaultScannedExplorerNode[];
 }
 
@@ -636,6 +662,125 @@ export interface VaultUpdateAttachmentSettingsResult {
   readonly manifestPath: string;
 }
 
+/** Request payload accepted by `kveria:vault:readAnnotations`. */
+export interface VaultReadAnnotationsRequest {
+  readonly vaultId?: string;
+  readonly docId: string;
+}
+
+/** Response returned by `kveria:vault:readAnnotations`. */
+export interface VaultReadAnnotationsResult {
+  readonly vaultId: string;
+  readonly docId: string;
+  readonly exists: boolean;
+  readonly sidecar: VisualAnnotationSidecar;
+  readonly annotations: readonly VisualAnnotationEntry[];
+}
+
+/** Request payload accepted by `kveria:vault:upsertAnnotation`. */
+export interface VaultUpsertAnnotationRequest {
+  readonly vaultId?: string;
+  readonly docId: string;
+  readonly annotation: VisualAnnotationInput;
+}
+
+/** Response returned by visual annotation mutation channels. */
+export interface VaultAnnotationMutationResult {
+  readonly vaultId: string;
+  readonly docId: string;
+  readonly sidecar: VisualAnnotationSidecar;
+  readonly annotations: readonly VisualAnnotationEntry[];
+}
+
+/** Request payload accepted by `kveria:vault:applyUserOcrCorrection`. */
+export interface VaultApplyUserOcrCorrectionRequest {
+  readonly vaultId?: string;
+  readonly docId: string;
+  readonly anchorId: string;
+  readonly userCorrectedText: string;
+}
+
+/** Request payload accepted by `kveria:vault:applyMachineOcr`. */
+export interface VaultApplyMachineOcrRequest {
+  readonly vaultId?: string;
+  readonly docId: string;
+  readonly anchorId: string;
+  readonly machineOcrText: string;
+  readonly cropSha256?: string;
+}
+
+/** Request payload accepted by `kveria:vault:deleteAnnotation`. */
+export interface VaultDeleteAnnotationRequest {
+  readonly vaultId?: string;
+  readonly docId: string;
+  readonly anchorId: string;
+}
+
+/** Request payload accepted by `kveria:vault:exportCompanionNote`. */
+export interface VaultExportCompanionNoteRequest {
+  readonly vaultId?: string;
+  readonly docId: string;
+  readonly title?: string;
+  readonly sourcePath?: string;
+  readonly fileName?: string;
+  readonly activePath?: string;
+  readonly activeSourceRefId?: string;
+  readonly parentDir?: string;
+  readonly sourceRefId?: string;
+  readonly placement?: VaultNewFilePlacement;
+  readonly overwrite?: boolean;
+  readonly autoRenameOnCollision?: boolean;
+  readonly includeMachineOcrWhenVerified?: boolean;
+}
+
+/** Response returned by `kveria:vault:exportCompanionNote`. */
+export interface VaultExportCompanionNoteResult {
+  readonly vaultId: string;
+  readonly docId: string;
+  readonly sourceRefId: string;
+  readonly relativePath: string;
+  readonly filePath: string;
+  readonly fileName: string;
+  readonly sha256: string;
+  readonly byteSize: number;
+  readonly content: string;
+  readonly annotationCount: number;
+  readonly collided: boolean;
+  readonly fellBackToDefault: boolean;
+  readonly fallbackReason: VaultTargetFallbackReason;
+  readonly hiddenByGlob: boolean;
+  readonly globWarning?: string;
+}
+
+/** Request payload accepted by `kveria:vault:resolveAnchorPreview`. */
+export interface VaultResolveAnchorPreviewRequest {
+  readonly vaultId?: string;
+  readonly uri: string;
+}
+
+/** Request payload accepted by `kveria:vault:readVisualDocument`. */
+export interface VaultReadVisualDocumentRequest {
+  readonly vaultId?: string;
+  readonly docId?: string;
+  readonly filePath?: string;
+}
+
+/** Response returned by `kveria:vault:readVisualDocument`. */
+export interface VaultReadVisualDocumentResult {
+  readonly vaultId: string;
+  readonly docId: string;
+  readonly sourceRefId: string;
+  readonly relativePath: string;
+  readonly filePath: string;
+  readonly title: string;
+  readonly mediaKind: DocMediaKind;
+  readonly annotations: readonly VisualAnnotationEntry[];
+  readonly sidecar: VisualAnnotationSidecar;
+  readonly pages: readonly ReaderPageItem[];
+  readonly readingDirection?: ReadingDirection;
+  readonly errorMessage?: string;
+}
+
 /** Request payload accepted by `kveria:pty:setApproval`. */
 export interface PtySetApprovalRequest {
   readonly approved: boolean;
@@ -820,6 +965,43 @@ export interface QcceQueryResponse {
   readonly asOfCommitSeq: number;
   readonly headCommitSeq: number;
   readonly horizon: string | number | null;
+  readonly unextractedMatchedDocIds?: readonly string[];
+  readonly l1ExtractPlan?: L1ExtractionBatchPlan | null;
+}
+
+/** Scoped document filter accepted by L1 extraction IPC handlers. */
+export interface VaultExtractScope {
+  readonly sourceRefId?: string;
+  readonly parentDir?: string;
+  readonly itemPaths?: readonly string[];
+  readonly docIds?: readonly string[];
+}
+
+/** Request payload accepted by `kveria:vault:extractPlan`. */
+export interface VaultExtractPlanRequest {
+  readonly vaultId: string;
+  readonly scope?: VaultExtractScope;
+  readonly provider?: AgentProviderConfig;
+}
+
+/** Response returned by `kveria:vault:extractPlan`. */
+export interface VaultExtractPlanResponse {
+  readonly vaultId: string;
+  readonly plan: L1ExtractionBatchPlan;
+  readonly providerConfigured: boolean;
+  readonly autoExtractPolicy: AutoExtractPolicyDecision;
+}
+
+/** Request payload accepted by `kveria:vault:extractRun`. */
+export interface VaultExtractRunRequest extends VaultExtractPlanRequest {
+  readonly confirmed?: boolean;
+  readonly trigger?: "batch" | "on-demand";
+  readonly maxBudgetUsd?: number;
+}
+
+/** Response returned by `kveria:vault:extractRun`. */
+export interface VaultExtractRunResponse extends L1ExtractionJobResult {
+  readonly vaultId: string;
 }
 
 /** Request payload accepted by `kveria:doctor:run`. */
@@ -1701,6 +1883,167 @@ export function validateQcceQueryRequest(payload: unknown): QcceQueryRequest {
     ...(includeReviewFlagged !== undefined ? { includeReviewFlagged } : {}),
     ...(ftsLimit !== undefined ? { ftsLimit } : {}),
     ...(locale !== undefined ? { locale } : {}),
+  };
+}
+
+function optionalStringArrayField(
+  record: Record<string, unknown>,
+  field: string,
+  maxItems: number,
+  maxLength: number,
+  channel: string,
+): readonly string[] | undefined {
+  const raw = record[field];
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(raw)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${field} must be an array of strings.`,
+      channel,
+    );
+  }
+  if (raw.length > maxItems) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${field} exceeds maximum length of ${maxItems}.`,
+      channel,
+    );
+  }
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${field} entries must be strings.`,
+        channel,
+      );
+    }
+    assertNoControlOrNul(item, field, channel);
+    const trimmed = item.trim();
+    if (trimmed.length === 0 || trimmed.length > maxLength) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${field} entries must be non-empty and ${maxLength} characters or fewer.`,
+        channel,
+      );
+    }
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function validateVaultExtractScope(
+  rawScope: unknown,
+  channel: string,
+): VaultExtractScope | undefined {
+  if (rawScope === undefined) {
+    return undefined;
+  }
+  const scope = assertPlainObject(rawScope, channel);
+  const sourceRefId =
+    scope.sourceRefId !== undefined
+      ? requireSourceRefId(scope, "sourceRefId", channel)
+      : undefined;
+  let parentDir: string | undefined;
+  if (scope.parentDir !== undefined) {
+    parentDir = requireNonEmptyString(scope, "parentDir", channel);
+    assertNoControlOrNul(parentDir, "parentDir", channel);
+    if (parentDir.length > 1024) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "parentDir must be 1024 characters or fewer.",
+        channel,
+      );
+    }
+  }
+  const itemPaths = optionalStringArrayField(
+    scope,
+    "itemPaths",
+    5000,
+    2048,
+    channel,
+  );
+  const docIds = optionalStringArrayField(scope, "docIds", 5000, 512, channel);
+  return {
+    ...(sourceRefId !== undefined ? { sourceRefId } : {}),
+    ...(parentDir !== undefined ? { parentDir } : {}),
+    ...(itemPaths !== undefined ? { itemPaths } : {}),
+    ...(docIds !== undefined ? { docIds } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:extractPlan`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultExtractPlanRequest`.
+ * @throws {IpcProtocolError} If vault, scope, or provider fields are invalid.
+ */
+export function validateVaultExtractPlanRequest(
+  payload: unknown,
+): VaultExtractPlanRequest {
+  const channel = IPC_CHANNELS.vaultExtractPlan;
+  const record = assertPlainObject(payload, channel);
+  const vaultId = requireVaultId(record, "vaultId", channel);
+  const scope = validateVaultExtractScope(record.scope, channel);
+  const provider =
+    record.provider !== undefined
+      ? validateAgentProviderConfig(record.provider, channel)
+      : undefined;
+  return {
+    vaultId,
+    ...(scope !== undefined ? { scope } : {}),
+    ...(provider !== undefined ? { provider } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:extractRun`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultExtractRunRequest`.
+ * @throws {IpcProtocolError} If vault, scope, provider, trigger, or budget fields are invalid.
+ */
+export function validateVaultExtractRunRequest(
+  payload: unknown,
+): VaultExtractRunRequest {
+  const channel = IPC_CHANNELS.vaultExtractRun;
+  const record = assertPlainObject(payload, channel);
+  const planReq = validateVaultExtractPlanRequest(payload);
+  const confirmed = optionalBoolean(record, "confirmed", channel);
+  let trigger: "batch" | "on-demand" | undefined;
+  if (record.trigger !== undefined) {
+    if (record.trigger !== "batch" && record.trigger !== "on-demand") {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        'trigger must be "batch" or "on-demand".',
+        channel,
+      );
+    }
+    trigger = record.trigger;
+  }
+  let maxBudgetUsd: number | undefined;
+  if (record.maxBudgetUsd !== undefined) {
+    if (
+      typeof record.maxBudgetUsd !== "number" ||
+      !Number.isFinite(record.maxBudgetUsd) ||
+      record.maxBudgetUsd < 0
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "maxBudgetUsd must be a finite non-negative number.",
+        channel,
+      );
+    }
+    maxBudgetUsd = record.maxBudgetUsd;
+  }
+  return {
+    ...planReq,
+    ...(confirmed !== undefined ? { confirmed } : {}),
+    ...(trigger !== undefined ? { trigger } : {}),
+    ...(maxBudgetUsd !== undefined ? { maxBudgetUsd } : {}),
   };
 }
 
@@ -5740,5 +6083,473 @@ export function validateVaultUpdateAttachmentSettingsRequest(
     ...(compressOversizedImages !== undefined
       ? { compressOversizedImages }
       : {}),
+  };
+}
+
+const MAX_ANNOTATION_TEXT_BYTES = 200_000;
+
+function requireAnnotationDocId(
+  record: Record<string, unknown>,
+  channel: string,
+): string {
+  const raw = requireNonEmptyString(record, "docId", channel);
+  try {
+    return validateSafeAnnotationDocId(raw);
+  } catch (error: unknown) {
+    throw new IpcProtocolError(
+      "INVALID_IDENTIFIER",
+      error instanceof Error ? error.message : "Invalid annotation docId.",
+      channel,
+    );
+  }
+}
+
+function requireAnnotationAnchorId(
+  record: Record<string, unknown>,
+  channel: string,
+): string {
+  const raw = requireNonEmptyString(record, "anchorId", channel);
+  try {
+    return validateSafeAnchorId(raw);
+  } catch (error: unknown) {
+    throw new IpcProtocolError(
+      "INVALID_IDENTIFIER",
+      error instanceof Error ? error.message : "Invalid visual anchorId.",
+      channel,
+    );
+  }
+}
+
+function optionalAnnotationText(
+  record: Record<string, unknown>,
+  field: string,
+  channel: string,
+): string | undefined {
+  const value = record[field];
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== "string") {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${field} must be a string when provided.`,
+      channel,
+    );
+  }
+  assertNoControlOrNul(value, field, channel, "multiline");
+  if (Buffer.byteLength(value, "utf8") > MAX_ANNOTATION_TEXT_BYTES) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${field} exceeds ${MAX_ANNOTATION_TEXT_BYTES} bytes.`,
+      channel,
+    );
+  }
+  return value;
+}
+
+function validateVisualAnnotationInputPayload(
+  raw: unknown,
+  channel: string,
+): VisualAnnotationInput {
+  const record = assertPlainObject(raw, channel);
+  const anchorId = requireAnnotationAnchorId(record, channel);
+  const rawPage = record.pageOrEntry;
+  if (typeof rawPage !== "string" && typeof rawPage !== "number") {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "annotation.pageOrEntry must be a string or non-negative integer.",
+      channel,
+    );
+  }
+  let pageOrEntry: string;
+  try {
+    pageOrEntry = normalizePageOrEntry(rawPage);
+  } catch (error: unknown) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      error instanceof Error ? error.message : "Invalid pageOrEntry.",
+      channel,
+    );
+  }
+
+  const rawBbox = record.normalizedBbox;
+  if (rawBbox === undefined || rawBbox === null) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "annotation.normalizedBbox is required.",
+      channel,
+    );
+  }
+  const bboxRecord = assertPlainObject(rawBbox, channel);
+  const bboxCandidate = {
+    x: bboxRecord.x,
+    y: bboxRecord.y,
+    width: bboxRecord.width,
+    height: bboxRecord.height,
+  };
+  if (!validateVisualAnnotationBbox(bboxCandidate)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "annotation.normalizedBbox must satisfy [0..1] normalized bounds.",
+      channel,
+    );
+  }
+
+  const candidate: Record<string, unknown> = {
+    anchorId,
+    pageOrEntry,
+    normalizedBbox: bboxCandidate,
+  };
+  for (const field of [
+    "pageSha256",
+    "cropSha256",
+    "color",
+    "marginNote",
+    "machineOcrText",
+    "userCorrectedText",
+    "createdAt",
+    "updatedAt",
+  ] as const) {
+    if (record[field] !== undefined) {
+      if (
+        field === "marginNote" ||
+        field === "machineOcrText" ||
+        field === "userCorrectedText"
+      ) {
+        candidate[field] = optionalAnnotationText(record, field, channel);
+      } else {
+        if (typeof record[field] !== "string") {
+          throw new IpcProtocolError(
+            "INVALID_PAYLOAD",
+            `annotation.${field} must be a string when provided.`,
+            channel,
+          );
+        }
+        assertNoControlOrNul(
+          String(record[field]),
+          `annotation.${field}`,
+          channel,
+        );
+        candidate[field] = record[field];
+      }
+    }
+  }
+
+  try {
+    normalizeVisualAnnotationEntry(
+      candidate as unknown as VisualAnnotationInput,
+      "1970-01-01T00:00:00.000Z",
+    );
+  } catch (error: unknown) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      error instanceof Error
+        ? error.message
+        : "Invalid visual annotation payload.",
+      channel,
+    );
+  }
+
+  return candidate as unknown as VisualAnnotationInput;
+}
+
+/**
+ * Validates payload for `kveria:vault:readAnnotations`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultReadAnnotationsRequest`.
+ * @throws {IpcProtocolError} On invalid `vaultId` or `docId`.
+ */
+export function validateVaultReadAnnotationsRequest(
+  payload: unknown,
+): VaultReadAnnotationsRequest {
+  const channel = IPC_CHANNELS.vaultReadAnnotations;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const docId = requireAnnotationDocId(record, channel);
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    docId,
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:upsertAnnotation`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultUpsertAnnotationRequest`.
+ * @throws {IpcProtocolError} On invalid `docId`, `vaultId`, or annotation fields.
+ */
+export function validateVaultUpsertAnnotationRequest(
+  payload: unknown,
+): VaultUpsertAnnotationRequest {
+  const channel = IPC_CHANNELS.vaultUpsertAnnotation;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const docId = requireAnnotationDocId(record, channel);
+  const annotation = validateVisualAnnotationInputPayload(
+    record.annotation,
+    channel,
+  );
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    docId,
+    annotation,
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:applyUserOcrCorrection`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultApplyUserOcrCorrectionRequest`.
+ * @throws {IpcProtocolError} On invalid identifiers or OCR text encoding.
+ */
+export function validateVaultApplyUserOcrCorrectionRequest(
+  payload: unknown,
+): VaultApplyUserOcrCorrectionRequest {
+  const channel = IPC_CHANNELS.vaultApplyUserOcrCorrection;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const docId = requireAnnotationDocId(record, channel);
+  const anchorId = requireAnnotationAnchorId(record, channel);
+  const userCorrectedText = optionalAnnotationText(
+    record,
+    "userCorrectedText",
+    channel,
+  );
+  if (userCorrectedText === undefined) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "userCorrectedText is required.",
+      channel,
+    );
+  }
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    docId,
+    anchorId,
+    userCorrectedText,
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:applyMachineOcr`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultApplyMachineOcrRequest`.
+ * @throws {IpcProtocolError} On invalid identifiers, OCR text, or crop digest.
+ */
+export function validateVaultApplyMachineOcrRequest(
+  payload: unknown,
+): VaultApplyMachineOcrRequest {
+  const channel = IPC_CHANNELS.vaultApplyMachineOcr;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const docId = requireAnnotationDocId(record, channel);
+  const anchorId = requireAnnotationAnchorId(record, channel);
+  const machineOcrText = optionalAnnotationText(
+    record,
+    "machineOcrText",
+    channel,
+  );
+  if (machineOcrText === undefined) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "machineOcrText is required.",
+      channel,
+    );
+  }
+  let cropSha256: string | undefined;
+  if (record.cropSha256 !== undefined) {
+    const rawHash = requireNonEmptyString(record, "cropSha256", channel);
+    if (!SHA256_HEX_RE.test(rawHash)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "cropSha256 must be a 64-character hexadecimal SHA-256 digest.",
+        channel,
+      );
+    }
+    cropSha256 = rawHash.toLowerCase();
+  }
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    docId,
+    anchorId,
+    machineOcrText,
+    ...(cropSha256 !== undefined ? { cropSha256 } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:deleteAnnotation`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultDeleteAnnotationRequest`.
+ * @throws {IpcProtocolError} On invalid identifiers.
+ */
+export function validateVaultDeleteAnnotationRequest(
+  payload: unknown,
+): VaultDeleteAnnotationRequest {
+  const channel = IPC_CHANNELS.vaultDeleteAnnotation;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const docId = requireAnnotationDocId(record, channel);
+  const anchorId = requireAnnotationAnchorId(record, channel);
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    docId,
+    anchorId,
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:exportCompanionNote`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultExportCompanionNoteRequest`.
+ * @throws {IpcProtocolError} On invalid identifiers, paths, filenames, or options.
+ */
+export function validateVaultExportCompanionNoteRequest(
+  payload: unknown,
+): VaultExportCompanionNoteRequest {
+  const channel = IPC_CHANNELS.vaultExportCompanionNote;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const docId = requireAnnotationDocId(record, channel);
+  const title = optionalNonEmptyString(record, "title", channel);
+  const sourcePath = optionalNonEmptyString(record, "sourcePath", channel);
+  const rawFileName = optionalNonEmptyString(record, "fileName", channel);
+  const fileName =
+    rawFileName !== undefined
+      ? validateSafeSingleSegmentName(rawFileName, "fileName", channel)
+      : undefined;
+  const activePath = optionalConfinedAbsolutePath(
+    record,
+    "activePath",
+    channel,
+  );
+  const activeSourceRefId =
+    record.activeSourceRefId !== undefined
+      ? requireSourceRefId(record, "activeSourceRefId", channel)
+      : undefined;
+  const parentDir = optionalConfinedAbsolutePath(record, "parentDir", channel);
+  const sourceRefId =
+    record.sourceRefId !== undefined
+      ? requireSourceRefId(record, "sourceRefId", channel)
+      : undefined;
+  const placement = optionalVaultPlacement(record, "placement", channel);
+  const overwrite = optionalBoolean(record, "overwrite", channel);
+  const autoRenameOnCollision = optionalBoolean(
+    record,
+    "autoRenameOnCollision",
+    channel,
+  );
+  const includeMachineOcrWhenVerified = optionalBoolean(
+    record,
+    "includeMachineOcrWhenVerified",
+    channel,
+  );
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    docId,
+    ...(title !== undefined ? { title } : {}),
+    ...(sourcePath !== undefined ? { sourcePath } : {}),
+    ...(fileName !== undefined ? { fileName } : {}),
+    ...(activePath !== undefined ? { activePath } : {}),
+    ...(activeSourceRefId !== undefined ? { activeSourceRefId } : {}),
+    ...(parentDir !== undefined ? { parentDir } : {}),
+    ...(sourceRefId !== undefined ? { sourceRefId } : {}),
+    ...(placement !== undefined ? { placement } : {}),
+    ...(overwrite !== undefined ? { overwrite } : {}),
+    ...(autoRenameOnCollision !== undefined ? { autoRenameOnCollision } : {}),
+    ...(includeMachineOcrWhenVerified !== undefined
+      ? { includeMachineOcrWhenVerified }
+      : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:resolveAnchorPreview`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultResolveAnchorPreviewRequest`.
+ * @throws {IpcProtocolError} On invalid `vaultId` or malformed `kveria://anchor/...` URI.
+ */
+export function validateVaultResolveAnchorPreviewRequest(
+  payload: unknown,
+): VaultResolveAnchorPreviewRequest {
+  const channel = IPC_CHANNELS.vaultResolveAnchorPreview;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const uri = requireNonEmptyString(record, "uri", channel);
+  try {
+    parseKveriaAnchorUri(uri);
+  } catch (error: unknown) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      error instanceof Error ? error.message : "Invalid kveria://anchor URI.",
+      channel,
+    );
+  }
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    uri,
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:readVisualDocument`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultReadVisualDocumentRequest`.
+ * @throws {IpcProtocolError} If neither valid `docId` nor confined `filePath` is supplied.
+ */
+export function validateVaultReadVisualDocumentRequest(
+  payload: unknown,
+): VaultReadVisualDocumentRequest {
+  const channel = IPC_CHANNELS.vaultReadVisualDocument;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const docId =
+    record.docId !== undefined
+      ? requireAnnotationDocId(record, channel)
+      : undefined;
+  const filePath = optionalConfinedAbsolutePath(record, "filePath", channel);
+  if (docId === undefined && filePath === undefined) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "readVisualDocument requires either docId or filePath.",
+      channel,
+    );
+  }
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    ...(docId !== undefined ? { docId } : {}),
+    ...(filePath !== undefined ? { filePath } : {}),
   };
 }

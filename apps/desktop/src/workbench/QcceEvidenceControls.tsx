@@ -8,6 +8,7 @@ import {
 } from "react";
 import type { LocaleId, ProfileConfig, VaultCoverageTier } from "@kveria/core";
 import { getWorkbenchTranslations } from "./i18n.ts";
+import { InlineL1ExtractionPrompt } from "./InlineL1ExtractionPrompt.tsx";
 import { IconSearch, IconShield, IconSparkles } from "./Icons.tsx";
 import {
   DEFAULT_QCCE_MAX_CARDS,
@@ -45,6 +46,14 @@ export interface QcceEvidenceControlsProps {
   }) => Promise<unknown> | void;
   readonly onReset?: () => void;
   readonly onSynthesizeWithAi?: () => void;
+  readonly unextractedHitCount?: number;
+  readonly extractHitEstimateBadge?: string | null;
+  readonly extractHitEstimating?: boolean;
+  readonly extractHitsLoading?: boolean;
+  readonly extractPromptDismissed?: boolean;
+  readonly onAnswerNowFromL0?: () => void;
+  readonly onExtractHitDocs?: () => void;
+  readonly onDismissExtractPrompt?: () => void;
   readonly autoFocusInput?: boolean;
   readonly defaultFilterOpen?: boolean;
   readonly inputRef?: RefObject<HTMLInputElement | null>;
@@ -117,6 +126,14 @@ export function QcceEvidenceControls({
   onSearch,
   onReset,
   onSynthesizeWithAi,
+  unextractedHitCount = 0,
+  extractHitEstimateBadge = null,
+  extractHitEstimating = false,
+  extractHitsLoading = false,
+  extractPromptDismissed = false,
+  onAnswerNowFromL0,
+  onExtractHitDocs,
+  onDismissExtractPrompt,
   autoFocusInput = false,
   defaultFilterOpen = false,
   inputRef,
@@ -482,6 +499,24 @@ export function QcceEvidenceControls({
           <span className="font-medium">{t.qcceL1PartialBanner}</span>
         </div>
       )}
+
+      {unextractedHitCount > 0 &&
+        onAnswerNowFromL0 !== undefined &&
+        onExtractHitDocs !== undefined && (
+          <InlineL1ExtractionPrompt
+            locale={locale}
+            hitDocCount={unextractedHitCount}
+            estimateBadge={extractHitEstimateBadge}
+            estimating={extractHitEstimating}
+            extracting={extractHitsLoading}
+            dismissed={extractPromptDismissed}
+            onAnswerNow={onAnswerNowFromL0}
+            onExtractHits={onExtractHitDocs}
+            {...(onDismissExtractPrompt !== undefined
+              ? { onDismiss: onDismissExtractPrompt }
+              : {})}
+          />
+        )}
     </div>
   );
 }

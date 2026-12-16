@@ -6,7 +6,10 @@ import {
   DEFAULT_PROFILE_EDITOR_BEHAVIOR,
   DEFAULT_WORKSPACE_WM_CONFIG,
   allocateNextAvailableSegmentName,
+  applyMachineOcrResult,
+  applyUserOcrCorrection,
   buildAttachmentCandidateFilenames,
+  buildKveriaAnchorUri,
   buildKveriaMediaUrl,
   createDefaultManagedVaultHomeSource,
   createDefaultProfile,
@@ -14,6 +17,7 @@ import {
   detectKeybindingConflicts,
   extractVaultLinks,
   formatAttachmentMarkdownLink,
+  getEffectiveOcrText,
   getPosixDirname,
   getSourceRefAccess,
   getVaultAttachmentStorageMode,
@@ -22,6 +26,8 @@ import {
   isSafeEditorImageSrc,
   normalizePosixPath,
   normalizeProfileConfig,
+  normalizeVisualAnnotationEntry,
+  parseKveriaAnchorUri,
   parseKveriaMediaUrl,
   resolveKeybindings,
   resolvePosixPath,
@@ -53,6 +59,9 @@ import {
   type VaultLinkUpdatePolicy,
   type VaultManifest,
   type VaultNewFilePlacement,
+  type VisualAnchorPreview,
+  type VisualAnnotationEntry,
+  type VisualAnnotationInput,
   type WorkspaceWmConfig,
 } from "@kveria/core";
 import {
@@ -98,6 +107,9 @@ import {
   DEMO_READER_ANCHORS,
   DEMO_READER_PAGES,
   clampZoomPercent,
+  mergeAnnotationsIntoReaderAnchors,
+  resolveReaderPageIndex,
+  type NormalizedBbox,
   type ReaderPageItem,
   type ReaderVisualAnchor,
   type ReadingDirection,
@@ -135,10 +147,21 @@ import {
 } from "./workbench/qcce-helpers.ts";
 import {
   buildAgentProviderConfigFromPreset,
+  deriveAgentApprovalTrustBoundary,
+  findAgentPresetForRuntime,
+  getAgentCommandRuntimeSupport,
+  normalizeAgentRuntimeKind,
   normalizeStreamCitations,
   parseAgentSlashCommand,
   resolveAgentProviderPresets,
+  type AgentProviderPreset,
 } from "./workbench/agent-chat-helpers.ts";
+import {
+  buildFallbackL1ExtractionPlan,
+  buildVaultExtractScopeRequest,
+  canAutoExtractWithActiveProvider,
+  resolveActiveExtractionProvider,
+} from "./workbench/l1-extraction-helpers.ts";
 import {
   getKveriaBridge,
   type ActivePluginContributionsUi,
@@ -148,7 +171,11 @@ import {
   type AgentChatSessionState,
   type AgentChatToolCallItem,
   type AgentChatTurnMessage,
+  type AgentChatUsageActual,
+  type AgentContextInspectUiState,
+  type AgentRuntimePreference,
   type AgentRunnerStreamEventUi,
+  type ContextInspectSnapshotResult,
   type AgentSessionSummaryItem,
   type BridgePluginListItem,
   type CreateVaultFolderOptions,
@@ -164,6 +191,7 @@ import {
   type GraphProvenanceTarget,
   type InstalledPluginEntry,
   type KveriaRendererBridge,
+  type L1ExtractionScopeUi,
   type PendingCrossSourceMovePrompt,
   type PendingDetachSourceConfirmation,
   type PendingLinkUpdatePrompt,
@@ -184,6 +212,7 @@ import {
   type VaultSearchTier,
 } from "./workbench/types.ts";
 import { inferExplorerKindFromName } from "./workbench/VaultExplorer.tsx";
+import type { L1ExtractionBatchPlan } from "@kveria/retrieval";
 
 export { DEFAULT_WORKBENCH_DOCUMENT } from "./workbench/demo-data.ts";
 
@@ -290,6 +319,20 @@ export interface WorkbenchState {
   readonly qcceAsOfCommitSeq: number | null;
   readonly qcceHeadCommitSeq: number | null;
   readonly qcceHorizon: string | number | null;
+  readonly qcceUnextractedMatchedDocIds: readonly string[];
+  readonly l1HitExtractPlan: L1ExtractionBatchPlan | null;
+  readonly l1ExtractHitsLoading: boolean;
+  readonly l1ExtractPromptDismissed: boolean;
+  readonly l1ExtractDialogOpen: boolean;
+  readonly l1ExtractScope: L1ExtractionScopeUi | null;
+  readonly l1ExtractPlan: L1ExtractionBatchPlan | null;
+  readonly l1ExtractPlanLoading: boolean;
+  readonly l1ExtractPlanError: string | null;
+  readonly l1ExtractProviderConfigured: boolean;
+  readonly l1ExtractRunning: boolean;
+  readonly l1ExtractError: string | null;
+  readonly l1ExtractNotice: string | null;
+  readonly l1AutoExtractLocalOnly: boolean;
   readonly pendingSynthesisContext: PendingSynthesisContext | null;
   readonly synthesisHandoffNotice: string | null;
   readonly pendingJumpLocation: PendingJumpLocation | null;
@@ -311,10 +354,22 @@ export interface WorkbenchState {
   readonly activeAgentSessionId: string;
   readonly agentSelectedProviderId: string;
   readonly agentProviderCustomized: boolean;
+  readonly contextInspectRedactContent: boolean;
+  readonly contextInspectBySessionId: Readonly<
+    Record<string, AgentContextInspectUiState>
+  >;
   readonly groundedCardCount: number;
   readonly readerPages: readonly ReaderPageItem[];
   readonly readerAnchors: readonly ReaderVisualAnchor[];
   readonly readerBookmarks: readonly VisualBookmark[];
+  readonly readerDocId: string | null;
+  readonly readerSourcePath: string | null;
+  readonly readerAnnotations: readonly VisualAnnotationEntry[];
+  readonly readerNotice: string | null;
+  readonly readerPendingHighlight: {
+    readonly pageIndex: number;
+    readonly bbox: NormalizedBbox;
+  } | null;
   readonly readerCurrentPage: number;
   readonly readerZoomPercent: number;
   readonly readerDirection: ReadingDirection;
@@ -584,6 +639,14 @@ export interface WorkbenchState {
     readonly cardIds?: readonly string[];
   }) => PendingSynthesisContext | null;
   clearPendingSynthesisContext: () => void;
+  openL1ExtractConsent: (scope: L1ExtractionScopeUi) => Promise<void>;
+  closeL1ExtractConsent: () => void;
+  retryL1ExtractPlan: () => Promise<void>;
+  confirmL1Extract: () => Promise<boolean>;
+  setL1AutoExtractLocalOnly: (enabled: boolean) => void;
+  answerQcceHitsFromL0Now: () => void;
+  extractQcceHitDocs: () => Promise<void>;
+  dismissQcceExtractPrompt: () => void;
   toggleAgentTerminal: () => void;
   setPtyCapabilityApproved: (approved: boolean) => void;
   openPtySession: (
@@ -619,8 +682,42 @@ export interface WorkbenchState {
       readonly anchors?: readonly ReaderVisualAnchor[];
       readonly readingDirection?: ReadingDirection;
       readonly errorMessage?: string | null;
+      readonly title?: string;
+      readonly docId?: string | null;
+      readonly sourcePath?: string | null;
+      readonly annotations?: readonly VisualAnnotationEntry[];
     },
   ) => void;
+  openReaderVisualDocument: (target: {
+    readonly docId?: string;
+    readonly filePath?: string;
+    readonly title?: string;
+  }) => Promise<boolean>;
+  loadReaderAnnotations: (
+    docId?: string | null,
+    sourcePath?: string | null,
+  ) => Promise<boolean>;
+  saveReaderAnnotation: (input: VisualAnnotationInput) => Promise<boolean>;
+  deleteReaderAnnotation: (anchorId: string) => Promise<boolean>;
+  applyReaderUserOcrCorrection: (
+    anchorId: string,
+    userCorrectedText: string,
+  ) => Promise<boolean>;
+  applyReaderMachineOcr: (
+    anchorId: string,
+    machineOcrText: string,
+    cropSha256?: string,
+  ) => Promise<boolean>;
+  exportReaderCompanionNote: (options?: {
+    readonly title?: string;
+  }) => Promise<{
+    readonly relativePath: string;
+    readonly filePath: string;
+    readonly collided: boolean;
+  } | null>;
+  copyReaderAnchorLink: (uri: string) => Promise<void>;
+  resolveAnchorPreview: (uri: string) => Promise<VisualAnchorPreview | null>;
+  jumpToVisualAnchorUri: (uri: string) => Promise<boolean>;
   toggleExplorerFolder: (folderId: string) => void;
   setExplorerSearchQuery: (query: string) => void;
   selectExplorerNode: (
@@ -682,6 +779,10 @@ export interface WorkbenchState {
   importLocalKvpkgPlugin: (bundlePathOrName: string) => Promise<boolean>;
   dismissPluginBanner: () => void;
   selectAgentProvider: (providerId: string, targetSessionId?: string) => void;
+  selectAgentRuntime: (
+    runtime: AgentRuntimePreference,
+    targetSessionId?: string,
+  ) => void;
   selectAgentSession: (
     sessionId: string,
     options?: { readonly targetLeafId?: string },
@@ -711,6 +812,20 @@ export interface WorkbenchState {
   ) => void;
   refreshAgentSessionsFromBridge: () => Promise<void>;
   loadAgentSessionHistory: (sessionId: string) => Promise<void>;
+  loadContextInspection: (sessionId?: string) => Promise<void>;
+  selectContextInspectTurn: (
+    turnId: string,
+    sessionId?: string,
+  ) => Promise<void>;
+  setContextInspectRedactContent: (
+    redactContent: boolean,
+    sessionId?: string,
+  ) => Promise<void>;
+  rollbackContextPromptRevision: (
+    revisionId: string,
+    sessionId?: string,
+  ) => Promise<boolean>;
+  openContextInspectorPanel: (sessionId?: string) => void;
   handleAgentStreamEvent: (event: AgentRunnerStreamEventUi) => void;
   sendAgentPrompt: (
     question: string,
@@ -759,6 +874,10 @@ export interface WorkbenchStoreOptions {
   readonly readerPages?: readonly ReaderPageItem[];
   readonly readerAnchors?: readonly ReaderVisualAnchor[];
   readonly readerDirection?: ReadingDirection;
+  readonly readerDocId?: string | null;
+  readonly readerSourcePath?: string | null;
+  readonly readerAnnotations?: readonly VisualAnnotationEntry[];
+  readonly readerCurrentPage?: number;
   readonly explorerSources?: readonly VaultExplorerNode[];
   readonly evidenceCards?: readonly EvidenceCard[];
   readonly settingsOpen?: boolean;
@@ -771,6 +890,7 @@ export interface WorkbenchStoreOptions {
   readonly activePluginContributions?: ActivePluginContributionsUi;
   readonly pluginViewerHints?: readonly PluginViewerAvailabilityHintUi[];
   readonly pendingConsentPluginId?: string | null;
+  readonly contextInspectRedactContent?: boolean;
 }
 
 const EMPTY_ACTIVE_PLUGIN_CONTRIBUTIONS: ActivePluginContributionsUi = {
@@ -1039,7 +1159,11 @@ function appendIngestedNodesToTree(
         ? { documentText: entry.textContent }
         : {}),
       ...(kind === "media"
-        ? { readerPageIndex: 0, readerAnchorId: DEMO_READER_ANCHORS[0]?.id }
+        ? {
+            readerPageIndex: 0,
+            readerAnchorId: DEMO_READER_ANCHORS[0]?.id,
+            docId: "doc:demo:kvcs-chronicles-ch1",
+          }
         : {}),
     };
     lastAddedId = nodeId;
@@ -2591,6 +2715,47 @@ function scanInMemoryUnusedAttachments(input: {
   };
 }
 
+function mergeLocalVisualAnnotationEntry(
+  existing: VisualAnnotationEntry | undefined,
+  input: VisualAnnotationInput,
+  nowIso: string,
+): VisualAnnotationEntry {
+  if (existing === undefined) {
+    return normalizeVisualAnnotationEntry(input, nowIso);
+  }
+  const pageSha256 = input.pageSha256 ?? existing.pageSha256;
+  const cropSha256 = input.cropSha256 ?? existing.cropSha256;
+  const color = input.color ?? existing.color;
+  return normalizeVisualAnnotationEntry(
+    {
+      anchorId: input.anchorId,
+      pageOrEntry: input.pageOrEntry,
+      normalizedBbox: input.normalizedBbox,
+      marginNote: input.marginNote ?? existing.marginNote,
+      machineOcrText: input.machineOcrText ?? existing.machineOcrText,
+      userCorrectedText: input.userCorrectedText ?? existing.userCorrectedText,
+      createdAt: existing.createdAt,
+      updatedAt: nowIso,
+      ...(pageSha256 !== undefined ? { pageSha256 } : {}),
+      ...(cropSha256 !== undefined ? { cropSha256 } : {}),
+      ...(color !== undefined ? { color } : {}),
+    },
+    nowIso,
+  );
+}
+
+function visualBboxTupleMatches(
+  bbox: NormalizedBbox,
+  candidate: VisualAnnotationEntry["normalizedBbox"],
+): boolean {
+  return (
+    Math.abs(bbox[0] - candidate.x) <= 1e-6 &&
+    Math.abs(bbox[1] - candidate.y) <= 1e-6 &&
+    Math.abs(bbox[2] - candidate.width) <= 1e-6 &&
+    Math.abs(bbox[3] - candidate.height) <= 1e-6
+  );
+}
+
 /**
  * Creates an isolated Zustand store instance for Kveria desktop UI and tests.
  * Zero-config first launch starts with `profile: null` and `activeVault: null`
@@ -2629,10 +2794,30 @@ export function createWorkbenchStore(
   let latestVaultGrepReqSeq = 0;
   let latestGraphProjectReqSeq = 0;
   let latestQcceQueryReqSeq = 0;
+  let latestL1PlanReqSeq = 0;
   let nextSynthesisSeq = 0;
   let nextAgentSeq = 0;
   let externalChangeQueue: Promise<void> = Promise.resolve();
   const cancelledAgentRunIds = new Set<string>();
+  const contextInspectReqSeqBySession = new Map<string, number>();
+
+  const emptyContextInspectState = (): AgentContextInspectUiState => ({
+    loading: false,
+    error: null,
+    session: null,
+    selectedTurnId: null,
+    snapshot: null,
+    snapshotLoading: false,
+    rollbackBusyRevisionId: null,
+    rollbackNotice: null,
+    rollbackError: null,
+  });
+
+  const nextContextInspectSeq = (sessionId: string): number => {
+    const next = (contextInspectReqSeqBySession.get(sessionId) ?? 0) + 1;
+    contextInspectReqSeqBySession.set(sessionId, next);
+    return next;
+  };
 
   const allocateBufferId = (): string => {
     nextBufferSeq += 1;
@@ -2776,6 +2961,47 @@ export function createWorkbenchStore(
       return [summary, ...list];
     }
     return list.map((item, i) => (i === idx ? summary : item));
+  };
+
+  const applyAgentProviderSelection = (
+    match: AgentProviderPreset,
+    targetSessionId?: string,
+  ): void => {
+    set((prev) => {
+      const resolvedId = targetSessionId ?? prev.activeAgentSessionId;
+      const currentSession =
+        prev.agentSessionStatesById[resolvedId] ??
+        makeEmptyAgentSessionState(resolvedId);
+      const isPrimary = resolvedId === prev.activeAgentSessionId;
+      const updatedSession: AgentChatSessionState = {
+        ...currentSession,
+        providerId: match.id,
+        model: match.model,
+        runtimeKind: match.runtime,
+        providerCustomized: true,
+        updatedAt: new Date().toISOString(),
+      };
+      return {
+        ...(isPrimary
+          ? {
+              agentSelectedProviderId: match.id,
+              agentProviderCustomized: true,
+              privacyCostSettings: {
+                ...prev.privacyCostSettings,
+                agentRuntime: match.runtime,
+              },
+            }
+          : {}),
+        agentSessionStatesById: {
+          ...prev.agentSessionStatesById,
+          [resolvedId]: updatedSession,
+        },
+        agentSessions: upsertAgentSessionSummary(
+          prev.agentSessions,
+          updatedSession,
+        ),
+      };
+    });
   };
 
   const initialDefaultAgentSession = makeEmptyAgentSessionState(
@@ -3024,6 +3250,72 @@ export function createWorkbenchStore(
   let set!: StoreApi<WorkbenchState>["setState"];
   let get!: StoreApi<WorkbenchState>["getState"];
 
+  const loadL1ExtractionPlanForScope = async (
+    scope: L1ExtractionScopeUi,
+  ): Promise<void> => {
+    const planSeq = ++latestL1PlanReqSeq;
+    const state = get();
+    const airGapped = state.privacyCostSettings.airGapped;
+    const { provider } = resolveActiveExtractionProvider(
+      state.profile,
+      state.activePluginContributions,
+      state.agentSelectedProviderId,
+      airGapped,
+    );
+    set({
+      l1ExtractPlanLoading: true,
+      l1ExtractPlanError: null,
+      l1ExtractPlan: null,
+      l1ExtractProviderConfigured: true,
+    });
+    const bridge = getKveriaBridge();
+    try {
+      if (
+        bridge?.vaultExtractPlan !== undefined &&
+        state.activeVault !== null
+      ) {
+        const scopeRequest = buildVaultExtractScopeRequest(scope);
+        const res = await bridge.vaultExtractPlan({
+          vaultId: state.activeVault.id,
+          ...(scopeRequest !== undefined ? { scope: scopeRequest } : {}),
+          provider,
+        });
+        if (planSeq !== latestL1PlanReqSeq) {
+          return;
+        }
+        set({
+          l1ExtractPlan: res.plan,
+          l1ExtractPlanLoading: false,
+          l1ExtractProviderConfigured: res.providerConfigured,
+        });
+        return;
+      }
+      const fallbackPlan = buildFallbackL1ExtractionPlan({
+        scope,
+        explorerNodes: state.explorerSources,
+        evidenceCards: state.evidenceCards,
+        provider,
+        locale: state.locale,
+      });
+      if (planSeq !== latestL1PlanReqSeq) {
+        return;
+      }
+      set({
+        l1ExtractPlan: fallbackPlan,
+        l1ExtractPlanLoading: false,
+        l1ExtractProviderConfigured: true,
+      });
+    } catch (error: unknown) {
+      if (planSeq !== latestL1PlanReqSeq) {
+        return;
+      }
+      set({
+        l1ExtractPlanLoading: false,
+        l1ExtractPlanError: sanitizeUserErrorMessage(error, get().locale),
+      });
+    }
+  };
+
   return createStore<WorkbenchState>((setFn, getFn) => {
     set = setFn;
     get = getFn;
@@ -3090,6 +3382,20 @@ export function createWorkbenchStore(
       qcceAsOfCommitSeq: null,
       qcceHeadCommitSeq: null,
       qcceHorizon: null,
+      qcceUnextractedMatchedDocIds: [],
+      l1HitExtractPlan: null,
+      l1ExtractHitsLoading: false,
+      l1ExtractPromptDismissed: false,
+      l1ExtractDialogOpen: false,
+      l1ExtractScope: null,
+      l1ExtractPlan: null,
+      l1ExtractPlanLoading: false,
+      l1ExtractPlanError: null,
+      l1ExtractProviderConfigured: true,
+      l1ExtractRunning: false,
+      l1ExtractError: null,
+      l1ExtractNotice: null,
+      l1AutoExtractLocalOnly: false,
       pendingSynthesisContext: null,
       synthesisHandoffNotice: null,
       pendingJumpLocation: null,
@@ -3125,13 +3431,26 @@ export function createWorkbenchStore(
       activeAgentSessionId: initialDefaultAgentSession.sessionId,
       agentSelectedProviderId: "builtin-local",
       agentProviderCustomized: false,
+      contextInspectRedactContent: initial.contextInspectRedactContent ?? true,
+      contextInspectBySessionId: {},
       groundedCardCount:
         initial.groundedCardCount ??
         countGroundedEvidenceCards(initialEvidenceCards),
       readerPages: initial.readerPages ?? DEMO_READER_PAGES,
       readerAnchors: initial.readerAnchors ?? DEMO_READER_ANCHORS,
       readerBookmarks: [],
-      readerCurrentPage: 0,
+      readerDocId:
+        initial.readerDocId !== undefined
+          ? initial.readerDocId
+          : "doc:demo:kvcs-chronicles-ch1",
+      readerSourcePath:
+        initial.readerSourcePath !== undefined
+          ? initial.readerSourcePath
+          : "media/kvcs-chronicles-ch1.cbz",
+      readerAnnotations: initial.readerAnnotations ?? [],
+      readerNotice: null,
+      readerPendingHighlight: null,
+      readerCurrentPage: initial.readerCurrentPage ?? 0,
       readerZoomPercent: 100,
       readerDirection: initial.readerDirection ?? "rtl",
       readerTwoPageSpread: false,
@@ -3587,8 +3906,25 @@ export function createWorkbenchStore(
             activeExplorerNodeId: nodeId,
             activeVisualAnchorId: anchorId,
             readerCurrentPage: Math.max(0, Math.min(maxPage, targetPage)),
+            readerDocId: node.docId ?? state.readerDocId,
+            readerSourcePath: node.path,
+            readerPendingHighlight: null,
           });
           get().dockTabIntoWorkspaceLeaf(targetLeafId, mediaTab, zone);
+          if (node.docId !== undefined) {
+            const bridge = getKveriaBridge();
+            if (
+              bridge?.readVisualDocument !== undefined &&
+              state.activeVault !== null
+            ) {
+              void get().openReaderVisualDocument({
+                docId: node.docId,
+                filePath: node.path,
+              });
+            } else if (node.docId !== state.readerDocId) {
+              void get().loadReaderAnnotations(node.docId, node.path);
+            }
+          }
           return;
         }
 
@@ -8712,6 +9048,10 @@ export function createWorkbenchStore(
           qcceAsOfCommitSeq: null,
           qcceHeadCommitSeq: null,
           qcceHorizon: null,
+          qcceUnextractedMatchedDocIds: [],
+          l1HitExtractPlan: null,
+          l1ExtractHitsLoading: false,
+          l1ExtractPromptDismissed: false,
           evidenceCards: seededCards,
           groundedCardCount: countGroundedEvidenceCards(seededCards),
         });
@@ -8739,6 +9079,10 @@ export function createWorkbenchStore(
             qcceCoverageTier: null,
             qcceDegradedToL0KeywordOnly: false,
             qcceL0FallbackNotice: null,
+            qcceUnextractedMatchedDocIds: [],
+            l1HitExtractPlan: null,
+            l1ExtractHitsLoading: false,
+            l1ExtractPromptDismissed: false,
           });
           return null;
         }
@@ -8822,6 +9166,37 @@ export function createWorkbenchStore(
                 ? response.horizon
                 : (asOf ?? maxRevealOrdinal ?? null);
 
+            const unextractedIds =
+              response.unextractedMatchedDocIds ??
+              response.qcce?.coverage?.unextractedMatchedDocIds ??
+              [];
+            let hitExtractPlan = response.l1ExtractPlan ?? null;
+            if (
+              unextractedIds.length > 0 &&
+              hitExtractPlan === null &&
+              bridge.vaultExtractPlan !== undefined
+            ) {
+              try {
+                const extractionProvider = resolveActiveExtractionProvider(
+                  state.profile,
+                  state.activePluginContributions,
+                  state.agentSelectedProviderId,
+                  state.privacyCostSettings.airGapped,
+                ).provider;
+                const planRes = await bridge.vaultExtractPlan({
+                  vaultId: state.activeVault.id,
+                  scope: { docIds: [...unextractedIds] },
+                  provider: extractionProvider,
+                });
+                if (reqSeq !== latestQcceQueryReqSeq) {
+                  return null;
+                }
+                hitExtractPlan = planRes.plan;
+              } catch {
+                hitExtractPlan = null;
+              }
+            }
+
             set({
               qcceLoading: false,
               qcceError: null,
@@ -8833,6 +9208,10 @@ export function createWorkbenchStore(
               qcceAsOfCommitSeq: asOfSeq,
               qcceHeadCommitSeq: headSeq,
               qcceHorizon: horizon,
+              qcceUnextractedMatchedDocIds: unextractedIds,
+              l1HitExtractPlan: hitExtractPlan,
+              l1ExtractHitsLoading: false,
+              l1ExtractPromptDismissed: false,
               evidenceCards: mappedCards,
               groundedCardCount: countGroundedEvidenceCards(mappedCards),
             });
@@ -8868,6 +9247,37 @@ export function createWorkbenchStore(
           const fallbackNotice = t.qcceL0FallbackBanner;
           const asOfSeq = maxRevealOrdinal ?? 0;
           const horizon = asOf ?? maxRevealOrdinal ?? null;
+          const fallbackUnextractedIds = [
+            ...new Set(
+              fallbackCards
+                .filter((card) => card.origin === "l0-fts5")
+                .map((card) => card.sourceId),
+            ),
+          ];
+          let fallbackHitPlan: L1ExtractionBatchPlan | null = null;
+          if (fallbackUnextractedIds.length > 0) {
+            try {
+              const extractionProvider = resolveActiveExtractionProvider(
+                state.profile,
+                state.activePluginContributions,
+                state.agentSelectedProviderId,
+                state.privacyCostSettings.airGapped,
+              ).provider;
+              fallbackHitPlan = buildFallbackL1ExtractionPlan({
+                scope: {
+                  kind: "query-hits",
+                  label: fallbackUnextractedIds.length.toString(),
+                  docIds: fallbackUnextractedIds,
+                },
+                explorerNodes: state.explorerSources,
+                evidenceCards: fallbackCards,
+                provider: extractionProvider,
+                locale: state.locale,
+              });
+            } catch {
+              fallbackHitPlan = null;
+            }
+          }
 
           set({
             qcceLoading: false,
@@ -8880,6 +9290,10 @@ export function createWorkbenchStore(
             qcceAsOfCommitSeq: asOfSeq,
             qcceHeadCommitSeq: 0,
             qcceHorizon: horizon,
+            qcceUnextractedMatchedDocIds: fallbackUnextractedIds,
+            l1HitExtractPlan: fallbackHitPlan,
+            l1ExtractHitsLoading: false,
+            l1ExtractPromptDismissed: false,
             evidenceCards: fallbackCards,
             groundedCardCount: countGroundedEvidenceCards(fallbackCards),
           });
@@ -8974,6 +9388,189 @@ export function createWorkbenchStore(
           pendingSynthesisContext: null,
           synthesisHandoffNotice: null,
         });
+      },
+
+      openL1ExtractConsent: async (scope) => {
+        latestL1PlanReqSeq += 1;
+        set({
+          l1ExtractDialogOpen: true,
+          l1ExtractScope: scope,
+          l1ExtractPlan: null,
+          l1ExtractPlanLoading: true,
+          l1ExtractPlanError: null,
+          l1ExtractError: null,
+          l1ExtractNotice: null,
+        });
+        await loadL1ExtractionPlanForScope(scope);
+      },
+
+      closeL1ExtractConsent: () => {
+        if (get().l1ExtractRunning) {
+          return;
+        }
+        latestL1PlanReqSeq += 1;
+        set({
+          l1ExtractDialogOpen: false,
+          l1ExtractScope: null,
+          l1ExtractPlan: null,
+          l1ExtractPlanLoading: false,
+          l1ExtractPlanError: null,
+          l1ExtractError: null,
+        });
+      },
+
+      retryL1ExtractPlan: async () => {
+        const scope = get().l1ExtractScope;
+        if (scope === null) {
+          return;
+        }
+        await loadL1ExtractionPlanForScope(scope);
+      },
+
+      confirmL1Extract: async () => {
+        const state = get();
+        const scope = state.l1ExtractScope;
+        const plan = state.l1ExtractPlan;
+        const t = getWorkbenchTranslations(state.locale);
+        if (
+          scope === null ||
+          plan === null ||
+          state.l1ExtractRunning ||
+          plan.totalDocuments === 0
+        ) {
+          return false;
+        }
+        const bridge = getKveriaBridge();
+        const { provider } = resolveActiveExtractionProvider(
+          state.profile,
+          state.activePluginContributions,
+          state.agentSelectedProviderId,
+          state.privacyCostSettings.airGapped,
+        );
+        set({ l1ExtractRunning: true, l1ExtractError: null });
+        try {
+          if (
+            bridge?.vaultExtractRun !== undefined &&
+            state.activeVault !== null
+          ) {
+            const scopeRequest = buildVaultExtractScopeRequest(scope);
+            const res = await bridge.vaultExtractRun({
+              vaultId: state.activeVault.id,
+              ...(scopeRequest !== undefined ? { scope: scopeRequest } : {}),
+              provider,
+              confirmed: true,
+              trigger:
+                scope.kind === "query-hits" || scope.kind === "docs"
+                  ? "on-demand"
+                  : "batch",
+            });
+            const processedSet = new Set(res.processedDocIds);
+            const notice = t.l1ExtractResultNoticeFormat
+              .replace("{processed}", String(res.processedDocIds.length))
+              .replace("{failed}", String(res.failedDocs.length));
+            set((prev) => {
+              const remaining = prev.qcceUnextractedMatchedDocIds.filter(
+                (docId) => !processedSet.has(docId),
+              );
+              return {
+                l1ExtractRunning: false,
+                l1ExtractDialogOpen: false,
+                l1ExtractScope: null,
+                l1ExtractPlan: null,
+                l1ExtractPlanError: null,
+                l1ExtractNotice: notice,
+                qcceUnextractedMatchedDocIds: remaining,
+                l1HitExtractPlan:
+                  remaining.length === 0 ? null : prev.l1HitExtractPlan,
+                l1ExtractPromptDismissed:
+                  remaining.length === 0
+                    ? false
+                    : prev.l1ExtractPromptDismissed,
+              };
+            });
+            return res.status === "completed" || res.processedDocIds.length > 0;
+          }
+
+          const processedDocIds = plan.documents.map((doc) => doc.docId);
+          const processedSet = new Set(processedDocIds);
+          const notice = t.l1ExtractResultNoticeFormat
+            .replace("{processed}", String(processedDocIds.length))
+            .replace("{failed}", "0");
+          set((prev) => {
+            const remaining = prev.qcceUnextractedMatchedDocIds.filter(
+              (docId) => !processedSet.has(docId),
+            );
+            return {
+              l1ExtractRunning: false,
+              l1ExtractDialogOpen: false,
+              l1ExtractScope: null,
+              l1ExtractPlan: null,
+              l1ExtractPlanError: null,
+              l1ExtractNotice: notice,
+              qcceUnextractedMatchedDocIds: remaining,
+              l1HitExtractPlan:
+                remaining.length === 0 ? null : prev.l1HitExtractPlan,
+              l1ExtractPromptDismissed:
+                remaining.length === 0 ? false : prev.l1ExtractPromptDismissed,
+            };
+          });
+          return true;
+        } catch (error: unknown) {
+          set({
+            l1ExtractRunning: false,
+            l1ExtractError: sanitizeUserErrorMessage(error, get().locale),
+          });
+          return false;
+        }
+      },
+
+      setL1AutoExtractLocalOnly: (enabled) => {
+        const state = get();
+        if (!enabled) {
+          set({ l1AutoExtractLocalOnly: false });
+          return;
+        }
+        const plan = state.l1ExtractPlan ?? state.l1HitExtractPlan;
+        const freeLocal =
+          plan !== null
+            ? plan.isFreeLocalModel
+            : canAutoExtractWithActiveProvider(
+                state.profile,
+                state.activePluginContributions,
+                state.agentSelectedProviderId,
+                state.privacyCostSettings.airGapped,
+              );
+        set({ l1AutoExtractLocalOnly: freeLocal });
+      },
+
+      answerQcceHitsFromL0Now: () => {
+        set({ l1ExtractPromptDismissed: true });
+      },
+
+      extractQcceHitDocs: async () => {
+        const state = get();
+        const ids = state.qcceUnextractedMatchedDocIds;
+        if (ids.length === 0) {
+          return;
+        }
+        const t = getWorkbenchTranslations(state.locale);
+        set({ l1ExtractHitsLoading: true });
+        try {
+          await get().openL1ExtractConsent({
+            kind: "query-hits",
+            label: t.l1ExtractScopeQueryHitsLabel.replace(
+              "{count}",
+              String(ids.length),
+            ),
+            docIds: [...ids],
+          });
+        } finally {
+          set({ l1ExtractHitsLoading: false });
+        }
+      },
+
+      dismissQcceExtractPrompt: () => {
+        set({ l1ExtractPromptDismissed: true });
       },
 
       toggleAgentTerminal: () => {
@@ -9178,7 +9775,13 @@ export function createWorkbenchStore(
         const safePage = Number.isFinite(pageIndex)
           ? Math.max(0, Math.min(maxIndex, Math.trunc(pageIndex)))
           : 0;
-        set({ readerCurrentPage: safePage });
+        set({
+          readerCurrentPage: safePage,
+          ...(state.readerPendingHighlight !== null &&
+          state.readerPendingHighlight.pageIndex !== safePage
+            ? { readerPendingHighlight: null }
+            : {}),
+        });
       },
 
       setReaderZoomPercent: (zoomPercent) => {
@@ -9195,14 +9798,33 @@ export function createWorkbenchStore(
 
       setActiveVisualAnchorId: (anchorId) => {
         const state = get();
+        const merged = mergeAnnotationsIntoReaderAnchors(
+          state.readerPages,
+          state.readerAnchors,
+          state.readerAnnotations,
+        );
         const target =
           anchorId === null
             ? null
-            : (state.readerAnchors.find((item) => item.id === anchorId) ??
-              null);
+            : (merged.find((item) => item.id === anchorId) ?? null);
+        let targetPage = target?.pageIndex;
+        if (targetPage === undefined && anchorId !== null) {
+          const annotation = state.readerAnnotations.find(
+            (item) => item.anchorId === anchorId,
+          );
+          if (annotation !== undefined) {
+            targetPage = resolveReaderPageIndex(
+              state.readerPages,
+              annotation.pageOrEntry,
+            );
+          }
+        }
         set({
           activeVisualAnchorId: anchorId,
-          ...(target !== null ? { readerCurrentPage: target.pageIndex } : {}),
+          ...(targetPage !== undefined
+            ? { readerCurrentPage: targetPage }
+            : {}),
+          ...(anchorId === null ? { readerPendingHighlight: null } : {}),
         });
       },
 
@@ -9271,14 +9893,579 @@ export function createWorkbenchStore(
 
       loadReaderDocument: (pages, options = {}) => {
         const anchors = options.anchors ?? [];
-        set((prev) => ({
-          readerPages: pages,
-          readerAnchors: anchors,
-          readerCurrentPage: 0,
-          readerDirection: options.readingDirection ?? prev.readerDirection,
-          activeVisualAnchorId: anchors[0]?.id ?? null,
-          readerErrorMessage: options.errorMessage ?? null,
-        }));
+        set((prev) => {
+          const docChanged =
+            options.docId !== undefined && options.docId !== prev.readerDocId;
+          return {
+            readerPages: pages,
+            readerAnchors: anchors,
+            readerAnnotations:
+              options.annotations !== undefined
+                ? options.annotations
+                : docChanged
+                  ? []
+                  : prev.readerAnnotations,
+            readerDocId:
+              options.docId !== undefined ? options.docId : prev.readerDocId,
+            readerSourcePath:
+              options.sourcePath !== undefined
+                ? options.sourcePath
+                : prev.readerSourcePath,
+            readerCurrentPage: 0,
+            readerDirection: options.readingDirection ?? prev.readerDirection,
+            activeVisualAnchorId: anchors[0]?.id ?? null,
+            readerPendingHighlight: null,
+            readerNotice: null,
+            readerErrorMessage: options.errorMessage ?? null,
+          };
+        });
+      },
+
+      openReaderVisualDocument: async ({ docId, filePath }) => {
+        const state = get();
+        const bridge = getKveriaBridge();
+        if (
+          bridge?.readVisualDocument !== undefined &&
+          state.activeVault !== null
+        ) {
+          try {
+            const res = await bridge.readVisualDocument({
+              vaultId: state.activeVault.id,
+              ...(docId !== undefined ? { docId } : {}),
+              ...(filePath !== undefined ? { filePath } : {}),
+            });
+            set((prev) => {
+              const nextLayout = ensurePanelVisible(
+                prev.workspaceLayout,
+                "reader",
+              );
+              return {
+                readerPages: res.pages,
+                readerAnchors: [],
+                readerAnnotations: res.annotations,
+                readerDocId: res.docId,
+                readerSourcePath: res.relativePath,
+                readerCurrentPage: 0,
+                readerZoomPercent: 100,
+                readerDirection: res.readingDirection ?? prev.readerDirection,
+                activeVisualAnchorId: null,
+                readerPendingHighlight: null,
+                readerErrorMessage: res.errorMessage ?? null,
+                readerNotice: null,
+                activeTabId: "reader",
+                workspaceLayout: nextLayout,
+                layoutHistory: { ...prev.layoutHistory, present: nextLayout },
+              };
+            });
+            return true;
+          } catch {
+            set({
+              readerNotice: getWorkbenchTranslations(state.locale)
+                .readerVisualDocumentLoadFailed,
+            });
+            return false;
+          }
+        }
+        if (docId !== undefined && docId !== state.readerDocId) {
+          set({
+            readerDocId: docId,
+            ...(filePath !== undefined ? { readerSourcePath: filePath } : {}),
+            readerAnnotations: [],
+          });
+        } else if (filePath !== undefined) {
+          set({ readerSourcePath: filePath });
+        }
+        set({ activeTabId: "reader", readerPendingHighlight: null });
+        if (
+          docId !== undefined &&
+          bridge?.readAnnotations !== undefined &&
+          state.activeVault !== null
+        ) {
+          await get().loadReaderAnnotations(docId, filePath ?? null);
+        }
+        return true;
+      },
+
+      loadReaderAnnotations: async (docId, sourcePath) => {
+        const state = get();
+        const targetDocId = docId !== undefined ? docId : state.readerDocId;
+        set({
+          readerDocId: targetDocId,
+          ...(sourcePath !== undefined ? { readerSourcePath: sourcePath } : {}),
+          readerNotice: null,
+        });
+        if (targetDocId === null) {
+          set({ readerAnnotations: [] });
+          return false;
+        }
+        const bridge = getKveriaBridge();
+        if (
+          bridge?.readAnnotations !== undefined &&
+          state.activeVault !== null
+        ) {
+          try {
+            const res = await bridge.readAnnotations({
+              vaultId: state.activeVault.id,
+              docId: targetDocId,
+            });
+            set({ readerAnnotations: res.annotations, readerNotice: null });
+            return true;
+          } catch {
+            set({
+              readerNotice: getWorkbenchTranslations(state.locale)
+                .readerAnnotationSaveFailed,
+            });
+            return false;
+          }
+        }
+        if (docId !== undefined && docId !== state.readerDocId) {
+          set({ readerAnnotations: [] });
+        }
+        return true;
+      },
+
+      saveReaderAnnotation: async (input) => {
+        const state = get();
+        const docId = state.readerDocId;
+        if (docId === null) {
+          return false;
+        }
+        const bridge = getKveriaBridge();
+        try {
+          if (
+            bridge?.upsertAnnotation !== undefined &&
+            state.activeVault !== null
+          ) {
+            const res = await bridge.upsertAnnotation({
+              vaultId: state.activeVault.id,
+              docId,
+              annotation: input,
+            });
+            set({ readerAnnotations: res.annotations, readerNotice: null });
+            return true;
+          }
+          const existing = state.readerAnnotations.find(
+            (item) => item.anchorId === input.anchorId,
+          );
+          const merged = mergeLocalVisualAnnotationEntry(
+            existing,
+            input,
+            new Date().toISOString(),
+          );
+          set((prev) => ({
+            readerAnnotations: [
+              ...prev.readerAnnotations.filter(
+                (item) => item.anchorId !== merged.anchorId,
+              ),
+              merged,
+            ],
+            readerNotice: null,
+          }));
+          return true;
+        } catch {
+          set({
+            readerNotice: getWorkbenchTranslations(state.locale)
+              .readerAnnotationSaveFailed,
+          });
+          return false;
+        }
+      },
+
+      deleteReaderAnnotation: async (anchorId) => {
+        const state = get();
+        const docId = state.readerDocId;
+        if (docId === null) {
+          return false;
+        }
+        const bridge = getKveriaBridge();
+        try {
+          if (
+            bridge?.deleteAnnotation !== undefined &&
+            state.activeVault !== null
+          ) {
+            const res = await bridge.deleteAnnotation({
+              vaultId: state.activeVault.id,
+              docId,
+              anchorId,
+            });
+            set((prev) => ({
+              readerAnnotations: res.annotations,
+              readerNotice: null,
+              ...(prev.activeVisualAnchorId === anchorId
+                ? { activeVisualAnchorId: null, readerPendingHighlight: null }
+                : {}),
+            }));
+            return true;
+          }
+          set((prev) => ({
+            readerAnnotations: prev.readerAnnotations.filter(
+              (item) => item.anchorId !== anchorId,
+            ),
+            readerNotice: null,
+            ...(prev.activeVisualAnchorId === anchorId
+              ? { activeVisualAnchorId: null, readerPendingHighlight: null }
+              : {}),
+          }));
+          return true;
+        } catch {
+          set({
+            readerNotice: getWorkbenchTranslations(state.locale)
+              .readerAnnotationSaveFailed,
+          });
+          return false;
+        }
+      },
+
+      applyReaderUserOcrCorrection: async (anchorId, userCorrectedText) => {
+        const state = get();
+        const docId = state.readerDocId;
+        if (docId === null) {
+          return false;
+        }
+        const bridge = getKveriaBridge();
+        try {
+          if (
+            bridge?.applyUserOcrCorrection !== undefined &&
+            state.activeVault !== null
+          ) {
+            const res = await bridge.applyUserOcrCorrection({
+              vaultId: state.activeVault.id,
+              docId,
+              anchorId,
+              userCorrectedText,
+            });
+            set({ readerAnnotations: res.annotations, readerNotice: null });
+            return true;
+          }
+          const existing = state.readerAnnotations.find(
+            (item) => item.anchorId === anchorId,
+          );
+          if (existing === undefined) {
+            return false;
+          }
+          const updated = applyUserOcrCorrection(existing, {
+            userCorrectedText,
+          });
+          set((prev) => ({
+            readerAnnotations: prev.readerAnnotations.map((item) =>
+              item.anchorId === anchorId ? updated : item,
+            ),
+            readerNotice: null,
+          }));
+          return true;
+        } catch {
+          set({
+            readerNotice: getWorkbenchTranslations(state.locale)
+              .readerAnnotationSaveFailed,
+          });
+          return false;
+        }
+      },
+
+      applyReaderMachineOcr: async (anchorId, machineOcrText, cropSha256) => {
+        const state = get();
+        const docId = state.readerDocId;
+        if (docId === null) {
+          return false;
+        }
+        const bridge = getKveriaBridge();
+        try {
+          if (
+            bridge?.applyMachineOcr !== undefined &&
+            state.activeVault !== null
+          ) {
+            const res = await bridge.applyMachineOcr({
+              vaultId: state.activeVault.id,
+              docId,
+              anchorId,
+              machineOcrText,
+              ...(cropSha256 !== undefined ? { cropSha256 } : {}),
+            });
+            set({ readerAnnotations: res.annotations, readerNotice: null });
+            return true;
+          }
+          const existing = state.readerAnnotations.find(
+            (item) => item.anchorId === anchorId,
+          );
+          if (existing === undefined) {
+            return false;
+          }
+          const updated = applyMachineOcrResult(existing, {
+            machineOcrText,
+            ...(cropSha256 !== undefined ? { cropSha256 } : {}),
+          });
+          set((prev) => ({
+            readerAnnotations: prev.readerAnnotations.map((item) =>
+              item.anchorId === anchorId ? updated : item,
+            ),
+            readerNotice: null,
+          }));
+          return true;
+        } catch {
+          set({
+            readerNotice: getWorkbenchTranslations(state.locale)
+              .readerAnnotationSaveFailed,
+          });
+          return false;
+        }
+      },
+
+      exportReaderCompanionNote: async (options) => {
+        const state = get();
+        const docId = state.readerDocId;
+        const t = getWorkbenchTranslations(state.locale);
+        if (docId === null) {
+          set({ readerNotice: t.readerCompanionNoteExportFailed });
+          return null;
+        }
+        const bridge = getKveriaBridge();
+        if (
+          bridge?.exportCompanionNote === undefined ||
+          state.activeVault === null
+        ) {
+          set({ readerNotice: t.readerCompanionNoteExportFailed });
+          return null;
+        }
+        try {
+          const activeNoteNode =
+            state.activeNotePath !== null
+              ? findNodeByPathInTree(
+                  state.explorerSources,
+                  state.activeNotePath,
+                )
+              : null;
+          const res = await bridge.exportCompanionNote({
+            vaultId: state.activeVault.id,
+            docId,
+            ...(options?.title !== undefined ? { title: options.title } : {}),
+            ...(state.activeNotePath !== null
+              ? { activePath: state.activeNotePath }
+              : {}),
+            ...(activeNoteNode?.sourceRefId !== undefined
+              ? { activeSourceRefId: activeNoteNode.sourceRefId }
+              : {}),
+            autoRenameOnCollision: true,
+          });
+          set({
+            readerNotice: t.readerCompanionNoteExported.replace(
+              "{path}",
+              res.relativePath,
+            ),
+          });
+          if (bridge.scanVaultTree !== undefined) {
+            await refreshExplorerTreeNonDestructive(
+              bridge,
+              state.activeVault.id,
+            );
+          }
+          return {
+            relativePath: res.relativePath,
+            filePath: res.filePath,
+            collided: res.collided,
+          };
+        } catch {
+          set({ readerNotice: t.readerCompanionNoteExportFailed });
+          return null;
+        }
+      },
+
+      copyReaderAnchorLink: async (uri) => {
+        const state = get();
+        const t = getWorkbenchTranslations(state.locale);
+        try {
+          parseKveriaAnchorUri(uri);
+        } catch {
+          set({ readerNotice: t.readerAnchorJumpFailed });
+          return;
+        }
+        if (
+          typeof navigator !== "undefined" &&
+          navigator.clipboard !== undefined &&
+          typeof navigator.clipboard.writeText === "function"
+        ) {
+          try {
+            await navigator.clipboard.writeText(uri);
+          } catch {
+            // Clipboard permission failure is non-fatal; notice still confirms link.
+          }
+        }
+        set({ readerNotice: t.readerAnchorLinkCopied });
+      },
+
+      resolveAnchorPreview: async (uri) => {
+        let parsed;
+        try {
+          parsed = parseKveriaAnchorUri(uri);
+        } catch {
+          return null;
+        }
+        const state = get();
+        const bridge = getKveriaBridge();
+        if (
+          bridge?.resolveAnchorPreview !== undefined &&
+          state.activeVault !== null
+        ) {
+          try {
+            return await bridge.resolveAnchorPreview({
+              vaultId: state.activeVault.id,
+              uri,
+            });
+          } catch {
+            return null;
+          }
+        }
+        const pageIndex = resolveReaderPageIndex(
+          state.readerPages,
+          parsed.pageOrEntry,
+        );
+        const page = state.readerPages[pageIndex];
+        const annotation =
+          (parsed.anchorId !== undefined
+            ? state.readerAnnotations.find(
+                (item) => item.anchorId === parsed.anchorId,
+              )
+            : undefined) ??
+          state.readerAnnotations.find(
+            (item) =>
+              item.pageOrEntry === parsed.pageOrEntry &&
+              visualBboxTupleMatches(
+                [
+                  item.normalizedBbox.x,
+                  item.normalizedBbox.y,
+                  item.normalizedBbox.width,
+                  item.normalizedBbox.height,
+                ],
+                parsed.normalizedBbox,
+              ),
+          );
+        const resolvedAnchorId = annotation?.anchorId ?? parsed.anchorId;
+        const ocrText =
+          annotation !== undefined
+            ? getEffectiveOcrText(annotation).trim()
+            : "";
+        const resolvedUri = (() => {
+          try {
+            return buildKveriaAnchorUri({
+              docId: parsed.docId,
+              pageOrEntry: parsed.pageOrEntry,
+              normalizedBbox: parsed.normalizedBbox,
+              ...(resolvedAnchorId !== undefined
+                ? { anchorId: resolvedAnchorId }
+                : {}),
+            });
+          } catch {
+            return uri;
+          }
+        })();
+        const base: VisualAnchorPreview = {
+          uri: resolvedUri,
+          docId: parsed.docId,
+          pageOrEntry: parsed.pageOrEntry,
+          pageIndex,
+          normalizedBbox: parsed.normalizedBbox,
+          ...(resolvedAnchorId !== undefined
+            ? { anchorId: resolvedAnchorId }
+            : {}),
+          kind: "unavailable",
+          ...(annotation?.marginNote.trim()
+            ? { marginNote: annotation.marginNote }
+            : {}),
+          ...(ocrText.length > 0 ? { ocrText } : {}),
+          ...(annotation !== undefined
+            ? { ocrProvenance: annotation.ocrProvenance }
+            : {}),
+        };
+        if (page !== undefined && page.mimeType.startsWith("image/")) {
+          const safeRaster =
+            page.src.toLowerCase().startsWith("kveria-media://") ||
+            /^data:image\/(?:png|jpeg|jpg|webp|gif|avif|bmp);base64,[A-Za-z0-9+/=]+$/i.test(
+              page.src,
+            );
+          if (safeRaster) {
+            return {
+              ...base,
+              kind: "image",
+              mimeType: page.mimeType,
+              mediaUrl: page.src,
+              ...(page.width !== undefined ? { imageWidth: page.width } : {}),
+              ...(page.height !== undefined
+                ? { imageHeight: page.height }
+                : {}),
+            };
+          }
+        }
+        return {
+          ...base,
+          reason: "Preview unavailable until the visual document is loaded.",
+        };
+      },
+
+      jumpToVisualAnchorUri: async (uri) => {
+        const state = get();
+        const t = getWorkbenchTranslations(state.locale);
+        let parsed;
+        try {
+          parsed = parseKveriaAnchorUri(uri);
+        } catch {
+          set({ readerNotice: t.readerAnchorJumpFailed });
+          return false;
+        }
+        if (state.readerDocId !== parsed.docId) {
+          const bridge = getKveriaBridge();
+          if (
+            bridge?.readVisualDocument !== undefined &&
+            state.activeVault !== null
+          ) {
+            await get().openReaderVisualDocument({ docId: parsed.docId });
+          } else {
+            await get().loadReaderAnnotations(parsed.docId, null);
+          }
+        }
+        const current = get();
+        const pageIndex = resolveReaderPageIndex(
+          current.readerPages,
+          parsed.pageOrEntry,
+        );
+        const merged = mergeAnnotationsIntoReaderAnchors(
+          current.readerPages,
+          current.readerAnchors,
+          current.readerAnnotations,
+        );
+        const matchingAnchor =
+          (parsed.anchorId !== undefined
+            ? merged.find((item) => item.id === parsed.anchorId)
+            : undefined) ??
+          merged.find(
+            (item) =>
+              item.pageIndex === pageIndex &&
+              visualBboxTupleMatches(item.bbox, parsed.normalizedBbox),
+          );
+        const bbox: NormalizedBbox = [
+          parsed.normalizedBbox.x,
+          parsed.normalizedBbox.y,
+          parsed.normalizedBbox.width,
+          parsed.normalizedBbox.height,
+        ];
+        set((prev) => {
+          const maxPage = Math.max(0, prev.readerPages.length - 1);
+          const nextLayout = ensurePanelVisible(prev.workspaceLayout, "reader");
+          return {
+            activeTabId: "reader",
+            readerDocId: parsed.docId,
+            readerCurrentPage: Math.max(0, Math.min(maxPage, pageIndex)),
+            ...(matchingAnchor !== undefined
+              ? { activeVisualAnchorId: matchingAnchor.id }
+              : {}),
+            readerPendingHighlight: {
+              pageIndex: Math.max(0, Math.min(maxPage, pageIndex)),
+              bbox,
+            },
+            workspaceLayout: nextLayout,
+            layoutHistory: { ...prev.layoutHistory, present: nextLayout },
+            readerNotice: null,
+          };
+        });
+        return true;
       },
 
       toggleExplorerFolder: (folderId) => {
@@ -9319,6 +10506,7 @@ export function createWorkbenchStore(
             target.readerPageIndex ??
             anchor?.pageIndex ??
             state.readerCurrentPage;
+          const nodeDocId = target.docId ?? state.readerDocId;
           set((prev) => {
             const nextLayout = ensurePanelVisible(
               prev.workspaceLayout,
@@ -9336,10 +10524,27 @@ export function createWorkbenchStore(
               activeTabId: "reader",
               activeVisualAnchorId: anchorId,
               readerCurrentPage: Math.max(0, Math.min(maxPage, targetPage)),
+              readerDocId: nodeDocId,
+              readerSourcePath: target.path,
+              readerPendingHighlight: null,
               workspaceLayout: nextLayout,
               layoutHistory: { ...prev.layoutHistory, present: nextLayout },
             };
           });
+          if (target.docId !== undefined) {
+            const bridge = getKveriaBridge();
+            if (
+              bridge?.readVisualDocument !== undefined &&
+              state.activeVault !== null
+            ) {
+              void get().openReaderVisualDocument({
+                docId: target.docId,
+                filePath: target.path,
+              });
+            } else if (target.docId !== state.readerDocId) {
+              void get().loadReaderAnnotations(target.docId, target.path);
+            }
+          }
           return;
         }
         set((prev) => {
@@ -10308,6 +11513,28 @@ export function createWorkbenchStore(
             ...patch,
           },
         }));
+        if (patch.agentRuntime !== undefined) {
+          const presets = resolveAgentProviderPresets(
+            state.profile,
+            state.activePluginContributions,
+          );
+          const resolvedId = state.activeAgentSessionId;
+          const currentSession = state.agentSessionStatesById[resolvedId];
+          const currentPreset = presets.find(
+            (preset) =>
+              preset.id ===
+              (currentSession?.providerId ?? state.agentSelectedProviderId),
+          );
+          if (currentPreset?.runtime !== patch.agentRuntime) {
+            const match = findAgentPresetForRuntime(
+              presets,
+              patch.agentRuntime,
+            );
+            if (match !== undefined) {
+              applyAgentProviderSelection(match, resolvedId);
+            }
+          }
+        }
         if (patch.airGapped !== undefined && state.profile !== null) {
           persistProfilePatchSafely({ airGapped: patch.airGapped });
         }
@@ -10832,35 +12059,54 @@ export function createWorkbenchStore(
         if (match === undefined) {
           return;
         }
-        set((prev) => {
-          const resolvedId = targetSessionId ?? prev.activeAgentSessionId;
-          const currentSession =
-            prev.agentSessionStatesById[resolvedId] ??
-            makeEmptyAgentSessionState(resolvedId);
-          const isPrimary = resolvedId === prev.activeAgentSessionId;
-          return {
-            ...(isPrimary
-              ? {
-                  agentSelectedProviderId: match.id,
-                  agentProviderCustomized: true,
-                  privacyCostSettings: {
-                    ...prev.privacyCostSettings,
-                    agentRuntime: match.runtime,
-                  },
-                }
-              : {}),
-            agentSessionStatesById: {
-              ...prev.agentSessionStatesById,
-              [resolvedId]: {
-                ...currentSession,
-                providerId: match.id,
-                model: match.model,
-                runtimeKind: match.runtime,
-                providerCustomized: true,
+        applyAgentProviderSelection(match, targetSessionId);
+      },
+
+      selectAgentRuntime: (runtime, targetSessionId) => {
+        const state = get();
+        const presets = resolveAgentProviderPresets(
+          state.profile,
+          state.activePluginContributions,
+        );
+        const resolvedId = targetSessionId ?? state.activeAgentSessionId;
+        const currentSession =
+          state.agentSessionStatesById[resolvedId] ??
+          makeEmptyAgentSessionState(resolvedId);
+        const currentPreset = presets.find(
+          (preset) =>
+            preset.id ===
+            (currentSession.providerId || state.agentSelectedProviderId),
+        );
+        const currentRuntime = normalizeAgentRuntimeKind(
+          currentPreset?.runtime ?? currentSession.runtimeKind,
+        );
+        if (currentRuntime === runtime) {
+          if (
+            currentPreset !== undefined &&
+            (currentPreset.id !== currentSession.providerId ||
+              currentSession.runtimeKind !== runtime ||
+              (resolvedId === state.activeAgentSessionId &&
+                state.privacyCostSettings.agentRuntime !== runtime))
+          ) {
+            applyAgentProviderSelection(currentPreset, resolvedId);
+          } else if (
+            resolvedId === state.activeAgentSessionId &&
+            state.privacyCostSettings.agentRuntime !== runtime
+          ) {
+            set((prev) => ({
+              privacyCostSettings: {
+                ...prev.privacyCostSettings,
+                agentRuntime: runtime,
               },
-            },
-          };
-        });
+            }));
+          }
+          return;
+        }
+        const match = findAgentPresetForRuntime(presets, runtime);
+        if (match === undefined) {
+          return;
+        }
+        applyAgentProviderSelection(match, resolvedId);
       },
 
       selectAgentSession: async (sessionId, options = {}) => {
@@ -10872,7 +12118,9 @@ export function createWorkbenchStore(
             sessionId,
             summary?.title ?? sessionId,
             {
-              runtimeKind: summary?.runtimeKind ?? "built-in",
+              runtimeKind: normalizeAgentRuntimeKind(
+                summary?.runtimeKind ?? "built-in",
+              ),
               createdAt: summary?.createdAt ?? new Date().toISOString(),
               updatedAt: summary?.updatedAt ?? new Date().toISOString(),
               ...(summary?.activeRunId !== undefined
@@ -10946,7 +12194,7 @@ export function createWorkbenchStore(
         const nextSession = makeEmptyAgentSessionState(sessionId, title, {
           providerId: preset.id,
           model: preset.model,
-          runtimeKind: state.privacyCostSettings.agentRuntime,
+          runtimeKind: preset.runtime,
         });
 
         set((prev) => ({
@@ -11344,7 +12592,7 @@ export function createWorkbenchStore(
                   ? {
                       ...existing,
                       title: item.title || existing.title,
-                      runtimeKind: item.runtimeKind,
+                      runtimeKind: normalizeAgentRuntimeKind(item.runtimeKind),
                       updatedAt: item.updatedAt,
                       ...(item.activeRunId !== undefined
                         ? {
@@ -11354,7 +12602,7 @@ export function createWorkbenchStore(
                         : {}),
                     }
                   : makeEmptyAgentSessionState(item.id, item.title || item.id, {
-                      runtimeKind: item.runtimeKind,
+                      runtimeKind: normalizeAgentRuntimeKind(item.runtimeKind),
                       createdAt: item.createdAt,
                       updatedAt: item.updatedAt,
                       ...(item.activeRunId !== undefined
@@ -11431,7 +12679,9 @@ export function createWorkbenchStore(
             const updated: AgentChatSessionState = {
               ...base,
               title: history.session.title || base.title,
-              runtimeKind: history.session.runtimeKind,
+              runtimeKind: normalizeAgentRuntimeKind(
+                history.session.runtimeKind,
+              ),
               messages: messages.length > 0 ? messages : base.messages,
               activeRunId: history.activeRun?.runId ?? null,
               status: history.activeRun?.status ?? "idle",
@@ -11453,6 +12703,303 @@ export function createWorkbenchStore(
         }
       },
 
+      loadContextInspection: async (sessionId) => {
+        const state = get();
+        const targetSessionId = sessionId ?? state.activeAgentSessionId;
+        const bridge = getKveriaBridge();
+        if (
+          bridge?.inspectContextSession === undefined ||
+          state.activeVault === null
+        ) {
+          set((prev) => {
+            if (prev.contextInspectBySessionId[targetSessionId] !== undefined) {
+              return prev;
+            }
+            return {
+              contextInspectBySessionId: {
+                ...prev.contextInspectBySessionId,
+                [targetSessionId]: emptyContextInspectState(),
+              },
+            };
+          });
+          return;
+        }
+        const seq = nextContextInspectSeq(targetSessionId);
+        const existingBefore = state.contextInspectBySessionId[targetSessionId];
+        set((prev) => ({
+          contextInspectBySessionId: {
+            ...prev.contextInspectBySessionId,
+            [targetSessionId]: {
+              ...(prev.contextInspectBySessionId[targetSessionId] ??
+                emptyContextInspectState()),
+              loading: true,
+              error: null,
+            },
+          },
+        }));
+        const vaultId = state.activeVault.id;
+        const redactContent = state.contextInspectRedactContent;
+        try {
+          const result = await bridge.inspectContextSession({
+            vaultId,
+            sessionId: targetSessionId,
+            redactContent,
+          });
+          if (contextInspectReqSeqBySession.get(targetSessionId) !== seq) {
+            return;
+          }
+          const prevSelected = existingBefore?.selectedTurnId ?? null;
+          const targetTurnId =
+            prevSelected !== null &&
+            result.snapshots.some(
+              (snapshot) => snapshot.turnId === prevSelected,
+            )
+              ? prevSelected
+              : (result.snapshots[result.snapshots.length - 1]?.turnId ?? null);
+          let snapshot: ContextInspectSnapshotResult | null = null;
+          let snapshotError: string | null = null;
+          if (
+            targetTurnId !== null &&
+            bridge.inspectContextSnapshot !== undefined
+          ) {
+            try {
+              snapshot = await bridge.inspectContextSnapshot({
+                vaultId,
+                turnId: targetTurnId,
+                redactContent,
+              });
+            } catch (err: unknown) {
+              snapshotError = sanitizeUserErrorMessage(err, get().locale);
+            }
+          }
+          if (contextInspectReqSeqBySession.get(targetSessionId) !== seq) {
+            return;
+          }
+          set((prev) => {
+            const existing =
+              prev.contextInspectBySessionId[targetSessionId] ??
+              emptyContextInspectState();
+            return {
+              contextInspectBySessionId: {
+                ...prev.contextInspectBySessionId,
+                [targetSessionId]: {
+                  ...existing,
+                  loading: false,
+                  error: snapshotError,
+                  session: result,
+                  selectedTurnId: targetTurnId,
+                  snapshot,
+                  snapshotLoading: false,
+                },
+              },
+            };
+          });
+        } catch (err: unknown) {
+          if (contextInspectReqSeqBySession.get(targetSessionId) !== seq) {
+            return;
+          }
+          set((prev) => {
+            const existing =
+              prev.contextInspectBySessionId[targetSessionId] ??
+              emptyContextInspectState();
+            return {
+              contextInspectBySessionId: {
+                ...prev.contextInspectBySessionId,
+                [targetSessionId]: {
+                  ...existing,
+                  loading: false,
+                  error: sanitizeUserErrorMessage(err, get().locale),
+                },
+              },
+            };
+          });
+        }
+      },
+
+      selectContextInspectTurn: async (turnId, sessionId) => {
+        const state = get();
+        const targetSessionId = sessionId ?? state.activeAgentSessionId;
+        const bridge = getKveriaBridge();
+        const canFetch =
+          bridge?.inspectContextSnapshot !== undefined &&
+          state.activeVault !== null;
+        const seq = nextContextInspectSeq(targetSessionId);
+        set((prev) => {
+          const existing =
+            prev.contextInspectBySessionId[targetSessionId] ??
+            emptyContextInspectState();
+          return {
+            contextInspectBySessionId: {
+              ...prev.contextInspectBySessionId,
+              [targetSessionId]: {
+                ...existing,
+                selectedTurnId: turnId,
+                snapshotLoading: canFetch,
+                error: null,
+              },
+            },
+          };
+        });
+        if (!canFetch || state.activeVault === null) {
+          return;
+        }
+        try {
+          const snapshot = await bridge.inspectContextSnapshot({
+            vaultId: state.activeVault.id,
+            turnId,
+            redactContent: state.contextInspectRedactContent,
+          });
+          if (contextInspectReqSeqBySession.get(targetSessionId) !== seq) {
+            return;
+          }
+          set((prev) => {
+            const existing =
+              prev.contextInspectBySessionId[targetSessionId] ??
+              emptyContextInspectState();
+            return {
+              contextInspectBySessionId: {
+                ...prev.contextInspectBySessionId,
+                [targetSessionId]: {
+                  ...existing,
+                  selectedTurnId: turnId,
+                  snapshot,
+                  snapshotLoading: false,
+                  error: null,
+                },
+              },
+            };
+          });
+        } catch (err: unknown) {
+          if (contextInspectReqSeqBySession.get(targetSessionId) !== seq) {
+            return;
+          }
+          set((prev) => {
+            const existing =
+              prev.contextInspectBySessionId[targetSessionId] ??
+              emptyContextInspectState();
+            return {
+              contextInspectBySessionId: {
+                ...prev.contextInspectBySessionId,
+                [targetSessionId]: {
+                  ...existing,
+                  snapshotLoading: false,
+                  error: sanitizeUserErrorMessage(err, get().locale),
+                },
+              },
+            };
+          });
+        }
+      },
+
+      setContextInspectRedactContent: async (redactContent, sessionId) => {
+        set({ contextInspectRedactContent: redactContent });
+        const targetSessionId = sessionId ?? get().activeAgentSessionId;
+        const ids = new Set<string>([
+          targetSessionId,
+          ...Object.keys(get().contextInspectBySessionId),
+        ]);
+        await Promise.all(
+          Array.from(ids).map((id) => get().loadContextInspection(id)),
+        );
+      },
+
+      rollbackContextPromptRevision: async (revisionId, sessionId) => {
+        const state = get();
+        const targetSessionId = sessionId ?? state.activeAgentSessionId;
+        const bridge = getKveriaBridge();
+        if (
+          bridge?.rollbackPromptRevision === undefined ||
+          state.activeVault === null
+        ) {
+          return false;
+        }
+        set((prev) => {
+          const existing =
+            prev.contextInspectBySessionId[targetSessionId] ??
+            emptyContextInspectState();
+          return {
+            contextInspectBySessionId: {
+              ...prev.contextInspectBySessionId,
+              [targetSessionId]: {
+                ...existing,
+                rollbackBusyRevisionId: revisionId,
+                rollbackNotice: null,
+                rollbackError: null,
+              },
+            },
+          };
+        });
+        try {
+          await bridge.rollbackPromptRevision({
+            vaultId: state.activeVault.id,
+            revisionId,
+            sessionId: targetSessionId,
+            applyImmediately: true,
+          });
+          const t = getWorkbenchTranslations(get().locale);
+          const notice = t.contextInspectorRollbackNoticeFormat.replace(
+            "{revision}",
+            revisionId.slice(0, 12),
+          );
+          set((prev) => {
+            const existing =
+              prev.contextInspectBySessionId[targetSessionId] ??
+              emptyContextInspectState();
+            return {
+              contextInspectBySessionId: {
+                ...prev.contextInspectBySessionId,
+                [targetSessionId]: {
+                  ...existing,
+                  rollbackBusyRevisionId: null,
+                  rollbackNotice: notice,
+                  rollbackError: null,
+                },
+              },
+            };
+          });
+          await get().loadContextInspection(targetSessionId);
+          return true;
+        } catch (err: unknown) {
+          set((prev) => {
+            const existing =
+              prev.contextInspectBySessionId[targetSessionId] ??
+              emptyContextInspectState();
+            return {
+              contextInspectBySessionId: {
+                ...prev.contextInspectBySessionId,
+                [targetSessionId]: {
+                  ...existing,
+                  rollbackBusyRevisionId: null,
+                  rollbackError: sanitizeUserErrorMessage(err, get().locale),
+                },
+              },
+            };
+          });
+          return false;
+        }
+      },
+
+      openContextInspectorPanel: (sessionId) => {
+        set((prev) => {
+          const nextLayout = ensurePanelVisible(
+            prev.workspaceLayout,
+            "inspector",
+            {
+              title: getWorkbenchTranslations(prev.locale)
+                .contextInspectorTitle,
+              closable: true,
+            },
+          );
+          return {
+            workspaceLayout: nextLayout,
+            layoutHistory: { ...prev.layoutHistory, present: nextLayout },
+          };
+        });
+        if (sessionId !== undefined) {
+          void get().loadContextInspection(sessionId);
+        }
+      },
+
       handleAgentStreamEvent: (event) => {
         if (
           event.type !== "turn_start" &&
@@ -11460,6 +13007,9 @@ export function createWorkbenchStore(
         ) {
           return;
         }
+        const shouldRefreshContextInspect =
+          (event.type === "turn_start" || event.type === "turn_end") &&
+          get().contextInspectBySessionId[event.sessionId] !== undefined;
         set((prev) => {
           const session =
             prev.agentSessionStatesById[event.sessionId] ??
@@ -11544,6 +13094,7 @@ export function createWorkbenchStore(
           let nextActiveRunId: string | null = session.activeRunId;
           let nextProviderId = session.providerId;
           let nextModel = session.model;
+          let nextRuntimeKind = session.runtimeKind;
           let nextCumulativeUsd = session.cumulativeSessionUsd;
           let nextLastError = session.lastError;
 
@@ -11554,9 +13105,33 @@ export function createWorkbenchStore(
               nextProviderId = event.providerId;
               nextModel = event.model;
               nextLastError = null;
+              if (event.runtimeKind !== undefined) {
+                nextRuntimeKind = normalizeAgentRuntimeKind(event.runtimeKind);
+              }
+              if (
+                normalizeAgentRuntimeKind(
+                  event.runtimeKind ?? nextRuntimeKind,
+                ) === "external-acp"
+              ) {
+                const presets = resolveAgentProviderPresets(
+                  prev.profile,
+                  prev.activePluginContributions,
+                );
+                const matchedAcpPreset = presets.find(
+                  (preset) =>
+                    preset.runtime === "external-acp" &&
+                    preset.acpAdapterId === event.providerId,
+                );
+                if (matchedAcpPreset !== undefined) {
+                  nextProviderId = matchedAcpPreset.id;
+                }
+              }
               nextMsg = {
                 ...nextMsg,
                 streaming: true,
+                runtimeKind: normalizeAgentRuntimeKind(
+                  event.runtimeKind ?? nextRuntimeKind,
+                ),
               };
               break;
             }
@@ -11615,6 +13190,12 @@ export function createWorkbenchStore(
                 turnId: event.turnId,
                 operationKind: event.approval.operationKind,
                 capability: event.approval.capability,
+                trustBoundary: deriveAgentApprovalTrustBoundary({
+                  trustBoundary: event.approval.trustBoundary,
+                  operationKind: event.approval.operationKind,
+                  capability: event.approval.capability,
+                  toolName: event.approval.toolName,
+                }),
                 ...(event.approval.toolCallId !== undefined
                   ? { toolCallId: event.approval.toolCallId }
                   : {}),
@@ -11698,35 +13279,124 @@ export function createWorkbenchStore(
               break;
             }
             case "usage_actual": {
-              nextCumulativeUsd = event.cumulativeSessionUsd;
+              if (event.cumulativeSessionUsd !== undefined) {
+                nextCumulativeUsd = event.cumulativeSessionUsd;
+              }
+              const usageActual: AgentChatUsageActual = {
+                ...(event.usage !== undefined
+                  ? {
+                      ...(event.usage.promptTokens !== undefined
+                        ? { promptTokens: event.usage.promptTokens }
+                        : {}),
+                      ...(event.usage.completionTokens !== undefined
+                        ? { completionTokens: event.usage.completionTokens }
+                        : {}),
+                      ...(event.usage.totalTokens !== undefined
+                        ? { totalTokens: event.usage.totalTokens }
+                        : {}),
+                    }
+                  : {}),
+                ...(event.cachedTokens !== undefined
+                  ? { cachedTokens: event.cachedTokens }
+                  : event.usage?.cachedPromptTokens !== undefined
+                    ? { cachedTokens: event.usage.cachedPromptTokens }
+                    : {}),
+                ...(event.cacheReadRatio !== undefined
+                  ? { cacheReadRatio: event.cacheReadRatio }
+                  : {}),
+                ...(event.estimatedActualUsd !== undefined
+                  ? { estimatedActualUsd: event.estimatedActualUsd }
+                  : {}),
+                ...(event.cumulativeSessionUsd !== undefined
+                  ? { cumulativeSessionUsd: event.cumulativeSessionUsd }
+                  : {}),
+                ...(event.billingMode !== undefined
+                  ? { billingMode: event.billingMode }
+                  : {}),
+                ...(event.quotaSummary !== undefined
+                  ? { quotaSummary: event.quotaSummary }
+                  : {}),
+              };
               nextMsg = {
                 ...nextMsg,
-                usageActual: {
-                  ...(event.usage !== undefined
-                    ? {
-                        promptTokens: event.usage.promptTokens,
-                        completionTokens: event.usage.completionTokens,
-                        totalTokens: event.usage.totalTokens,
-                      }
-                    : {}),
-                  ...(event.cachedTokens !== undefined
-                    ? { cachedTokens: event.cachedTokens }
-                    : {}),
-                  ...(event.cacheReadRatio !== undefined
-                    ? { cacheReadRatio: event.cacheReadRatio }
-                    : {}),
-                  estimatedActualUsd: event.estimatedActualUsd,
-                  cumulativeSessionUsd: event.cumulativeSessionUsd,
-                },
+                usageActual,
+                ...(event.billingMode !== undefined
+                  ? { billingMode: event.billingMode }
+                  : {}),
+                ...(event.quotaSummary !== undefined
+                  ? { quotaSummary: event.quotaSummary }
+                  : {}),
               };
               break;
             }
             case "turn_end": {
               nextSessionStatus = "idle";
               nextActiveRunId = null;
+              if (event.runtimeKind !== undefined) {
+                nextRuntimeKind = normalizeAgentRuntimeKind(event.runtimeKind);
+              }
+              const turnEndUsageActual: AgentChatUsageActual | undefined =
+                nextMsg.usageActual !== undefined
+                  ? {
+                      ...nextMsg.usageActual,
+                      ...(event.cachedTokens !== undefined
+                        ? { cachedTokens: event.cachedTokens }
+                        : {}),
+                      ...(event.actualCostUsd !== undefined
+                        ? { estimatedActualUsd: event.actualCostUsd }
+                        : {}),
+                      ...(event.billingMode !== undefined
+                        ? { billingMode: event.billingMode }
+                        : {}),
+                    }
+                  : event.inputTokens !== undefined ||
+                      event.outputTokens !== undefined ||
+                      event.cachedTokens !== undefined ||
+                      event.actualCostUsd !== undefined ||
+                      event.billingMode !== undefined
+                    ? {
+                        ...(event.inputTokens !== undefined
+                          ? { promptTokens: event.inputTokens }
+                          : {}),
+                        ...(event.outputTokens !== undefined
+                          ? { completionTokens: event.outputTokens }
+                          : {}),
+                        ...(event.inputTokens !== undefined ||
+                        event.outputTokens !== undefined
+                          ? {
+                              totalTokens:
+                                (event.inputTokens ?? 0) +
+                                (event.outputTokens ?? 0),
+                            }
+                          : {}),
+                        ...(event.cachedTokens !== undefined
+                          ? { cachedTokens: event.cachedTokens }
+                          : {}),
+                        ...(event.actualCostUsd !== undefined
+                          ? { estimatedActualUsd: event.actualCostUsd }
+                          : {}),
+                        ...(event.billingMode !== undefined
+                          ? { billingMode: event.billingMode }
+                          : {}),
+                        ...(nextMsg.quotaSummary !== undefined
+                          ? { quotaSummary: nextMsg.quotaSummary }
+                          : {}),
+                      }
+                    : undefined;
               nextMsg = {
                 ...nextMsg,
                 streaming: false,
+                ...(event.runtimeKind !== undefined
+                  ? {
+                      runtimeKind: normalizeAgentRuntimeKind(event.runtimeKind),
+                    }
+                  : {}),
+                ...(event.billingMode !== undefined
+                  ? { billingMode: event.billingMode }
+                  : {}),
+                ...(turnEndUsageActual !== undefined
+                  ? { usageActual: turnEndUsageActual }
+                  : {}),
                 content:
                   nextMsg.content.trim().length > 0
                     ? nextMsg.content
@@ -11759,6 +13429,7 @@ export function createWorkbenchStore(
             ...session,
             providerId: nextProviderId,
             model: nextModel,
+            runtimeKind: nextRuntimeKind,
             status: nextSessionStatus,
             activeRunId: nextActiveRunId,
             messages,
@@ -11778,6 +13449,9 @@ export function createWorkbenchStore(
             ),
           };
         });
+        if (shouldRefreshContextInspect) {
+          void get().loadContextInspection(event.sessionId);
+        }
       },
 
       sendAgentPrompt: async (question, options = {}) => {
@@ -11793,10 +13467,72 @@ export function createWorkbenchStore(
           return;
         }
 
+        const currentSession =
+          state.agentSessionStatesById[sessionId] ??
+          makeEmptyAgentSessionState(sessionId);
+        const presets = resolveAgentProviderPresets(
+          state.profile,
+          state.activePluginContributions,
+        );
+        const matchedPreset = presets.find(
+          (p) =>
+            p.id ===
+            (currentSession.providerId || state.agentSelectedProviderId),
+        );
+        const activePreset = matchedPreset ?? presets[0]!;
+        const activeRuntime = normalizeAgentRuntimeKind(
+          matchedPreset?.runtime ?? currentSession.runtimeKind,
+        );
+
         // Handle slash commands directly without firing an LLM turn.
         if (trimmed.startsWith("/")) {
           const parsed = parseAgentSlashCommand(trimmed);
           if (parsed !== null) {
+            const commandSupport = getAgentCommandRuntimeSupport(
+              parsed.command,
+              activeRuntime,
+            );
+            const commandSupported =
+              activeRuntime === "built-in"
+                ? commandSupport.builtIn
+                : commandSupport.externalAcp;
+            if (!commandSupported) {
+              set((prev) => {
+                const target =
+                  prev.agentSessionStatesById[sessionId] ??
+                  makeEmptyAgentSessionState(sessionId);
+                const now = new Date().toISOString();
+                const reason =
+                  (prev.locale === "zh-CN"
+                    ? commandSupport.reasonZh
+                    : commandSupport.reasonEn) ??
+                  (prev.locale === "zh-CN"
+                    ? `当前运行时不支持 "/${parsed.command}"。`
+                    : `"/${parsed.command}" is not supported by the selected runtime.`);
+                const sysMsg: AgentChatTurnMessage = {
+                  id: createAgentId("sys"),
+                  turnId: target.messages.length + 1,
+                  role: "system",
+                  content: reason,
+                  streaming: false,
+                  toolCalls: [],
+                  approvals: [],
+                  citations: [],
+                  timestamp: now,
+                };
+                return {
+                  agentSessionStatesById: {
+                    ...prev.agentSessionStatesById,
+                    [sessionId]: {
+                      ...target,
+                      messages: [...target.messages, sysMsg],
+                      updatedAt: now,
+                    },
+                  },
+                };
+              });
+              return;
+            }
             if (parsed.command === "fork") {
               const turnArg =
                 typeof parsed.flags.turn === "string"
@@ -12085,9 +13821,6 @@ export function createWorkbenchStore(
           }
         }
 
-        const currentSession =
-          state.agentSessionStatesById[sessionId] ??
-          makeEmptyAgentSessionState(sessionId);
         if (
           currentSession.activeRunId !== null ||
           currentSession.status === "running" ||
@@ -12114,16 +13847,7 @@ export function createWorkbenchStore(
           get().clearPendingSynthesisContext();
         }
 
-        const presets = resolveAgentProviderPresets(
-          state.profile,
-          state.activePluginContributions,
-        );
-        const activePreset =
-          presets.find(
-            (p) =>
-              p.id ===
-              (currentSession.providerId || state.agentSelectedProviderId),
-          ) ?? presets[0]!;
+        const isAcpRuntime = activeRuntime === "external-acp";
         const providerConfig = buildAgentProviderConfigFromPreset(
           activePreset,
           state.privacyCostSettings.airGapped,
@@ -12164,6 +13888,7 @@ export function createWorkbenchStore(
           id: createAgentId("asst"),
           turnId: pendingTurnToken,
           role: "assistant",
+          runtimeKind: activeRuntime,
           content: "",
           streaming: true,
           toolCalls: [],
@@ -12174,8 +13899,9 @@ export function createWorkbenchStore(
 
         const optimisticSession: AgentChatSessionState = {
           ...currentSession,
-          providerId: providerConfig.id,
-          model: providerConfig.model,
+          providerId: activePreset.id,
+          model: activePreset.model,
+          runtimeKind: activeRuntime,
           status: "running",
           messages: [...currentSession.messages, userMsg, assistantPlaceholder],
           lastError: null,
@@ -12203,6 +13929,11 @@ export function createWorkbenchStore(
             state.agentProviderCustomized ||
             hasProfileProvider ||
             providerConfig.pluginId !== undefined;
+          const acpAdapterId =
+            activePreset.acpAdapterId ??
+            (activePreset.id.startsWith("external-acp-")
+              ? activePreset.id.slice("external-acp-".length)
+              : activePreset.id);
           try {
             const started = await bridge.startAgentRun({
               ...(state.activeVault !== null
@@ -12211,9 +13942,11 @@ export function createWorkbenchStore(
               sessionId,
               title: currentSession.title,
               question: effectiveQuestion,
-              ...(shouldSendExplicitProvider
+              runtimeKind: isAcpRuntime ? "acp" : "builtin",
+              ...(!isAcpRuntime && shouldSendExplicitProvider
                 ? { provider: providerConfig }
                 : {}),
+              ...(isAcpRuntime ? { acp: { adapterId: acpAdapterId } } : {}),
               stream: true,
               locale: state.locale,
               ...(currentSession.activeSkills.length > 0
@@ -12332,15 +14065,23 @@ export function createWorkbenchStore(
                   streaming: false,
                   content: fallbackBody,
                   citations: fallbackCitations,
-                  degradedToL0Fts5: true,
-                  costEstimate: {
-                    tier: "local-free" as const,
-                    displayBadge: "$0.00 (Local / Intranet)",
-                    estimatedInputTokens: 256,
-                    estimatedOutputTokens: 128,
-                    estimatedMinUsd: 0,
-                    estimatedWorstCaseUsd: 0,
-                  },
+                  degradedToL0Fts5: !isAcpRuntime,
+                  runtimeKind: activeRuntime,
+                  ...(isAcpRuntime
+                    ? {
+                        billingMode: "subscription" as const,
+                      }
+                    : {
+                        billingMode: "local-free" as const,
+                        costEstimate: {
+                          tier: "local-free" as const,
+                          displayBadge: "$0.00 (Local / Intranet)",
+                          estimatedInputTokens: 256,
+                          estimatedOutputTokens: 128,
+                          estimatedMinUsd: 0,
+                          estimatedWorstCaseUsd: 0,
+                        },
+                      }),
                 }
               : m,
           );

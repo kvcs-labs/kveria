@@ -1,13 +1,25 @@
 export { AgentChatPanel, type AgentChatPanelProps } from "./AgentChatPanel.tsx";
 export {
+  AGENT_COMMAND_RUNTIME_MATRIX,
   AGENT_SLASH_COMMANDS,
   DEFAULT_AGENT_PROVIDER_PRESETS,
   buildAgentProviderConfigFromPreset,
+  deriveAgentApprovalTrustBoundary,
+  deriveAgentBillingBadge,
   estimateComposerCost,
   filterAgentSlashCommands,
+  findAgentPresetForRuntime,
+  formatAgentUsd,
+  getAgentApprovalTrustBadgeLabel,
+  getAgentCommandRuntimeSupport,
+  isAgentSlashCommandSupported,
+  normalizeAgentRuntimeKind,
   normalizeStreamCitations,
   parseAgentSlashCommand,
   resolveAgentProviderPresets,
+  type AgentBillingBadgeInput,
+  type AgentBillingBadgeView,
+  type AgentCommandRuntimeSupport,
   type AgentProviderPreset,
   type AgentSlashCommandEntry,
   type ParsedAgentSlashCommand,
@@ -19,10 +31,19 @@ export {
 } from "./CommandPaletteDialog.tsx";
 export {
   ContextInspectorPanel,
-  computeNoteStatistics,
-  extractMarkdownHeadingOutline,
   type ContextInspectorPanelProps,
 } from "./ContextInspectorPanel.tsx";
+export {
+  DocumentInspectorPanel,
+  buildDocumentProperties,
+  computeDocumentBacklinks,
+  computeNoteStatistics,
+  extractMarkdownHeadingOutline,
+  type DocumentBacklinkItem,
+  type DocumentInspectorPanelProps,
+  type DocumentInspectorTabId,
+  type DocumentPropertiesSummary,
+} from "./DocumentInspectorPanel.tsx";
 export {
   DEFAULT_PRIVACY_COST_SETTINGS,
   DEFAULT_WORKBENCH_DOCUMENT,
@@ -68,6 +89,20 @@ export {
   getEvidenceStatusLabel,
   type QcceEvidenceControlsProps,
 } from "./QcceEvidenceControls.tsx";
+export {
+  L1ExtractionConsentDialog,
+  type L1ExtractionConsentDialogProps,
+} from "./L1ExtractionConsentDialog.tsx";
+export {
+  InlineL1ExtractionPrompt,
+  type InlineL1ExtractionPromptProps,
+} from "./InlineL1ExtractionPrompt.tsx";
+export {
+  buildFallbackL1ExtractionPlan,
+  buildVaultExtractScopeRequest,
+  canAutoExtractWithActiveProvider,
+  resolveActiveExtractionProvider,
+} from "./l1-extraction-helpers.ts";
 export {
   DEFAULT_QCCE_MAX_CARDS,
   MAX_QCCE_MAX_CARDS,
@@ -178,15 +213,31 @@ export type {
   AgentChatApprovalDecision,
   AgentChatApprovalItem,
   AgentChatApprovalOperationKind,
+  AgentChatApprovalTrustBoundary,
+  AgentChatBillingMode,
   AgentChatCitationItem,
   AgentChatCostEstimate,
+  AgentChatQuotaSummary,
   AgentChatSessionState,
   AgentChatToolCallItem,
   AgentChatTurnMessage,
   AgentChatUsageActual,
+  AgentContextInspectUiState,
+  AgentContextSnapshotUi,
+  AgentContextCompactionLogUi,
   AgentRunnerStreamEventUi,
   AgentRuntimePreference,
   AgentSessionSummaryItem,
+  ContextInspectPromptRevisionItem,
+  ContextInspectSessionRequest,
+  ContextInspectSessionResult,
+  ContextInspectSessionTotals,
+  ContextInspectSnapshotRefSummary,
+  ContextInspectSnapshotRequest,
+  ContextInspectSnapshotResult,
+  ContextInspectSnapshotToolCallSummary,
+  ContextRollbackRevisionRequest,
+  ContextRollbackRevisionResult,
   CreateVaultFolderOptions,
   CreateVaultNoteOptions,
   CreationWarningBanner,

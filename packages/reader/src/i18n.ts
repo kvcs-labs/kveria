@@ -31,6 +31,28 @@ export interface ReaderTranslationCatalog {
   readonly regionLabel: string;
   readonly cbrPluginNotice: string;
   readonly emptyReader: string;
+  readonly drawHighlight: string;
+  readonly cancelDraw: string;
+  readonly drawHint: string;
+  readonly exportCompanionNote: string;
+  readonly annotationEditorHeading: string;
+  readonly marginNoteLabel: string;
+  readonly marginNotePlaceholder: string;
+  readonly machineOcrLabel: string;
+  readonly reapplyMachineOcr: string;
+  readonly userOcrLabel: string;
+  readonly userOcrPlaceholder: string;
+  readonly saveAnnotation: string;
+  readonly saveOcrCorrection: string;
+  readonly clearOcrCorrection: string;
+  readonly deleteAnnotation: string;
+  readonly copyAnchorLink: string;
+  readonly copyAnchorLinkSuccess: string;
+  readonly ocrProvenanceLabel: string;
+  readonly provenanceUserVerified: string;
+  readonly provenanceMachine: string;
+  readonly provenanceNone: string;
+  readonly pendingRegionLabel: string;
 }
 
 /** Explicit `en` / `zh-CN` dictionary for the multimodal visual reader surface. */
@@ -69,6 +91,28 @@ export const READER_I18N_DICTIONARY: Readonly<
     cbrPluginNotice:
       ".cbr (RAR) archives require an optional sandboxed plugin; native unrar decoders are not bundled in core.",
     emptyReader: "No visual pages loaded.",
+    drawHighlight: "Highlight Region",
+    cancelDraw: "Cancel Highlight",
+    drawHint: "Drag on the page to draw a highlight region.",
+    exportCompanionNote: "Export Companion Note",
+    annotationEditorHeading: "Portable Annotation",
+    marginNoteLabel: "Margin Note",
+    marginNotePlaceholder: "Add a margin note for this region...",
+    machineOcrLabel: "Machine OCR (raw, preserved)",
+    reapplyMachineOcr: "Re-apply Machine OCR",
+    userOcrLabel: "Verified OCR Text",
+    userOcrPlaceholder: "Correct or verify OCR text...",
+    saveAnnotation: "Save Note",
+    saveOcrCorrection: "Save OCR Correction",
+    clearOcrCorrection: "Clear Correction",
+    deleteAnnotation: "Delete Annotation",
+    copyAnchorLink: "Copy Anchor Link",
+    copyAnchorLinkSuccess: "Anchor link copied.",
+    ocrProvenanceLabel: "OCR Provenance",
+    provenanceUserVerified: "User-Verified OCR",
+    provenanceMachine: "Machine OCR",
+    provenanceNone: "No OCR Text",
+    pendingRegionLabel: "Jumped Anchor Region",
   },
   "zh-CN": {
     tabLabel: "阅读器",
@@ -101,6 +145,28 @@ export const READER_I18N_DICTIONARY: Readonly<
     cbrPluginNotice:
       ".cbr (RAR) 归档需要可选沙箱插件解码；核心包不包含原生 unrar 解码器。",
     emptyReader: "暂无已加载的视觉页面。",
+    drawHighlight: "框选高亮区域",
+    cancelDraw: "取消框选",
+    drawHint: "在页面上拖动即可创建高亮区域。",
+    exportCompanionNote: "导出伴随笔记",
+    annotationEditorHeading: "可移植标注",
+    marginNoteLabel: "边注",
+    marginNotePlaceholder: "为此区域添加边注...",
+    machineOcrLabel: "机器 OCR（原始保留）",
+    reapplyMachineOcr: "重新记录机器 OCR",
+    userOcrLabel: "已校验 OCR 文本",
+    userOcrPlaceholder: "校正或校验 OCR 文本...",
+    saveAnnotation: "保存边注",
+    saveOcrCorrection: "保存 OCR 校正",
+    clearOcrCorrection: "清除校正",
+    deleteAnnotation: "删除标注",
+    copyAnchorLink: "复制定位链接",
+    copyAnchorLinkSuccess: "已复制定位链接。",
+    ocrProvenanceLabel: "OCR 来源",
+    provenanceUserVerified: "用户已校验 OCR",
+    provenanceMachine: "机器 OCR",
+    provenanceNone: "无 OCR 文本",
+    pendingRegionLabel: "跳转定位区域",
   },
 };
 

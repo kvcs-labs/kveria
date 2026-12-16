@@ -51,6 +51,15 @@ export type AgentApprovalDecision = "approve_once" | "allow_session" | "deny";
 export type AgentApprovalOperationKind =
   "vault_write" | "prompt_proposal" | "process_spawn" | "external_network";
 
+/**
+ * Two-tier trust boundary displayed on unified approval cards:
+ * - `"vault-confined-mcp"`: Vault-confined Local MCP / built-in Vault tools.
+ * - `"external-agent-host-access"`: external ACP agent native shell, host
+ *   filesystem, or `session/request_permission` host access.
+ */
+export type AgentApprovalTrustBoundary =
+  "vault-confined-mcp" | "external-agent-host-access";
+
 /** Structured approval request payload emitted via `approval_required` and `onApprovalRequest`. */
 export interface AgentApprovalRequest {
   /** Unique approval gate identifier for this pending operation. */
@@ -63,6 +72,8 @@ export interface AgentApprovalRequest {
   readonly operationKind: AgentApprovalOperationKind;
   /** Capability lattice identifier (for example `"vault:write"`). */
   readonly capability: string;
+  /** Optional explicit two-tier trust boundary rendered on unified approval cards. */
+  readonly trustBoundary?: AgentApprovalTrustBoundary;
   /** Originating tool call identifier when triggered by a tool call. */
   readonly toolCallId?: string;
   /** Originating tool name when triggered by a tool call. */

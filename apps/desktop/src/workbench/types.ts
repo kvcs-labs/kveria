@@ -24,9 +24,50 @@ import type {
   VaultLinkUpdatePolicy,
   VaultManifest,
   VaultNewFilePlacement,
+  VisualAnchorPreview,
+  VisualAnnotationEntry,
+  VisualAnnotationInput,
+  VisualAnnotationSidecar,
   WorkspaceWmConfig,
 } from "@kveria/core";
 import type { K5CitationSpan } from "@kveria/editor";
+import type { ReaderPageItem, ReadingDirection } from "@kveria/reader";
+import type {
+  L1ExtractionBatchPlan,
+  L1ExtractionJobResult,
+} from "@kveria/retrieval";
+import type {
+  ContextInspectPromptRevisionItem,
+  ContextInspectSessionRequest,
+  ContextInspectSessionResult,
+  ContextInspectSessionTotals,
+  ContextInspectSnapshotRefSummary,
+  ContextInspectSnapshotRequest,
+  ContextInspectSnapshotResult,
+  ContextInspectSnapshotToolCallSummary,
+  ContextRollbackRevisionRequest,
+  ContextRollbackRevisionResult,
+  TurnStartContextTelemetry,
+} from "@kveria/agent";
+import type {
+  CompactionLogRecord,
+  RedactedContextSnapshot,
+} from "@kveria/storage";
+
+export type {
+  ContextInspectPromptRevisionItem,
+  ContextInspectSessionRequest,
+  ContextInspectSessionResult,
+  ContextInspectSessionTotals,
+  ContextInspectSnapshotRefSummary,
+  ContextInspectSnapshotRequest,
+  ContextInspectSnapshotResult,
+  ContextInspectSnapshotToolCallSummary,
+  ContextRollbackRevisionRequest,
+  ContextRollbackRevisionResult,
+};
+export type AgentContextSnapshotUi = RedactedContextSnapshot;
+export type AgentContextCompactionLogUi = CompactionLogRecord;
 
 /** Kind of node rendered inside the Vault Explorer tree. */
 export type ExplorerNodeKind = "folder" | "note" | "media";
@@ -93,6 +134,7 @@ export interface VaultExplorerNode {
   readonly documentText?: string;
   readonly readerPageIndex?: number;
   readonly readerAnchorId?: string;
+  readonly docId?: string;
   readonly children?: readonly VaultExplorerNode[];
 }
 
@@ -275,6 +317,13 @@ export type AgentChatApprovalDecision =
 export type AgentChatApprovalOperationKind =
   "vault_write" | "prompt_proposal" | "process_spawn" | "external_network";
 
+/**
+ * Two-tier trust boundary rendered on unified approval cards:
+ * Vault-confined Local MCP tools vs. external ACP agent host access.
+ */
+export type AgentChatApprovalTrustBoundary =
+  "vault-confined-mcp" | "external-agent-host-access";
+
 /** Browser-safe mirror of `AgentApprovalRequest` tracked inside an assistant turn. */
 export interface AgentChatApprovalItem {
   readonly approvalId: string;
@@ -282,6 +331,7 @@ export interface AgentChatApprovalItem {
   readonly turnId: number;
   readonly operationKind: AgentChatApprovalOperationKind;
   readonly capability: string;
+  readonly trustBoundary?: AgentChatApprovalTrustBoundary;
   readonly toolCallId?: string;
   readonly toolName?: string;
   readonly summary: string;
@@ -318,10 +368,28 @@ export interface AgentChatCitationItem {
   readonly evidenceCardId?: string;
 }
 
+/** Honest billing classification mirrored from `harness.sqlite` and stream events. */
+export type AgentChatBillingMode =
+  "api" | "subscription" | "acp-reported" | "local-free" | "intranet-free";
+
+/** Browser-safe mirror of `AcpQuotaSummary` for honest ACP billing badges. */
+export interface AgentChatQuotaSummary {
+  readonly mode: "subscription-quota" | "local-free" | "intranet-free";
+  readonly displayBadge: string;
+  readonly estimatedContextTokens: number;
+  readonly agentReportedUsedTokens?: number;
+  readonly agentReportedContextSize?: number;
+  readonly agentReportedCachedTokens?: number;
+  readonly agentReportedInputTokens?: number;
+  readonly agentReportedOutputTokens?: number;
+  readonly agentReportedCostUsd?: number;
+}
+
 /** Pre-flight token and USD cost estimate surfaced per turn and in composer. */
 export interface AgentChatCostEstimate {
   readonly tier: "local-free" | "inline-badge" | "confirmation-required";
   readonly displayBadge: string;
+  readonly billingMode?: AgentChatBillingMode;
   readonly estimatedInputTokens: number;
   readonly estimatedCachedZone1Tokens?: number;
   readonly estimatedOutputTokens: number;
@@ -338,8 +406,10 @@ export interface AgentChatUsageActual {
   readonly totalTokens?: number;
   readonly cachedTokens?: number;
   readonly cacheReadRatio?: number;
-  readonly estimatedActualUsd: number;
-  readonly cumulativeSessionUsd: number;
+  readonly estimatedActualUsd?: number;
+  readonly cumulativeSessionUsd?: number;
+  readonly billingMode?: AgentChatBillingMode;
+  readonly quotaSummary?: AgentChatQuotaSummary;
 }
 
 /** Single message turn rendered inside `AgentChatPanel`. */
@@ -348,6 +418,9 @@ export interface AgentChatTurnMessage {
   readonly runId?: string;
   readonly turnId: number;
   readonly role: "user" | "assistant" | "system";
+  readonly runtimeKind?: AgentRuntimePreference;
+  readonly billingMode?: AgentChatBillingMode;
+  readonly quotaSummary?: AgentChatQuotaSummary;
   readonly content: string;
   readonly thinkingText?: string;
   readonly streaming: boolean;
@@ -400,6 +473,19 @@ export interface AgentChatSessionState {
   readonly updatedAt: string;
 }
 
+/** Per-session frontend state for the two-layer Context Inspector. */
+export interface AgentContextInspectUiState {
+  readonly loading: boolean;
+  readonly error: string | null;
+  readonly session: ContextInspectSessionResult | null;
+  readonly selectedTurnId: string | null;
+  readonly snapshot: ContextInspectSnapshotResult | null;
+  readonly snapshotLoading: boolean;
+  readonly rollbackBusyRevisionId: string | null;
+  readonly rollbackNotice: string | null;
+  readonly rollbackError: string | null;
+}
+
 /** Browser-safe union of all 11 `AgentRunnerStreamEvent` payloads from `kveria:agent:event`. */
 export type AgentRunnerStreamEventUi =
   | {
@@ -411,6 +497,8 @@ export type AgentRunnerStreamEventUi =
       readonly questionPreview: string;
       readonly providerId: string;
       readonly model: string;
+      readonly runtimeKind?: "builtin" | "acp";
+      readonly contextTelemetry?: TurnStartContextTelemetry;
       readonly timestamp: string;
     }
   | {
@@ -467,6 +555,7 @@ export type AgentRunnerStreamEventUi =
         readonly turnId: number;
         readonly operationKind: AgentChatApprovalOperationKind;
         readonly capability: string;
+        readonly trustBoundary?: AgentChatApprovalTrustBoundary;
         readonly toolCallId?: string;
         readonly toolName?: string;
         readonly summary: string;
@@ -523,14 +612,17 @@ export type AgentRunnerStreamEventUi =
       readonly sessionId: string;
       readonly turnId: number;
       readonly usage?: {
-        readonly promptTokens: number;
-        readonly completionTokens: number;
-        readonly totalTokens: number;
+        readonly promptTokens?: number;
+        readonly completionTokens?: number;
+        readonly totalTokens?: number;
+        readonly cachedPromptTokens?: number;
       };
-      readonly estimatedActualUsd: number;
-      readonly cumulativeSessionUsd: number;
+      readonly estimatedActualUsd?: number;
+      readonly cumulativeSessionUsd?: number;
       readonly cachedTokens?: number;
       readonly cacheReadRatio?: number;
+      readonly billingMode?: AgentChatBillingMode;
+      readonly quotaSummary?: AgentChatQuotaSummary;
       readonly timestamp: string;
     }
   | {
@@ -546,6 +638,15 @@ export type AgentRunnerStreamEventUi =
       readonly toolLoopSteps: number;
       readonly zone1Sha256: string;
       readonly zone1CacheHit: boolean;
+      readonly runtimeKind?: "builtin" | "acp";
+      readonly adapterId?: string;
+      readonly billingMode?: AgentChatBillingMode;
+      readonly cachedTokens?: number;
+      readonly actualCostUsd?: number;
+      readonly cacheHitSavingsUsd?: number;
+      readonly inputTokens?: number;
+      readonly outputTokens?: number;
+      readonly spilledBlobCount?: number;
       readonly timestamp: string;
     }
   | {
@@ -818,7 +919,7 @@ export interface GpuStatusSummary {
   readonly switchesApplied: readonly string[];
 }
 
-/** Parsed Markdown heading outline item shown in `ContextInspectorPanel`. */
+/** Parsed Markdown heading outline item shown in `DocumentInspectorPanel`. */
 export interface NoteHeadingOutlineItem {
   readonly level: number;
   readonly text: string;
@@ -1065,6 +1166,59 @@ export interface VaultExternalChangeEventUi {
   readonly affectedSourceRefIds: readonly string[];
   readonly reconcile?: VaultExternalChangeReconcileUi;
   readonly timestamp: string;
+}
+
+/** UI scope descriptor for scoped/batch L1 semantic extraction flows. */
+export interface L1ExtractionScopeUi {
+  readonly kind:
+    "vault" | "source" | "folder" | "group" | "docs" | "query-hits";
+  readonly label: string;
+  readonly sourceRefId?: string;
+  readonly parentDir?: string;
+  readonly itemPaths?: readonly string[];
+  readonly docIds?: readonly string[];
+}
+
+/** IPC scope filter accepted by `kveria:vault:extractPlan` and `kveria:vault:extractRun`. */
+export interface VaultExtractScopeRequestUi {
+  readonly sourceRefId?: string;
+  readonly parentDir?: string;
+  readonly itemPaths?: readonly string[];
+  readonly docIds?: readonly string[];
+}
+
+/** Request payload for `kveria:vault:extractPlan`. */
+export interface VaultExtractPlanRequestUi {
+  readonly vaultId: string;
+  readonly scope?: VaultExtractScopeRequestUi;
+  readonly provider?: AgentProviderConfig;
+}
+
+/** Response returned by `kveria:vault:extractPlan`. */
+export interface VaultExtractPlanResponseUi {
+  readonly vaultId: string;
+  readonly plan: L1ExtractionBatchPlan;
+  readonly providerConfigured: boolean;
+  readonly autoExtractPolicy: {
+    readonly allowed: boolean;
+    readonly reason:
+      | "allowed_local_free"
+      | "disabled_by_policy"
+      | "blocked_paid_or_cloud_provider";
+    readonly isFreeLocalModel: boolean;
+  };
+}
+
+/** Request payload for `kveria:vault:extractRun`. */
+export interface VaultExtractRunRequestUi extends VaultExtractPlanRequestUi {
+  readonly confirmed: boolean;
+  readonly trigger?: "batch" | "on-demand";
+  readonly maxBudgetUsd?: number;
+}
+
+/** Response returned by `kveria:vault:extractRun`. */
+export interface VaultExtractRunResponseUi extends L1ExtractionJobResult {
+  readonly vaultId: string;
 }
 
 /** Structural subset of the Electron preload bridge accessed safely in browser code. */
@@ -1348,6 +1502,112 @@ export interface KveriaRendererBridge {
     readonly manifest: VaultManifest;
     readonly manifestPath: string;
   }>;
+  readonly readVisualDocument?: (request: {
+    readonly vaultId?: string;
+    readonly docId?: string;
+    readonly filePath?: string;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly docId: string;
+    readonly sourceRefId: string;
+    readonly relativePath: string;
+    readonly filePath: string;
+    readonly title: string;
+    readonly mediaKind: DocMediaKind;
+    readonly annotations: readonly VisualAnnotationEntry[];
+    readonly sidecar: VisualAnnotationSidecar;
+    readonly pages: readonly ReaderPageItem[];
+    readonly readingDirection?: ReadingDirection;
+    readonly errorMessage?: string;
+  }>;
+  readonly readAnnotations?: (request: {
+    readonly vaultId?: string;
+    readonly docId: string;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly docId: string;
+    readonly exists: boolean;
+    readonly sidecar: VisualAnnotationSidecar;
+    readonly annotations: readonly VisualAnnotationEntry[];
+  }>;
+  readonly upsertAnnotation?: (request: {
+    readonly vaultId?: string;
+    readonly docId: string;
+    readonly annotation: VisualAnnotationInput;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly docId: string;
+    readonly sidecar: VisualAnnotationSidecar;
+    readonly annotations: readonly VisualAnnotationEntry[];
+  }>;
+  readonly applyUserOcrCorrection?: (request: {
+    readonly vaultId?: string;
+    readonly docId: string;
+    readonly anchorId: string;
+    readonly userCorrectedText: string;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly docId: string;
+    readonly sidecar: VisualAnnotationSidecar;
+    readonly annotations: readonly VisualAnnotationEntry[];
+  }>;
+  readonly applyMachineOcr?: (request: {
+    readonly vaultId?: string;
+    readonly docId: string;
+    readonly anchorId: string;
+    readonly machineOcrText: string;
+    readonly cropSha256?: string;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly docId: string;
+    readonly sidecar: VisualAnnotationSidecar;
+    readonly annotations: readonly VisualAnnotationEntry[];
+  }>;
+  readonly deleteAnnotation?: (request: {
+    readonly vaultId?: string;
+    readonly docId: string;
+    readonly anchorId: string;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly docId: string;
+    readonly sidecar: VisualAnnotationSidecar;
+    readonly annotations: readonly VisualAnnotationEntry[];
+  }>;
+  readonly exportCompanionNote?: (request: {
+    readonly vaultId?: string;
+    readonly docId: string;
+    readonly title?: string;
+    readonly sourcePath?: string;
+    readonly fileName?: string;
+    readonly activePath?: string;
+    readonly activeSourceRefId?: string;
+    readonly parentDir?: string;
+    readonly sourceRefId?: string;
+    readonly placement?: VaultNewFilePlacement;
+    readonly overwrite?: boolean;
+    readonly autoRenameOnCollision?: boolean;
+    readonly includeMachineOcrWhenVerified?: boolean;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly docId: string;
+    readonly sourceRefId: string;
+    readonly relativePath: string;
+    readonly filePath: string;
+    readonly fileName: string;
+    readonly sha256: string;
+    readonly byteSize: number;
+    readonly content: string;
+    readonly annotationCount: number;
+    readonly collided: boolean;
+    readonly fellBackToDefault: boolean;
+    readonly fallbackReason: VaultTargetFallbackReasonUi;
+    readonly hiddenByGlob: boolean;
+    readonly globWarning?: string;
+  }>;
+  readonly resolveAnchorPreview?: (request: {
+    readonly vaultId?: string;
+    readonly uri: string;
+  }) => Promise<VisualAnchorPreview>;
   readonly vaultGrep?: (request: {
     readonly vaultId?: string;
     readonly pattern: string;
@@ -1367,6 +1627,12 @@ export interface KveriaRendererBridge {
     readonly skippedBinaryFiles: number;
     readonly skippedOversizeFiles: number;
   }>;
+  readonly vaultExtractPlan?: (
+    request: VaultExtractPlanRequestUi,
+  ) => Promise<VaultExtractPlanResponseUi>;
+  readonly vaultExtractRun?: (
+    request: VaultExtractRunRequestUi,
+  ) => Promise<VaultExtractRunResponseUi>;
   readonly projectGraph?: (
     request?: GraphProjectRequest,
   ) => Promise<GraphProjectResponse>;
@@ -1410,6 +1676,7 @@ export interface KveriaRendererBridge {
       readonly coverage?: {
         readonly tier: VaultCoverageTier;
         readonly includesUnextractedHits?: boolean;
+        readonly unextractedMatchedDocIds?: readonly string[];
         readonly disclosure?: { readonly message?: string };
       };
     };
@@ -1429,6 +1696,8 @@ export interface KveriaRendererBridge {
     readonly asOfCommitSeq?: number;
     readonly headCommitSeq?: number;
     readonly horizon?: string | number | null;
+    readonly unextractedMatchedDocIds?: readonly string[];
+    readonly l1ExtractPlan?: L1ExtractionBatchPlan | null;
   }>;
   readonly openDialogPath?: (request: {
     readonly mode: "open-folder" | "open-files" | "open-vault" | "open-kvpkg";
@@ -1650,7 +1919,15 @@ export interface KveriaRendererBridge {
     readonly sessionId?: string;
     readonly title?: string;
     readonly question: string;
+    readonly runtimeKind?: "builtin" | "acp";
     readonly provider?: AgentProviderConfig;
+    readonly acp?: {
+      readonly adapterId?: string;
+      readonly cwd?: string;
+      readonly vaultWriteGrant?: "allow" | "prompt" | "deny";
+      readonly mcpReadOnly?: boolean;
+      readonly allowedSourceRefIds?: readonly string[];
+    };
     readonly maxOutputTokens?: number;
     readonly temperature?: number;
     readonly allowDegradedFallback?: boolean;
@@ -1731,32 +2008,15 @@ export interface KveriaRendererBridge {
       readonly pendingApprovalIds: readonly string[];
     };
   }>;
-  readonly inspectContextSession?: (request: {
-    readonly vaultId?: string;
-    readonly sessionId: string;
-    readonly redactContent?: boolean;
-    readonly limit?: number;
-  }) => Promise<unknown>;
-  readonly inspectContextSnapshot?: (request: {
-    readonly vaultId?: string;
-    readonly turnId: string;
-    readonly redactContent?: boolean;
-  }) => Promise<unknown>;
-  readonly rollbackPromptRevision?: (request: {
-    readonly vaultId?: string;
-    readonly revisionId: string;
-    readonly applyImmediately?: boolean;
-    readonly sessionId?: string;
-    readonly reason?: string;
-  }) => Promise<{
-    readonly vaultId: string;
-    readonly revisionId: string;
-    readonly activeRevisionSha256: string | null;
-    readonly pendingNextBoundaryRevisionSha256: string | null;
-    readonly appliedImmediately: boolean;
-    readonly sessionId?: string;
-    readonly reason?: string;
-  }>;
+  readonly inspectContextSession?: (
+    request: ContextInspectSessionRequest,
+  ) => Promise<ContextInspectSessionResult>;
+  readonly inspectContextSnapshot?: (
+    request: ContextInspectSnapshotRequest,
+  ) => Promise<ContextInspectSnapshotResult>;
+  readonly rollbackPromptRevision?: (
+    request: ContextRollbackRevisionRequest,
+  ) => Promise<ContextRollbackRevisionResult>;
   readonly onAgentEvent?: (
     listener: (event: AgentRunnerStreamEventUi) => void,
   ) => () => void;

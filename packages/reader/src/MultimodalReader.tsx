@@ -1,6 +1,28 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { LocaleId } from "@kveria/core";
-import { getReaderTranslations } from "./i18n.ts";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import {
+  applyUserOcrCorrection,
+  buildKveriaAnchorUri,
+  normalizeVisualAnnotationEntry,
+  type LocaleId,
+  type VisualAnnotationBbox,
+  type VisualAnnotationEntry,
+  type VisualAnnotationInput,
+  type VisualAnnotationOcrProvenance,
+} from "@kveria/core";
+import {
+  computeNormalizedSelectionBbox,
+  mergeAnnotationsIntoReaderAnchors,
+} from "./annotations.ts";
+import {
+  getReaderTranslations,
+  type ReaderTranslationCatalog,
+} from "./i18n.ts";
 import { svgToSafeDataUrl } from "./media-sanitizer.ts";
 import {
   clampZoomPercent,
@@ -10,6 +32,7 @@ import {
 } from "./overlay-geometry.ts";
 import type { PdfDocumentHandle } from "./pdf-adapter.ts";
 import type {
+  NormalizedBbox,
   ReaderPageItem,
   ReaderVisualAnchor,
   ReadingDirection,
@@ -20,8 +43,11 @@ import type {
 export interface MultimodalReaderProps {
   readonly locale: LocaleId;
   readonly title?: string;
+  readonly docId?: string;
+  readonly sourcePath?: string;
   readonly pages: readonly ReaderPageItem[];
   readonly anchors?: readonly ReaderVisualAnchor[];
+  readonly annotations?: readonly VisualAnnotationEntry[];
   readonly bookmarks?: readonly VisualBookmark[];
   readonly currentPage?: number;
   readonly zoomPercent?: number;
@@ -30,6 +56,11 @@ export interface MultimodalReaderProps {
   readonly activeVisualAnchorId?: string | null;
   readonly pdfDocument?: PdfDocumentHandle | null;
   readonly errorMessage?: string | null;
+  readonly notice?: string | null;
+  readonly pendingHighlight?: {
+    readonly pageIndex: number;
+    readonly bbox: NormalizedBbox;
+  } | null;
   readonly onPageChange?: (pageIndex: number) => void;
   readonly onZoomChange?: (zoomPercent: number) => void;
   readonly onDirectionChange?: (direction: ReadingDirection) => void;
@@ -38,6 +69,60 @@ export interface MultimodalReaderProps {
   readonly onAddBookmark?: (bookmark: VisualBookmark) => void;
   readonly onRemoveBookmark?: (bookmarkId: string) => void;
   readonly onJumpToBookmark?: (bookmark: VisualBookmark) => void;
+  readonly onSaveAnnotation?: (
+    input: VisualAnnotationInput,
+  ) => void | Promise<void>;
+  readonly onDeleteAnnotation?: (anchorId: string) => void | Promise<void>;
+  readonly onApplyUserOcrCorrection?: (
+    anchorId: string,
+    userCorrectedText: string,
+  ) => void | Promise<void>;
+  readonly onApplyMachineOcr?: (
+    anchorId: string,
+    machineOcrText: string,
+  ) => void | Promise<void>;
+  readonly onExportCompanionNote?: (options?: {
+    readonly title?: string;
+  }) => void | Promise<void>;
+  readonly onCopyAnchorLink?: (uri: string) => void | Promise<void>;
+}
+
+function provenanceLabel(
+  provenance: VisualAnnotationOcrProvenance,
+  t: ReaderTranslationCatalog,
+): string {
+  if (provenance === "user-verified-ocr") {
+    return t.provenanceUserVerified;
+  }
+  if (provenance === "machine-ocr") {
+    return t.provenanceMachine;
+  }
+  return t.provenanceNone;
+}
+
+function makeLocalAnchorId(pageIndex: number): string {
+  const suffix =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  return `anc-${pageIndex + 1}-${suffix}`;
+}
+
+function bboxFromTuple(bbox: NormalizedBbox): VisualAnnotationBbox {
+  return {
+    x: bbox[0],
+    y: bbox[1],
+    width: bbox[2],
+    height: bbox[3],
+  };
+}
+
+function pageDescriptor(
+  page: ReaderPageItem | undefined,
+  pageIndex: number,
+): string {
+  const label = page?.label.trim() ?? "";
+  return label.length > 0 ? label : String(pageIndex + 1);
 }
 
 interface PdfCanvasSlotProps {
@@ -99,8 +184,10 @@ function PdfCanvasSlot({
 export function MultimodalReader({
   locale,
   title,
+  docId,
   pages,
   anchors = [],
+  annotations,
   bookmarks,
   currentPage,
   zoomPercent,
@@ -109,6 +196,8 @@ export function MultimodalReader({
   activeVisualAnchorId,
   pdfDocument = null,
   errorMessage = null,
+  notice = null,
+  pendingHighlight = null,
   onPageChange,
   onZoomChange,
   onDirectionChange,
@@ -117,6 +206,12 @@ export function MultimodalReader({
   onAddBookmark,
   onRemoveBookmark,
   onJumpToBookmark,
+  onSaveAnnotation,
+  onDeleteAnnotation,
+  onApplyUserOcrCorrection,
+  onApplyMachineOcr,
+  onExportCompanionNote,
+  onCopyAnchorLink,
 }: MultimodalReaderProps) {
   const t = getReaderTranslations(locale);
 
@@ -128,6 +223,28 @@ export function MultimodalReader({
   const [localBookmarks, setLocalBookmarks] = useState<
     readonly VisualBookmark[]
   >([]);
+  const [localAnnotations, setLocalAnnotations] = useState<
+    readonly VisualAnnotationEntry[]
+  >(annotations ?? []);
+  const [drawMode, setDrawMode] = useState(false);
+  const [draftBbox, setDraftBbox] = useState<{
+    readonly pageIndex: number;
+    readonly bbox: VisualAnnotationBbox;
+  } | null>(null);
+  const [marginDraft, setMarginDraft] = useState("");
+  const [ocrDraft, setOcrDraft] = useState("");
+  const [localNotice, setLocalNotice] = useState<string | null>(null);
+  const drawStartRef = useRef<{
+    readonly pageIndex: number;
+    readonly x: number;
+    readonly y: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (annotations !== undefined) {
+      setLocalAnnotations(annotations);
+    }
+  }, [annotations]);
 
   const rawPage = currentPage ?? localPage;
   const effectivePage =
@@ -140,6 +257,7 @@ export function MultimodalReader({
   const effectiveAnchorId =
     activeVisualAnchorId !== undefined ? activeVisualAnchorId : localAnchorId;
   const effectiveBookmarks = bookmarks ?? localBookmarks;
+  const effectiveNotice = notice ?? localNotice;
 
   const spreadSlots = useMemo(
     () =>
@@ -152,10 +270,32 @@ export function MultimodalReader({
     [pages.length, effectivePage, effectiveDirection, effectiveSpread],
   );
 
-  const activeAnchor = useMemo(
-    () => anchors.find((item) => item.id === effectiveAnchorId) ?? null,
-    [anchors, effectiveAnchorId],
+  const mergedAnchors = useMemo(
+    () => mergeAnnotationsIntoReaderAnchors(pages, anchors, localAnnotations),
+    [pages, anchors, localAnnotations],
   );
+
+  const activeAnchor = useMemo(
+    () => mergedAnchors.find((item) => item.id === effectiveAnchorId) ?? null,
+    [mergedAnchors, effectiveAnchorId],
+  );
+
+  const activeAnnotation = useMemo(
+    () =>
+      localAnnotations.find((item) => item.anchorId === effectiveAnchorId) ??
+      null,
+    [localAnnotations, effectiveAnchorId],
+  );
+
+  useEffect(() => {
+    setMarginDraft(activeAnnotation?.marginNote ?? "");
+    setOcrDraft(activeAnnotation?.userCorrectedText ?? "");
+  }, [
+    activeAnnotation?.anchorId,
+    activeAnnotation?.updatedAt,
+    activeAnnotation?.marginNote,
+    activeAnnotation?.userCorrectedText,
+  ]);
 
   const setPage = (nextPage: number): void => {
     const clamped =
@@ -243,6 +383,277 @@ export function MultimodalReader({
     }
   };
 
+  const upsertLocalAnnotationEntry = (entry: VisualAnnotationEntry): void => {
+    setLocalAnnotations((prev) => [
+      ...prev.filter((item) => item.anchorId !== entry.anchorId),
+      entry,
+    ]);
+  };
+
+  const saveAnnotationInput = (
+    input: VisualAnnotationInput,
+    existing?: VisualAnnotationEntry,
+  ): VisualAnnotationEntry | null => {
+    const nowIso = new Date().toISOString();
+    let optimistic: VisualAnnotationEntry;
+    try {
+      optimistic = normalizeVisualAnnotationEntry(
+        existing !== undefined
+          ? {
+              ...existing,
+              ...input,
+              createdAt: existing.createdAt,
+              updatedAt: nowIso,
+              machineOcrText: input.machineOcrText ?? existing.machineOcrText,
+              userCorrectedText:
+                input.userCorrectedText ?? existing.userCorrectedText,
+              pageSha256: input.pageSha256 ?? existing.pageSha256,
+              cropSha256: input.cropSha256 ?? existing.cropSha256,
+              color: input.color ?? existing.color,
+              marginNote: input.marginNote ?? existing.marginNote,
+            }
+          : input,
+        nowIso,
+      );
+    } catch {
+      setLocalNotice(t.annotationEditorHeading);
+      return null;
+    }
+    upsertLocalAnnotationEntry(optimistic);
+    if (onSaveAnnotation !== undefined) {
+      void Promise.resolve(onSaveAnnotation(input)).catch(() => {
+        setLocalNotice(t.annotationEditorHeading);
+      });
+    }
+    setLocalNotice(null);
+    return optimistic;
+  };
+
+  const handleSaveMarginNote = (): void => {
+    if (activeAnnotation !== null) {
+      const input: VisualAnnotationInput = {
+        anchorId: activeAnnotation.anchorId,
+        pageOrEntry: activeAnnotation.pageOrEntry,
+        normalizedBbox: activeAnnotation.normalizedBbox,
+        marginNote: marginDraft,
+      };
+      saveAnnotationInput(input, activeAnnotation);
+      return;
+    }
+    if (activeAnchor === null) {
+      return;
+    }
+    const page = pages[activeAnchor.pageIndex];
+    const input: VisualAnnotationInput = {
+      anchorId: activeAnchor.id,
+      pageOrEntry: pageDescriptor(page, activeAnchor.pageIndex),
+      normalizedBbox: bboxFromTuple(activeAnchor.bbox),
+      marginNote: marginDraft,
+    };
+    saveAnnotationInput(input);
+  };
+
+  const handleSaveUserOcrCorrection = (nextText: string): void => {
+    if (activeAnnotation !== null) {
+      const updated = applyUserOcrCorrection(activeAnnotation, {
+        userCorrectedText: nextText,
+      });
+      upsertLocalAnnotationEntry(updated);
+      if (onApplyUserOcrCorrection !== undefined) {
+        void Promise.resolve(
+          onApplyUserOcrCorrection(activeAnnotation.anchorId, nextText),
+        ).catch(() => setLocalNotice(t.annotationEditorHeading));
+      } else if (onSaveAnnotation !== undefined) {
+        void Promise.resolve(
+          onSaveAnnotation({
+            anchorId: activeAnnotation.anchorId,
+            pageOrEntry: activeAnnotation.pageOrEntry,
+            normalizedBbox: activeAnnotation.normalizedBbox,
+            userCorrectedText: nextText,
+          }),
+        ).catch(() => setLocalNotice(t.annotationEditorHeading));
+      }
+      setOcrDraft(nextText);
+      setLocalNotice(null);
+      return;
+    }
+    if (activeAnchor === null) {
+      return;
+    }
+    const page = pages[activeAnchor.pageIndex];
+    const input: VisualAnnotationInput = {
+      anchorId: activeAnchor.id,
+      pageOrEntry: pageDescriptor(page, activeAnchor.pageIndex),
+      normalizedBbox: bboxFromTuple(activeAnchor.bbox),
+      machineOcrText:
+        activeAnchor.epistemicKind === "ocr-verbatim"
+          ? activeAnchor.transcriptExcerpt
+          : "",
+      userCorrectedText: nextText,
+    };
+    saveAnnotationInput(input);
+    setOcrDraft(nextText);
+  };
+
+  const handleDeleteActiveAnnotation = (): void => {
+    if (activeAnchor === null) {
+      return;
+    }
+    const targetId = activeAnchor.id;
+    setLocalAnnotations((prev) =>
+      prev.filter((item) => item.anchorId !== targetId),
+    );
+    if (onDeleteAnnotation !== undefined) {
+      void Promise.resolve(onDeleteAnnotation(targetId)).catch(() =>
+        setLocalNotice(t.annotationEditorHeading),
+      );
+    }
+    selectAnchor(null);
+  };
+
+  const handleCopyActiveAnchorLink = (): void => {
+    if (activeAnchor === null || docId === undefined) {
+      return;
+    }
+    const pageOrEntry =
+      activeAnnotation?.pageOrEntry ??
+      pageDescriptor(pages[activeAnchor.pageIndex], activeAnchor.pageIndex);
+    let uri: string;
+    try {
+      uri = buildKveriaAnchorUri({
+        docId,
+        pageOrEntry,
+        normalizedBbox:
+          activeAnnotation?.normalizedBbox ?? bboxFromTuple(activeAnchor.bbox),
+        anchorId: activeAnchor.id,
+      });
+    } catch {
+      return;
+    }
+    if (onCopyAnchorLink !== undefined) {
+      void Promise.resolve(onCopyAnchorLink(uri)).catch(() => {});
+    } else if (
+      typeof navigator !== "undefined" &&
+      navigator.clipboard !== undefined &&
+      typeof navigator.clipboard.writeText === "function"
+    ) {
+      void navigator.clipboard.writeText(uri).catch(() => {});
+    }
+    setLocalNotice(t.copyAnchorLinkSuccess);
+  };
+
+  const relativePointFromPointer = (
+    event: ReactPointerEvent<HTMLDivElement>,
+  ): { readonly x: number; readonly y: number } | null => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return null;
+    }
+    return {
+      x: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)),
+      y: Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)),
+    };
+  };
+
+  const handleDrawPointerDown = (
+    pageIndex: number,
+    event: ReactPointerEvent<HTMLDivElement>,
+  ): void => {
+    if (!drawMode) {
+      return;
+    }
+    const point = relativePointFromPointer(event);
+    if (point === null) {
+      return;
+    }
+    event.preventDefault();
+    drawStartRef.current = { pageIndex, x: point.x, y: point.y };
+    setDraftBbox({
+      pageIndex,
+      bbox: { x: point.x, y: point.y, width: 0, height: 0 },
+    });
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+  };
+
+  const handleDrawPointerMove = (
+    pageIndex: number,
+    event: ReactPointerEvent<HTMLDivElement>,
+  ): void => {
+    const start = drawStartRef.current;
+    if (!drawMode || start === null || start.pageIndex !== pageIndex) {
+      return;
+    }
+    const point = relativePointFromPointer(event);
+    if (point === null) {
+      return;
+    }
+    const bbox = computeNormalizedSelectionBbox(
+      start.x,
+      start.y,
+      point.x,
+      point.y,
+      1,
+      1,
+    );
+    if (bbox !== null) {
+      setDraftBbox({ pageIndex, bbox });
+    }
+  };
+
+  const handleDrawPointerUp = (
+    pageIndex: number,
+    event: ReactPointerEvent<HTMLDivElement>,
+  ): void => {
+    const start = drawStartRef.current;
+    drawStartRef.current = null;
+    setDraftBbox(null);
+    if (!drawMode || start === null || start.pageIndex !== pageIndex) {
+      return;
+    }
+    const point = relativePointFromPointer(event);
+    if (point === null) {
+      return;
+    }
+    const bbox = computeNormalizedSelectionBbox(
+      start.x,
+      start.y,
+      point.x,
+      point.y,
+      1,
+      1,
+    );
+    if (bbox === null) {
+      return;
+    }
+    const anchorId = makeLocalAnchorId(pageIndex);
+    const input: VisualAnnotationInput = {
+      anchorId,
+      pageOrEntry: pageDescriptor(pages[pageIndex], pageIndex),
+      normalizedBbox: bbox,
+      marginNote: "",
+      machineOcrText: "",
+      userCorrectedText: "",
+    };
+    saveAnnotationInput(input);
+    selectAnchor(anchorId);
+    setDrawMode(false);
+  };
+
+  const handleDrawPointerCancel = (): void => {
+    drawStartRef.current = null;
+    setDraftBbox(null);
+  };
+
+  const handleExportCompanionNote = (): void => {
+    if (onExportCompanionNote !== undefined) {
+      void Promise.resolve(onExportCompanionNote()).catch(() =>
+        setLocalNotice(t.annotationEditorHeading),
+      );
+      return;
+    }
+    setLocalNotice(t.exportCompanionNote);
+  };
+
   const pageStep =
     effectiveSpread && effectiveDirection !== "vertical-scroll" ? 2 : 1;
 
@@ -265,8 +676,9 @@ export function MultimodalReader({
     [spreadSlots],
   );
   const visibleAnchors = useMemo(
-    () => anchors.filter((anchor) => visiblePageSet.has(anchor.pageIndex)),
-    [anchors, visiblePageSet],
+    () =>
+      mergedAnchors.filter((anchor) => visiblePageSet.has(anchor.pageIndex)),
+    [mergedAnchors, visiblePageSet],
   );
 
   return (
@@ -376,12 +788,57 @@ export function MultimodalReader({
 
         <button
           type="button"
+          data-testid="kveria-reader-toggle-draw"
+          aria-pressed={drawMode}
+          disabled={pages.length === 0}
+          onClick={() => {
+            setDrawMode((prev) => !prev);
+            setDraftBbox(null);
+            drawStartRef.current = null;
+          }}
+          className="ml-auto rounded border border-indigo-500 px-2 py-1 font-semibold disabled:opacity-50"
+        >
+          {drawMode ? t.cancelDraw : t.drawHighlight}
+        </button>
+
+        <button
+          type="button"
+          data-testid="kveria-reader-export-companion"
+          onClick={handleExportCompanionNote}
+          className="rounded border px-2 py-1 font-semibold"
+        >
+          {t.exportCompanionNote}
+        </button>
+
+        <button
+          type="button"
           onClick={handleAddBookmark}
-          className="ml-auto rounded border px-2 py-1 font-semibold"
+          className="rounded border px-2 py-1 font-semibold"
         >
           {t.addBookmark}
         </button>
       </div>
+
+      {drawMode && (
+        <div
+          data-testid="kveria-reader-draw-hint"
+          className="border-b px-3 py-1.5 text-xs"
+          style={{ color: "var(--text-muted)" }}
+        >
+          {t.drawHint}
+        </div>
+      )}
+
+      {effectiveNotice !== null && effectiveNotice.length > 0 && (
+        <div
+          role="status"
+          data-testid="kveria-reader-notice"
+          className="border-b px-3 py-1.5 text-xs font-medium"
+          style={{ borderColor: "var(--border-subtle)" }}
+        >
+          {effectiveNotice}
+        </div>
+      )}
 
       {errorMessage !== null && errorMessage.length > 0 && (
         <div
@@ -422,7 +879,7 @@ export function MultimodalReader({
                 const frameWidthPx = Math.round(
                   (baseWidth * effectiveZoom) / 100,
                 );
-                const pageAnchors = anchors.filter(
+                const pageAnchors = mergedAnchors.filter(
                   (anchor) =>
                     anchor.pageIndex === page.pageIndex &&
                     validateNormalizedBbox(anchor.bbox),
@@ -491,6 +948,55 @@ export function MultimodalReader({
                         />
                       );
                     })}
+
+                    {pendingHighlight !== null &&
+                      pendingHighlight.pageIndex === page.pageIndex && (
+                        <div
+                          data-testid="kveria-reader-pending-highlight"
+                          role="img"
+                          aria-label={t.pendingRegionLabel}
+                          className="pointer-events-none absolute rounded-sm border-2 border-amber-500"
+                          style={{
+                            left: `${pendingHighlight.bbox[0] * 100}%`,
+                            top: `${pendingHighlight.bbox[1] * 100}%`,
+                            width: `${pendingHighlight.bbox[2] * 100}%`,
+                            height: `${pendingHighlight.bbox[3] * 100}%`,
+                            backgroundColor: "rgba(245, 158, 11, 0.16)",
+                          }}
+                        />
+                      )}
+
+                    {drawMode && (
+                      <div
+                        data-testid="kveria-reader-draw-surface"
+                        className="absolute inset-0 cursor-crosshair"
+                        onPointerDown={(event) =>
+                          handleDrawPointerDown(page.pageIndex, event)
+                        }
+                        onPointerMove={(event) =>
+                          handleDrawPointerMove(page.pageIndex, event)
+                        }
+                        onPointerUp={(event) =>
+                          handleDrawPointerUp(page.pageIndex, event)
+                        }
+                        onPointerCancel={handleDrawPointerCancel}
+                      />
+                    )}
+
+                    {draftBbox !== null &&
+                      draftBbox.pageIndex === page.pageIndex && (
+                        <div
+                          data-testid="kveria-reader-draft-region"
+                          className="pointer-events-none absolute rounded-sm border-2 border-indigo-500"
+                          style={{
+                            left: `${draftBbox.bbox.x * 100}%`,
+                            top: `${draftBbox.bbox.y * 100}%`,
+                            width: `${draftBbox.bbox.width * 100}%`,
+                            height: `${draftBbox.bbox.height * 100}%`,
+                            backgroundColor: "rgba(99, 102, 241, 0.18)",
+                          }}
+                        />
+                      )}
                   </div>
                 );
               })}
@@ -545,6 +1051,171 @@ export function MultimodalReader({
                     {activeAnchor.extractorVersion !== undefined
                       ? `@${activeAnchor.extractorVersion}`
                       : ""}
+                  </div>
+                </div>
+
+                <div
+                  data-testid="kveria-reader-annotation-editor"
+                  className="space-y-2 border-t pt-2"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <h3 className="font-semibold">{t.annotationEditorHeading}</h3>
+                  {onApplyMachineOcr !== undefined &&
+                    activeAnnotation !== null &&
+                    activeAnnotation.machineOcrText.length > 0 && (
+                      <button
+                        type="button"
+                        data-testid="kveria-reader-reapply-machine-ocr"
+                        onClick={() => {
+                          void Promise.resolve(
+                            onApplyMachineOcr(
+                              activeAnnotation.anchorId,
+                              activeAnnotation.machineOcrText,
+                            ),
+                          ).catch(() =>
+                            setLocalNotice(t.annotationEditorHeading),
+                          );
+                        }}
+                        className="rounded border px-2 py-1 text-[11px] font-medium"
+                      >
+                        {t.reapplyMachineOcr}
+                      </button>
+                    )}
+                  <div
+                    data-testid="kveria-reader-ocr-provenance"
+                    data-provenance={
+                      activeAnnotation?.ocrProvenance ??
+                      (activeAnchor.epistemicKind === "ocr-verbatim"
+                        ? "machine-ocr"
+                        : "none")
+                    }
+                    className="text-[11px]"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    {t.ocrProvenanceLabel}:{" "}
+                    {provenanceLabel(
+                      activeAnnotation?.ocrProvenance ??
+                        (activeAnchor.epistemicKind === "ocr-verbatim"
+                          ? "machine-ocr"
+                          : "none"),
+                      t,
+                    )}
+                  </div>
+
+                  {activeAnnotation !== null &&
+                    activeAnnotation.machineOcrText.length > 0 && (
+                      <div className="space-y-1">
+                        <div
+                          className="text-[11px] font-medium"
+                          style={{ color: "var(--text-muted)" }}
+                        >
+                          {t.machineOcrLabel}
+                        </div>
+                        <pre
+                          data-testid="kveria-reader-machine-ocr"
+                          className="max-h-24 overflow-auto whitespace-pre-wrap rounded border p-1.5 font-mono text-[11px]"
+                          style={{
+                            borderColor: "var(--border-subtle)",
+                            backgroundColor: "var(--surface-canvas)",
+                          }}
+                        >
+                          {activeAnnotation.machineOcrText}
+                        </pre>
+                      </div>
+                    )}
+
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="kveria-reader-margin-note"
+                      className="block text-[11px] font-medium"
+                    >
+                      {t.marginNoteLabel}
+                    </label>
+                    <textarea
+                      id="kveria-reader-margin-note"
+                      data-testid="kveria-reader-margin-note"
+                      value={marginDraft}
+                      onChange={(event) => setMarginDraft(event.target.value)}
+                      placeholder={t.marginNotePlaceholder}
+                      rows={2}
+                      className="w-full rounded border p-1.5 text-xs"
+                      style={{
+                        backgroundColor: "var(--surface-canvas)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--text-primary)",
+                      }}
+                    />
+                    <button
+                      type="button"
+                      data-testid="kveria-reader-save-margin"
+                      onClick={handleSaveMarginNote}
+                      className="rounded border px-2 py-1 font-medium"
+                    >
+                      {t.saveAnnotation}
+                    </button>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="kveria-reader-user-ocr"
+                      className="block text-[11px] font-medium"
+                    >
+                      {t.userOcrLabel}
+                    </label>
+                    <textarea
+                      id="kveria-reader-user-ocr"
+                      data-testid="kveria-reader-user-ocr"
+                      value={ocrDraft}
+                      onChange={(event) => setOcrDraft(event.target.value)}
+                      placeholder={t.userOcrPlaceholder}
+                      rows={2}
+                      className="w-full rounded border p-1.5 text-xs"
+                      style={{
+                        backgroundColor: "var(--surface-canvas)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--text-primary)",
+                      }}
+                    />
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="kveria-reader-save-ocr"
+                        onClick={() => handleSaveUserOcrCorrection(ocrDraft)}
+                        className="rounded border px-2 py-1 font-medium"
+                      >
+                        {t.saveOcrCorrection}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="kveria-reader-clear-ocr"
+                        onClick={() => handleSaveUserOcrCorrection("")}
+                        disabled={ocrDraft.length === 0}
+                        className="rounded border px-2 py-1 font-medium disabled:opacity-50"
+                      >
+                        {t.clearOcrCorrection}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="kveria-reader-copy-anchor"
+                      disabled={docId === undefined}
+                      onClick={handleCopyActiveAnchorLink}
+                      className="rounded border px-2 py-1 font-medium disabled:opacity-50"
+                    >
+                      {t.copyAnchorLink}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="kveria-reader-delete-annotation"
+                      disabled={activeAnnotation === null}
+                      onClick={handleDeleteActiveAnnotation}
+                      className="rounded border px-2 py-1 font-medium disabled:opacity-50"
+                    >
+                      {t.deleteAnnotation}
+                    </button>
                   </div>
                 </div>
               </div>

@@ -43,6 +43,7 @@ import {
   AgentChatPanel,
   CommandPaletteDialog,
   ContextInspectorPanel,
+  DocumentInspectorPanel,
   EvidenceInspector,
   IconBookOpen,
   IconClose,
@@ -68,6 +69,7 @@ import {
   IconWindowMaximize,
   IconWindowMinimize,
   IconWindowRestore,
+  L1ExtractionConsentDialog,
   LinkUpdateToastBanner,
   MapFoldersDialog,
   NoteSyncBanner,
@@ -242,7 +244,7 @@ function renderPanelKindIcon(kind: PanelKind): ReactNode {
  *    document/panel tab strip (`Tab 1 x | Tab 2 x | +`) and OS window controls (`_`, `[]`, `X`).
  * 2. Narrow `44px` Left Icon Ribbon (`Files/Clusters`, `Search/Grep`, `2D Graph`,
  *    `Command Palette`, `Scratchpad`, `Terminal`, bottom `Profile Avatar` & `Settings`).
- * 3. Collapsible decluttered Left Explorer + Right Context Inspector.
+ * 3. Collapsible decluttered Left Explorer + Right Document Inspector.
  * 4. Borderless full-page/split workspace canvas (`@kveria/panel-wm`) + `24px` bottom Status Bar.
  *
  * @param props Current Zustand workbench state snapshot.
@@ -620,8 +622,17 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         id: "cmd-toggle-inspector",
         label: uxT.commandCmdToggleInspector,
         category: "action",
-        keywords: "inspector outline right sidebar",
+        keywords:
+          "document inspector outline backlinks properties right sidebar",
         onExecute: () => state.toggleInspector(),
+      },
+      {
+        id: "cmd-open-context-inspector",
+        label: uxT.commandCmdOpenContextInspector,
+        category: "action",
+        keywords:
+          "context inspector tokens zone cache audit compaction prompt revision redact",
+        onExecute: () => state.openContextInspectorPanel(),
       },
       {
         id: "cmd-toggle-vim",
@@ -1802,6 +1813,12 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                                   rawSrc,
                                 )
                               }
+                              resolveAnchorPreview={(uri) =>
+                                state.resolveAnchorPreview(uri)
+                              }
+                              onJumpToAnchor={(uri) => {
+                                void state.jumpToVisualAnchorUri(uri);
+                              }}
                               onChange={(nextText) =>
                                 state.setNoteBufferText(
                                   tab.notePath ?? state.activeNotePath,
@@ -1881,8 +1898,11 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                         <h1 className="sr-only">{t("appTitle")}</h1>
                         <MultimodalReader
                           locale={state.locale}
+                          docId={state.readerDocId ?? undefined}
+                          sourcePath={state.readerSourcePath ?? undefined}
                           pages={state.readerPages}
                           anchors={state.readerAnchors}
+                          annotations={state.readerAnnotations}
                           bookmarks={state.readerBookmarks}
                           currentPage={state.readerCurrentPage}
                           zoomPercent={state.readerZoomPercent}
@@ -1890,6 +1910,8 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                           twoPageSpread={state.readerTwoPageSpread}
                           activeVisualAnchorId={state.activeVisualAnchorId}
                           errorMessage={state.readerErrorMessage}
+                          notice={state.readerNotice}
+                          pendingHighlight={state.readerPendingHighlight}
                           onPageChange={(page) =>
                             state.setReaderCurrentPage(page)
                           }
@@ -1912,6 +1934,36 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                           onJumpToBookmark={(bm) =>
                             state.jumpToVisualBookmark(bm.id)
                           }
+                          onSaveAnnotation={async (input) => {
+                            await state.saveReaderAnnotation(input);
+                          }}
+                          onDeleteAnnotation={async (anchorId) => {
+                            await state.deleteReaderAnnotation(anchorId);
+                          }}
+                          onApplyUserOcrCorrection={async (
+                            anchorId,
+                            userCorrectedText,
+                          ) => {
+                            await state.applyReaderUserOcrCorrection(
+                              anchorId,
+                              userCorrectedText,
+                            );
+                          }}
+                          onApplyMachineOcr={async (
+                            anchorId,
+                            machineOcrText,
+                          ) => {
+                            await state.applyReaderMachineOcr(
+                              anchorId,
+                              machineOcrText,
+                            );
+                          }}
+                          onExportCompanionNote={async (options) => {
+                            await state.exportReaderCompanionNote(options);
+                          }}
+                          onCopyAnchorLink={async (uri) => {
+                            await state.copyReaderAnchorLink(uri);
+                          }}
                         />
                       </>
                     );
@@ -1961,6 +2013,26 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                           onResetQcceQuery={() => state.resetQcceQuery()}
                           onSynthesizeWithAi={() =>
                             state.handoffEvidenceToAgentSynthesis()
+                          }
+                          qcceUnextractedHitCount={
+                            state.qcceUnextractedMatchedDocIds.length
+                          }
+                          qcceExtractHitEstimateBadge={
+                            state.l1HitExtractPlan?.displayBadge ?? null
+                          }
+                          qcceExtractHitEstimating={state.l1ExtractHitsLoading}
+                          qcceExtractHitsLoading={state.l1ExtractHitsLoading}
+                          qcceExtractPromptDismissed={
+                            state.l1ExtractPromptDismissed
+                          }
+                          onQcceAnswerNowFromL0={() =>
+                            state.answerQcceHitsFromL0Now()
+                          }
+                          onQcceExtractHitDocs={() => {
+                            void state.extractQcceHitDocs();
+                          }}
+                          onQcceDismissExtractPrompt={() =>
+                            state.dismissQcceExtractPrompt()
                           }
                         />
                       </>
@@ -2117,30 +2189,18 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                           state.setSettingsOpen(true);
                           void state.findUnusedAttachments();
                         }}
+                        onExtractL1Scope={(scope) => {
+                          void state.openL1ExtractConsent(scope);
+                        }}
                       />
                     );
                   }
                   if (tab.kind === "inspector") {
                     return (
                       <ContextInspectorPanel
-                        locale={state.locale}
-                        activeVault={state.activeVault}
-                        activeTabId={state.activeTabId}
-                        documentText={state.activeDocumentText}
-                        activeNotePath={state.activeNotePath}
-                        evidenceCards={state.evidenceCards}
-                        groundedCardCount={state.groundedCardCount}
-                        widthStyle="100%"
-                        onSelectHeading={(offset) => {
-                          state.setActiveTab("notes");
-                          setJumpToRequest((prev) => ({
-                            offset,
-                            seq: (prev?.seq ?? 0) + 1,
-                          }));
-                        }}
-                        onJumpToEvidenceCard={(cardId) =>
-                          state.jumpToEvidenceCard(cardId)
-                        }
+                        state={state}
+                        sessionId={tab.agentSessionId}
+                        variant="panel"
                       />
                     );
                   }
@@ -2203,12 +2263,13 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                 state.resizeInspectorRatio(nextRatio, recordHistory)
               }
             />
-            <ContextInspectorPanel
+            <DocumentInspectorPanel
               locale={state.locale}
               activeVault={state.activeVault}
               activeTabId={state.activeTabId}
               documentText={state.activeDocumentText}
               activeNotePath={state.activeNotePath}
+              explorerSources={state.explorerSources}
               evidenceCards={state.evidenceCards}
               groundedCardCount={state.groundedCardCount}
               widthStyle={`${state.workspaceLayout.inspectorRatio * 100}%`}
@@ -2222,6 +2283,15 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
               onJumpToEvidenceCard={(cardId) =>
                 state.jumpToEvidenceCard(cardId)
               }
+              onOpenBacklink={(sourcePath) => {
+                const sourceNode = findExplorerNodeByPath(
+                  state.explorerSources,
+                  sourcePath,
+                );
+                if (sourceNode !== null) {
+                  state.selectExplorerNode(sourceNode.id);
+                }
+              }}
             />
           </>
         )}
@@ -2438,6 +2508,18 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         onRunQcceQuery={(overrides) => state.runQcceQuery(overrides)}
         onJumpToEvidenceCard={(cardId) => state.jumpToEvidenceCard(cardId)}
         onSynthesizeWithAi={() => state.handoffEvidenceToAgentSynthesis()}
+        qcceUnextractedHitCount={state.qcceUnextractedMatchedDocIds.length}
+        qcceExtractHitEstimateBadge={
+          state.l1HitExtractPlan?.displayBadge ?? null
+        }
+        qcceExtractHitEstimating={state.l1ExtractHitsLoading}
+        qcceExtractHitsLoading={state.l1ExtractHitsLoading}
+        qcceExtractPromptDismissed={state.l1ExtractPromptDismissed}
+        onQcceAnswerNowFromL0={() => state.answerQcceHitsFromL0Now()}
+        onQcceExtractHitDocs={() => {
+          void state.extractQcceHitDocs();
+        }}
+        onQcceDismissExtractPrompt={() => state.dismissQcceExtractPrompt()}
       />
 
       <SettingsDialog
@@ -2541,6 +2623,31 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
           void state.clearMountSourceOverride(sourceRefId);
         }}
         onClose={() => state.closeMapFoldersDialog()}
+      />
+
+      <L1ExtractionConsentDialog
+        open={state.l1ExtractDialogOpen}
+        locale={state.locale}
+        scopeLabel={
+          state.l1ExtractScope?.label ??
+          getWorkbenchTranslations(state.locale).l1ExtractScopeVaultLabel
+        }
+        plan={state.l1ExtractPlan}
+        loading={state.l1ExtractPlanLoading}
+        running={state.l1ExtractRunning}
+        error={state.l1ExtractPlanError ?? state.l1ExtractError}
+        providerConfigured={state.l1ExtractProviderConfigured}
+        autoExtractLocalOnly={state.l1AutoExtractLocalOnly}
+        onAutoExtractLocalOnlyChange={(enabled) =>
+          state.setL1AutoExtractLocalOnly(enabled)
+        }
+        onConfirm={() => {
+          void state.confirmL1Extract();
+        }}
+        onCancel={() => state.closeL1ExtractConsent()}
+        onRetry={() => {
+          void state.retryL1ExtractPlan();
+        }}
       />
 
       <VaultFileOpsDialogs
@@ -2835,6 +2942,12 @@ export function FloatingWindowShell({
                   resolveImageUrl={(rawSrc) =>
                     state.resolveEditorImageUrl(floatingNotePath, rawSrc)
                   }
+                  resolveAnchorPreview={(uri) =>
+                    state.resolveAnchorPreview(uri)
+                  }
+                  onJumpToAnchor={(uri) => {
+                    void state.jumpToVisualAnchorUri(uri);
+                  }}
                   onChange={(nextText) =>
                     state.setNoteBufferText(floatingNotePath, nextText)
                   }
@@ -2885,8 +2998,11 @@ export function FloatingWindowShell({
         {params.panel === "reader" && (
           <MultimodalReader
             locale={state.locale}
+            docId={state.readerDocId ?? undefined}
+            sourcePath={state.readerSourcePath ?? undefined}
             pages={state.readerPages}
             anchors={state.readerAnchors}
+            annotations={state.readerAnnotations}
             bookmarks={state.readerBookmarks}
             currentPage={state.readerCurrentPage}
             zoomPercent={state.readerZoomPercent}
@@ -2894,6 +3010,8 @@ export function FloatingWindowShell({
             twoPageSpread={state.readerTwoPageSpread}
             activeVisualAnchorId={state.activeVisualAnchorId}
             errorMessage={state.readerErrorMessage}
+            notice={state.readerNotice}
+            pendingHighlight={state.readerPendingHighlight}
             onPageChange={(page) => state.setReaderCurrentPage(page)}
             onZoomChange={(zoom) => state.setReaderZoomPercent(zoom)}
             onDirectionChange={(dir) => state.setReaderDirection(dir)}
@@ -2906,6 +3024,27 @@ export function FloatingWindowShell({
             onAddBookmark={(bm) => state.addVisualBookmark(bm)}
             onRemoveBookmark={(bmId) => state.removeVisualBookmark(bmId)}
             onJumpToBookmark={(bm) => state.jumpToVisualBookmark(bm.id)}
+            onSaveAnnotation={async (input) => {
+              await state.saveReaderAnnotation(input);
+            }}
+            onDeleteAnnotation={async (anchorId) => {
+              await state.deleteReaderAnnotation(anchorId);
+            }}
+            onApplyUserOcrCorrection={async (anchorId, userCorrectedText) => {
+              await state.applyReaderUserOcrCorrection(
+                anchorId,
+                userCorrectedText,
+              );
+            }}
+            onApplyMachineOcr={async (anchorId, machineOcrText) => {
+              await state.applyReaderMachineOcr(anchorId, machineOcrText);
+            }}
+            onExportCompanionNote={async (options) => {
+              await state.exportReaderCompanionNote(options);
+            }}
+            onCopyAnchorLink={async (uri) => {
+              await state.copyReaderAnchorLink(uri);
+            }}
           />
         )}
         {params.panel === "evidence" && (
@@ -2937,6 +3076,18 @@ export function FloatingWindowShell({
             onRunQcceQuery={(overrides) => state.runQcceQuery(overrides)}
             onResetQcceQuery={() => state.resetQcceQuery()}
             onSynthesizeWithAi={() => state.handoffEvidenceToAgentSynthesis()}
+            qcceUnextractedHitCount={state.qcceUnextractedMatchedDocIds.length}
+            qcceExtractHitEstimateBadge={
+              state.l1HitExtractPlan?.displayBadge ?? null
+            }
+            qcceExtractHitEstimating={state.l1ExtractHitsLoading}
+            qcceExtractHitsLoading={state.l1ExtractHitsLoading}
+            qcceExtractPromptDismissed={state.l1ExtractPromptDismissed}
+            onQcceAnswerNowFromL0={() => state.answerQcceHitsFromL0Now()}
+            onQcceExtractHitDocs={() => {
+              void state.extractQcceHitDocs();
+            }}
+            onQcceDismissExtractPrompt={() => state.dismissQcceExtractPrompt()}
           />
         )}
         {params.panel === "terminal" && (
@@ -2976,16 +3127,9 @@ export function FloatingWindowShell({
         )}
         {params.panel === "inspector" && (
           <ContextInspectorPanel
-            locale={state.locale}
-            activeVault={state.activeVault}
-            activeTabId={state.activeTabId}
-            documentText={state.activeDocumentText}
-            activeNotePath={state.activeNotePath}
-            evidenceCards={state.evidenceCards}
-            groundedCardCount={state.groundedCardCount}
-            widthStyle="100%"
-            onSelectHeading={() => undefined}
-            onJumpToEvidenceCard={(cardId) => state.jumpToEvidenceCard(cardId)}
+            state={state}
+            sessionId={params.agentSessionId}
+            variant="panel"
           />
         )}
         {params.panel === "explorer" && state.activeVault !== null && (

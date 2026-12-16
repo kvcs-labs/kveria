@@ -12,12 +12,20 @@ import { StreamdownMathView } from "@kveria/editor";
 import { getTerminalTranslations } from "@kveria/terminal";
 import type { WorkbenchState } from "../store.ts";
 import {
+  deriveAgentApprovalTrustBoundary,
+  deriveAgentBillingBadge,
   estimateComposerCost,
   filterAgentSlashCommands,
+  formatAgentUsd,
+  getAgentCommandRuntimeSupport,
+  isAgentSlashCommandSupported,
+  normalizeAgentRuntimeKind,
   resolveAgentProviderPresets,
   type AgentSlashCommandEntry,
 } from "./agent-chat-helpers.ts";
+import { ContextInspectorPanel } from "./ContextInspectorPanel.tsx";
 import { getWorkbenchTranslations } from "./i18n.ts";
+import { InlineL1ExtractionPrompt } from "./InlineL1ExtractionPrompt.tsx";
 import {
   IconCheck,
   IconChevronRight,
@@ -32,7 +40,11 @@ import {
   IconSparkles,
   IconTerminal,
 } from "./Icons.tsx";
-import type { AgentChatCitationItem, AgentChatSessionState } from "./types.ts";
+import type {
+  AgentChatCitationItem,
+  AgentChatSessionState,
+  AgentRuntimePreference,
+} from "./types.ts";
 
 /** Props accepted by `AgentChatPanel`. */
 export interface AgentChatPanelProps {
@@ -53,7 +65,7 @@ function buildFallbackSession(
   return {
     sessionId,
     title: state.locale === "zh-CN" ? "主会话" : "Primary Session",
-    runtimeKind: state.privacyCostSettings.agentRuntime,
+    runtimeKind: preset.runtime,
     providerId: preset.id,
     model: preset.model,
     status: "idle",
@@ -97,11 +109,15 @@ export function AgentChatPanel({
   const [slashIndex, setSlashIndex] = useState(0);
 
   const composerInputId = useId();
+  const runtimeSelectId = useId();
   const providerSelectId = useId();
   const sessionSelectId = useId();
   const slashListboxId = useId();
+  const contextPopoverId = useId();
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+  const contextBadgeRef = useRef<HTMLButtonElement | null>(null);
+  const [contextPopoverOpen, setContextPopoverOpen] = useState(false);
 
   const providerPresets = useMemo(
     () =>
@@ -113,11 +129,25 @@ export function AgentChatPanel({
   );
   const effectiveProviderId =
     session.providerId ?? state.agentSelectedProviderId;
+  const sessionRuntime = normalizeAgentRuntimeKind(session.runtimeKind);
   const activePreset = useMemo(
     () =>
       providerPresets.find((p) => p.id === effectiveProviderId) ??
+      providerPresets.find((p) => p.acpAdapterId === effectiveProviderId) ??
+      providerPresets.find((p) => p.runtime === sessionRuntime) ??
       providerPresets[0]!,
-    [providerPresets, effectiveProviderId],
+    [providerPresets, effectiveProviderId, sessionRuntime],
+  );
+  const effectiveRuntime = normalizeAgentRuntimeKind(
+    session.runtimeKind || activePreset.runtime,
+  );
+  const builtInPresets = useMemo(
+    () => providerPresets.filter((preset) => preset.runtime === "built-in"),
+    [providerPresets],
+  );
+  const acpPresets = useMemo(
+    () => providerPresets.filter((preset) => preset.runtime === "external-acp"),
+    [providerPresets],
   );
 
   const slashMatches = useMemo(
@@ -159,6 +189,24 @@ export function AgentChatPanel({
 
   const isRunning =
     session.status === "running" || session.status === "awaiting_approval";
+
+  const latestAssistant = useMemo(
+    () =>
+      [...session.messages]
+        .reverse()
+        .find((message) => message.role === "assistant"),
+    [session.messages],
+  );
+  const sessionBilling = deriveAgentBillingBadge({
+    runtimeKind: latestAssistant?.runtimeKind ?? effectiveRuntime,
+    billingMode: latestAssistant?.billingMode,
+    costEstimate:
+      latestAssistant?.costEstimate ??
+      (effectiveRuntime === "built-in" ? composerEstimate : undefined),
+    usageActual: latestAssistant?.usageActual,
+    quotaSummary: latestAssistant?.quotaSummary,
+    locale: state.locale,
+  });
 
   const submitPromptText = async (rawText: string): Promise<void> => {
     if (isRunning) {
@@ -256,6 +304,40 @@ export function AgentChatPanel({
     state.jumpToAgentCitation(citation);
   };
 
+  const latestUsageMessage = [...session.messages]
+    .reverse()
+    .find(
+      (message) =>
+        message.role === "assistant" &&
+        message.usageActual?.totalTokens !== undefined,
+    );
+  const contextInspectSession =
+    state.contextInspectBySessionId[session.sessionId]?.session ?? null;
+  const contextBadgeTokens =
+    latestUsageMessage?.usageActual?.totalTokens ??
+    (contextInspectSession !== null
+      ? contextInspectSession.totals.totalInputTokens +
+        contextInspectSession.totals.totalOutputTokens
+      : 0);
+  const contextBadgeText =
+    contextBadgeTokens > 0
+      ? uxT.agentContextBadgeTokensFormat.replace(
+          "{tokens}",
+          String(contextBadgeTokens),
+        )
+      : uxT.agentContextBadgeLabel;
+
+  const handleContextPopoverKeyDown = (
+    event: ReactKeyboardEvent<HTMLDivElement>,
+  ): void => {
+    if (event.key === "Escape" && contextPopoverOpen) {
+      event.preventDefault();
+      event.stopPropagation();
+      setContextPopoverOpen(false);
+      contextBadgeRef.current?.focus();
+    }
+  };
+
   return (
     <section
       aria-label={uxT.agentsTabTitle}
@@ -283,6 +365,32 @@ export function AgentChatPanel({
             <span>{uxT.agentChatTitle}</span>
           </div>
 
+          <label htmlFor={runtimeSelectId} className="sr-only">
+            {uxT.agentsRuntimeLabel}
+          </label>
+          <select
+            id={runtimeSelectId}
+            data-testid="kveria-agent-runtime-select"
+            aria-label={uxT.agentsRuntimeLabel}
+            value={effectiveRuntime}
+            disabled={isRunning}
+            onChange={(event) =>
+              state.selectAgentRuntime(
+                event.target.value as AgentRuntimePreference,
+                session.sessionId,
+              )
+            }
+            className="min-h-7 rounded-lg border px-2 py-1 text-[11px] font-medium"
+            style={{
+              backgroundColor: "var(--surface-elevated)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-primary)",
+            }}
+          >
+            <option value="built-in">{uxT.agentsRuntimeBuiltInGroup}</option>
+            <option value="external-acp">{uxT.agentsRuntimeAcpGroup}</option>
+          </select>
+
           <label htmlFor={providerSelectId} className="sr-only">
             {uxT.agentProviderLabel}
           </label>
@@ -291,6 +399,7 @@ export function AgentChatPanel({
             data-testid="kveria-agent-provider-select"
             aria-label={uxT.agentProviderLabel}
             value={activePreset.id}
+            disabled={isRunning}
             onChange={(event) =>
               state.selectAgentProvider(event.target.value, session.sessionId)
             }
@@ -301,14 +410,27 @@ export function AgentChatPanel({
               color: "var(--text-primary)",
             }}
           >
-            {providerPresets.map((preset) => (
-              <option key={preset.id} value={preset.id}>
-                {preset.pluginId !== undefined
-                  ? `[${uxT.agentProviderPluginBadge}] `
-                  : ""}
-                {preset.label} · {preset.model}
-              </option>
-            ))}
+            {builtInPresets.length > 0 && (
+              <optgroup label={uxT.agentsRuntimeBuiltInGroup}>
+                {builtInPresets.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.pluginId !== undefined
+                      ? `[${uxT.agentProviderPluginBadge}] `
+                      : ""}
+                    {preset.label} · {preset.model}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {acpPresets.length > 0 && (
+              <optgroup label={uxT.agentsRuntimeAcpGroup}>
+                {acpPresets.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.label} · {preset.model}
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
 
           {activePreset.pluginId !== undefined && (
@@ -328,10 +450,39 @@ export function AgentChatPanel({
             <IconCpu size={11} />
             <span>
               {uxT.agentsRuntimeLabel}:{" "}
-              {state.privacyCostSettings.agentRuntime === "built-in"
+              {effectiveRuntime === "built-in"
                 ? uxT.settingsRuntimeBuiltIn
                 : uxT.settingsRuntimeExternalAcp}{" "}
-              ({state.privacyCostSettings.agentRuntime})
+              ({effectiveRuntime})
+            </span>
+          </span>
+
+          <span
+            data-testid="kveria-agent-billing-badge"
+            data-billing-kind={sessionBilling.kind}
+            className="kveria-pill-chip text-[11px] font-medium"
+            style={{
+              borderColor:
+                sessionBilling.kind === "acp-managed"
+                  ? "var(--status-warning)"
+                  : sessionBilling.kind === "builtin-free" ||
+                      sessionBilling.kind === "acp-free"
+                    ? "var(--status-success)"
+                    : "var(--border-subtle)",
+              color:
+                sessionBilling.kind === "acp-managed"
+                  ? "var(--status-warning)"
+                  : sessionBilling.kind === "builtin-free" ||
+                      sessionBilling.kind === "acp-free"
+                    ? "var(--status-success)"
+                    : "var(--text-primary)",
+            }}
+          >
+            <span>
+              {sessionBilling.label}
+              {sessionBilling.detail !== undefined
+                ? ` · ${sessionBilling.detail}`
+                : ""}
             </span>
           </span>
 
@@ -357,6 +508,22 @@ export function AgentChatPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            ref={contextBadgeRef}
+            type="button"
+            data-testid="kveria-agent-context-badge"
+            aria-haspopup="dialog"
+            aria-expanded={contextPopoverOpen}
+            aria-controls={contextPopoverId}
+            title={uxT.agentContextPopoverLabel}
+            onClick={() => setContextPopoverOpen((prev) => !prev)}
+            className="kveria-pill-chip min-h-7 text-[11px] font-medium"
+            data-active={contextPopoverOpen ? "true" : "false"}
+          >
+            <IconShield size={11} />
+            <span>{contextBadgeText}</span>
+          </button>
+
           <label htmlFor={sessionSelectId} className="sr-only">
             {uxT.agentSessionLabel}
           </label>
@@ -455,6 +622,36 @@ export function AgentChatPanel({
         </div>
       </header>
 
+      {contextPopoverOpen && (
+        <div
+          id={contextPopoverId}
+          role="dialog"
+          aria-label={uxT.agentContextPopoverLabel}
+          data-testid="kveria-agent-context-popover"
+          onKeyDown={handleContextPopoverKeyDown}
+          className="max-h-[65vh] overflow-y-auto border-b p-3"
+          style={{
+            backgroundColor: "var(--surface-elevated)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          <ContextInspectorPanel
+            state={state}
+            sessionId={session.sessionId}
+            variant="popover"
+            onJumpToCitation={handleJumpCitation}
+            onOpenStandalonePanel={() => {
+              state.openContextInspectorPanel(session.sessionId);
+              setContextPopoverOpen(false);
+            }}
+            onClosePopover={() => {
+              setContextPopoverOpen(false);
+              contextBadgeRef.current?.focus();
+            }}
+          />
+        </div>
+      )}
+
       {/* Session Context Pills (Fork origin / Goal / Skills) */}
       {(session.parentSessionId !== undefined ||
         session.activeGoal !== undefined ||
@@ -512,26 +709,45 @@ export function AgentChatPanel({
             </p>
             <div className="flex flex-wrap gap-1.5 pt-1">
               {[
-                "/session",
-                "/fork",
-                "/rewind 1",
-                "/compact",
-                "/skills",
-                "/goal",
-              ].map((hint) => (
-                <button
-                  key={hint}
-                  type="button"
-                  onClick={() => {
-                    setDraft(hint.endsWith("1") ? "/rewind " : `${hint} `);
-                    setSlashDismissed(false);
-                    composerRef.current?.focus();
-                  }}
-                  className="kveria-pill-chip font-mono text-[11px]"
-                >
-                  {hint}
-                </button>
-              ))}
+                { text: "/session", name: "session" },
+                { text: "/fork", name: "fork" },
+                { text: "/rewind 1", name: "rewind" },
+                { text: "/compact", name: "compact" },
+                { text: "/skills", name: "skills" },
+                { text: "/goal", name: "goal" },
+              ].map((hint) => {
+                const supported = isAgentSlashCommandSupported(
+                  hint.name,
+                  effectiveRuntime,
+                );
+                const support = getAgentCommandRuntimeSupport(
+                  hint.name,
+                  effectiveRuntime,
+                );
+                const reason =
+                  state.locale === "zh-CN"
+                    ? support.reasonZh
+                    : support.reasonEn;
+                return (
+                  <button
+                    key={hint.text}
+                    type="button"
+                    disabled={!supported}
+                    aria-disabled={!supported}
+                    title={supported ? undefined : reason}
+                    onClick={() => {
+                      setDraft(
+                        hint.text.endsWith("1") ? "/rewind " : `${hint.text} `,
+                      );
+                      setSlashDismissed(false);
+                      composerRef.current?.focus();
+                    }}
+                    className="kveria-pill-chip font-mono text-[11px] disabled:opacity-45"
+                  >
+                    {hint.text}
+                  </button>
+                );
+              })}
             </div>
           </div>
         ) : (
@@ -591,6 +807,36 @@ export function AgentChatPanel({
               );
             }
 
+            const messageRuntime = normalizeAgentRuntimeKind(
+              msg.runtimeKind ?? effectiveRuntime,
+            );
+            const isAcpTurn =
+              messageRuntime === "external-acp" ||
+              msg.billingMode === "acp-reported" ||
+              msg.billingMode === "subscription" ||
+              msg.quotaSummary !== undefined ||
+              msg.usageActual?.billingMode === "acp-reported" ||
+              msg.usageActual?.billingMode === "subscription";
+            const messageBilling = deriveAgentBillingBadge({
+              runtimeKind: messageRuntime,
+              billingMode:
+                msg.billingMode ?? msg.usageActual?.billingMode ?? undefined,
+              costEstimate: msg.costEstimate,
+              usageActual: msg.usageActual,
+              quotaSummary: msg.quotaSummary,
+              locale: state.locale,
+            });
+            const totalUsageTokens =
+              msg.usageActual?.totalTokens ??
+              (msg.usageActual?.promptTokens !== undefined ||
+              msg.usageActual?.completionTokens !== undefined
+                ? (msg.usageActual.promptTokens ?? 0) +
+                  (msg.usageActual.completionTokens ?? 0)
+                : 0);
+            const usageActualTemplate =
+              msg.usageActual?.cachedTokens !== undefined
+                ? uxT.agentUsageActualCachedFormat
+                : uxT.agentUsageActualFormat;
             return (
               <article
                 key={msg.id}
@@ -624,7 +870,7 @@ export function AgentChatPanel({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                    {msg.costEstimate !== undefined && (
+                    {!isAcpTurn && msg.costEstimate !== undefined && (
                       <span
                         data-testid="kveria-agent-turn-cost-estimate"
                         className="kveria-pill-chip font-mono text-[10px]"
@@ -633,7 +879,7 @@ export function AgentChatPanel({
                         {msg.costEstimate.displayBadge}
                       </span>
                     )}
-                    {msg.usageActual !== undefined && (
+                    {!isAcpTurn && msg.usageActual !== undefined && (
                       <span
                         data-testid="kveria-agent-turn-usage-actual"
                         className="kveria-pill-chip font-mono text-[10px]"
@@ -642,15 +888,44 @@ export function AgentChatPanel({
                           color: "var(--status-success)",
                         }}
                       >
-                        {uxT.agentUsageActualFormat
-                          .replace(
-                            "{tokens}",
-                            String(msg.usageActual.totalTokens ?? 0),
-                          )
+                        {usageActualTemplate
+                          .replace("{tokens}", String(totalUsageTokens))
                           .replace(
                             "{cost}",
-                            msg.usageActual.estimatedActualUsd.toFixed(4),
+                            formatAgentUsd(
+                              msg.usageActual.estimatedActualUsd ?? 0,
+                            ).replace(/^\$/, ""),
+                          )
+                          .replace(
+                            "{cached}",
+                            String(msg.usageActual.cachedTokens ?? 0),
                           )}
+                      </span>
+                    )}
+                    {isAcpTurn && (
+                      <span
+                        data-testid="kveria-agent-turn-billing-badge"
+                        data-billing-kind={messageBilling.kind}
+                        className="kveria-pill-chip font-mono text-[10px]"
+                        style={{
+                          borderColor:
+                            messageBilling.kind === "acp-managed"
+                              ? "var(--status-warning)"
+                              : messageBilling.kind === "acp-free"
+                                ? "var(--status-success)"
+                                : "var(--border-subtle)",
+                          color:
+                            messageBilling.kind === "acp-managed"
+                              ? "var(--status-warning)"
+                              : messageBilling.kind === "acp-free"
+                                ? "var(--status-success)"
+                                : "var(--text-primary)",
+                        }}
+                      >
+                        {messageBilling.label}
+                        {messageBilling.detail !== undefined
+                          ? ` · ${messageBilling.detail}`
+                          : ""}
                       </span>
                     )}
                   </div>
@@ -741,124 +1016,152 @@ export function AgentChatPanel({
                 )}
 
                 {/* Inline Option 3A Approval Cards */}
-                {msg.approvals.map((ap) => (
-                  <div
-                    key={ap.approvalId}
-                    data-testid={`kveria-agent-approval-${ap.approvalId}`}
-                    className="space-y-2 rounded-lg border p-3 text-xs"
-                    style={{
-                      backgroundColor: "var(--surface-k5-highlight)",
-                      borderColor: "var(--border-k5-highlight)",
-                    }}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 font-bold">
-                        <IconShield size={14} />
-                        <span>{uxT.agentApprovalTitle}</span>
+                {msg.approvals.map((ap) => {
+                  const trustBoundary = deriveAgentApprovalTrustBoundary(ap);
+                  const trustLabel =
+                    trustBoundary === "vault-confined-mcp"
+                      ? uxT.agentApprovalTrustVaultMcp
+                      : uxT.agentApprovalTrustExternalHost;
+                  const isExternalHost =
+                    trustBoundary === "external-agent-host-access";
+                  return (
+                    <div
+                      key={ap.approvalId}
+                      data-testid={`kveria-agent-approval-${ap.approvalId}`}
+                      data-trust-boundary={trustBoundary}
+                      className="space-y-2 rounded-lg border p-3 text-xs"
+                      style={{
+                        backgroundColor: "var(--surface-k5-highlight)",
+                        borderColor: "var(--border-k5-highlight)",
+                      }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 font-bold">
+                          <IconShield size={14} />
+                          <span>{uxT.agentApprovalTitle}</span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            data-testid={`kveria-agent-approval-trust-${ap.approvalId}`}
+                            data-trust-boundary={trustBoundary}
+                            className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold"
+                            style={{
+                              borderColor: isExternalHost
+                                ? "var(--status-warning)"
+                                : "var(--status-success)",
+                              color: isExternalHost
+                                ? "var(--status-warning)"
+                                : "var(--status-success)",
+                            }}
+                          >
+                            <IconShield size={11} />
+                            <span>{trustLabel}</span>
+                          </span>
+                          <code className="rounded border px-1.5 py-0.5 font-mono text-[10px]">
+                            {ap.capability}
+                          </code>
+                        </div>
                       </div>
-                      <code className="rounded border px-1.5 py-0.5 font-mono text-[10px]">
-                        {ap.capability}
-                      </code>
-                    </div>
-                    <p className="text-xs">{ap.summary}</p>
-                    {ap.target !== undefined && (
-                      <code
-                        className="block rounded border px-2 py-1 font-mono text-[11px]"
-                        style={{
-                          backgroundColor: "var(--surface-elevated)",
-                          borderColor: "var(--border-subtle)",
-                        }}
-                      >
-                        {ap.target}
-                      </code>
-                    )}
-                    {ap.error !== undefined && (
-                      <p
-                        className="text-[11px] font-medium"
-                        style={{ color: "var(--status-danger)" }}
-                      >
-                        {ap.error}
-                      </p>
-                    )}
-                    {ap.status === "pending" ? (
-                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                        <button
-                          type="button"
-                          disabled={ap.resolving === true}
-                          data-testid={`kveria-agent-approval-approve-once-${ap.approvalId}`}
-                          onClick={() => {
-                            void state.resolveAgentApproval(
-                              session.sessionId,
-                              ap.runId,
-                              ap.approvalId,
-                              "approve_once",
-                            );
-                          }}
-                          className="kveria-btn kveria-btn-primary px-3 py-1 text-[11px] font-semibold"
-                        >
-                          <IconCheck size={12} />
-                          <span>{uxT.agentApprovalApproveOnce}</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={ap.resolving === true}
-                          data-testid={`kveria-agent-approval-allow-session-${ap.approvalId}`}
-                          onClick={() => {
-                            void state.resolveAgentApproval(
-                              session.sessionId,
-                              ap.runId,
-                              ap.approvalId,
-                              "allow_session",
-                            );
-                          }}
-                          className="kveria-btn px-3 py-1 text-[11px] font-semibold"
-                        >
-                          <span>{uxT.agentApprovalAllowSession}</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={ap.resolving === true}
-                          data-testid={`kveria-agent-approval-deny-${ap.approvalId}`}
-                          onClick={() => {
-                            void state.resolveAgentApproval(
-                              session.sessionId,
-                              ap.runId,
-                              ap.approvalId,
-                              "deny",
-                            );
-                          }}
-                          className="kveria-btn px-3 py-1 text-[11px] font-semibold"
+                      <p className="text-xs">{ap.summary}</p>
+                      {ap.target !== undefined && (
+                        <code
+                          className="block rounded border px-2 py-1 font-mono text-[11px]"
                           style={{
-                            borderColor: "var(--status-danger)",
-                            color: "var(--status-danger)",
+                            backgroundColor: "var(--surface-elevated)",
+                            borderColor: "var(--border-subtle)",
                           }}
                         >
-                          <IconClose size={12} />
-                          <span>{uxT.agentApprovalDeny}</span>
-                        </button>
-                      </div>
-                    ) : (
-                      <div
-                        data-testid={`kveria-agent-approval-resolved-${ap.approvalId}`}
-                        className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold"
-                        style={{
-                          backgroundColor: "var(--surface-elevated)",
-                          borderColor: "var(--border-subtle)",
-                        }}
-                      >
-                        <IconCheck size={11} />
-                        <span>
-                          {uxT.agentApprovalResolvedPrefix}:{" "}
-                          {ap.decision === "approve_once"
-                            ? uxT.agentApprovalApproveOnce
-                            : ap.decision === "allow_session"
-                              ? uxT.agentApprovalAllowSession
-                              : uxT.agentApprovalDeny}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                ))}
+                          {ap.target}
+                        </code>
+                      )}
+                      {ap.error !== undefined && (
+                        <p
+                          className="text-[11px] font-medium"
+                          style={{ color: "var(--status-danger)" }}
+                        >
+                          {ap.error}
+                        </p>
+                      )}
+                      {ap.status === "pending" ? (
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                          <button
+                            type="button"
+                            disabled={ap.resolving === true}
+                            data-testid={`kveria-agent-approval-approve-once-${ap.approvalId}`}
+                            onClick={() => {
+                              void state.resolveAgentApproval(
+                                session.sessionId,
+                                ap.runId,
+                                ap.approvalId,
+                                "approve_once",
+                              );
+                            }}
+                            className="kveria-btn kveria-btn-primary px-3 py-1 text-[11px] font-semibold"
+                          >
+                            <IconCheck size={12} />
+                            <span>{uxT.agentApprovalApproveOnce}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={ap.resolving === true}
+                            data-testid={`kveria-agent-approval-allow-session-${ap.approvalId}`}
+                            onClick={() => {
+                              void state.resolveAgentApproval(
+                                session.sessionId,
+                                ap.runId,
+                                ap.approvalId,
+                                "allow_session",
+                              );
+                            }}
+                            className="kveria-btn px-3 py-1 text-[11px] font-semibold"
+                          >
+                            <span>{uxT.agentApprovalAllowSession}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={ap.resolving === true}
+                            data-testid={`kveria-agent-approval-deny-${ap.approvalId}`}
+                            onClick={() => {
+                              void state.resolveAgentApproval(
+                                session.sessionId,
+                                ap.runId,
+                                ap.approvalId,
+                                "deny",
+                              );
+                            }}
+                            className="kveria-btn px-3 py-1 text-[11px] font-semibold"
+                            style={{
+                              borderColor: "var(--status-danger)",
+                              color: "var(--status-danger)",
+                            }}
+                          >
+                            <IconClose size={12} />
+                            <span>{uxT.agentApprovalDeny}</span>
+                          </button>
+                        </div>
+                      ) : (
+                        <div
+                          data-testid={`kveria-agent-approval-resolved-${ap.approvalId}`}
+                          className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold"
+                          style={{
+                            backgroundColor: "var(--surface-elevated)",
+                            borderColor: "var(--border-subtle)",
+                          }}
+                        >
+                          <IconCheck size={11} />
+                          <span>
+                            {uxT.agentApprovalResolvedPrefix}:{" "}
+                            {ap.decision === "approve_once"
+                              ? uxT.agentApprovalApproveOnce
+                              : ap.decision === "allow_session"
+                                ? uxT.agentApprovalAllowSession
+                                : uxT.agentApprovalDeny}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
 
                 {/* Streaming Markdown + @vectojs/tex Math Body */}
                 {msg.content.trim().length > 0 && (
@@ -1072,6 +1375,20 @@ export function AgentChatPanel({
           </section>
         )}
 
+        <InlineL1ExtractionPrompt
+          locale={state.locale}
+          hitDocCount={state.qcceUnextractedMatchedDocIds.length}
+          estimateBadge={state.l1HitExtractPlan?.displayBadge ?? null}
+          estimating={state.l1ExtractHitsLoading}
+          extracting={state.l1ExtractHitsLoading}
+          dismissed={state.l1ExtractPromptDismissed}
+          onAnswerNow={() => state.answerQcceHitsFromL0Now()}
+          onExtractHits={() => {
+            void state.extractQcceHitDocs();
+          }}
+          onDismiss={() => state.dismissQcceExtractPrompt()}
+        />
+
         {slashMenuOpen && (
           <div
             id={slashListboxId}
@@ -1082,6 +1399,16 @@ export function AgentChatPanel({
           >
             {slashMatches.map((cmd, idx) => {
               const selected = idx === slashIndex;
+              const support = getAgentCommandRuntimeSupport(
+                cmd.name,
+                effectiveRuntime,
+              );
+              const supported =
+                effectiveRuntime === "built-in"
+                  ? support.builtIn
+                  : support.externalAcp;
+              const unsupportedReason =
+                state.locale === "zh-CN" ? support.reasonZh : support.reasonEn;
               return (
                 <button
                   key={cmd.name}
@@ -1089,14 +1416,22 @@ export function AgentChatPanel({
                   type="button"
                   role="option"
                   aria-selected={selected}
+                  aria-disabled={!supported}
+                  disabled={!supported}
+                  title={supported ? undefined : unsupportedReason}
                   data-testid={`kveria-agent-slash-option-${cmd.name}`}
+                  data-runtime-supported={supported ? "true" : "false"}
                   onMouseMove={() => {
                     if (slashIndex !== idx) {
                       setSlashIndex(idx);
                     }
                   }}
-                  onClick={() => applySlashCommand(cmd, "execute-if-ready")}
-                  className="kveria-graph-menu-item justify-between"
+                  onClick={() => {
+                    if (supported) {
+                      applySlashCommand(cmd, "execute-if-ready");
+                    }
+                  }}
+                  className="kveria-graph-menu-item justify-between disabled:opacity-50"
                   style={
                     selected
                       ? {
@@ -1106,14 +1441,28 @@ export function AgentChatPanel({
                       : undefined
                   }
                 >
-                  <span className="flex items-center gap-2">
+                  <span className="flex flex-wrap items-center gap-2">
                     <IconCommand size={12} />
                     <code className="font-mono font-semibold">/{cmd.name}</code>
                     <span className="opacity-75">
                       {state.locale === "zh-CN"
                         ? cmd.descriptionZh
                         : cmd.descriptionEn}
+                      {!supported && unsupportedReason !== undefined
+                        ? ` — ${unsupportedReason}`
+                        : ""}
                     </span>
+                    {!supported && (
+                      <span
+                        className="rounded border px-1.5 py-0.5 text-[10px] font-semibold"
+                        style={{
+                          borderColor: "var(--status-warning)",
+                          color: "var(--status-warning)",
+                        }}
+                      >
+                        {uxT.agentSlashUnsupportedBadge}
+                      </span>
+                    )}
                   </span>
                   <code className="hidden font-mono text-[10px] opacity-65 sm:inline">
                     {cmd.usage}
@@ -1158,9 +1507,17 @@ export function AgentChatPanel({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span
               data-testid="kveria-agent-composer-cost"
+              data-billing-kind={
+                activePreset.runtime === "external-acp"
+                  ? "acp-managed"
+                  : (composerEstimate.billingMode ?? "builtin-estimate")
+              }
               className="kveria-pill-chip font-mono text-[11px]"
             >
-              {uxT.agentComposerCostFormat
+              {(activePreset.runtime === "external-acp"
+                ? uxT.agentComposerAcpCostFormat
+                : uxT.agentComposerCostFormat
+              )
                 .replace(
                   "{tokens}",
                   String(composerEstimate.estimatedInputTokens),

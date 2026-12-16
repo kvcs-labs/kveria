@@ -28,25 +28,34 @@ import {
 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  AgentRuntimeError,
   buildKveriaAnchorUri,
   createDefaultManagedVaultHomeSource,
   createDefaultProfile,
   createQuickstartVaultManifest,
   DEFAULT_KEYBINDINGS,
   detectKeybindingConflicts,
+  getEffectiveOcrText,
   getSourceRefAccess,
   getVaultLinkUpdatePolicy,
   normalizeProfileConfig,
   parseKveriaAnchorUri,
+  parsePageOrEntryIndex,
   resolveKeybindings,
   resolveVaultStoragePaths,
   validateVaultManifest,
+  type AgentProviderConfig,
+  type AgentProviderKind,
   type EnvMap,
   type KveriaPaths,
   type ProfileConfig,
   type SourceRef,
   type VaultManifest,
+  type VisualAnchorPreview,
+  type VisualAnnotationEntry,
+  type VisualAnnotationSidecar,
 } from "@kveria/core";
+import { parseCbzArchive } from "@kveria/reader";
 import {
   createPluginLifecycleManager,
   describeCapabilityPlainLanguage,
@@ -64,33 +73,44 @@ import {
 } from "@kveria/plugin-host";
 import { validatePluginManifest } from "@kveria/plugin-sdk";
 import {
+  createL1ExtractionQueue,
+  estimateL1ExtractionBatch,
+  evaluateAutoExtractPolicy,
   grepVaultSources,
   runKvcsQcceQuery,
   type KvcsQcceQueryResult,
+  type PlanL1ExtractionOptions,
 } from "@kveria/retrieval";
 import {
   allocateNonCollidingFileName,
+  applyMachineOcrToAnnotation,
+  applyUserOcrCorrectionToAnnotation,
   assertSourceRefWritable,
   checkCaseOnlyPathCollision,
   checkCreatedPathGlobVisibility,
   clearVaultSourceMountOverride,
+  deleteVisualAnnotation,
   ensureManagedVaultHome,
+  exportAnnotationsAsCompanionNote,
   findUnusedVaultAttachments,
   openKvcsVaultLedger,
   openVaultDatabase,
   planVaultLinkRewrites,
   projectGlobalGraph,
   projectLocalSubgraph,
+  readAnnotationSidecar,
   reconcileTargetedRenameOrMove,
   reconcileVaultWithPlugins,
   requireWritableSourceRef,
   resolveSourceRootUri,
+  resolveVaultAnnotationsDir,
   resolveVaultCreationTarget,
   resolveVaultMounts,
   rewriteVaultIncomingLinks,
   saveVaultAttachment,
   setVaultSourceMountOverride,
   SourceRefWatcherManager,
+  upsertVisualAnnotation,
   validateSafeVaultSegmentName,
   VaultTargetError,
   type DocLocatorRecord,
@@ -104,6 +124,7 @@ import {
   type VaultTargetErrorCode,
   type VisualAnchorRecord,
 } from "@kveria/storage";
+import { createOpenAiL1DocumentExtractor } from "@kveria/agent";
 import {
   createAgentSessionRunner,
   type AgentSessionRunner,
@@ -152,15 +173,24 @@ import {
   validatePtyWriteRequest,
   validateQcceQueryRequest,
   validateQuickstartVaultRequest,
+  validateVaultApplyMachineOcrRequest,
+  validateVaultApplyUserOcrCorrectionRequest,
   validateVaultCreateFolderRequest,
   validateVaultCreateNoteRequest,
   validateVaultCreateRequest,
+  validateVaultDeleteAnnotationRequest,
+  validateVaultExportCompanionNoteRequest,
   validateVaultFindUnusedAttachmentsRequest,
   validateVaultGetMountStatusRequest,
+  validateVaultExtractPlanRequest,
+  validateVaultExtractRunRequest,
   validateVaultGrepRequest,
   validateVaultOpenRequest,
+  validateVaultReadAnnotationsRequest,
   validateVaultReadNoteRequest,
+  validateVaultReadVisualDocumentRequest,
   validateVaultReconcileRequest,
+  validateVaultResolveAnchorPreviewRequest,
   validateVaultRelocateSourceRequest,
   validateVaultAttachSourceRequest,
   validateVaultDetachSourceRequest,
@@ -171,6 +201,7 @@ import {
   validateVaultSaveAttachmentRequest,
   validateVaultSaveNoteRequest,
   validateVaultScanTreeRequest,
+  validateVaultUpsertAnnotationRequest,
   validateVaultSetMountOverrideRequest,
   validateVaultUpdateAttachmentSettingsRequest,
   validateWindowDockBackPanelRequest,
@@ -213,19 +244,26 @@ import {
   type QcceQueryResponse,
   type ReconcileVaultResult,
   type RelocateVaultSourceResult,
+  type VaultAnnotationMutationResult,
   type VaultAttachSourceResult,
   type VaultCreateFolderResult,
   type VaultCreateNoteResult,
   type VaultCreateResult,
   type VaultDetachSourceResult,
+  type VaultExportCompanionNoteResult,
   type VaultExternalChangeEvent,
+  type VaultExtractPlanResponse,
+  type VaultExtractRunResponse,
+  type VaultExtractScope,
   type VaultFindUnusedAttachmentsResult,
   type VaultGetMountStatusResult,
   type VaultGrepResponse,
   type VaultMountStatusReport,
   type VaultMoveItemResult,
   type VaultOpenResult,
+  type VaultReadAnnotationsResult,
   type VaultReadNoteResult,
+  type VaultReadVisualDocumentResult,
   type VaultRenameItemResult,
   type VaultSaveAttachmentResult,
   type VaultSaveNoteResult,
@@ -244,6 +282,7 @@ import {
 } from "./ipc-protocol.ts";
 import {
   registerMediaProtocol,
+  resolveMediaRegion,
   type ElectronProtocolLike,
 } from "./protocols/media-protocol.ts";
 import {
@@ -646,6 +685,223 @@ function resolveQcceAsOfCommitSeq(input: {
     return Math.min(headCommitSeq, Math.max(seqByTimestamp, maxCardOrdinal));
   }
   return headCommitSeq;
+}
+
+function classifyDesktopProviderKind(endpointUrl: string): AgentProviderKind {
+  let parsed: URL;
+  try {
+    parsed = new URL(endpointUrl);
+  } catch {
+    return "cloud";
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "::1" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host === "0.0.0.0"
+  ) {
+    return "local";
+  }
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4 !== null) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    if (
+      a === 10 ||
+      a === 127 ||
+      a === 0 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168)
+    ) {
+      return "intranet";
+    }
+  }
+  return "cloud";
+}
+
+function buildDesktopProviderConfigFromBinding(
+  binding: ProfileConfig["providers"][number],
+): AgentProviderConfig {
+  const kind = classifyDesktopProviderKind(binding.endpointUrl);
+  return {
+    id: binding.id,
+    kind,
+    baseUrl: binding.endpointUrl,
+    model: binding.modelId,
+    credentialKeyRef: binding.credentialKeyRef,
+    featureFlags: {
+      toolCalling: true,
+      structuredJson: false,
+      vision: false,
+      prefixCacheHint: true,
+    },
+    ...(kind === "cloud"
+      ? {
+          pricing: {
+            inputUsdPerMillion: 3.0,
+            cachedInputUsdPerMillion: 0.75,
+            outputUsdPerMillion: 15.0,
+          },
+        }
+      : {}),
+  };
+}
+
+function createDefaultLocalExtractionProvider(): AgentProviderConfig {
+  return {
+    id: "builtin-local",
+    kind: "local",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    model: "qwen2.5-coder",
+    featureFlags: {
+      toolCalling: false,
+      structuredJson: false,
+      vision: false,
+      prefixCacheHint: true,
+    },
+  };
+}
+
+function resolveDesktopExtractionProvider(
+  profile: ProfileConfig | null,
+  requestProvider: AgentProviderConfig | undefined,
+): {
+  readonly provider: AgentProviderConfig;
+  readonly providerConfigured: boolean;
+} {
+  if (requestProvider !== undefined) {
+    return { provider: requestProvider, providerConfigured: true };
+  }
+  if (profile !== null && profile.providers.length > 0) {
+    const binding =
+      profile.providers.find((p) => p.id === profile.activeProviderId) ??
+      profile.providers[0]!;
+    return {
+      provider: buildDesktopProviderConfigFromBinding(binding),
+      providerConfigured: true,
+    };
+  }
+  return {
+    provider: createDefaultLocalExtractionProvider(),
+    providerConfigured: false,
+  };
+}
+
+function resolveDesktopProviderAirGapped(
+  profile: ProfileConfig | null,
+  requestProvider: AgentProviderConfig | undefined,
+): boolean {
+  if (profile?.airGapped === true) {
+    return true;
+  }
+  if (requestProvider !== undefined) {
+    return false;
+  }
+  return false;
+}
+
+function resolveExtractionScopeItemPaths(
+  manifest: VaultManifest,
+  vaultBaseDir: string,
+  env: EnvMap,
+  itemPaths: readonly string[] | undefined,
+): readonly string[] | undefined {
+  if (itemPaths === undefined || itemPaths.length === 0) {
+    return undefined;
+  }
+  const mountReport = resolveVaultMounts({ manifest, vaultBaseDir, env });
+  const sourceById = new Map(manifest.sources.map((src) => [src.id, src]));
+  const roots: Array<{ readonly sourceRefId: string; readonly root: string }> =
+    [];
+  for (const mount of mountReport.sources) {
+    if (
+      mount.state !== "resolved" ||
+      mount.resolvedPath === undefined ||
+      sourceById.get(mount.sourceRefId) === undefined
+    ) {
+      continue;
+    }
+    roots.push({
+      sourceRefId: mount.sourceRefId,
+      root: resolve(mount.resolvedPath),
+    });
+  }
+  const normalized: string[] = [];
+  for (const raw of itemPaths) {
+    const trimmed = raw.trim().replace(/\\/g, "/");
+    if (trimmed.length === 0) {
+      continue;
+    }
+    if (isAbsolute(trimmed)) {
+      const abs = resolve(trimmed);
+      let converted: string | undefined;
+      for (const entry of roots) {
+        const rel = relative(entry.root, abs).replace(/\\/g, "/");
+        if (rel.length > 0 && !rel.startsWith("..") && !isAbsolute(rel)) {
+          converted = rel;
+          break;
+        }
+        if (rel.length === 0) {
+          converted = "";
+          break;
+        }
+      }
+      if (converted !== undefined && converted.length > 0) {
+        normalized.push(converted);
+      }
+      continue;
+    }
+    normalized.push(trimmed.replace(/^\.\/+/, "").replace(/\/+$/, ""));
+  }
+  return normalized.length > 0 ? normalized : undefined;
+}
+
+function buildExtractionScopeOptions(
+  manifest: VaultManifest,
+  vaultBaseDir: string,
+  env: EnvMap,
+  scope: VaultExtractScope | undefined,
+): Pick<
+  PlanL1ExtractionOptions,
+  "sourceRefId" | "parentDirs" | "itemPaths" | "docIds"
+> {
+  if (scope === undefined) {
+    return {};
+  }
+  const itemPaths = resolveExtractionScopeItemPaths(
+    manifest,
+    vaultBaseDir,
+    env,
+    scope.itemPaths,
+  );
+  return {
+    ...(scope.sourceRefId !== undefined
+      ? { sourceRefId: scope.sourceRefId }
+      : {}),
+    ...(scope.parentDir !== undefined && scope.parentDir.trim().length > 0
+      ? { parentDirs: [scope.parentDir] }
+      : {}),
+    ...(scope.docIds !== undefined ? { docIds: scope.docIds } : {}),
+    ...(itemPaths !== undefined ? { itemPaths } : {}),
+  };
+}
+
+function mapExtractionErrorCode(code: string): IpcErrorCode {
+  if (
+    code === "COST_CONFIRMATION_DECLINED" ||
+    code === "AIR_GAP_BLOCKED" ||
+    code === "PROVIDER_NOT_CONFIGURED"
+  ) {
+    return code;
+  }
+  if (code === "BUDGET_CAP_EXCEEDED" || code === "INVALID_CONFIG") {
+    return "INVALID_PAYLOAD";
+  }
+  return "INTERNAL_ERROR";
 }
 
 function buildQcceRendererEvidenceCards(input: {
@@ -1072,6 +1328,57 @@ function scanDirectoryTree(
   }
 
   return [...folders, ...files];
+}
+
+function attachDocIdsToScannedNodes(
+  nodes: readonly VaultScannedExplorerNode[],
+  docIdByNodeId: ReadonlyMap<string, string>,
+): VaultScannedExplorerNode[] {
+  return nodes.map((node) => {
+    const nextChildren =
+      node.children !== undefined
+        ? attachDocIdsToScannedNodes(node.children, docIdByNodeId)
+        : undefined;
+    if (node.kind === "media") {
+      const docId = docIdByNodeId.get(node.id);
+      return {
+        ...node,
+        ...(docId !== undefined ? { docId } : {}),
+        ...(nextChildren !== undefined ? { children: nextChildren } : {}),
+      };
+    }
+    return {
+      ...node,
+      ...(nextChildren !== undefined ? { children: nextChildren } : {}),
+    };
+  });
+}
+
+function mapAnnotationErrorToIpc(
+  error: unknown,
+  channel: string,
+): IpcProtocolError {
+  if (error instanceof IpcProtocolError) {
+    return error;
+  }
+  if (error instanceof VaultTargetError) {
+    return mapVaultTargetErrorToIpc(error, channel);
+  }
+  const msg = error instanceof Error ? error.message : String(error);
+  const lower = msg.toLowerCase();
+  if (lower.includes("not found") || lower.includes("does not exist")) {
+    return new IpcProtocolError("FILE_NOT_FOUND", msg, channel);
+  }
+  if (
+    lower.includes("symbolic link") ||
+    lower.includes("escaped") ||
+    lower.includes("outside") ||
+    lower.includes("traversal") ||
+    lower.includes("scope")
+  ) {
+    return new IpcProtocolError("VAULT_SCOPE_VIOLATION", msg, channel);
+  }
+  return new IpcProtocolError("INVALID_PAYLOAD", msg, channel);
 }
 
 /**
@@ -1533,6 +1840,13 @@ export function createKveriaMainHost(
     activeVaultPath !== null
       ? dirname(activeVaultPath)
       : dirname(store.resolveVaultManifestPath(manifest.id));
+
+  const resolveAnnotationsDirForManifest = (manifest: VaultManifest): string =>
+    resolveVaultAnnotationsDir({
+      vaultId: manifest.id,
+      vaultBaseDir: resolveManifestBaseDirForVault(manifest),
+      env,
+    });
 
   const buildVaultMountStatusReport = (
     manifest: VaultManifest,
@@ -2715,10 +3029,10 @@ export function createKveriaMainHost(
     };
   };
 
-  const handleVaultScanTree = (
+  const handleVaultScanTree = async (
     _event: IpcMainInvokeEventLike,
     payload?: unknown,
-  ): VaultScanTreeResult => {
+  ): Promise<VaultScanTreeResult> => {
     const channel = IPC_CHANNELS.vaultScanTree;
     const req = validateVaultScanTreeRequest(payload);
     const maxDepth = req.maxDepth ?? 16;
@@ -2734,6 +3048,21 @@ export function createKveriaMainHost(
     const mountById = new Map(
       mountReport.sources.map((item) => [item.sourceRefId, item] as const),
     );
+    const docIdByNodeId = new Map<string, string>();
+    try {
+      await withVaultResources(manifest.id, env, nowIso, ({ database }) => {
+        for (const locator of database.listAllLocators()) {
+          if (locator.status !== "retracted") {
+            docIdByNodeId.set(
+              `node:${locator.sourceRefId}:${locator.relativePath}`,
+              locator.docId,
+            );
+          }
+        }
+      });
+    } catch {
+      // Scanning remains available even if the rebuildable index is unopened.
+    }
     const nodes: VaultScannedExplorerNode[] = [];
 
     for (const src of manifest.sources) {
@@ -2817,7 +3146,7 @@ export function createKveriaMainHost(
 
     return {
       vaultId: manifest.id,
-      nodes,
+      nodes: attachDocIdsToScannedNodes(nodes, docIdByNodeId),
       mountReport,
     };
   };
@@ -4139,6 +4468,721 @@ export function createKveriaMainHost(
     };
   };
 
+  const handleVaultReadVisualDocument = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<VaultReadVisualDocumentResult> => {
+    const channel = IPC_CHANNELS.vaultReadVisualDocument;
+    const req = validateVaultReadVisualDocumentRequest(payload);
+    const { manifest, roots } = resolveActiveVaultAndRoots(
+      req.vaultId,
+      channel,
+    );
+    const vaultBaseDir = resolveManifestBaseDirForVault(manifest);
+    const annotationsDir = resolveAnnotationsDirForManifest(manifest);
+    const mediaOptions = {
+      manifests: [manifest],
+      resolveVaultBaseDir: () => vaultBaseDir,
+      env,
+    };
+
+    let canonicalFilePath: string | undefined;
+    if (req.filePath !== undefined) {
+      canonicalFilePath = assertExistingNoteInsideVault(
+        req.filePath,
+        roots,
+        channel,
+      ).canonicalPath;
+    }
+
+    const matchingRoot =
+      canonicalFilePath !== undefined
+        ? roots.find((root) =>
+            isInsideCanonicalRoot(canonicalFilePath, root.canonicalRoot, false),
+          )
+        : undefined;
+    const matchingRelativePath =
+      matchingRoot !== undefined && canonicalFilePath !== undefined
+        ? relative(matchingRoot.canonicalRoot, canonicalFilePath)
+            .replace(/\\/g, "/")
+            .normalize("NFC")
+        : undefined;
+
+    const findLocator = async (): Promise<DocLocatorRecord | undefined> => {
+      const lookup = () =>
+        withVaultResources(manifest.id, env, nowIso, ({ database }) => {
+          if (req.docId !== undefined) {
+            return database.getLocatorByDocId(req.docId);
+          }
+          if (
+            matchingRoot === undefined ||
+            matchingRelativePath === undefined
+          ) {
+            return undefined;
+          }
+          return database
+            .listAllLocators()
+            .find(
+              (item) =>
+                item.status !== "retracted" &&
+                item.sourceRefId === matchingRoot.sourceRef.id &&
+                item.relativePath === matchingRelativePath,
+            );
+        });
+      let locator = await lookup();
+      if (locator === undefined) {
+        await reconcileActiveVault(manifest);
+        locator = await lookup();
+      }
+      return locator;
+    };
+
+    const locator = await findLocator();
+    if (locator === undefined || locator.status === "retracted") {
+      throw new IpcProtocolError(
+        "FILE_NOT_FOUND",
+        "Visual document is not indexed in the active Vault.",
+        channel,
+      );
+    }
+
+    let sidecar: VisualAnnotationSidecar | undefined;
+    try {
+      sidecar = readAnnotationSidecar(annotationsDir, locator.docId);
+    } catch (error: unknown) {
+      throw mapAnnotationErrorToIpc(error, channel);
+    }
+    const annotations = sidecar?.annotations ?? [];
+    const resolvedSidecar: VisualAnnotationSidecar = sidecar ?? {
+      schemaVersion: 1,
+      docId: locator.docId,
+      annotations: [],
+    };
+    const fileName = basename(locator.relativePath);
+    const dotIndex = fileName.lastIndexOf(".");
+    const title = dotIndex > 0 ? fileName.slice(0, dotIndex) : fileName;
+    const locatorRoot = roots.find(
+      (root) => root.sourceRef.id === locator.sourceRefId,
+    );
+    const locatorFilePath =
+      locatorRoot !== undefined
+        ? join(locatorRoot.canonicalRoot, locator.relativePath)
+        : locator.relativePath;
+    const baseResult = {
+      vaultId: manifest.id,
+      docId: locator.docId,
+      sourceRefId: locator.sourceRefId,
+      relativePath: locator.relativePath,
+      filePath: locatorFilePath,
+      title,
+      mediaKind: locator.mediaKind,
+      annotations,
+      sidecar: resolvedSidecar,
+    } as const;
+
+    if (locator.mediaKind === "image") {
+      try {
+        const resolved = resolveMediaRegion(
+          {
+            vaultId: manifest.id,
+            sourceId: locator.sourceRefId,
+            relativePath: locator.relativePath,
+            page: 1,
+            bbox: [0, 0, 1, 1],
+          },
+          mediaOptions,
+        );
+        return {
+          ...baseResult,
+          pages: [
+            {
+              pageIndex: 0,
+              label: fileName,
+              mimeType: resolved.mimeType,
+              src: resolved.url,
+            },
+          ],
+        };
+      } catch {
+        return {
+          ...baseResult,
+          pages: [],
+          errorMessage: "Visual media is unavailable for this document.",
+        };
+      }
+    }
+
+    if (locator.mediaKind === "comic") {
+      try {
+        const locatorRoot = roots.find(
+          (root) => root.sourceRef.id === locator.sourceRefId,
+        );
+        const locatorFilePath =
+          locatorRoot !== undefined
+            ? join(locatorRoot.canonicalRoot, locator.relativePath)
+            : locator.relativePath;
+        const { canonicalPath } = assertExistingNoteInsideVault(
+          locatorFilePath,
+          roots,
+          channel,
+        );
+        const bytes = new Uint8Array(readFileSync(canonicalPath));
+        const archive = await parseCbzArchive(bytes);
+        return {
+          ...baseResult,
+          pages: archive.pages,
+          ...(archive.readingDirectionHint !== undefined
+            ? { readingDirection: archive.readingDirectionHint }
+            : {}),
+        };
+      } catch (error: unknown) {
+        return {
+          ...baseResult,
+          pages: [],
+          errorMessage:
+            error instanceof Error
+              ? error.message
+              : "Unable to decode this comic archive.",
+        };
+      }
+    }
+
+    if (locator.mediaKind === "pdf") {
+      try {
+        const resolved = resolveMediaRegion(
+          {
+            vaultId: manifest.id,
+            sourceId: locator.sourceRefId,
+            relativePath: locator.relativePath,
+            page: 1,
+            bbox: [0, 0, 1, 1],
+          },
+          mediaOptions,
+        );
+        const maxAnnotatedPage = annotations.reduce(
+          (max, item) =>
+            Math.max(max, parsePageOrEntryIndex(item.pageOrEntry) + 1),
+          0,
+        );
+        const pageCount = Math.min(Math.max(1, maxAnnotatedPage), 500);
+        return {
+          ...baseResult,
+          pages: Array.from({ length: pageCount }, (_, pageIndex) => ({
+            pageIndex,
+            label: `${fileName} #${pageIndex + 1}`,
+            mimeType: "application/pdf",
+            src: resolved.url,
+          })),
+        };
+      } catch {
+        return {
+          ...baseResult,
+          pages: [],
+          errorMessage: "PDF media is unavailable for this document.",
+        };
+      }
+    }
+
+    return {
+      ...baseResult,
+      pages: [],
+      errorMessage: "Document is not a supported visual media format.",
+    };
+  };
+
+  const handleVaultReadAnnotations = (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): VaultReadAnnotationsResult => {
+    const channel = IPC_CHANNELS.vaultReadAnnotations;
+    const req = validateVaultReadAnnotationsRequest(payload);
+    const { manifest } = resolveActiveVaultAndRoots(req.vaultId, channel);
+    const annotationsDir = resolveAnnotationsDirForManifest(manifest);
+    try {
+      const sidecar = readAnnotationSidecar(annotationsDir, req.docId);
+      return {
+        vaultId: manifest.id,
+        docId: req.docId,
+        exists: sidecar !== undefined,
+        sidecar: sidecar ?? {
+          schemaVersion: 1,
+          docId: req.docId,
+          annotations: [],
+        },
+        annotations: sidecar?.annotations ?? [],
+      };
+    } catch (error: unknown) {
+      throw mapAnnotationErrorToIpc(error, channel);
+    }
+  };
+
+  const handleVaultUpsertAnnotation = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<VaultAnnotationMutationResult> => {
+    const channel = IPC_CHANNELS.vaultUpsertAnnotation;
+    const req = validateVaultUpsertAnnotationRequest(payload);
+    const { manifest } = resolveActiveVaultAndRoots(req.vaultId, channel);
+    const annotationsDir = resolveAnnotationsDirForManifest(manifest);
+    try {
+      const sidecar = await withVaultResources(
+        manifest.id,
+        env,
+        nowIso,
+        ({ database }) =>
+          upsertVisualAnnotation({
+            annotationsDir,
+            docId: req.docId,
+            annotation: req.annotation,
+            database,
+            ...(nowIso !== undefined ? { nowIso } : {}),
+          }),
+      );
+      return {
+        vaultId: manifest.id,
+        docId: req.docId,
+        sidecar,
+        annotations: sidecar.annotations,
+      };
+    } catch (error: unknown) {
+      throw mapAnnotationErrorToIpc(error, channel);
+    }
+  };
+
+  const handleVaultApplyUserOcrCorrection = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<VaultAnnotationMutationResult> => {
+    const channel = IPC_CHANNELS.vaultApplyUserOcrCorrection;
+    const req = validateVaultApplyUserOcrCorrectionRequest(payload);
+    const { manifest } = resolveActiveVaultAndRoots(req.vaultId, channel);
+    const annotationsDir = resolveAnnotationsDirForManifest(manifest);
+    try {
+      const sidecar = await withVaultResources(
+        manifest.id,
+        env,
+        nowIso,
+        ({ database }) =>
+          applyUserOcrCorrectionToAnnotation({
+            annotationsDir,
+            docId: req.docId,
+            anchorId: req.anchorId,
+            userCorrectedText: req.userCorrectedText,
+            database,
+            ...(nowIso !== undefined ? { nowIso } : {}),
+          }),
+      );
+      return {
+        vaultId: manifest.id,
+        docId: req.docId,
+        sidecar,
+        annotations: sidecar.annotations,
+      };
+    } catch (error: unknown) {
+      throw mapAnnotationErrorToIpc(error, channel);
+    }
+  };
+
+  const handleVaultApplyMachineOcr = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<VaultAnnotationMutationResult> => {
+    const channel = IPC_CHANNELS.vaultApplyMachineOcr;
+    const req = validateVaultApplyMachineOcrRequest(payload);
+    const { manifest } = resolveActiveVaultAndRoots(req.vaultId, channel);
+    const annotationsDir = resolveAnnotationsDirForManifest(manifest);
+    try {
+      const sidecar = await withVaultResources(
+        manifest.id,
+        env,
+        nowIso,
+        ({ database }) =>
+          applyMachineOcrToAnnotation({
+            annotationsDir,
+            docId: req.docId,
+            anchorId: req.anchorId,
+            machineOcrText: req.machineOcrText,
+            ...(req.cropSha256 !== undefined
+              ? { cropSha256: req.cropSha256 }
+              : {}),
+            database,
+            ...(nowIso !== undefined ? { nowIso } : {}),
+          }),
+      );
+      return {
+        vaultId: manifest.id,
+        docId: req.docId,
+        sidecar,
+        annotations: sidecar.annotations,
+      };
+    } catch (error: unknown) {
+      throw mapAnnotationErrorToIpc(error, channel);
+    }
+  };
+
+  const handleVaultDeleteAnnotation = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<VaultAnnotationMutationResult> => {
+    const channel = IPC_CHANNELS.vaultDeleteAnnotation;
+    const req = validateVaultDeleteAnnotationRequest(payload);
+    const { manifest } = resolveActiveVaultAndRoots(req.vaultId, channel);
+    const annotationsDir = resolveAnnotationsDirForManifest(manifest);
+    try {
+      const sidecar = await withVaultResources(
+        manifest.id,
+        env,
+        nowIso,
+        ({ database }) =>
+          deleteVisualAnnotation({
+            annotationsDir,
+            docId: req.docId,
+            anchorId: req.anchorId,
+            database,
+          }),
+      );
+      const resolvedSidecar: VisualAnnotationSidecar = sidecar ?? {
+        schemaVersion: 1,
+        docId: req.docId,
+        annotations: [],
+      };
+      return {
+        vaultId: manifest.id,
+        docId: req.docId,
+        sidecar: resolvedSidecar,
+        annotations: resolvedSidecar.annotations,
+      };
+    } catch (error: unknown) {
+      throw mapAnnotationErrorToIpc(error, channel);
+    }
+  };
+
+  const handleVaultExportCompanionNote = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<VaultExportCompanionNoteResult> => {
+    const channel = IPC_CHANNELS.vaultExportCompanionNote;
+    const req = validateVaultExportCompanionNoteRequest(payload);
+    const { manifest } = resolveActiveVaultAndRoots(req.vaultId, channel);
+    const vaultBaseDir = resolveManifestBaseDirForVault(manifest);
+    const annotationsDir = resolveAnnotationsDirForManifest(manifest);
+
+    let locator: DocLocatorRecord | undefined;
+    try {
+      locator = await withVaultResources(
+        manifest.id,
+        env,
+        nowIso,
+        ({ database }) => database.getLocatorByDocId(req.docId),
+      );
+    } catch {
+      locator = undefined;
+    }
+
+    const portableSourcePath =
+      locator?.relativePath ??
+      (req.sourcePath !== undefined && !isAbsolute(req.sourcePath)
+        ? req.sourcePath
+        : undefined);
+    const fileName = portableSourcePath?.split(/[\\/]/).pop();
+    const fallbackTitle =
+      fileName !== undefined && fileName.length > 0
+        ? fileName.replace(/\.[^.]+$/, "")
+        : undefined;
+    const title = req.title ?? fallbackTitle;
+
+    try {
+      const result = exportAnnotationsAsCompanionNote({
+        manifest,
+        vaultBaseDir,
+        docId: req.docId,
+        annotationsDir,
+        env,
+        ...(title !== undefined ? { title } : {}),
+        ...(portableSourcePath !== undefined
+          ? { sourcePath: portableSourcePath }
+          : {}),
+        ...(req.fileName !== undefined ? { fileName: req.fileName } : {}),
+        ...(req.activePath !== undefined ? { activePath: req.activePath } : {}),
+        ...(req.activeSourceRefId !== undefined
+          ? { activeSourceRefId: req.activeSourceRefId }
+          : {}),
+        ...(req.parentDir !== undefined ? { parentDir: req.parentDir } : {}),
+        ...(req.sourceRefId !== undefined
+          ? { sourceRefId: req.sourceRefId }
+          : {}),
+        ...(req.placement !== undefined ? { placement: req.placement } : {}),
+        ...(req.overwrite !== undefined ? { overwrite: req.overwrite } : {}),
+        ...(req.autoRenameOnCollision !== undefined
+          ? { autoRenameOnCollision: req.autoRenameOnCollision }
+          : {}),
+        ...(req.includeMachineOcrWhenVerified !== undefined
+          ? { includeMachineOcrWhenVerified: req.includeMachineOcrWhenVerified }
+          : {}),
+        ...(nowIso !== undefined ? { nowIso } : {}),
+      });
+      watcherManager.recordSelfWrite(result.filePath, result.sha256);
+      await reconcileActiveVault(manifest);
+      return {
+        vaultId: result.vaultId,
+        docId: result.docId,
+        sourceRefId: result.sourceRefId,
+        relativePath: result.relativePath,
+        filePath: result.filePath,
+        fileName: result.fileName,
+        sha256: result.sha256,
+        byteSize: result.byteSize,
+        content: result.content,
+        annotationCount: result.annotationCount,
+        collided: result.collided,
+        fellBackToDefault: result.fellBackToDefault,
+        fallbackReason: result.fallbackReason,
+        hiddenByGlob: result.hiddenByGlob,
+        ...(result.globWarning !== undefined
+          ? { globWarning: result.globWarning }
+          : {}),
+      };
+    } catch (error: unknown) {
+      throw mapVaultTargetErrorToIpc(error, channel);
+    }
+  };
+
+  const handleVaultResolveAnchorPreview = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<VisualAnchorPreview> => {
+    const channel = IPC_CHANNELS.vaultResolveAnchorPreview;
+    const req = validateVaultResolveAnchorPreviewRequest(payload);
+    let parsed;
+    try {
+      parsed = parseKveriaAnchorUri(req.uri);
+    } catch (error: unknown) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        error instanceof Error ? error.message : "Invalid anchor URI.",
+        channel,
+      );
+    }
+    const { manifest, roots } = resolveActiveVaultAndRoots(
+      req.vaultId,
+      channel,
+    );
+    const vaultBaseDir = resolveManifestBaseDirForVault(manifest);
+    const annotationsDir = resolveAnnotationsDirForManifest(manifest);
+    const mediaOptions = {
+      manifests: [manifest],
+      resolveVaultBaseDir: () => vaultBaseDir,
+      env,
+    };
+    const pageIndex = parsePageOrEntryIndex(parsed.pageOrEntry);
+
+    let annotations: readonly VisualAnnotationEntry[];
+    try {
+      annotations =
+        readAnnotationSidecar(annotationsDir, parsed.docId)?.annotations ?? [];
+    } catch {
+      annotations = [];
+    }
+    const bboxesEqual = (
+      a: VisualAnchorPreview["normalizedBbox"],
+      b: VisualAnchorPreview["normalizedBbox"],
+    ): boolean =>
+      Math.abs(a.x - b.x) <= 1e-6 &&
+      Math.abs(a.y - b.y) <= 1e-6 &&
+      Math.abs(a.width - b.width) <= 1e-6 &&
+      Math.abs(a.height - b.height) <= 1e-6;
+    const matching =
+      (parsed.anchorId !== undefined
+        ? annotations.find((item) => item.anchorId === parsed.anchorId)
+        : undefined) ??
+      annotations.find(
+        (item) =>
+          item.pageOrEntry === parsed.pageOrEntry &&
+          bboxesEqual(item.normalizedBbox, parsed.normalizedBbox),
+      );
+    const resolvedAnchorId = matching?.anchorId ?? parsed.anchorId;
+    const uri = (() => {
+      try {
+        return buildKveriaAnchorUri({
+          docId: parsed.docId,
+          pageOrEntry: parsed.pageOrEntry,
+          normalizedBbox: parsed.normalizedBbox,
+          ...(resolvedAnchorId !== undefined
+            ? { anchorId: resolvedAnchorId }
+            : {}),
+        });
+      } catch {
+        return req.uri.trim();
+      }
+    })();
+    const ocrText =
+      matching !== undefined ? getEffectiveOcrText(matching).trim() : "";
+    const base: VisualAnchorPreview = {
+      uri,
+      docId: parsed.docId,
+      pageOrEntry: parsed.pageOrEntry,
+      pageIndex,
+      normalizedBbox: parsed.normalizedBbox,
+      ...(resolvedAnchorId !== undefined ? { anchorId: resolvedAnchorId } : {}),
+      ...(matching?.marginNote.trim()
+        ? { marginNote: matching.marginNote }
+        : {}),
+      ...(ocrText.length > 0 ? { ocrText } : {}),
+      ...(matching !== undefined
+        ? { ocrProvenance: matching.ocrProvenance }
+        : {}),
+      kind: "unavailable",
+    };
+
+    let locator: DocLocatorRecord | undefined;
+    try {
+      locator = await withVaultResources(
+        manifest.id,
+        env,
+        nowIso,
+        ({ database }) => database.getLocatorByDocId(parsed.docId),
+      );
+    } catch {
+      locator = undefined;
+    }
+    if (locator === undefined || locator.status === "retracted") {
+      return {
+        ...base,
+        reason: "Document is not indexed in the active Vault.",
+      };
+    }
+    const sourceLabel = basename(locator.relativePath);
+    const withSource: VisualAnchorPreview = {
+      ...base,
+      sourceLabel,
+    };
+    const bboxTuple: readonly [number, number, number, number] = [
+      parsed.normalizedBbox.x,
+      parsed.normalizedBbox.y,
+      parsed.normalizedBbox.width,
+      parsed.normalizedBbox.height,
+    ];
+
+    if (locator.mediaKind === "image") {
+      try {
+        const resolved = resolveMediaRegion(
+          {
+            vaultId: manifest.id,
+            sourceId: locator.sourceRefId,
+            relativePath: locator.relativePath,
+            page: pageIndex + 1,
+            bbox: bboxTuple,
+          },
+          mediaOptions,
+        );
+        return {
+          ...withSource,
+          kind: "image",
+          mimeType: resolved.mimeType,
+          mediaUrl: resolved.url,
+        };
+      } catch (error: unknown) {
+        return {
+          ...withSource,
+          reason:
+            error instanceof IpcProtocolError &&
+            error.code === "SOURCE_NOT_FOUND"
+              ? "Media file is missing or offline."
+              : "Media preview is unavailable.",
+        };
+      }
+    }
+
+    if (locator.mediaKind === "pdf") {
+      try {
+        const resolved = resolveMediaRegion(
+          {
+            vaultId: manifest.id,
+            sourceId: locator.sourceRefId,
+            relativePath: locator.relativePath,
+            page: pageIndex + 1,
+            bbox: bboxTuple,
+          },
+          mediaOptions,
+        );
+        return {
+          ...withSource,
+          kind: "pdf",
+          mimeType: resolved.mimeType,
+          mediaUrl: resolved.url,
+        };
+      } catch (error: unknown) {
+        return {
+          ...withSource,
+          reason:
+            error instanceof IpcProtocolError &&
+            error.code === "SOURCE_NOT_FOUND"
+              ? "Media file is missing or offline."
+              : "PDF preview is unavailable.",
+        };
+      }
+    }
+
+    if (locator.mediaKind === "comic") {
+      try {
+        const locatorRoot = roots.find(
+          (root) => root.sourceRef.id === locator.sourceRefId,
+        );
+        const locatorFilePath =
+          locatorRoot !== undefined
+            ? join(locatorRoot.canonicalRoot, locator.relativePath)
+            : locator.relativePath;
+        const { canonicalPath } = assertExistingNoteInsideVault(
+          locatorFilePath,
+          roots,
+          channel,
+        );
+        const bytes = new Uint8Array(readFileSync(canonicalPath));
+        const archive = await parseCbzArchive(bytes);
+        const page =
+          archive.pages.find(
+            (item) => item.label.normalize("NFC") === parsed.pageOrEntry,
+          ) ??
+          archive.pages[pageIndex] ??
+          archive.pages[0];
+        if (page === undefined) {
+          return {
+            ...withSource,
+            reason: "Comic page preview is unavailable.",
+          };
+        }
+        const isSafeRaster =
+          /^data:image\/(?:png|jpeg|jpg|webp|gif|avif|bmp);base64,[A-Za-z0-9+/=]+$/i.test(
+            page.src,
+          );
+        if (!isSafeRaster) {
+          return {
+            ...withSource,
+            reason: "Comic page preview is unavailable.",
+          };
+        }
+        return {
+          ...withSource,
+          kind: "comic",
+          mimeType: page.mimeType,
+          previewDataUrl: page.src,
+          ...(page.width !== undefined ? { imageWidth: page.width } : {}),
+          ...(page.height !== undefined ? { imageHeight: page.height } : {}),
+        };
+      } catch {
+        return {
+          ...withSource,
+          reason: "Comic archive preview is unavailable.",
+        };
+      }
+    }
+
+    return {
+      ...withSource,
+      reason: "Document is not a supported visual media format.",
+    };
+  };
+
   const handleVaultGrep = (
     _event: IpcMainInvokeEventLike,
     payload?: unknown,
@@ -4350,6 +5394,27 @@ export function createKveriaMainHost(
           degradedToL0KeywordOnly || qcce.coverage.includesUnextractedHits
             ? qcce.coverage.disclosure.message
             : null;
+        const unextractedMatchedDocIds = [
+          ...qcce.coverage.unextractedMatchedDocIds,
+        ];
+        let l1ExtractPlan = null;
+        if (unextractedMatchedDocIds.length > 0) {
+          try {
+            const profile = readSafeProfileForPlugins("default");
+            const resolvedProvider = resolveDesktopExtractionProvider(
+              profile,
+              undefined,
+            );
+            l1ExtractPlan = estimateL1ExtractionBatch({
+              database,
+              provider: resolvedProvider.provider,
+              ledger,
+              docIds: unextractedMatchedDocIds,
+            });
+          } catch {
+            l1ExtractPlan = null;
+          }
+        }
 
         return {
           vaultId: req.vaultId,
@@ -4363,7 +5428,175 @@ export function createKveriaMainHost(
           asOfCommitSeq,
           headCommitSeq,
           horizon,
+          unextractedMatchedDocIds,
+          l1ExtractPlan,
         };
+      },
+    );
+  };
+
+  const resolveExtractionVaultBaseDir = (manifest: VaultManifest): string =>
+    activeVaultManifest !== null &&
+    activeVaultManifest.id === manifest.id &&
+    activeVaultPath !== null
+      ? dirname(activeVaultPath)
+      : dirname(store.resolveVaultManifestPath(manifest.id));
+
+  const resolveExtractionProviderForRequest = (
+    channel: string,
+    requestProvider: AgentProviderConfig | undefined,
+  ): {
+    readonly provider: AgentProviderConfig;
+    readonly providerConfigured: boolean;
+    readonly airGapped: boolean;
+  } => {
+    const profile = readSafeProfileForPlugins("default");
+    const resolved = resolveDesktopExtractionProvider(profile, requestProvider);
+    const airGapped = resolveDesktopProviderAirGapped(profile, requestProvider);
+    if (resolved.provider.pluginId !== undefined) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "Plugin LLM providers are not supported for L1 extraction yet. Select a built-in or profile provider.",
+        channel,
+      );
+    }
+    if (airGapped && resolved.provider.kind === "cloud") {
+      throw new IpcProtocolError(
+        "AIR_GAP_BLOCKED",
+        `Cloud provider "${resolved.provider.id}" is blocked while Air-Gapped mode is active.`,
+        channel,
+      );
+    }
+    return {
+      provider: resolved.provider,
+      providerConfigured: resolved.providerConfigured,
+      airGapped,
+    };
+  };
+
+  const validateExtractionScopeSources = (
+    manifest: VaultManifest,
+    scope: VaultExtractScope | undefined,
+    channel: string,
+  ): void => {
+    if (
+      scope?.sourceRefId !== undefined &&
+      !manifest.sources.some((src) => src.id === scope.sourceRefId)
+    ) {
+      throw new IpcProtocolError(
+        "SOURCE_NOT_FOUND",
+        `SourceRef "${scope.sourceRefId}" is not declared in Vault "${manifest.id}".`,
+        channel,
+      );
+    }
+  };
+
+  const handleVaultExtractPlan = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<VaultExtractPlanResponse> => {
+    const channel = IPC_CHANNELS.vaultExtractPlan;
+    const req = validateVaultExtractPlanRequest(payload);
+    const manifest = resolveScopedVaultManifest(req.vaultId, channel);
+    validateExtractionScopeSources(manifest, req.scope, channel);
+    const vaultBaseDir = resolveExtractionVaultBaseDir(manifest);
+    const { provider, providerConfigured } =
+      resolveExtractionProviderForRequest(channel, req.provider);
+    const scopeOptions = buildExtractionScopeOptions(
+      manifest,
+      vaultBaseDir,
+      env,
+      req.scope,
+    );
+    return await withVaultResources(
+      manifest.id,
+      env,
+      nowIso,
+      ({ database, ledger }) => {
+        const plan = estimateL1ExtractionBatch({
+          database,
+          provider,
+          ledger,
+          ...scopeOptions,
+        });
+        const autoExtractPolicy = evaluateAutoExtractPolicy(provider, {
+          allowAutoExtractLocalOnly: true,
+        });
+        return {
+          vaultId: manifest.id,
+          plan,
+          providerConfigured,
+          autoExtractPolicy,
+        };
+      },
+    );
+  };
+
+  const handleVaultExtractRun = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<VaultExtractRunResponse> => {
+    const channel = IPC_CHANNELS.vaultExtractRun;
+    const req = validateVaultExtractRunRequest(payload);
+    const manifest = resolveScopedVaultManifest(req.vaultId, channel);
+    validateExtractionScopeSources(manifest, req.scope, channel);
+    const vaultBaseDir = resolveExtractionVaultBaseDir(manifest);
+    const { provider } = resolveExtractionProviderForRequest(
+      channel,
+      req.provider,
+    );
+    const scopeOptions = buildExtractionScopeOptions(
+      manifest,
+      vaultBaseDir,
+      env,
+      req.scope,
+    );
+    return await withVaultResources(
+      manifest.id,
+      env,
+      nowIso,
+      async ({ database, ledger }) => {
+        const extractor = createOpenAiL1DocumentExtractor({
+          provider,
+          ...(nowIso !== undefined ? { nowIso } : {}),
+        });
+        const queue = createL1ExtractionQueue({
+          database,
+          provider,
+          ledger,
+          extractor,
+          ...(nowIso !== undefined ? { nowIso } : {}),
+        });
+        try {
+          const job = await queue.enqueue({
+            trigger: req.trigger ?? "batch",
+            confirmed: req.confirmed === true,
+            ...scopeOptions,
+            ...(req.maxBudgetUsd !== undefined
+              ? { maxBudgetUsd: req.maxBudgetUsd }
+              : {}),
+          });
+          const result = await job.promise;
+          return {
+            vaultId: manifest.id,
+            ...result,
+          };
+        } catch (error: unknown) {
+          if (error instanceof AgentRuntimeError) {
+            throw new IpcProtocolError(
+              mapExtractionErrorCode(error.code),
+              error.message,
+              channel,
+            );
+          }
+          const message =
+            error instanceof Error ? error.message : String(error);
+          throw new IpcProtocolError(
+            "INTERNAL_ERROR",
+            `L1 extraction failed: ${message}`,
+            channel,
+          );
+        }
       },
     );
   };
@@ -5291,7 +6524,18 @@ export function createKveriaMainHost(
     [IPC_CHANNELS.vaultFindUnusedAttachments]: handleVaultFindUnusedAttachments,
     [IPC_CHANNELS.vaultUpdateAttachmentSettings]:
       handleVaultUpdateAttachmentSettings,
+    [IPC_CHANNELS.vaultReadVisualDocument]: handleVaultReadVisualDocument,
+    [IPC_CHANNELS.vaultReadAnnotations]: handleVaultReadAnnotations,
+    [IPC_CHANNELS.vaultUpsertAnnotation]: handleVaultUpsertAnnotation,
+    [IPC_CHANNELS.vaultApplyUserOcrCorrection]:
+      handleVaultApplyUserOcrCorrection,
+    [IPC_CHANNELS.vaultApplyMachineOcr]: handleVaultApplyMachineOcr,
+    [IPC_CHANNELS.vaultDeleteAnnotation]: handleVaultDeleteAnnotation,
+    [IPC_CHANNELS.vaultExportCompanionNote]: handleVaultExportCompanionNote,
+    [IPC_CHANNELS.vaultResolveAnchorPreview]: handleVaultResolveAnchorPreview,
     [IPC_CHANNELS.vaultGrep]: handleVaultGrep,
+    [IPC_CHANNELS.vaultExtractPlan]: handleVaultExtractPlan,
+    [IPC_CHANNELS.vaultExtractRun]: handleVaultExtractRun,
     [IPC_CHANNELS.graphProject]: handleGraphProject,
     [IPC_CHANNELS.qcceQuery]: handleQcceQuery,
     [IPC_CHANNELS.doctorRun]: handleDoctorRun,

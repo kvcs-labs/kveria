@@ -926,14 +926,17 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     const saveBtn = page.getByTestId("kveria-header-save-note");
     await expect(saveBtn).toHaveAttribute("data-dirty", "false");
 
-    // 3) Right Context Inspector shows outline + stats and toggles cleanly.
-    const inspector = page.getByTestId("kveria-context-inspector");
+    // 3) Right Document Inspector shows outline + properties and toggles cleanly.
+    const inspector = page.getByTestId("kveria-document-inspector");
     await expect(inspector).toBeVisible();
+    await inspector
+      .getByTestId("kveria-document-inspector-tab-properties")
+      .click();
     await expect(page.getByTestId("kveria-inspector-words")).toHaveText("2");
     await page.getByTestId("kveria-toggle-inspector").click();
-    await expect(page.getByTestId("kveria-context-inspector")).toHaveCount(0);
+    await expect(page.getByTestId("kveria-document-inspector")).toHaveCount(0);
     await page.getByTestId("kveria-toggle-inspector").click();
-    await expect(page.getByTestId("kveria-context-inspector")).toBeVisible();
+    await expect(page.getByTestId("kveria-document-inspector")).toBeVisible();
 
     // 4) Clickable GPU pill opens Settings Hardware & Diagnostics, toggles GPU acceleration.
     await page.getByTestId("kveria-header-gpu-badge").click();
