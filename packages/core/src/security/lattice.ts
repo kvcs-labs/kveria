@@ -88,19 +88,21 @@ export function evaluateCapabilityAccess(
     };
   }
 
-  // Layer 4: User profile grant posture (`deny` / `prompt` / `allow`).
-  if (request.profileGrantMode === "deny") {
-    return {
-      verdict: "deny",
-      blockingLayer: "profileGrantMode",
-      reasonCode: "PROFILE_CAPABILITY_DENIED",
-    };
-  }
+  // Layer 4: User profile grant posture (`allow` / `prompt` / `deny`).
+  // Fail closed: only the documented `allow` value proceeds, `prompt` asks the
+  // user, and `deny`, unknown, missing, or malformed values are denied.
   if (request.profileGrantMode === "prompt") {
     return {
       verdict: "prompt",
       blockingLayer: "profileGrantMode",
       reasonCode: "PROFILE_APPROVAL_REQUIRED",
+    };
+  }
+  if (request.profileGrantMode !== "allow") {
+    return {
+      verdict: "deny",
+      blockingLayer: "profileGrantMode",
+      reasonCode: "PROFILE_CAPABILITY_DENIED",
     };
   }
 
