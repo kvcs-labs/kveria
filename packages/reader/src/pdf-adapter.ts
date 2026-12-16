@@ -1,3 +1,6 @@
+/** Default maximum number of PDF pages exposed to the Reader for a single document. */
+export const MAX_PDF_PAGE_COUNT = 500;
+
 /** Dimensions and scale metadata produced when rendering a PDF page to `<canvas>`. */
 export interface PdfPageRenderResult {
   readonly pageNumber: number;
@@ -41,11 +44,15 @@ export interface PdfJsModuleLike {
             readonly width: number;
             readonly height: number;
           };
-        }) => { readonly promise: Promise<void> };
+        }) => {
+          readonly promise: Promise<void>;
+          readonly cancel?: () => void;
+        };
         cleanup?: () => void;
       }>;
       destroy?: () => Promise<void>;
     }>;
+    readonly destroy?: () => Promise<void>;
   };
 }
 
@@ -58,6 +65,69 @@ export interface PdfJsAdapterOptions {
 async function defaultLoadPdfJs(): Promise<PdfJsModuleLike> {
   const mod = await import("pdfjs-dist");
   return mod as unknown as PdfJsModuleLike;
+}
+
+function toPdfBytes(data: Uint8Array | ArrayBuffer): Uint8Array {
+  return data instanceof Uint8Array
+    ? new Uint8Array(data)
+    : new Uint8Array(data);
+}
+
+/**
+ * Clamps an actual PDF page count to the bounded Reader page window.
+ *
+ * @param pageCount Raw page count reported by the PDF parser.
+ * @param maxPageCount Inclusive maximum number of pages exposed to the Reader.
+ * @returns Integer in `[1, maxPageCount]`.
+ * @throws {RangeError} If `pageCount` or `maxPageCount` is not a positive integer.
+ */
+export function clampPdfPageCount(
+  pageCount: number,
+  maxPageCount: number = MAX_PDF_PAGE_COUNT,
+): number {
+  if (!Number.isInteger(pageCount) || pageCount < 1) {
+    throw new RangeError(
+      `PDF pageCount must be a positive integer, got ${pageCount}.`,
+    );
+  }
+  if (!Number.isInteger(maxPageCount) || maxPageCount < 1) {
+    throw new RangeError(
+      `PDF maxPageCount must be a positive integer, got ${maxPageCount}.`,
+    );
+  }
+  return Math.min(pageCount, maxPageCount);
+}
+
+/**
+ * Reads the actual page count of a PDF document through `pdfjs-dist` without
+ * rendering pages (used by Electron main-process metadata lookup).
+ *
+ * @param data Raw PDF bytes.
+ * @param options Optional `pdfjs-dist` loader override for Node/Bun callers.
+ * @returns Actual PDF page count.
+ * @throws {Error} If the PDF cannot be parsed or reports no pages.
+ */
+export async function readPdfPageCount(
+  data: Uint8Array | ArrayBuffer,
+  options: Pick<PdfJsAdapterOptions, "loadPdfJs"> = {},
+): Promise<number> {
+  const loader = options.loadPdfJs ?? defaultLoadPdfJs;
+  const pdfjs = await loader();
+  const loadingTask = pdfjs.getDocument({ data: toPdfBytes(data) });
+  try {
+    const pdfDoc = await loadingTask.promise;
+    const pageCount = pdfDoc.numPages;
+    if (!Number.isInteger(pageCount) || pageCount < 1) {
+      throw new Error(`Invalid PDF page count: ${String(pageCount)}.`);
+    }
+    return pageCount;
+  } finally {
+    try {
+      await loadingTask.destroy?.();
+    } catch {
+      // Ignore cleanup failures after metadata extraction.
+    }
+  }
 }
 
 /**
@@ -85,12 +155,13 @@ export function createPdfJsRenderAdapter(
         pdfjs.GlobalWorkerOptions.workerSrc = options.workerSrc;
       }
 
-      const bytes =
-        data instanceof Uint8Array
-          ? new Uint8Array(data)
-          : new Uint8Array(data);
+      const bytes = toPdfBytes(data);
       const loadingTask = pdfjs.getDocument({ data: bytes });
       const pdfDoc = await loadingTask.promise;
+      const activeRenders = new WeakMap<
+        HTMLCanvasElement,
+        { cancel?: () => void }
+      >();
 
       return {
         pageCount: pdfDoc.numPages,
@@ -119,8 +190,18 @@ export function createPdfJsRenderAdapter(
           canvas.width = width;
           canvas.height = height;
 
-          await page.render({ canvas, viewport }).promise;
-          page.cleanup?.();
+          activeRenders.get(canvas)?.cancel?.();
+          const renderTask = page.render({ canvas, viewport });
+          const activeEntry = { cancel: () => renderTask.cancel?.() };
+          activeRenders.set(canvas, activeEntry);
+          try {
+            await renderTask.promise;
+          } finally {
+            if (activeRenders.get(canvas) === activeEntry) {
+              activeRenders.delete(canvas);
+              page.cleanup?.();
+            }
+          }
 
           return {
             pageNumber,
@@ -130,7 +211,10 @@ export function createPdfJsRenderAdapter(
           };
         },
         async destroy(): Promise<void> {
-          await pdfDoc.destroy?.();
+          await loadingTask.destroy?.();
+          if (loadingTask.destroy === undefined) {
+            await pdfDoc.destroy?.();
+          }
         },
       };
     },

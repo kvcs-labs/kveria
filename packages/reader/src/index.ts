@@ -40,7 +40,10 @@ export {
   type SpreadPageSlot,
 } from "./overlay-geometry.ts";
 export {
+  MAX_PDF_PAGE_COUNT,
+  clampPdfPageCount,
   createPdfJsRenderAdapter,
+  readPdfPageCount,
   type PdfDocumentHandle,
   type PdfJsAdapterOptions,
   type PdfJsModuleLike,

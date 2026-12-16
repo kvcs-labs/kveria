@@ -189,6 +189,7 @@ interface Fixture {
   readonly mediaDir: string;
   readonly imagePath: string;
   readonly pdfPath: string;
+  readonly brokenPdfPath: string;
   readonly cbzPath: string;
   readonly api: ReturnType<typeof createKveriaPreloadApi>;
   readonly host: ReturnType<typeof createKveriaMainHost>;
@@ -196,6 +197,7 @@ interface Fixture {
   readonly sourceRefId: string;
   readonly imageDocId: string;
   readonly pdfDocId: string;
+  readonly brokenPdfDocId: string;
   readonly cbzDocId: string;
   readonly dispose: () => void;
 }
@@ -207,13 +209,14 @@ async function createFixture(): Promise<Fixture> {
   mkdirSync(mediaDir, { recursive: true });
   const imagePath = join(mediaDir, "scan.png");
   const pdfPath = join(mediaDir, "paper.pdf");
+  const brokenPdfPath = join(mediaDir, "broken.pdf");
   const cbzPath = join(mediaDir, "chapter-01.cbz");
   writeFileSync(imagePath, PNG_BYTES);
   writeFileSync(
     pdfPath,
-    "%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n",
-    "utf8",
+    readFileSync(new URL("../fixtures/sample-3-page.pdf", import.meta.url)),
   );
+  writeFileSync(brokenPdfPath, "%PDF-1.4\nnot a valid document\n", "utf8");
   const comicInfo = [
     '<?xml version="1.0" encoding="utf-8"?>',
     "<ComicInfo><Title>Chapter One</Title><Manga>YesAndRightToLeft</Manga></ComicInfo>",
@@ -276,6 +279,7 @@ async function createFixture(): Promise<Fixture> {
       mediaDir,
       imagePath,
       pdfPath,
+      brokenPdfPath,
       cbzPath,
       api,
       host,
@@ -283,6 +287,7 @@ async function createFixture(): Promise<Fixture> {
       sourceRefId: "media",
       imageDocId: findDocId("scan.png"),
       pdfDocId: findDocId("paper.pdf"),
+      brokenPdfDocId: findDocId("broken.pdf"),
       cbzDocId: findDocId("chapter-01.cbz"),
       dispose,
     };
@@ -290,6 +295,16 @@ async function createFixture(): Promise<Fixture> {
     dispose();
     throw error;
   }
+}
+
+async function freshMissingPdfRead(
+  fx: Fixture,
+): Promise<Awaited<ReturnType<typeof fx.api.readVisualDocument>>> {
+  rmSync(fx.pdfPath, { force: true });
+  return fx.api.readVisualDocument({
+    vaultId: fx.vaultId,
+    docId: fx.pdfDocId,
+  });
 }
 
 async function expectIpcCode(
@@ -412,6 +427,7 @@ describe("Reader Sidecar Annotations, Companion Export & Anchor Links", () => {
       expect(rawSidecar).toContain('"machineOcrText": "HeIIo World v2"');
       expect(rawSidecar).not.toContain(fx.mediaDir);
       expect([...readdirSync(fx.mediaDir)].sort()).toEqual([
+        "broken.pdf",
         "chapter-01.cbz",
         "paper.pdf",
         "scan.png",
@@ -532,6 +548,7 @@ describe("Reader Sidecar Annotations, Companion Export & Anchor Links", () => {
 
       // Read-only media directory still contains only original media files.
       expect([...readdirSync(fx.mediaDir)].sort()).toEqual([
+        "broken.pdf",
         "chapter-01.cbz",
         "paper.pdf",
         "scan.png",
@@ -674,13 +691,53 @@ describe("Reader Sidecar Annotations, Companion Export & Anchor Links", () => {
       expect(comicDoc.annotations).toHaveLength(1);
       expect(comicDoc.annotations[0]?.anchorId).toBe("anc-cbz-1");
 
+      // PDF page count comes from the actual PDF document, not annotations.
+      await fx.api.upsertAnnotation({
+        vaultId: fx.vaultId,
+        docId: fx.pdfDocId,
+        annotation: {
+          anchorId: "anc-pdf-out-of-range",
+          pageOrEntry: "9",
+          normalizedBbox: { x: 0.1, y: 0.1, width: 0.2, height: 0.2 },
+          marginNote: "Beyond last page",
+        },
+      });
       const pdfDoc = await fx.api.readVisualDocument({
         vaultId: fx.vaultId,
         docId: fx.pdfDocId,
       });
       expect(pdfDoc.mediaKind).toBe("pdf");
-      expect(pdfDoc.pages.length).toBeGreaterThanOrEqual(1);
+      expect(pdfDoc.pages).toHaveLength(3);
+      expect(pdfDoc.pages.map((page) => page.label)).toEqual([
+        "paper.pdf #1",
+        "paper.pdf #2",
+        "paper.pdf #3",
+      ]);
       expect(pdfDoc.pages[0]?.mimeType).toBe("application/pdf");
+      expect(pdfDoc.pages[0]?.src).toBe(
+        `kveria-media://${fx.vaultId}/media/paper.pdf`,
+      );
+      expect(pdfDoc.annotations).toHaveLength(1);
+    } finally {
+      fx.dispose();
+    }
+  });
+
+  test("4b. readVisualDocument degrades gracefully for corrupt or moved PDF files", async () => {
+    const fx = await createFixture();
+    try {
+      const corrupt = await fx.api.readVisualDocument({
+        vaultId: fx.vaultId,
+        docId: fx.brokenPdfDocId,
+      });
+      expect(corrupt.mediaKind).toBe("pdf");
+      expect(corrupt.pages).toEqual([]);
+      expect(corrupt.errorMessage).toContain("Unable to parse");
+
+      const missing = await freshMissingPdfRead(fx);
+      expect(missing.mediaKind).toBe("pdf");
+      expect(missing.pages).toEqual([]);
+      expect(missing.errorMessage).toContain("unavailable");
     } finally {
       fx.dispose();
     }

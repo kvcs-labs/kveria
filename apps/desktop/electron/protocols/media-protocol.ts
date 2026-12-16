@@ -207,6 +207,7 @@ function createErrorResponse(
     "Content-Type": "text/plain; charset=utf-8",
     "X-Content-Type-Options": "nosniff",
     "Cache-Control": "private, no-store",
+    "Access-Control-Allow-Origin": "*",
     ...extraHeaders,
   });
   return new Response(message, { status, headers });
@@ -1270,6 +1271,7 @@ export function createMediaProtocolHandler(
           "Content-Length": String(slice.byteLength),
           "Accept-Ranges": "bytes",
           "X-Content-Type-Options": "nosniff",
+          "Access-Control-Allow-Origin": "*",
           "Cache-Control": "private, no-store",
         },
       });
@@ -1283,6 +1285,7 @@ export function createMediaProtocolHandler(
         "Content-Length": String(totalLength),
         "Accept-Ranges": "bytes",
         "X-Content-Type-Options": "nosniff",
+        "Access-Control-Allow-Origin": "*",
         "Cache-Control": "private, no-store",
       },
     });

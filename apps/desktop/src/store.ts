@@ -111,11 +111,13 @@ import {
   mergeAnnotationsIntoReaderAnchors,
   resolveReaderPageIndex,
   type NormalizedBbox,
+  type PdfDocumentHandle,
   type ReaderPageItem,
   type ReaderVisualAnchor,
   type ReadingDirection,
   type VisualBookmark,
 } from "@kveria/reader";
+import { loadPdfDocumentFromSource } from "./reader-pdf.ts";
 import {
   TERMINAL_I18N_DICTIONARY,
   getTerminalTranslations,
@@ -361,6 +363,7 @@ export interface WorkbenchState {
   >;
   readonly groundedCardCount: number;
   readonly readerPages: readonly ReaderPageItem[];
+  readonly readerPdfDocument: PdfDocumentHandle | null;
   readonly readerAnchors: readonly ReaderVisualAnchor[];
   readonly readerBookmarks: readonly VisualBookmark[];
   readonly readerDocId: string | null;
@@ -3250,6 +3253,24 @@ export function createWorkbenchStore(
 
   let set!: StoreApi<WorkbenchState>["setState"];
   let get!: StoreApi<WorkbenchState>["getState"];
+  let latestReaderPdfLoadSeq = 0;
+
+  const disposeReaderPdfDocument = (handle: PdfDocumentHandle | null): void => {
+    if (handle === null) {
+      return;
+    }
+    void handle.destroy().catch(() => {});
+  };
+
+  const beginReaderDocumentTransition = (): number => {
+    latestReaderPdfLoadSeq += 1;
+    const previous = get().readerPdfDocument;
+    if (previous !== null) {
+      set({ readerPdfDocument: null });
+      disposeReaderPdfDocument(previous);
+    }
+    return latestReaderPdfLoadSeq;
+  };
 
   const loadL1ExtractionPlanForScope = async (
     scope: L1ExtractionScopeUi,
@@ -3438,6 +3459,7 @@ export function createWorkbenchStore(
         initial.groundedCardCount ??
         countGroundedEvidenceCards(initialEvidenceCards),
       readerPages: initial.readerPages ?? DEMO_READER_PAGES,
+      readerPdfDocument: null,
       readerAnchors: initial.readerAnchors ?? DEMO_READER_ANCHORS,
       readerBookmarks: [],
       readerDocId:
@@ -9923,11 +9945,13 @@ export function createWorkbenchStore(
 
       loadReaderDocument: (pages, options = {}) => {
         const anchors = options.anchors ?? [];
+        beginReaderDocumentTransition();
         set((prev) => {
           const docChanged =
             options.docId !== undefined && options.docId !== prev.readerDocId;
           return {
             readerPages: pages,
+            readerPdfDocument: null,
             readerAnchors: anchors,
             readerAnnotations:
               options.annotations !== undefined
@@ -9954,47 +9978,84 @@ export function createWorkbenchStore(
       openReaderVisualDocument: async ({ docId, filePath }) => {
         const state = get();
         const bridge = getKveriaBridge();
+        const requestSeq = beginReaderDocumentTransition();
         if (
           bridge?.readVisualDocument !== undefined &&
           state.activeVault !== null
         ) {
+          let res: Awaited<
+            ReturnType<NonNullable<KveriaRendererBridge["readVisualDocument"]>>
+          >;
           try {
-            const res = await bridge.readVisualDocument({
+            res = await bridge.readVisualDocument({
               vaultId: state.activeVault.id,
               ...(docId !== undefined ? { docId } : {}),
               ...(filePath !== undefined ? { filePath } : {}),
             });
-            set((prev) => {
-              const nextLayout = ensurePanelVisible(
-                prev.workspaceLayout,
-                "reader",
-              );
-              return {
-                readerPages: res.pages,
-                readerAnchors: [],
-                readerAnnotations: res.annotations,
-                readerDocId: res.docId,
-                readerSourcePath: res.relativePath,
-                readerCurrentPage: 0,
-                readerZoomPercent: 100,
-                readerDirection: res.readingDirection ?? prev.readerDirection,
-                activeVisualAnchorId: null,
-                readerPendingHighlight: null,
-                readerErrorMessage: res.errorMessage ?? null,
-                readerNotice: null,
-                activeTabId: "reader",
-                workspaceLayout: nextLayout,
-                layoutHistory: { ...prev.layoutHistory, present: nextLayout },
-              };
-            });
-            return true;
           } catch {
-            set({
-              readerNotice: getWorkbenchTranslations(state.locale)
-                .readerVisualDocumentLoadFailed,
-            });
+            if (requestSeq === latestReaderPdfLoadSeq) {
+              set({
+                readerNotice: getWorkbenchTranslations(state.locale)
+                  .readerVisualDocumentLoadFailed,
+              });
+            }
             return false;
           }
+          if (requestSeq !== latestReaderPdfLoadSeq) {
+            return false;
+          }
+
+          let pdfDocument: PdfDocumentHandle | null = null;
+          let pdfErrorMessage: string | null = null;
+          const firstPage = res.pages[0];
+          if (
+            res.mediaKind === "pdf" &&
+            res.errorMessage === undefined &&
+            firstPage !== undefined &&
+            firstPage.mimeType === "application/pdf"
+          ) {
+            try {
+              const handle = await loadPdfDocumentFromSource(firstPage.src);
+              if (requestSeq !== latestReaderPdfLoadSeq) {
+                disposeReaderPdfDocument(handle);
+                return false;
+              }
+              pdfDocument = handle;
+            } catch {
+              if (requestSeq !== latestReaderPdfLoadSeq) {
+                return false;
+              }
+              pdfErrorMessage = getWorkbenchTranslations(
+                get().locale,
+              ).readerPdfDocumentLoadFailed;
+            }
+          }
+
+          set((prev) => {
+            const nextLayout = ensurePanelVisible(
+              prev.workspaceLayout,
+              "reader",
+            );
+            return {
+              readerPages: res.pages,
+              readerPdfDocument: pdfDocument,
+              readerAnchors: [],
+              readerAnnotations: res.annotations,
+              readerDocId: res.docId,
+              readerSourcePath: res.relativePath,
+              readerCurrentPage: 0,
+              readerZoomPercent: 100,
+              readerDirection: res.readingDirection ?? prev.readerDirection,
+              activeVisualAnchorId: null,
+              readerPendingHighlight: null,
+              readerErrorMessage: res.errorMessage ?? pdfErrorMessage,
+              readerNotice: null,
+              activeTabId: "reader",
+              workspaceLayout: nextLayout,
+              layoutHistory: { ...prev.layoutHistory, present: nextLayout },
+            };
+          });
+          return true;
         }
         if (docId !== undefined && docId !== state.readerDocId) {
           set({

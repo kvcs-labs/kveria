@@ -55,8 +55,11 @@ function attachErrorTracker(page: Page): AttachedErrorTracker {
   return { consoleErrors, pageErrors };
 }
 
-async function installDeterministicKveriaBridge(page: Page): Promise<void> {
-  await page.addInitScript(() => {
+async function installDeterministicKveriaBridge(
+  page: Page,
+  options: { readonly pdfDocumentUrl?: string } = {},
+): Promise<void> {
+  await page.addInitScript((initOptions) => {
     const dataListeners = new Set<
       (event: { readonly sessionId: string; readonly data: string }) => void
     >();
@@ -217,6 +220,37 @@ async function installDeterministicKveriaBridge(page: Page): Promise<void> {
           fullScreen: false,
         });
       },
+      ...(initOptions.pdfDocumentUrl !== undefined
+        ? {
+            readVisualDocument(request: {
+              readonly docId?: string;
+              readonly filePath?: string;
+            }) {
+              const docId = request.docId ?? "doc:demo:sample-pdf";
+              return Promise.resolve({
+                vaultId: "quickstart-vault",
+                docId,
+                sourceRefId: "visual-media",
+                relativePath: "media/sample.pdf",
+                filePath: "/workspace/kveria/media/sample.pdf",
+                title: "sample",
+                mediaKind: "pdf",
+                annotations: [],
+                sidecar: {
+                  schemaVersion: 1,
+                  docId,
+                  annotations: [],
+                },
+                pages: [0, 1, 2].map((pageIndex) => ({
+                  pageIndex,
+                  label: `sample.pdf #${pageIndex + 1}`,
+                  mimeType: "application/pdf",
+                  src: initOptions.pdfDocumentUrl,
+                })),
+              });
+            },
+          }
+        : {}),
       onPtyData(
         listener: (event: {
           readonly sessionId: string;
@@ -248,7 +282,7 @@ async function installDeterministicKveriaBridge(page: Page): Promise<void> {
     };
     host.kveria = bridge;
     host.__kveriaMockLog = mockLog;
-  });
+  }, options);
 }
 
 async function readMockLog(page: Page): Promise<RecordedBridgeState> {
@@ -302,6 +336,8 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     expect(cspHeader).not.toContain("'unsafe-inline'");
     expect(cspHeader).toContain("style-src 'self'");
     expect(cspHeader).toContain("script-src 'self'");
+    expect(cspHeader).toContain("connect-src 'self' kveria-media:");
+    expect(cspHeader).toContain("worker-src 'self'");
 
     const metaCsp = await page
       .locator('meta[http-equiv="Content-Security-Policy"]')
@@ -602,6 +638,78 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     await expect(page.getByTestId("kveria-reader-page-indicator")).toHaveText(
       "Page 1 / 2",
     );
+
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
+
+  test("4b. PDF reader renders pages on canvas, navigates, zooms, and avoids CSP or worker errors", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page, {
+      pdfDocumentUrl: "/sample.pdf",
+    });
+    await completeOnboardingToQuickstart(page);
+
+    await page
+      .getByTestId("kveria-vault-explorer")
+      .getByRole("button", { name: "kvcs-chronicles-ch1.cbz" })
+      .click();
+    const reader = page.getByTestId("kveria-multimodal-reader");
+    await expect(reader).toBeVisible();
+    await expect(page.getByTestId("kveria-reader-page-indicator")).toHaveText(
+      "Page 1 / 3",
+    );
+
+    const canvas = page.getByTestId("kveria-reader-pdf-canvas");
+    await expect(canvas).toBeVisible();
+    await expect
+      .poll(async () =>
+        canvas.evaluate((element) => {
+          const target = element as HTMLCanvasElement;
+          return [target.width, target.height];
+        }),
+      )
+      .toEqual([300, 400]);
+    await expect
+      .poll(async () =>
+        canvas.evaluate((element) => {
+          const target = element as HTMLCanvasElement;
+          const context = target.getContext("2d");
+          if (context === null) {
+            return 0;
+          }
+          return context.getImageData(30, target.height - 30, 1, 1).data[3];
+        }),
+      )
+      .toBeGreaterThan(0);
+
+    await reader.getByRole("button", { name: "Next Page" }).click();
+    await expect(page.getByTestId("kveria-reader-page-indicator")).toHaveText(
+      "Page 2 / 3",
+    );
+    await expect
+      .poll(async () =>
+        canvas.evaluate((element) => {
+          const target = element as HTMLCanvasElement;
+          return [target.width, target.height];
+        }),
+      )
+      .toEqual([600, 400]);
+
+    await reader.getByRole("button", { name: "Zoom In" }).click();
+    await expect(page.getByTestId("kveria-reader-zoom-reset")).toHaveText(
+      "125%",
+    );
+    await expect
+      .poll(async () =>
+        canvas.evaluate((element) => {
+          const target = element as HTMLCanvasElement;
+          return [target.width, target.height];
+        }),
+      )
+      .toEqual([750, 500]);
 
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);

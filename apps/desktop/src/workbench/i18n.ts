@@ -555,6 +555,7 @@ export interface WorkbenchTranslationCatalog {
   readonly readerAnchorLinkCopied: string;
   readonly readerAnchorJumpFailed: string;
   readonly readerVisualDocumentLoadFailed: string;
+  readonly readerPdfDocumentLoadFailed: string;
   readonly commandCmdSwitchEvidence: string;
   readonly commandCmdSwitchAgents: string;
   readonly commandCmdNewNote: string;
@@ -1461,6 +1462,7 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     readerAnchorLinkCopied: "Anchor link copied to clipboard.",
     readerAnchorJumpFailed: "Unable to jump to the visual anchor.",
     readerVisualDocumentLoadFailed: "Unable to load the visual document.",
+    readerPdfDocumentLoadFailed: "Unable to render this PDF document.",
     commandCmdSwitchEvidence: "Switch to QCCE Evidence",
     commandCmdSwitchAgents: "Switch to Agent Multiplexer",
     commandCmdNewNote: "Create New Note",
@@ -2358,6 +2360,7 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     readerAnchorLinkCopied: "已复制定位链接到剪贴板。",
     readerAnchorJumpFailed: "无法跳转到视觉定位锚点。",
     readerVisualDocumentLoadFailed: "无法加载视觉文档。",
+    readerPdfDocumentLoadFailed: "无法渲染此 PDF 文档。",
     commandCmdSwitchEvidence: "切换到 QCCE 证据链",
     commandCmdSwitchAgents: "切换到 Agent 终端监控",
     commandCmdNewNote: "新建笔记",

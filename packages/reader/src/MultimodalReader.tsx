@@ -163,7 +163,7 @@ function PdfCanvasSlot({
       ref={canvasRef}
       data-testid="kveria-reader-pdf-canvas"
       aria-label={label}
-      className="block h-full w-full"
+      className="block h-full w-full object-contain"
     />
   );
 }
@@ -903,14 +903,25 @@ export function MultimodalReader({
                       borderColor: "var(--border-subtle)",
                     }}
                   >
-                    {page.mimeType === "application/pdf" &&
-                    pdfDocument !== null ? (
-                      <PdfCanvasSlot
-                        pdfDocument={pdfDocument}
-                        pageNumber={page.pageIndex + 1}
-                        scale={effectiveZoom / 100}
-                        label={page.label}
-                      />
+                    {page.mimeType === "application/pdf" ? (
+                      pdfDocument !== null ? (
+                        <PdfCanvasSlot
+                          pdfDocument={pdfDocument}
+                          pageNumber={page.pageIndex + 1}
+                          scale={effectiveZoom / 100}
+                          label={page.label}
+                        />
+                      ) : (
+                        <div
+                          data-testid="kveria-reader-pdf-unavailable"
+                          role="img"
+                          aria-label={`${page.label}: ${t.pdfUnavailable}`}
+                          className="flex h-full w-full items-center justify-center p-4 text-center text-xs"
+                          style={{ color: "var(--text-muted)" }}
+                        >
+                          {t.pdfUnavailable}
+                        </div>
+                      )
                     ) : (
                       <img
                         src={safeImageSrc}
