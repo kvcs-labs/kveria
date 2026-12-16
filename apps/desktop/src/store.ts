@@ -265,6 +265,22 @@ export interface NoteBufferEntry {
   readonly bufferId?: string;
 }
 
+/** Per-path queue entry coordinating serialized note saves. */
+interface NoteSaveQueueEntry {
+  running: Promise<boolean> | null;
+  runningContent: string | null;
+  pending: {
+    readonly promise: Promise<boolean>;
+    readonly resolve: (result: boolean) => void;
+  } | null;
+}
+
+/** Last successfully persisted content snapshot for self-conflict detection. */
+interface NoteSaveCompletionSnapshot {
+  readonly sha256: string;
+  readonly text: string;
+}
+
 /** Complete UI and workspace state managed by Zustand. */
 export interface WorkbenchState {
   readonly isFirstLaunch: boolean;
@@ -3486,6 +3502,438 @@ export function createWorkbenchStore(
     }
   };
 
+  const noteSaveQueues = new Map<string, NoteSaveQueueEntry>();
+  const lastCompletedNoteSaveByPath = new Map<
+    string,
+    NoteSaveCompletionSnapshot
+  >();
+
+  const updateSavingNoteFromQueues = (): void => {
+    set({ savingNote: noteSaveQueues.size > 0 });
+  };
+
+  const resolveNoteSaveContent = (
+    state: WorkbenchState,
+    targetPath: string | null,
+    notePath?: string | null,
+  ): string => {
+    const targetEntry =
+      targetPath !== null ? state.noteBuffersByPath[targetPath] : undefined;
+    return (
+      targetEntry?.text ??
+      (targetPath === state.activeNotePath || notePath === undefined
+        ? state.activeDocumentText
+        : ((targetPath !== null
+            ? findNodeByPathInTree(state.explorerSources, targetPath)
+                ?.documentText
+            : undefined) ?? state.activeDocumentText))
+    );
+  };
+
+  const reconcileNoteSaveSuccess = (
+    targetPath: string,
+    savedContent: string,
+    nextSha256: string | undefined,
+  ): void => {
+    set((prev) => {
+      const existing = prev.noteBuffersByPath[targetPath];
+      const isActive = prev.activeNotePath === targetPath;
+      const currentText =
+        existing?.text ?? (isActive ? prev.activeDocumentText : savedContent);
+      const hasNewerEdits = currentText !== savedContent;
+      return {
+        recoveryError: null,
+        noteBuffersByPath: {
+          ...prev.noteBuffersByPath,
+          [targetPath]: {
+            text: currentText,
+            lastSavedText: savedContent,
+            dirty: hasNewerEdits,
+            bufferId: existing?.bufferId ?? allocateBufferId(),
+            ...(nextSha256 !== undefined
+              ? { lastSavedSha256: nextSha256 }
+              : {}),
+          },
+        },
+        ...(isActive
+          ? {
+              activeDocumentText: currentText,
+              lastSavedDocumentText: savedContent,
+              noteDirty: hasNewerEdits,
+            }
+          : {}),
+        noteSaveNotice: getWorkbenchTranslations(prev.locale).headerSavedBadge,
+      };
+    });
+  };
+
+  const projectGraphAfterNoteSave = (): void => {
+    if (get().graphProjection !== null || get().activeTabId === "graph") {
+      void get().projectVaultGraph();
+    }
+  };
+
+  const executeNoteSavePass = async (
+    targetPath: string | null,
+  ): Promise<boolean> => {
+    const initialState = get();
+    const initialEntry =
+      targetPath !== null
+        ? initialState.noteBuffersByPath[targetPath]
+        : undefined;
+    if (
+      initialEntry?.externalConflict !== undefined ||
+      initialEntry?.deletedOnDisk === true
+    ) {
+      return false;
+    }
+    let contentToSave = resolveNoteSaveContent(
+      initialState,
+      targetPath,
+      targetPath,
+    );
+    const bridge = getKveriaBridge();
+    if (
+      bridge?.saveNote !== undefined &&
+      initialState.activeVault !== null &&
+      targetPath !== null
+    ) {
+      const vaultId = initialState.activeVault.id;
+      let targetEntry = initialEntry;
+      let expectedSha256 = targetEntry?.lastSavedSha256;
+      let selfConflictRetries = 0;
+      try {
+        while (true) {
+          const saveRes = await bridge.saveNote({
+            vaultId,
+            filePath: targetPath,
+            content: contentToSave,
+            ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
+            reconcile: true,
+          });
+          if (saveRes?.conflict === true || saveRes?.ok === false) {
+            const currentSha256 = saveRes.currentSha256 ?? null;
+            const ownCompletedSave =
+              currentSha256 !== null
+                ? lastCompletedNoteSaveByPath.get(targetPath)
+                : undefined;
+            if (
+              ownCompletedSave !== undefined &&
+              ownCompletedSave.sha256 === currentSha256
+            ) {
+              if (contentToSave === ownCompletedSave.text) {
+                reconcileNoteSaveSuccess(
+                  targetPath,
+                  contentToSave,
+                  ownCompletedSave.sha256,
+                );
+                projectGraphAfterNoteSave();
+                return true;
+              }
+              if (selfConflictRetries < 2) {
+                selfConflictRetries += 1;
+                const latestState = get();
+                targetEntry =
+                  latestState.noteBuffersByPath[targetPath] ?? targetEntry;
+                if (
+                  targetEntry?.externalConflict !== undefined ||
+                  targetEntry?.deletedOnDisk === true
+                ) {
+                  return false;
+                }
+                contentToSave = resolveNoteSaveContent(
+                  latestState,
+                  targetPath,
+                  targetPath,
+                );
+                expectedSha256 = targetEntry?.lastSavedSha256 ?? currentSha256;
+                continue;
+              }
+            }
+            if (
+              saveRes.diskExists === false ||
+              saveRes.reason === "file_missing"
+            ) {
+              set((prev) => {
+                const existingBuf = prev.noteBuffersByPath[targetPath];
+                const resolvedText = existingBuf?.text ?? contentToSave;
+                const resolvedLastSaved =
+                  existingBuf?.lastSavedText ??
+                  (targetPath === prev.activeNotePath
+                    ? prev.lastSavedDocumentText
+                    : resolvedText);
+                return {
+                  recoveryError: sanitizeUserErrorMessage(
+                    { code: saveRes.code ?? "SAVE_CONFLICT" },
+                    prev.locale,
+                  ),
+                  noteBuffersByPath: {
+                    ...prev.noteBuffersByPath,
+                    [targetPath]: {
+                      text: resolvedText,
+                      lastSavedText: resolvedLastSaved,
+                      dirty: existingBuf?.dirty ?? prev.noteDirty,
+                      bufferId: existingBuf?.bufferId ?? allocateBufferId(),
+                      ...(existingBuf?.lastSavedSha256 !== undefined
+                        ? { lastSavedSha256: existingBuf.lastSavedSha256 }
+                        : {}),
+                      deletedOnDisk: true,
+                    },
+                  },
+                };
+              });
+              return false;
+            }
+
+            let diskContent: string | null = null;
+            let diskSha256: string | null = saveRes.currentSha256 ?? null;
+            if (bridge.readNote !== undefined) {
+              try {
+                const diskRead = await bridge.readNote({
+                  vaultId,
+                  filePath: targetPath,
+                });
+                diskContent = diskRead.content;
+                diskSha256 = diskRead.sha256 ?? diskSha256;
+              } catch (readErr: unknown) {
+                if (isFileMissingError(readErr)) {
+                  set((prev) => {
+                    const existingBuf = prev.noteBuffersByPath[targetPath];
+                    return {
+                      recoveryError: sanitizeUserErrorMessage(
+                        { code: saveRes.code ?? "SAVE_CONFLICT" },
+                        prev.locale,
+                      ),
+                      noteBuffersByPath: {
+                        ...prev.noteBuffersByPath,
+                        [targetPath]: {
+                          text: existingBuf?.text ?? contentToSave,
+                          lastSavedText:
+                            existingBuf?.lastSavedText ?? contentToSave,
+                          dirty: existingBuf?.dirty ?? prev.noteDirty,
+                          bufferId: existingBuf?.bufferId ?? allocateBufferId(),
+                          ...(existingBuf?.lastSavedSha256 !== undefined
+                            ? { lastSavedSha256: existingBuf.lastSavedSha256 }
+                            : {}),
+                          deletedOnDisk: true,
+                        },
+                      },
+                    };
+                  });
+                  return false;
+                }
+              }
+            }
+
+            set((prev) => {
+              const existingBuf = prev.noteBuffersByPath[targetPath];
+              const resolvedText = existingBuf?.text ?? contentToSave;
+              const resolvedLastSaved =
+                existingBuf?.lastSavedText ??
+                (targetPath === prev.activeNotePath
+                  ? prev.lastSavedDocumentText
+                  : resolvedText);
+              return {
+                recoveryError: sanitizeUserErrorMessage(
+                  { code: saveRes.code ?? "SAVE_CONFLICT" },
+                  prev.locale,
+                ),
+                noteBuffersByPath: {
+                  ...prev.noteBuffersByPath,
+                  [targetPath]: {
+                    text: resolvedText,
+                    lastSavedText: resolvedLastSaved,
+                    dirty: existingBuf?.dirty ?? prev.noteDirty,
+                    bufferId: existingBuf?.bufferId ?? allocateBufferId(),
+                    ...(existingBuf?.lastSavedSha256 !== undefined
+                      ? { lastSavedSha256: existingBuf.lastSavedSha256 }
+                      : {}),
+                    externalConflict: {
+                      detectedAt: new Date().toISOString(),
+                      source: "save-conflict",
+                      diskExists: true,
+                      diskSha256,
+                      diskText: diskContent,
+                      showDiff:
+                        existingBuf?.externalConflict?.showDiff ?? false,
+                    },
+                  },
+                },
+              };
+            });
+            return false;
+          }
+          const nextSha256 =
+            saveRes?.sha256 ??
+            (contentToSave === targetEntry?.lastSavedText
+              ? expectedSha256
+              : undefined);
+          if (nextSha256 !== undefined) {
+            lastCompletedNoteSaveByPath.set(targetPath, {
+              sha256: nextSha256,
+              text: contentToSave,
+            });
+          }
+          reconcileNoteSaveSuccess(targetPath, contentToSave, nextSha256);
+          projectGraphAfterNoteSave();
+          return true;
+        }
+      } catch (err: unknown) {
+        set({
+          recoveryError: sanitizeUserErrorMessage(err, initialState.locale),
+        });
+        return false;
+      }
+    }
+
+    if (targetPath !== null) {
+      set((prev) => {
+        const matchingNode = findNodeByPathInTree(
+          prev.explorerSources,
+          targetPath,
+        );
+        const nodeId =
+          matchingNode?.id ??
+          (targetPath === prev.activeNotePath
+            ? prev.activeExplorerNodeId
+            : null);
+        const existing = prev.noteBuffersByPath[targetPath];
+        const isActive = prev.activeNotePath === targetPath;
+        const currentText =
+          existing?.text ??
+          (isActive ? prev.activeDocumentText : contentToSave);
+        const hasNewerEdits = currentText !== contentToSave;
+        return {
+          recoveryError: null,
+          noteBuffersByPath: {
+            ...prev.noteBuffersByPath,
+            [targetPath]: {
+              text: currentText,
+              lastSavedText: contentToSave,
+              dirty: hasNewerEdits,
+              bufferId: existing?.bufferId ?? allocateBufferId(),
+              ...(existing?.lastSavedSha256 !== undefined &&
+              contentToSave === existing.lastSavedText
+                ? { lastSavedSha256: existing.lastSavedSha256 }
+                : {}),
+            },
+          },
+          ...(isActive
+            ? {
+                activeDocumentText: currentText,
+                lastSavedDocumentText: contentToSave,
+                noteDirty: hasNewerEdits,
+              }
+            : {}),
+          noteSaveNotice: getWorkbenchTranslations(prev.locale)
+            .headerSavedBadge,
+          ...(nodeId !== null
+            ? {
+                explorerSources: updateNodeTextInTree(
+                  prev.explorerSources,
+                  nodeId,
+                  currentText,
+                ),
+              }
+            : {}),
+        };
+      });
+      return true;
+    }
+
+    set((prev) => {
+      const currentText = prev.activeDocumentText;
+      const hasNewerEdits = currentText !== contentToSave;
+      return {
+        recoveryError: null,
+        lastSavedDocumentText: contentToSave,
+        noteDirty: hasNewerEdits,
+        noteSaveNotice: getWorkbenchTranslations(prev.locale).headerSavedBadge,
+        ...(prev.activeExplorerNodeId !== null
+          ? {
+              explorerSources: updateNodeTextInTree(
+                prev.explorerSources,
+                prev.activeExplorerNodeId,
+                currentText,
+              ),
+            }
+          : {}),
+      };
+    });
+    return true;
+  };
+
+  const startNoteSavePass = (
+    targetPath: string,
+    queue: NoteSaveQueueEntry,
+    contentSnapshot: string,
+  ): Promise<boolean> => {
+    queue.runningContent = contentSnapshot;
+    updateSavingNoteFromQueues();
+    const passPromise = (async (): Promise<boolean> => {
+      try {
+        return await executeNoteSavePass(targetPath);
+      } finally {
+        queue.running = null;
+        queue.runningContent = null;
+        const pending = queue.pending;
+        if (pending !== null) {
+          queue.pending = null;
+          const nextContent = resolveNoteSaveContent(
+            get(),
+            targetPath,
+            targetPath,
+          );
+          const nextPass = startNoteSavePass(targetPath, queue, nextContent);
+          void nextPass.then(
+            (result) => pending.resolve(result),
+            () => pending.resolve(false),
+          );
+        } else if (noteSaveQueues.get(targetPath) === queue) {
+          noteSaveQueues.delete(targetPath);
+        }
+        updateSavingNoteFromQueues();
+      }
+    })();
+    queue.running = passPromise;
+    return passPromise;
+  };
+
+  const requestQueuedNoteSave = (targetPath: string): Promise<boolean> => {
+    const contentSnapshot = resolveNoteSaveContent(
+      get(),
+      targetPath,
+      targetPath,
+    );
+    let queue = noteSaveQueues.get(targetPath);
+    if (queue === undefined) {
+      queue = {
+        running: null,
+        runningContent: null,
+        pending: null,
+      };
+      noteSaveQueues.set(targetPath, queue);
+    }
+    if (queue.running !== null) {
+      if (queue.pending !== null) {
+        return queue.pending.promise;
+      }
+      if (queue.runningContent === contentSnapshot) {
+        return queue.running;
+      }
+      let resolvePending!: (result: boolean) => void;
+      const pendingPromise = new Promise<boolean>((resolve) => {
+        resolvePending = resolve;
+      });
+      queue.pending = {
+        promise: pendingPromise,
+        resolve: resolvePending,
+      };
+      return pendingPromise;
+    }
+    return startNoteSavePass(targetPath, queue, contentSnapshot);
+  };
+
   return createStore<WorkbenchState>((setFn, getFn) => {
     set = setFn;
     get = getFn;
@@ -5269,239 +5717,15 @@ export function createWorkbenchStore(
         ) {
           return false;
         }
-        const contentToSave =
-          targetEntry?.text ??
-          (targetPath === state.activeNotePath || notePath === undefined
-            ? state.activeDocumentText
-            : ((targetPath !== null
-                ? findNodeByPathInTree(state.explorerSources, targetPath)
-                    ?.documentText
-                : undefined) ?? state.activeDocumentText));
-
-        const bridge = getKveriaBridge();
-        set({ savingNote: true });
-        if (
-          bridge?.saveNote !== undefined &&
-          state.activeVault !== null &&
-          targetPath !== null
-        ) {
+        if (targetPath === null) {
+          set({ savingNote: true });
           try {
-            const expectedSha256 = targetEntry?.lastSavedSha256;
-            const saveRes = await bridge.saveNote({
-              vaultId: state.activeVault.id,
-              filePath: targetPath,
-              content: contentToSave,
-              ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
-              reconcile: true,
-            });
-            if (saveRes?.conflict === true || saveRes?.ok === false) {
-              if (
-                saveRes.diskExists === false ||
-                saveRes.reason === "file_missing"
-              ) {
-                set((prev) => {
-                  const existingBuf = prev.noteBuffersByPath[targetPath];
-                  const resolvedText = existingBuf?.text ?? contentToSave;
-                  const resolvedLastSaved =
-                    existingBuf?.lastSavedText ??
-                    (targetPath === prev.activeNotePath
-                      ? prev.lastSavedDocumentText
-                      : resolvedText);
-                  return {
-                    savingNote: false,
-                    recoveryError: sanitizeUserErrorMessage(
-                      { code: saveRes.code ?? "SAVE_CONFLICT" },
-                      prev.locale,
-                    ),
-                    noteBuffersByPath: {
-                      ...prev.noteBuffersByPath,
-                      [targetPath]: {
-                        text: resolvedText,
-                        lastSavedText: resolvedLastSaved,
-                        dirty: existingBuf?.dirty ?? prev.noteDirty,
-                        bufferId: existingBuf?.bufferId ?? allocateBufferId(),
-                        ...(existingBuf?.lastSavedSha256 !== undefined
-                          ? { lastSavedSha256: existingBuf.lastSavedSha256 }
-                          : {}),
-                        deletedOnDisk: true,
-                      },
-                    },
-                  };
-                });
-                return false;
-              }
-
-              let diskContent: string | null = null;
-              let diskSha256: string | null = saveRes.currentSha256 ?? null;
-              if (bridge.readNote !== undefined) {
-                try {
-                  const diskRead = await bridge.readNote({
-                    vaultId: state.activeVault.id,
-                    filePath: targetPath,
-                  });
-                  diskContent = diskRead.content;
-                  diskSha256 = diskRead.sha256 ?? diskSha256;
-                } catch (readErr: unknown) {
-                  if (isFileMissingError(readErr)) {
-                    set((prev) => {
-                      const existingBuf = prev.noteBuffersByPath[targetPath];
-                      return {
-                        savingNote: false,
-                        recoveryError: sanitizeUserErrorMessage(
-                          { code: saveRes.code ?? "SAVE_CONFLICT" },
-                          prev.locale,
-                        ),
-                        noteBuffersByPath: {
-                          ...prev.noteBuffersByPath,
-                          [targetPath]: {
-                            text: existingBuf?.text ?? contentToSave,
-                            lastSavedText:
-                              existingBuf?.lastSavedText ?? contentToSave,
-                            dirty: existingBuf?.dirty ?? prev.noteDirty,
-                            bufferId:
-                              existingBuf?.bufferId ?? allocateBufferId(),
-                            ...(existingBuf?.lastSavedSha256 !== undefined
-                              ? { lastSavedSha256: existingBuf.lastSavedSha256 }
-                              : {}),
-                            deletedOnDisk: true,
-                          },
-                        },
-                      };
-                    });
-                    return false;
-                  }
-                }
-              }
-
-              set((prev) => {
-                const existingBuf = prev.noteBuffersByPath[targetPath];
-                const resolvedText = existingBuf?.text ?? contentToSave;
-                const resolvedLastSaved =
-                  existingBuf?.lastSavedText ??
-                  (targetPath === prev.activeNotePath
-                    ? prev.lastSavedDocumentText
-                    : resolvedText);
-                return {
-                  savingNote: false,
-                  recoveryError: sanitizeUserErrorMessage(
-                    { code: saveRes.code ?? "SAVE_CONFLICT" },
-                    prev.locale,
-                  ),
-                  noteBuffersByPath: {
-                    ...prev.noteBuffersByPath,
-                    [targetPath]: {
-                      text: resolvedText,
-                      lastSavedText: resolvedLastSaved,
-                      dirty: existingBuf?.dirty ?? prev.noteDirty,
-                      bufferId: existingBuf?.bufferId ?? allocateBufferId(),
-                      ...(existingBuf?.lastSavedSha256 !== undefined
-                        ? { lastSavedSha256: existingBuf.lastSavedSha256 }
-                        : {}),
-                      externalConflict: {
-                        detectedAt: new Date().toISOString(),
-                        source: "save-conflict",
-                        diskExists: true,
-                        diskSha256,
-                        diskText: diskContent,
-                        showDiff:
-                          existingBuf?.externalConflict?.showDiff ?? false,
-                      },
-                    },
-                  },
-                };
-              });
-              return false;
-            }
-            const nextSha256 =
-              saveRes?.sha256 ??
-              (contentToSave === targetEntry?.lastSavedText
-                ? expectedSha256
-                : undefined);
-            set((prev) => ({
-              savingNote: false,
-              noteBuffersByPath: {
-                ...prev.noteBuffersByPath,
-                [targetPath]: {
-                  text: contentToSave,
-                  lastSavedText: contentToSave,
-                  dirty: false,
-                  bufferId:
-                    prev.noteBuffersByPath[targetPath]?.bufferId ??
-                    allocateBufferId(),
-                  ...(nextSha256 !== undefined
-                    ? { lastSavedSha256: nextSha256 }
-                    : {}),
-                },
-              },
-              ...(prev.activeNotePath === targetPath
-                ? {
-                    activeDocumentText: contentToSave,
-                    lastSavedDocumentText: contentToSave,
-                    noteDirty: false,
-                  }
-                : {}),
-              noteSaveNotice: getWorkbenchTranslations(prev.locale)
-                .headerSavedBadge,
-            }));
-            if (
-              get().graphProjection !== null ||
-              get().activeTabId === "graph"
-            ) {
-              void get().projectVaultGraph();
-            }
-            return true;
-          } catch (err: unknown) {
-            set({
-              savingNote: false,
-              recoveryError: sanitizeUserErrorMessage(err, state.locale),
-            });
-            return false;
+            return await executeNoteSavePass(null);
+          } finally {
+            updateSavingNoteFromQueues();
           }
         }
-        set((prev) => {
-          const matchingNode =
-            targetPath !== null
-              ? findNodeByPathInTree(prev.explorerSources, targetPath)
-              : null;
-          const nodeId =
-            matchingNode?.id ??
-            (targetPath === prev.activeNotePath
-              ? prev.activeExplorerNodeId
-              : null);
-          return {
-            savingNote: false,
-            ...(targetPath !== null
-              ? {
-                  noteBuffersByPath: {
-                    ...prev.noteBuffersByPath,
-                    [targetPath]: {
-                      text: contentToSave,
-                      lastSavedText: contentToSave,
-                      dirty: false,
-                    },
-                  },
-                }
-              : {}),
-            ...(targetPath === prev.activeNotePath || targetPath === null
-              ? {
-                  lastSavedDocumentText: contentToSave,
-                  noteDirty: false,
-                }
-              : {}),
-            noteSaveNotice: getWorkbenchTranslations(prev.locale)
-              .headerSavedBadge,
-            ...(nodeId !== null
-              ? {
-                  explorerSources: updateNodeTextInTree(
-                    prev.explorerSources,
-                    nodeId,
-                    contentToSave,
-                  ),
-                }
-              : {}),
-          };
-        });
-        return true;
+        return requestQueuedNoteSave(targetPath);
       },
 
       saveActiveNote: async () => get().saveNoteForPath(get().activeNotePath),
