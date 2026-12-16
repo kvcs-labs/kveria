@@ -10,6 +10,7 @@ import {
 } from "@kveria/core";
 import { KveriaApp } from "../../apps/desktop/src/app.tsx";
 import { createWorkbenchStore } from "../../apps/desktop/src/store.ts";
+import { AgentChatPanel } from "../../apps/desktop/src/workbench/AgentChatPanel.tsx";
 import { resolveAgentProviderPresets } from "../../apps/desktop/src/workbench/agent-chat-helpers.ts";
 import { resolveActiveExtractionProvider } from "../../apps/desktop/src/workbench/l1-extraction-helpers.ts";
 import {
@@ -980,5 +981,75 @@ describe("AI Providers settings, validation, credentials, and active provider se
     );
     expect(html).toContain('data-testid="kveria-providers-airgap-notice"');
     expect(html).toContain("Cloud providers are blocked");
+  });
+
+  test("8. hydration syncs the persisted active profile provider into the empty default Agent Chat session while preserving explicit session overrides", async () => {
+    const localBinding: LlmProviderBinding = {
+      id: "local-llama",
+      kind: "builtin",
+      label: "Local llama.cpp",
+      modelId: "Qwen3-8B-Q4_K_M",
+      endpointUrl: "http://127.0.0.1:18080/v1",
+      credentialKeyRef: "kveria.provider.default.local-llama",
+    };
+    (globalThis as { window?: unknown }).window = {
+      kveria: {
+        getProfile: () =>
+          Promise.resolve({
+            isFirstLaunch: false,
+            paths: { profilesDir: "/tmp/profiles" },
+            profile: {
+              schemaVersion: 1,
+              id: "default",
+              locale: "en",
+              theme: "light",
+              vimPreviewEnabled: false,
+              recentVaultIds: [],
+              providers: [localBinding],
+              activeProviderId: "local-llama",
+              keymapOverrides: {},
+            },
+            activeVault: null,
+          }),
+      },
+    };
+
+    const store = createWorkbenchStore({ isFirstLaunch: true, locale: "en" });
+    await store.getState().hydrateFromBridge();
+    expect(store.getState().profile?.activeProviderId).toBe("local-llama");
+    expect(store.getState().agentSelectedProviderId).toBe("local-llama");
+    expect(store.getState().privacyCostSettings.agentRuntime).toBe("built-in");
+    const defaultSessionId = store.getState().activeAgentSessionId;
+    expect(defaultSessionId).toBe("sess-main");
+    const defaultSession =
+      store.getState().agentSessionStatesById[defaultSessionId]!;
+    expect(defaultSession.providerId).toBe("local-llama");
+    expect(defaultSession.model).toBe("Qwen3-8B-Q4_K_M");
+    expect(defaultSession.runtimeKind).toBe("built-in");
+    expect(defaultSession.providerCustomized).not.toBe(true);
+
+    const html = renderToStaticMarkup(
+      <AgentChatPanel state={store.getState()} />,
+    );
+    expect(html).toContain('<option value="local-llama" selected=""');
+    expect(html).toContain("Qwen3-8B-Q4_K_M");
+    expect(html).toContain('data-billing-kind="builtin-free"');
+    expect(html).toContain("$0.00 (Local / Intranet)");
+
+    // Explicit Agent Chat selection stays intact when the profile active provider is set again.
+    store.getState().selectAgentProvider("intranet-vllm", defaultSessionId);
+    expect(
+      store.getState().agentSessionStatesById[defaultSessionId]!.providerId,
+    ).toBe("intranet-vllm");
+    expect(await store.getState().selectActiveProvider("local-llama")).toBe(
+      true,
+    );
+    expect(store.getState().agentSelectedProviderId).toBe("local-llama");
+    expect(
+      store.getState().agentSessionStatesById[defaultSessionId]!.providerId,
+    ).toBe("intranet-vllm");
+    expect(
+      store.getState().agentSessionStatesById[defaultSessionId]!.model,
+    ).toBe("deepseek-v4-flash");
   });
 });

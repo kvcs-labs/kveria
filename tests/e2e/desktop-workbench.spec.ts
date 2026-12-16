@@ -48,6 +48,14 @@ interface AttachedErrorTracker {
   readonly pageErrors: string[];
 }
 
+interface RecordedProviderRunRequest {
+  readonly providerId?: string;
+  readonly model?: string;
+  readonly kind?: string;
+  readonly baseUrl?: string;
+  readonly sessionId?: string;
+}
+
 function attachErrorTracker(page: Page): AttachedErrorTracker {
   const consoleErrors: string[] = [];
   const pageErrors: string[] = [];
@@ -3933,6 +3941,170 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     expect(lastUpdate.providers).toEqual([]);
     expect(lastUpdate.activeProviderId).toBeNull();
 
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
+
+  test("KVR-0073 restores the persisted active profile provider into the default Agent Chat session after restart and sends runs with it", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page);
+    await page.addInitScript(() => {
+      const host = window as unknown as {
+        kveria?: Record<string, unknown>;
+        __kveriaProviderRunRequests?: RecordedProviderRunRequest[];
+      };
+      const bridge = host.kveria;
+      if (bridge === undefined) {
+        return;
+      }
+      const runRequests: RecordedProviderRunRequest[] = [];
+      host.__kveriaProviderRunRequests = runRequests;
+      const manifest = {
+        schemaVersion: 1,
+        id: "quickstart-vault",
+        name: "Quickstart Vault",
+        createdAt: "2026-12-16T00:00:00.000Z",
+        relocationHint: "prompt",
+        sources: [
+          {
+            id: "notes",
+            label: "Notes",
+            rootUri: "$KVERIA_VAULT_PATH/quickstart",
+            includeGlobs: ["**/*.md"],
+            excludeGlobs: [],
+          },
+        ],
+      };
+      bridge.getProfile = () =>
+        Promise.resolve({
+          isFirstLaunch: false,
+          paths: { profilesDir: "/config/profiles" },
+          profile: {
+            schemaVersion: 1,
+            id: "default",
+            locale: "en",
+            theme: "light",
+            vimPreviewEnabled: false,
+            recentVaultIds: ["quickstart-vault"],
+            providers: [
+              {
+                id: "local-llama",
+                kind: "builtin",
+                label: "Local llama.cpp",
+                modelId: "Qwen3-8B-Q4_K_M",
+                endpointUrl: "http://127.0.0.1:18080/v1",
+                credentialKeyRef: "kveria.provider.default.local-llama",
+              },
+            ],
+            activeProviderId: "local-llama",
+            keymapOverrides: {},
+          },
+          activeVault: {
+            manifest,
+            manifestPath: "/vault/quickstart/quickstart.vault.jsonc",
+          },
+        });
+      bridge.listAgentSessions = () =>
+        Promise.resolve({ vaultId: "quickstart-vault", sessions: [] });
+      bridge.startAgentRun = (request: {
+        readonly sessionId?: string;
+        readonly provider?: {
+          readonly id?: string;
+          readonly model?: string;
+          readonly kind?: string;
+          readonly baseUrl?: string;
+        };
+      }) => {
+        runRequests.push({
+          ...(request.provider?.id !== undefined
+            ? { providerId: request.provider.id }
+            : {}),
+          ...(request.provider?.model !== undefined
+            ? { model: request.provider.model }
+            : {}),
+          ...(request.provider?.kind !== undefined
+            ? { kind: request.provider.kind }
+            : {}),
+          ...(request.provider?.baseUrl !== undefined
+            ? { baseUrl: request.provider.baseUrl }
+            : {}),
+          ...(request.sessionId !== undefined
+            ? { sessionId: request.sessionId }
+            : {}),
+        });
+        return Promise.resolve({
+          runId: "run-provider-restart-1",
+          sessionId: request.sessionId ?? "sess-main",
+          vaultId: "quickstart-vault",
+          status: "running",
+          startedAt: "2026-12-16T00:00:00.000Z",
+        });
+      };
+    });
+
+    await page.goto("/");
+    await expect(
+      page.getByRole("dialog", { name: "Kveria First-Launch Setup" }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByTestId("kveria-explorer-vault-switcher"),
+    ).toContainText("Quickstart Vault");
+
+    await page.keyboard.press("Control+Shift+P");
+    const palette = page.getByTestId("kveria-command-palette");
+    await expect(palette).toBeVisible();
+    await palette.getByRole("searchbox").fill("Switch to Agent Multiplexer");
+    await page.keyboard.press("Enter");
+    const providerSelect = page.getByTestId("kveria-agent-provider-select");
+    await expect(providerSelect).toBeVisible();
+    await expect(providerSelect).toHaveValue("local-llama");
+    await expect(page.getByTestId("kveria-agent-runtime-select")).toHaveValue(
+      "built-in",
+    );
+    const billingBadge = page.getByTestId("kveria-agent-billing-badge");
+    await expect(billingBadge).toHaveAttribute(
+      "data-billing-kind",
+      "builtin-free",
+    );
+    await expect(billingBadge).toContainText("$0.00 (Local / Intranet)");
+    const selectedOptionText = await providerSelect
+      .locator("option:checked")
+      .textContent();
+    expect(selectedOptionText ?? "").toContain("Qwen3-8B-Q4_K_M");
+
+    await page
+      .getByTestId("kveria-agent-composer-input")
+      .fill("Hello from restored local llama provider");
+    await page.getByTestId("kveria-agent-send-button").click();
+    await expect
+      .poll(async () =>
+        page.evaluate(
+          () =>
+            (
+              window as unknown as {
+                readonly __kveriaProviderRunRequests?: readonly RecordedProviderRunRequest[];
+              }
+            ).__kveriaProviderRunRequests?.length ?? 0,
+        ),
+      )
+      .toBeGreaterThanOrEqual(1);
+    const runRequests = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            readonly __kveriaProviderRunRequests?: readonly RecordedProviderRunRequest[];
+          }
+        ).__kveriaProviderRunRequests ?? [],
+    );
+    expect(runRequests[0]).toEqual({
+      providerId: "local-llama",
+      model: "Qwen3-8B-Q4_K_M",
+      kind: "local",
+      baseUrl: "http://127.0.0.1:18080/v1",
+      sessionId: "sess-main",
+    });
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });
