@@ -41,6 +41,7 @@ interface RecordedBridgeState {
     readonly notePath?: string;
   }>;
   readonly windowActions: string[];
+  readonly externalUrls: string[];
 }
 
 interface AttachedErrorTracker {
@@ -107,6 +108,7 @@ async function installDeterministicKveriaBridge(
       credentialDeletes: [],
       popouts: [],
       windowActions: [],
+      externalUrls: [],
     };
 
     const storedCredentials = new Map<
@@ -124,6 +126,10 @@ async function installDeterministicKveriaBridge(
     >();
 
     const bridge = {
+      openExternalUrl(request: { readonly url: string }) {
+        mockLog.externalUrls.push(request.url);
+        return Promise.resolve({ opened: true });
+      },
       relocateVaultSource(request: {
         readonly vaultIdOrPath: string;
         readonly sourceRefId: string;
@@ -4684,6 +4690,41 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     expect(mockLog.credentialRequests).toEqual([]);
     expect(JSON.stringify(mockLog)).not.toContain(abandonedSecret);
     expect(JSON.stringify(mockLog)).not.toContain(abandonedEditSecret);
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
+
+  test("KVR-0082 intercepts external Markdown links in Reading Mode without navigating the renderer", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page);
+    await completeOnboardingToQuickstart(page);
+
+    await page.locator(".kveria-editor-viewport .cm-content").click();
+    await page.keyboard.insertText(
+      "\n\n# Link Safety\n\n[External Docs](https://example.com/docs)\n",
+    );
+    await page.getByTestId("kveria-notes-reading-toggle").click();
+
+    const readingView = page.getByTestId("kveria-streamdown-reading-view");
+    await expect(readingView).toBeVisible();
+    const externalLink = readingView
+      .locator("a.cm-kv-link")
+      .filter({ hasText: "External Docs" });
+    await expect(externalLink).toHaveAttribute(
+      "href",
+      "https://example.com/docs",
+    );
+
+    const urlBeforeClick = page.url();
+    await externalLink.click();
+    await expect(readingView).toBeVisible();
+    expect(page.url()).toBe(urlBeforeClick);
+
+    const mockLog = await readMockLog(page);
+    expect(mockLog.externalUrls).toEqual(["https://example.com/docs"]);
+    await expect(page.getByTestId("kveria-reading-exit-button")).toBeVisible();
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });

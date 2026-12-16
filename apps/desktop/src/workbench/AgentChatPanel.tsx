@@ -40,6 +40,7 @@ import {
   IconSparkles,
   IconTerminal,
 } from "./Icons.tsx";
+import { openExternalUrlSafely } from "./types.ts";
 import type {
   AgentChatCitationItem,
   AgentChatSessionState,
@@ -1175,6 +1176,7 @@ export function AgentChatPanel({
                     resolveImageUrl={(rawSrc) =>
                       state.resolveEditorImageUrl(null, rawSrc)
                     }
+                    onOpenExternalUrl={openExternalUrlSafely}
                   />
                 )}
 

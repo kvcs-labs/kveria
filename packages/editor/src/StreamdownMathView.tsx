@@ -1,4 +1,8 @@
-import { useMemo, type ReactNode } from "react";
+import {
+  useMemo,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
 import { emitSVG, layout } from "@vectojs/tex";
 import {
   isSafeEditorImageSrc,
@@ -24,6 +28,7 @@ export interface StreamdownMathViewProps {
   readonly showInlineTitle?: boolean;
   readonly className?: string;
   readonly resolveImageUrl?: EditorImageUrlResolver;
+  readonly onOpenExternalUrl?: (url: string) => void;
 }
 
 /** Result returned by `renderTexToSvgDataUrl`. */
@@ -44,6 +49,32 @@ const MATH_FENCE_LANGUAGES: ReadonlySet<string> = new Set([
   "latex",
   "tex",
 ]);
+
+const EXTERNAL_LINK_PROTOCOLS: ReadonlySet<string> = new Set([
+  "http:",
+  "https:",
+  "mailto:",
+]);
+
+function resolveExternalMarkdownHref(rawHref: string): string | null {
+  const trimmed = rawHref.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (!EXTERNAL_LINK_PROTOCOLS.has(parsed.protocol)) {
+    return null;
+  }
+  if (parsed.username.length > 0 || parsed.password.length > 0) {
+    return null;
+  }
+  return trimmed;
+}
 
 interface MdastNode {
   type: string;
@@ -437,6 +468,7 @@ export function StreamdownMathView({
   showInlineTitle = true,
   className = "",
   resolveImageUrl,
+  onOpenExternalUrl,
 }: StreamdownMathViewProps) {
   const t = getEditorTranslations(locale);
 
@@ -491,11 +523,32 @@ export function StreamdownMathView({
           </code>
         );
       },
-      a: ({ href, children }) => (
-        <a href={href} rel="noopener noreferrer" className="cm-kv-link">
-          {children}
-        </a>
-      ),
+      a: ({ href, children }) => {
+        const anchorHref = typeof href === "string" ? href : undefined;
+        const handleClick = (
+          event: ReactMouseEvent<HTMLAnchorElement>,
+        ): void => {
+          if (event.defaultPrevented || anchorHref === undefined) {
+            return;
+          }
+          const externalHref = resolveExternalMarkdownHref(anchorHref);
+          if (externalHref === null) {
+            return;
+          }
+          event.preventDefault();
+          onOpenExternalUrl?.(externalHref);
+        };
+        return (
+          <a
+            href={href}
+            rel="noopener noreferrer"
+            className="cm-kv-link"
+            onClick={handleClick}
+          >
+            {children}
+          </a>
+        );
+      },
       img: ({ src, alt, title }) => {
         const rawSrc = typeof src === "string" ? src : "";
         const resolved =
@@ -520,7 +573,7 @@ export function StreamdownMathView({
         <blockquote className="cm-kv-quote my-3">{children}</blockquote>
       ),
     }),
-    [theme, t.editorMathRenderError, resolveImageUrl],
+    [theme, t.editorMathRenderError, resolveImageUrl, onOpenExternalUrl],
   );
 
   const remarkPlugins = useMemo(

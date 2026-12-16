@@ -214,6 +214,16 @@ export class IpcProtocolError extends Error {
   }
 }
 
+/** Request payload accepted by `kveria:app:openExternal`. */
+export interface AppOpenExternalRequest {
+  readonly url: string;
+}
+
+/** Response returned by `kveria:app:openExternal`. */
+export interface AppOpenExternalResult {
+  readonly opened: boolean;
+}
+
 /** Response returned by `kveria:paths:resolve`. */
 export interface PathsResolveResult {
   readonly paths: KveriaPaths;
@@ -4722,6 +4732,62 @@ export function validateAppGetGpuStatusRequest(payload: unknown): void {
       channel,
     );
   }
+}
+
+const EXTERNAL_URL_SCHEMES: ReadonlySet<string> = new Set([
+  "http:",
+  "https:",
+  "mailto:",
+]);
+
+/**
+ * Validates payload for `kveria:app:openExternal`. Only absolute `http:`,
+ * `https:`, and `mailto:` URLs without embedded credentials or control bytes
+ * are accepted so Markdown links cannot launch local files or script URLs.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `AppOpenExternalRequest` with a trimmed safe URL.
+ * @throws {IpcProtocolError} If the URL is missing, malformed, or uses a disallowed scheme.
+ */
+export function validateAppOpenExternalRequest(
+  payload: unknown,
+): AppOpenExternalRequest {
+  const channel = IPC_CHANNELS.appOpenExternal;
+  const record = assertPlainObject(payload, channel);
+  const rawUrl = requireNonEmptyString(record, "url", channel);
+  if (rawUrl.length > 4096) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "url must not exceed 4096 characters.",
+      channel,
+    );
+  }
+  const trimmed = rawUrl.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "url must be a valid absolute URL.",
+      channel,
+    );
+  }
+  if (!EXTERNAL_URL_SCHEMES.has(parsed.protocol)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Unsupported external URL scheme: "${parsed.protocol}".`,
+      channel,
+    );
+  }
+  if (parsed.username.length > 0 || parsed.password.length > 0) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "url must not contain embedded userinfo credentials.",
+      channel,
+    );
+  }
+  return { url: trimmed };
 }
 
 const VALID_POPOUT_PANELS: ReadonlySet<string> = new Set([

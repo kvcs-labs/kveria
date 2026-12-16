@@ -216,7 +216,7 @@ export {
   renderGrepLineHighlight,
   renderHighlightedPositions,
 } from "./fuzzy-highlight.tsx";
-export { getKveriaBridge } from "./types.ts";
+export { getKveriaBridge, openExternalUrlSafely } from "./types.ts";
 export type {
   AgentChatApprovalDecision,
   AgentChatApprovalItem,

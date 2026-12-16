@@ -11,6 +11,8 @@ import type {
   AgentRunnerStreamEvent,
   AgentStartRunRequest,
   AgentStartRunResult,
+  AppOpenExternalRequest,
+  AppOpenExternalResult,
   CompleteOnboardingDiskInput,
   CompleteOnboardingDiskResult,
   ContextInspectSessionRequest,
@@ -257,6 +259,9 @@ export interface KveriaPreloadApi {
     request: PluginRenderFileViewerRequest,
   ): Promise<PluginRenderFileViewerResult>;
   openDialogPath(request: DialogOpenPathRequest): Promise<DialogOpenPathResult>;
+  openExternalUrl(
+    request: AppOpenExternalRequest,
+  ): Promise<AppOpenExternalResult>;
   getProfile(request?: ProfileGetRequest): Promise<ProfileGetResult>;
   updateProfile(request: ProfileUpdateRequest): Promise<ProfileUpdateResult>;
   storeCredential(
@@ -547,6 +552,11 @@ export function createKveriaPreloadApi(
       ),
     openDialogPath: (request) =>
       invokeChannel<DialogOpenPathResult>(IPC_CHANNELS.dialogOpenPath, request),
+    openExternalUrl: (request) =>
+      invokeChannel<AppOpenExternalResult>(
+        IPC_CHANNELS.appOpenExternal,
+        request,
+      ),
     getProfile: (request) =>
       invokeChannel<ProfileGetResult>(IPC_CHANNELS.profileGet, request),
     updateProfile: (request) =>

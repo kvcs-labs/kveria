@@ -57,6 +57,7 @@ export const IPC_CHANNELS = {
   ptyClose: "kveria:pty:close",
   ptySetApproval: "kveria:pty:setApproval",
   appGetGpuStatus: "kveria:app:getGpuStatus",
+  appOpenExternal: "kveria:app:openExternal",
   windowPopoutPanel: "kveria:window:popoutPanel",
   windowDockBackPanel: "kveria:window:dockBackPanel",
   windowMinimize: "kveria:window:minimize",
