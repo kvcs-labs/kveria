@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { lookup as dnsLookupResolve } from "node:dns/promises";
 import {
   closeSync,
   constants as fsConstants,
@@ -322,11 +323,15 @@ import {
   ELECTRON_SANDBOX_WEB_PREFERENCES,
 } from "./security.ts";
 import {
+  classifyOutboundHostname,
   createCredentialVault,
   createHostScopedFetch,
+  createScopedStandardFetch,
   CredentialVaultError,
   type CredentialVault,
+  type DnsLookupFn,
   type SafeStorageAdapter,
+  type ScopedFetchTransport,
 } from "./security/index.ts";
 import {
   createXdgPersistenceStore,
@@ -341,6 +346,50 @@ async function loadNodePdfJs(): Promise<PdfJsModuleLike> {
 }
 
 const ELECTRON_SPECIFIER: string = "electron";
+
+/**
+ * Resolves DNS A/AAAA records for a hostname before outbound provider transport
+ * so the scoped network broker can block DNS-rebinding to wrapped IP literals.
+ *
+ * @param hostname DNS hostname to resolve.
+ * @returns All resolved IPv4/IPv6 address strings.
+ */
+const defaultScopedDnsLookup: DnsLookupFn = async (hostname) => {
+  const records = await dnsLookupResolve(hostname, { all: true });
+  return records.map((record) => record.address);
+};
+
+/**
+ * Normalizes string, `URL`, or `Request` standard-fetch inputs into a URL plus
+ * optional `RequestInit` without altering the credential-handle call shape.
+ *
+ * @param input Standard fetch URL string, `URL`, or `Request` descriptor.
+ * @param init Optional request overrides.
+ * @returns Normalized URL string and merged request init.
+ */
+function normalizeStandardFetchRequest(
+  input: string | URL | Request,
+  init?: RequestInit,
+): { readonly url: string; readonly init?: RequestInit } {
+  if (typeof input === "string") {
+    return init !== undefined ? { url: input, init } : { url: input };
+  }
+  if (input instanceof URL) {
+    const url = input.href;
+    return init !== undefined ? { url, init } : { url };
+  }
+  const request = input;
+  const merged: RequestInit = {
+    method: request.method,
+    headers: request.headers,
+    ...(request.body !== null ? { body: request.body } : {}),
+    signal: request.signal,
+    redirect: request.redirect,
+    ...init,
+  };
+  return { url: request.url, init: merged };
+}
+
 const IGNORED_SCAN_DIRS: ReadonlySet<string> = new Set([
   ".git",
   "node_modules",
@@ -583,6 +632,10 @@ export interface KveriaMainHostOptions {
   readonly pluginOptions?: KveriaMainHostPluginOptions;
   readonly credentialVault?: CredentialVault;
   readonly safeStorage?: SafeStorageAdapter;
+  /** Optional DNS resolver override for deterministic SSRF tests. */
+  readonly dnsLookup?: DnsLookupFn;
+  /** Optional outbound transport override for deterministic provider transport tests. */
+  readonly scopedFetchTransport?: ScopedFetchTransport;
 }
 
 /** Resolver returning the sender `BrowserWindow` for window control IPC handlers. */
@@ -886,15 +939,69 @@ function resolveDesktopExtractionProvider(
 
 function resolveDesktopProviderAirGapped(
   profile: ProfileConfig | null,
-  requestProvider: AgentProviderConfig | undefined,
 ): boolean {
-  if (profile?.airGapped === true) {
-    return true;
+  return profile?.airGapped === true;
+}
+
+/**
+ * Validates a provider destination against SSRF and Air-Gapped network policy
+ * at the IPC/start boundary before any network transport or credential attach.
+ *
+ * @param provider Provider configuration to validate.
+ * @param airGapped Whether the active profile has Air-Gapped mode enabled.
+ * @param channel Originating IPC channel for structured error reporting.
+ * @throws {IpcProtocolError} With `AIR_GAP_BLOCKED` for Air-Gap denials or `INVALID_PAYLOAD` for restricted destinations.
+ */
+function assertDesktopProviderDestinationPolicy(
+  provider: AgentProviderConfig,
+  airGapped: boolean,
+  channel: string,
+): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(provider.baseUrl.trim());
+  } catch {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Provider "${provider.id}" baseUrl is not a valid HTTP(S) URL.`,
+      channel,
+    );
   }
-  if (requestProvider !== undefined) {
-    return false;
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Provider "${provider.id}" baseUrl must use http: or https: scheme.`,
+      channel,
+    );
   }
-  return false;
+  if (parsed.username !== "" || parsed.password !== "") {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Provider "${provider.id}" baseUrl must not contain embedded userinfo credentials.`,
+      channel,
+    );
+  }
+  const category = classifyOutboundHostname(parsed.hostname);
+  const endpointTier = classifyProviderEndpointTier(provider.baseUrl);
+  if (
+    airGapped &&
+    (provider.kind === "cloud" ||
+      endpointTier === "cloud" ||
+      category !== "loopback")
+  ) {
+    throw new IpcProtocolError(
+      "AIR_GAP_BLOCKED",
+      `Provider "${provider.id}" destination is blocked while Air-Gapped mode is active.`,
+      channel,
+    );
+  }
+  if (category === "link-local") {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Provider "${provider.id}" baseUrl must not target a link-local, metadata, or unspecified destination.`,
+      channel,
+    );
+  }
 }
 
 function resolveExtractionScopeItemPaths(
@@ -1563,15 +1670,32 @@ export function createKveriaMainHost(
         ? { safeStorage: options.safeStorage }
         : {}),
     });
+  const scopedFetchDnsLookup = options.dnsLookup ?? defaultScopedDnsLookup;
   const scopedNetworkAllow: string[] = ["127.0.0.1", "localhost"];
+  const hostScopedFetchPolicy = { allowInsecureHttp: true, airGapped: false };
   const hostScopedFetch = createHostScopedFetch({
     vault: credentialVault,
     networkAllow: scopedNetworkAllow,
-    policy: { allowInsecureHttp: true },
+    policy: hostScopedFetchPolicy,
+    dnsLookup: scopedFetchDnsLookup,
+    ...(options.scopedFetchTransport !== undefined
+      ? { transport: options.scopedFetchTransport }
+      : {}),
+  });
+  const scopedStandardFetch = createScopedStandardFetch({
+    networkAllow: scopedNetworkAllow,
+    policy: hostScopedFetchPolicy,
+    dnsLookup: scopedFetchDnsLookup,
+    ...(options.scopedFetchTransport !== undefined
+      ? { transport: options.scopedFetchTransport }
+      : {}),
   });
   const refreshScopedNetworkAllow = (
     extraProvider?: AgentProviderConfig,
   ): void => {
+    const profile = readSafeProfileForPlugins("default");
+    const airGapped = profile?.airGapped === true;
+    hostScopedFetchPolicy.airGapped = airGapped;
     const hosts = new Set<string>(["127.0.0.1", "localhost"]);
     const addHost = (endpointUrl: string | undefined): void => {
       if (endpointUrl === undefined) {
@@ -1579,31 +1703,65 @@ export function createKveriaMainHost(
       }
       try {
         const parsed = new URL(endpointUrl.trim());
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          return;
+        }
+        if (parsed.username !== "" || parsed.password !== "") {
+          return;
+        }
         const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-        if (host.length > 0 && !host.includes(":")) {
+        if (host.length === 0) {
+          return;
+        }
+        const category = classifyOutboundHostname(host);
+        if (category === "link-local") {
+          return;
+        }
+        if (airGapped && category !== "loopback") {
+          return;
+        }
+        if (!host.includes(":")) {
           hosts.add(host);
         }
       } catch {
         // Invalid URLs never enter the allowlist.
       }
     };
-    const profile = readSafeProfileForPlugins("default");
     for (const binding of profile?.providers ?? []) {
       addHost(binding.endpointUrl);
     }
     addHost(extraProvider?.baseUrl);
     scopedNetworkAllow.splice(0, scopedNetworkAllow.length, ...hosts);
   };
+  const syncScopedAirGapPolicy = (): void => {
+    hostScopedFetchPolicy.airGapped =
+      readSafeProfileForPlugins("default")?.airGapped === true;
+  };
+  refreshScopedNetworkAllow();
   const credentialAwareFetch = ((
-    first: string | Parameters<typeof hostScopedFetch>[0],
+    first: string | URL | Request | Parameters<typeof hostScopedFetch>[0],
     second?: string | RequestInit,
     third?: RequestInit,
   ): Promise<Response> => {
-    if (typeof first === "string") {
-      return fetch(first, second as RequestInit | undefined);
+    syncScopedAirGapPolicy();
+    if (
+      typeof first === "string" ||
+      first instanceof URL ||
+      (typeof Request !== "undefined" && first instanceof Request)
+    ) {
+      const normalized = normalizeStandardFetchRequest(
+        first,
+        second as RequestInit | undefined,
+      );
+      return scopedStandardFetch(normalized.url, normalized.init);
     }
-    refreshScopedNetworkAllow();
-    return hostScopedFetch(first, second as string, third);
+    const url = typeof second === "string" ? second : "";
+    const init = typeof second === "string" ? third : second;
+    return hostScopedFetch(
+      first as Parameters<typeof hostScopedFetch>[0],
+      url,
+      init,
+    );
   }) as AgentFetchFn;
   const attachProviderCredentialHandle = (
     provider: AgentProviderConfig | undefined,
@@ -5951,7 +6109,7 @@ export function createKveriaMainHost(
   } => {
     const profile = readSafeProfileForPlugins("default");
     const resolved = resolveDesktopExtractionProvider(profile, requestProvider);
-    const airGapped = resolveDesktopProviderAirGapped(profile, requestProvider);
+    const airGapped = resolveDesktopProviderAirGapped(profile);
     if (resolved.provider.pluginId !== undefined) {
       throw new IpcProtocolError(
         "INVALID_PAYLOAD",
@@ -5959,13 +6117,11 @@ export function createKveriaMainHost(
         channel,
       );
     }
-    if (airGapped && resolved.provider.kind === "cloud") {
-      throw new IpcProtocolError(
-        "AIR_GAP_BLOCKED",
-        `Cloud provider "${resolved.provider.id}" is blocked while Air-Gapped mode is active.`,
-        channel,
-      );
-    }
+    assertDesktopProviderDestinationPolicy(
+      resolved.provider,
+      airGapped,
+      channel,
+    );
     refreshScopedNetworkAllow(resolved.provider);
     const providerWithCredentials = attachProviderCredentialHandle(
       resolved.provider,
@@ -6000,7 +6156,8 @@ export function createKveriaMainHost(
     payload?: unknown,
   ): Promise<VaultExtractPlanResponse> => {
     const channel = IPC_CHANNELS.vaultExtractPlan;
-    const req = validateVaultExtractPlanRequest(payload);
+    const airGapped = readSafeProfileForPlugins("default")?.airGapped === true;
+    const req = validateVaultExtractPlanRequest(payload, { airGapped });
     const manifest = resolveScopedVaultManifest(req.vaultId, channel);
     validateExtractionScopeSources(manifest, req.scope, channel);
     const vaultBaseDir = resolveExtractionVaultBaseDir(manifest);
@@ -6041,7 +6198,8 @@ export function createKveriaMainHost(
     payload?: unknown,
   ): Promise<VaultExtractRunResponse> => {
     const channel = IPC_CHANNELS.vaultExtractRun;
-    const req = validateVaultExtractRunRequest(payload);
+    const airGapped = readSafeProfileForPlugins("default")?.airGapped === true;
+    const req = validateVaultExtractRunRequest(payload, { airGapped });
     const manifest = resolveScopedVaultManifest(req.vaultId, channel);
     validateExtractionScopeSources(manifest, req.scope, channel);
     const vaultBaseDir = resolveExtractionVaultBaseDir(manifest);
@@ -7094,7 +7252,21 @@ export function createKveriaMainHost(
     payload?: unknown,
   ): Promise<AgentStartRunResult> => {
     const channel = IPC_CHANNELS.agentStartRun;
-    const req = validateAgentStartRunRequest(payload);
+    const profile = readSafeProfileForPlugins("default");
+    const airGapped = resolveDesktopProviderAirGapped(profile);
+    const req = validateAgentStartRunRequest(payload, { airGapped });
+    const profileProvider =
+      req.provider === undefined && req.runtimeKind !== "acp"
+        ? resolveDesktopExtractionProvider(profile, undefined)
+        : undefined;
+    const providerToValidate = req.provider ?? profileProvider?.provider;
+    if (providerToValidate !== undefined) {
+      assertDesktopProviderDestinationPolicy(
+        providerToValidate,
+        airGapped,
+        channel,
+      );
+    }
     refreshScopedNetworkAllow(req.provider);
     const provider = attachProviderCredentialHandle(req.provider, channel);
     const enrichedReq =

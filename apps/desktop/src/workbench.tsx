@@ -85,6 +85,7 @@ import {
   getKveriaBridge,
   getWorkbenchTranslations,
   openExternalUrlSafely,
+  resolveActiveExtractionProvider,
   resolvePluginViewerTarget,
   type CommandPaletteActionItem,
   type VaultExplorerNode,
@@ -354,6 +355,30 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
       unsubDockBack?.();
     };
   }, []);
+
+  const l1ExtractionAirGapBlocked = useMemo(() => {
+    if (!state.privacyCostSettings.airGapped) {
+      return null;
+    }
+    try {
+      const { preset } = resolveActiveExtractionProvider(
+        state.profile,
+        state.activePluginContributions,
+        state.agentSelectedProviderId,
+        true,
+      );
+      return preset.kind === "cloud"
+        ? { blocked: true as const, provider: preset.label }
+        : null;
+    } catch {
+      return null;
+    }
+  }, [
+    state.privacyCostSettings.airGapped,
+    state.profile,
+    state.activePluginContributions,
+    state.agentSelectedProviderId,
+  ]);
 
   const resolvedBindings = useMemo(() => {
     try {
@@ -2740,6 +2765,10 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         running={state.l1ExtractRunning}
         error={state.l1ExtractPlanError ?? state.l1ExtractError}
         providerConfigured={state.l1ExtractProviderConfigured}
+        airGapBlocked={l1ExtractionAirGapBlocked !== null}
+        {...(l1ExtractionAirGapBlocked !== null
+          ? { airGapBlockedProvider: l1ExtractionAirGapBlocked.provider }
+          : {})}
         autoExtractLocalOnly={state.l1AutoExtractLocalOnly}
         onAutoExtractLocalOnlyChange={(enabled) =>
           state.setL1AutoExtractLocalOnly(enabled)

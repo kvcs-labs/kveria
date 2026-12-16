@@ -728,8 +728,26 @@ export function resolveAgentProviderPresets(
 }
 
 /**
+ * Returns whether a provider preset is blocked under Air-Gapped mode. Cloud
+ * provider kinds are never rewritten to local; callers must surface a localized
+ * blocked state and the host rejects the run with `AIR_GAP_BLOCKED`.
+ *
+ * @param preset Selected provider preset.
+ * @param airGapped Whether Air-Gapped lockout is active.
+ * @returns `true` when the preset is a cloud provider under Air-Gapped mode.
+ */
+export function isAgentProviderPresetBlockedByAirGap(
+  preset: AgentProviderPreset,
+  airGapped: boolean,
+): boolean {
+  return airGapped && preset.kind === "cloud";
+}
+
+/**
  * Resolves a browser-safe `AgentProviderConfig` payload suitable for passing to
- * `kveria:agent:startRun` without embedding raw credentials.
+ * `kveria:agent:startRun` without embedding raw credentials. Provider `kind` is
+ * preserved truthfully even under Air-Gapped mode so main-process enforcement
+ * can reject cloud providers with `AIR_GAP_BLOCKED`.
  *
  * @param preset Selected provider preset.
  * @param airGapped Whether Air-Gapped lockout is active.
@@ -739,8 +757,8 @@ export function buildAgentProviderConfigFromPreset(
   preset: AgentProviderPreset,
   airGapped: boolean,
 ): AgentProviderConfig {
-  const effectiveKind =
-    airGapped && preset.kind === "cloud" ? "local" : preset.kind;
+  void airGapped;
+  const effectiveKind = preset.kind;
   return {
     id: preset.id,
     kind: effectiveKind,
@@ -813,8 +831,20 @@ export function estimateComposerCost(
     };
   }
 
-  const isLocalFree =
-    airGapped || preset.isLocalFree || preset.kind !== "cloud";
+  if (airGapped && preset.kind === "cloud") {
+    return {
+      tier: "confirmation-required",
+      billingMode: "api",
+      displayBadge:
+        locale === "zh-CN" ? "离线隔离已阻止" : "Blocked by Air-Gapped",
+      estimatedInputTokens,
+      estimatedOutputTokens,
+      estimatedMinUsd: 0,
+      estimatedWorstCaseUsd: 0,
+    };
+  }
+
+  const isLocalFree = preset.isLocalFree || preset.kind !== "cloud";
 
   if (isLocalFree) {
     return {

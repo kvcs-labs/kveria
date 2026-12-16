@@ -632,6 +632,7 @@ export interface WorkbenchTranslationCatalog {
   readonly l1ExtractRunningLabel: string;
   readonly l1ExtractEmptyPlanNote: string;
   readonly l1ExtractNoProviderNote: string;
+  readonly l1ExtractAirGapBlocked: string;
   readonly l1ExtractScopeVaultLabel: string;
   readonly l1ExtractScopeQueryHitsLabel: string;
   readonly l1ExtractPromptTitleFormat: string;
@@ -883,6 +884,7 @@ export interface WorkbenchTranslationCatalog {
   readonly statusLocalMode: string;
   readonly agentChatTitle: string;
   readonly agentProviderLabel: string;
+  readonly agentAirGapProviderBlocked: string;
   readonly agentSessionLabel: string;
   readonly agentNewSessionButton: string;
   readonly agentForkSessionButton: string;
@@ -1684,6 +1686,8 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
       "No eligible documents are pending extraction in this scope.",
     l1ExtractNoProviderNote:
       "No LLM provider is configured. Configure a provider before running paid extraction.",
+    l1ExtractAirGapBlocked:
+      'Cloud provider "{provider}" is blocked while Air-Gapped mode is active. Select a local or intranet provider to run L1 extraction.',
     l1ExtractScopeVaultLabel: "Entire Vault",
     l1ExtractScopeQueryHitsLabel: "{count} query hit documents",
     l1ExtractPromptTitleFormat:
@@ -1962,6 +1966,8 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     statusLocalMode: "Local",
     agentChatTitle: "Agent Chat",
     agentProviderLabel: "Provider",
+    agentAirGapProviderBlocked:
+      'Cloud provider "{provider}" is blocked while Air-Gapped mode is active. Select a local or intranet provider to continue.',
     agentSessionLabel: "Session",
     agentNewSessionButton: "New Session",
     agentForkSessionButton: "Fork",
@@ -2736,6 +2742,8 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     l1ExtractRunningLabel: "抽取中...",
     l1ExtractEmptyPlanNote: "当前范围内没有待抽取的可抽取文档。",
     l1ExtractNoProviderNote: "尚未配置 LLM 提供方，请先配置后再运行付费抽取。",
+    l1ExtractAirGapBlocked:
+      "离线隔离模式已开启，云端提供方“{provider}”已被阻止。请选择本地或内网提供方后再运行 L1 抽取。",
     l1ExtractScopeVaultLabel: "整个 Vault",
     l1ExtractScopeQueryHitsLabel: "{count} 篇命中查询的文档",
     l1ExtractPromptTitleFormat: "有 {count} 篇命中文档尚未完成 L1 抽取",
@@ -3003,6 +3011,8 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     statusLocalMode: "本地",
     agentChatTitle: "Agent 对话",
     agentProviderLabel: "模型提供方",
+    agentAirGapProviderBlocked:
+      "离线隔离模式已开启，云端提供方“{provider}”已被阻止。请选择本地或内网提供方后继续。",
     agentSessionLabel: "会话",
     agentNewSessionButton: "新建会话",
     agentForkSessionButton: "分支分屏",
