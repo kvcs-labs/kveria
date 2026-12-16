@@ -59,6 +59,7 @@ const MAX_STDERR_BYTES = 4096;
 const MAX_TOOL_PREVIEW_BYTES = 512;
 const DISPOSE_SIGKILL_DELAY_MS = 250;
 const CANCEL_FLUSH_TIMEOUT_MS = 25;
+const PROMPT_ABORT_GRACE_TIMEOUT_MS = 100;
 
 const SECRET_REDACTION_PATTERN =
   /\b(?:sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._-]{8,})\b/gi;
@@ -870,6 +871,7 @@ export class KveriaAcpClient {
     const interruptionPromise = new Promise<never>((_resolve, reject) => {
       rejectTurnFn = reject;
     });
+    interruptionPromise.catch(() => {});
 
     const turnState: ActiveTurnState = {
       sessionId,
@@ -882,8 +884,30 @@ export class KveriaAcpClient {
     };
     this.activeTurn = turnState;
 
+    let abortHandled = false;
+    let abortGraceTimer: ReturnType<typeof setTimeout> | undefined;
     const onAbort = (): void => {
+      if (abortHandled) {
+        return;
+      }
+      abortHandled = true;
       void this.dispatchCancelNotification(connection, sessionId);
+      abortGraceTimer = setTimeout(() => {
+        abortGraceTimer = undefined;
+        rejectTurnFn(
+          new AcpClientError(
+            "ABORTED",
+            "ACP prompt aborted by caller.",
+            { adapterId: this.adapter.id },
+            {
+              cause: new DOMException(
+                "The operation was aborted.",
+                "AbortError",
+              ),
+            },
+          ),
+        );
+      }, PROMPT_ABORT_GRACE_TIMEOUT_MS);
     };
     options.signal?.addEventListener("abort", onAbort, { once: true });
 
@@ -982,6 +1006,9 @@ export class KveriaAcpClient {
       );
     } finally {
       options.signal?.removeEventListener("abort", onAbort);
+      if (abortGraceTimer !== undefined) {
+        clearTimeout(abortGraceTimer);
+      }
       if (this.activeTurn === turnState) {
         this.activeTurn = undefined;
       }

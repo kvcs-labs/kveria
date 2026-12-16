@@ -857,6 +857,98 @@ describe("KveriaAcpClient JSON-RPC 2.0 Protocol & Security", () => {
     }
   });
 
+  test("AbortSignal rejects sendPrompt as ABORTED within a bounded timeout when adapter ignores session/cancel", async () => {
+    const { clientStream, agentStream } = createPairedNdJsonStreams();
+    const cancelledIds: string[] = [];
+    let promptCalls = 0;
+    let firstPromptEnteredResolve: (() => void) | undefined;
+
+    const stubbornApp = agent({ name: "stubborn-agent" });
+    stubbornApp.onRequest(AGENT_METHODS.initialize, () => ({
+      protocolVersion: PROTOCOL_VERSION,
+    }));
+    stubbornApp.onRequest(AGENT_METHODS.session_new, () => ({
+      sessionId: "sess-stubborn-1",
+    }));
+    stubbornApp.onNotification(AGENT_METHODS.session_cancel, (ctx) => {
+      cancelledIds.push(ctx.params.sessionId);
+      // Intentionally ignore cancellation; session/prompt remains pending.
+    });
+    stubbornApp.onRequest(AGENT_METHODS.session_prompt, async () => {
+      promptCalls += 1;
+      if (promptCalls === 1) {
+        firstPromptEnteredResolve?.();
+        return await new Promise<never>(() => {});
+      }
+      return { stopReason: "end_turn" };
+    });
+
+    const agentConn = stubbornApp.connect(agentStream);
+    const localAdapter = BUILTIN_ACP_REGISTRY.find((e) => e.id === "opencode")!;
+    const acpClient = createKveriaAcpClient({
+      adapter: localAdapter,
+      airGappedIntranetOnly: false,
+      capabilityRequest: createAllowedCapabilityRequest(),
+      stream: clientStream,
+    });
+
+    try {
+      await acpClient.connect();
+      await acpClient.startSession({
+        cwd: "/tmp/vault",
+        mcpInjection: { vaultId: "vault-main" },
+      });
+
+      const abortController = new AbortController();
+      const promptEntered = new Promise<void>((resolve) => {
+        firstPromptEnteredResolve = resolve;
+      });
+      const startedAt = performance.now();
+      const pendingPrompt = acpClient.sendPrompt({
+        promptText: "Hang forever",
+        signal: abortController.signal,
+      });
+      await promptEntered;
+      abortController.abort();
+
+      let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+      const settled = await Promise.race([
+        pendingPrompt.then(
+          () => ({ kind: "resolved" as const }),
+          (error: unknown) => ({ kind: "rejected" as const, error }),
+        ),
+        new Promise<{ readonly kind: "timeout" }>((resolve) => {
+          timeoutTimer = setTimeout(() => resolve({ kind: "timeout" }), 1000);
+        }),
+      ]);
+      if (timeoutTimer !== undefined) {
+        clearTimeout(timeoutTimer);
+      }
+      expect(settled.kind).toBe("rejected");
+      if (settled.kind !== "rejected") {
+        throw new Error("sendPrompt did not settle within bounded timeout");
+      }
+      expect(settled.error).toBeInstanceOf(AcpClientError);
+      const acpError = settled.error as AcpClientError;
+      expect(acpError.code).toBe("ABORTED");
+      expect(performance.now() - startedAt).toBeLessThan(1000);
+
+      for (let i = 0; i < 50 && cancelledIds.length === 0; i += 1) {
+        await Bun.sleep(2);
+      }
+      expect(cancelledIds).toEqual(["sess-stubborn-1"]);
+
+      const followUp = await acpClient.sendPrompt({
+        promptText: "After abort",
+      });
+      expect(followUp.stopReason).toBe("end_turn");
+      expect(acpClient.getState()).toBe("connected");
+    } finally {
+      await acpClient.dispose();
+      agentConn.close();
+    }
+  });
+
   test("session/request_permission fails closed when unhandled, enforces vaultWriteGrant=deny, and forwards user decisions", async () => {
     const localAdapter = BUILTIN_ACP_REGISTRY.find((e) => e.id === "opencode")!;
 

@@ -772,6 +772,77 @@ describe("Built-in Agent Runtime & Cost Governance", () => {
     expect(errMessage).not.toContain("Bearer");
   });
 
+  test("rejects mid-stream SSE abort as ABORTED without flushing partial output or emitting turn_end/spend", async () => {
+    const encoder = new TextEncoder();
+    let firstDeltaSeenResolve: (() => void) | undefined;
+    const firstDeltaSeen = new Promise<void>((resolve) => {
+      firstDeltaSeenResolve = resolve;
+    });
+    let streamCancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            `data: ${JSON.stringify({
+              choices: [{ delta: { content: "partial " } }],
+            })}\n\n`,
+          ),
+        );
+      },
+      cancel() {
+        streamCancelled = true;
+      },
+    });
+
+    const runtime = createBuiltInAgentRuntime({
+      provider: makeCloudProvider("https://api.example.test/v1"),
+      budgetPolicy: makeBudgetPolicy(),
+      frozenSystemRules: ["Rule"],
+      fetchFn: () =>
+        Promise.resolve(
+          new Response(body, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          }),
+        ),
+    });
+
+    const abortController = new AbortController();
+    const events: AgentStreamEvent[] = [];
+    const turnPromise = runtime.runTurn({
+      question: "Abort mid-stream SSE",
+      stream: true,
+      signal: abortController.signal,
+      onEvent: (event) => {
+        events.push(event);
+        if (event.type === "text_delta" && event.delta === "partial ") {
+          firstDeltaSeenResolve?.();
+        }
+      },
+    });
+
+    await firstDeltaSeen;
+    await Bun.sleep(5);
+    abortController.abort();
+    await expectAgentErrorCode(turnPromise, "ABORTED");
+
+    expect(streamCancelled).toBe(true);
+    expect(
+      events.some(
+        (event) => event.type === "text_delta" && event.delta === "partial ",
+      ),
+    ).toBe(true);
+    expect(events.some((event) => event.type === "turn_end")).toBe(false);
+    expect(events.some((event) => event.type === "usage_actual")).toBe(false);
+    const abortEvent = events.find(
+      (event): event is Extract<AgentStreamEvent, { type: "error" }> =>
+        event.type === "error",
+    );
+    expect(abortEvent?.aborted).toBe(true);
+    expect(abortEvent?.code).toBe("ABORTED");
+    expect(runtime.getSessionStats().cumulativeSessionUsd).toBe(0);
+  });
+
   test("supports HostScopedFetchFn credential handles cleanly", async () => {
     const creds: PluginCredentialHandle = {
       keyRef: "openai-work-key",
