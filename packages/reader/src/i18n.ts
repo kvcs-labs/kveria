@@ -54,6 +54,19 @@ export interface ReaderTranslationCatalog {
   readonly provenanceMachine: string;
   readonly provenanceNone: string;
   readonly pendingRegionLabel: string;
+  readonly ebookReaderAriaLabel: string;
+  readonly ebookMetadataHeading: string;
+  readonly ebookTocHeading: string;
+  readonly ebookPrevChapter: string;
+  readonly ebookNextChapter: string;
+  readonly ebookChapterLabel: string;
+  readonly ebookAuthorLabel: string;
+  readonly ebookPublisherLabel: string;
+  readonly ebookLanguageLabel: string;
+  readonly ebookDescriptionLabel: string;
+  readonly ebookEmpty: string;
+  readonly ebookImageAlt: string;
+  readonly ebookUntitled: string;
 }
 
 /** Explicit `en` / `zh-CN` dictionary for the multimodal visual reader surface. */
@@ -115,6 +128,19 @@ export const READER_I18N_DICTIONARY: Readonly<
     provenanceMachine: "Machine OCR",
     provenanceNone: "No OCR Text",
     pendingRegionLabel: "Jumped Anchor Region",
+    ebookReaderAriaLabel: "Kveria Ebook Reader",
+    ebookMetadataHeading: "Book Details",
+    ebookTocHeading: "Table of Contents",
+    ebookPrevChapter: "Previous Chapter",
+    ebookNextChapter: "Next Chapter",
+    ebookChapterLabel: "Chapter",
+    ebookAuthorLabel: "Author",
+    ebookPublisherLabel: "Publisher",
+    ebookLanguageLabel: "Language",
+    ebookDescriptionLabel: "Description",
+    ebookEmpty: "No readable chapters were found in this ebook.",
+    ebookImageAlt: "Embedded illustration",
+    ebookUntitled: "Untitled Book",
   },
   "zh-CN": {
     tabLabel: "阅读器",
@@ -170,6 +196,19 @@ export const READER_I18N_DICTIONARY: Readonly<
     provenanceMachine: "机器 OCR",
     provenanceNone: "无 OCR 文本",
     pendingRegionLabel: "跳转定位区域",
+    ebookReaderAriaLabel: "Kveria 电子书阅读器",
+    ebookMetadataHeading: "书籍信息",
+    ebookTocHeading: "目录",
+    ebookPrevChapter: "上一章",
+    ebookNextChapter: "下一章",
+    ebookChapterLabel: "章节",
+    ebookAuthorLabel: "作者",
+    ebookPublisherLabel: "出版社",
+    ebookLanguageLabel: "语言",
+    ebookDescriptionLabel: "简介",
+    ebookEmpty: "该电子书中未找到可阅读的章节。",
+    ebookImageAlt: "内嵌插图",
+    ebookUntitled: "未命名书籍",
   },
 };
 

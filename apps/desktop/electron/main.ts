@@ -58,11 +58,17 @@ import {
   type VisualAnnotationSidecar,
 } from "@kveria/core";
 import {
+  EbookParseError,
+  MAX_EBOOK_INPUT_BYTES,
   clampPdfPageCount,
   parseCbzArchive,
   readPdfPageCount,
   type PdfJsModuleLike,
 } from "@kveria/reader";
+import {
+  getEbookFormatFromFileName,
+  parseEbookDocument,
+} from "./ebook-parser.ts";
 import {
   createPluginLifecycleManager,
   describeCapabilityPlainLanguage,
@@ -342,6 +348,10 @@ const MEDIA_EXTENSIONS: ReadonlySet<string> = new Set([
   ".cbz",
   ".cbr",
   ".pdf",
+  ".epub",
+  ".mobi",
+  ".azw3",
+  ".azw",
   ".png",
   ".jpg",
   ".jpeg",
@@ -4920,6 +4930,55 @@ export function createKveriaMainHost(
       annotations,
       sidecar: resolvedSidecar,
     } as const;
+
+    if (getEbookFormatFromFileName(locator.relativePath) !== null) {
+      let canonicalBookPath: string;
+      try {
+        canonicalBookPath = assertExistingNoteInsideVault(
+          locatorFilePath,
+          roots,
+          channel,
+        ).canonicalPath;
+      } catch {
+        return {
+          ...baseResult,
+          pages: [],
+          errorMessage: "Ebook file is unavailable for this document.",
+          ebookErrorCode: "CORRUPT_FILE",
+        };
+      }
+      try {
+        const fileStat = statSync(canonicalBookPath);
+        if (fileStat.size > MAX_EBOOK_INPUT_BYTES) {
+          throw new EbookParseError(
+            "OVERSIZED_INPUT",
+            `Ebook input exceeds the ${MAX_EBOOK_INPUT_BYTES}-byte limit.`,
+          );
+        }
+        const bytes = new Uint8Array(readFileSync(canonicalBookPath));
+        const book = await parseEbookDocument(bytes, { fileName });
+        return {
+          ...baseResult,
+          pages: [],
+          book,
+        };
+      } catch (error: unknown) {
+        if (error instanceof EbookParseError) {
+          return {
+            ...baseResult,
+            pages: [],
+            errorMessage: error.message,
+            ebookErrorCode: error.code,
+          };
+        }
+        return {
+          ...baseResult,
+          pages: [],
+          errorMessage: "Unable to parse this ebook document.",
+          ebookErrorCode: "CORRUPT_FILE",
+        };
+      }
+    }
 
     if (locator.mediaKind === "image") {
       try {

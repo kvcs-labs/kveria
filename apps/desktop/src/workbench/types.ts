@@ -32,7 +32,12 @@ import type {
   WorkspaceWmConfig,
 } from "@kveria/core";
 import type { K5CitationSpan } from "@kveria/editor";
-import type { ReaderPageItem, ReadingDirection } from "@kveria/reader";
+import type {
+  EbookDocument,
+  EbookParseErrorCode,
+  ReaderPageItem,
+  ReadingDirection,
+} from "@kveria/reader";
 import type {
   L1ExtractionBatchPlan,
   L1ExtractionJobResult,
@@ -1564,6 +1569,8 @@ export interface KveriaRendererBridge {
     readonly sidecar: VisualAnnotationSidecar;
     readonly pages: readonly ReaderPageItem[];
     readonly readingDirection?: ReadingDirection;
+    readonly book?: EbookDocument;
+    readonly ebookErrorCode?: EbookParseErrorCode;
     readonly errorMessage?: string;
   }>;
   readonly readAnnotations?: (request: {

@@ -86,7 +86,12 @@ import {
   type VisualAnnotationSidecar,
   type WorkspaceWmConfig,
 } from "@kveria/core";
-import type { ReaderPageItem, ReadingDirection } from "@kveria/reader";
+import type {
+  EbookDocument,
+  EbookParseErrorCode,
+  ReaderPageItem,
+  ReadingDirection,
+} from "@kveria/reader";
 import type {
   ActivePluginContributionsCatalog,
   CapabilityConsentSummaryItem,
@@ -843,6 +848,8 @@ export interface VaultReadVisualDocumentResult {
   readonly sidecar: VisualAnnotationSidecar;
   readonly pages: readonly ReaderPageItem[];
   readonly readingDirection?: ReadingDirection;
+  readonly book?: EbookDocument;
+  readonly ebookErrorCode?: EbookParseErrorCode;
   readonly errorMessage?: string;
 }
 

@@ -75,6 +75,9 @@ async function installDeterministicKveriaBridge(
   options: {
     readonly pdfDocumentUrl?: string;
     readonly persistProfile?: boolean;
+    readonly ebookDocument?: Record<string, unknown>;
+    readonly ebookErrorCode?: string;
+    readonly ebookErrorMessage?: string;
   } = {},
 ): Promise<void> {
   await page.addInitScript((initOptions) => {
@@ -372,13 +375,56 @@ async function installDeterministicKveriaBridge(
             },
           }
         : {}),
-      ...(initOptions.pdfDocumentUrl !== undefined
+      ...(initOptions.pdfDocumentUrl !== undefined ||
+      initOptions.ebookDocument !== undefined ||
+      initOptions.ebookErrorCode !== undefined
         ? {
             readVisualDocument(request: {
               readonly docId?: string;
               readonly filePath?: string;
             }) {
-              const docId = request.docId ?? "doc:demo:sample-pdf";
+              const docId = request.docId ?? "doc:demo:ebook";
+              if (initOptions.ebookErrorCode !== undefined) {
+                return Promise.resolve({
+                  vaultId: "quickstart-vault",
+                  docId,
+                  sourceRefId: "visual-media",
+                  relativePath: "media/demo-novel.epub",
+                  filePath: "/workspace/kveria/media/demo-novel.epub",
+                  title: "demo-novel",
+                  mediaKind: "other",
+                  annotations: [],
+                  sidecar: {
+                    schemaVersion: 1,
+                    docId,
+                    annotations: [],
+                  },
+                  pages: [],
+                  errorMessage:
+                    initOptions.ebookErrorMessage ??
+                    "Ebook parse failed for test.",
+                  ebookErrorCode: initOptions.ebookErrorCode,
+                });
+              }
+              if (initOptions.ebookDocument !== undefined) {
+                return Promise.resolve({
+                  vaultId: "quickstart-vault",
+                  docId,
+                  sourceRefId: "visual-media",
+                  relativePath: "media/demo-novel.epub",
+                  filePath: "/workspace/kveria/media/demo-novel.epub",
+                  title: "demo-novel",
+                  mediaKind: "other",
+                  annotations: [],
+                  sidecar: {
+                    schemaVersion: 1,
+                    docId,
+                    annotations: [],
+                  },
+                  pages: [],
+                  book: initOptions.ebookDocument,
+                });
+              }
               return Promise.resolve({
                 vaultId: "quickstart-vault",
                 docId,
@@ -866,6 +912,171 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
       )
       .toEqual([750, 500]);
 
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
+
+  test("4c. Ebook Reader opens normalized EPUB in Reader with metadata, TOC, images, chapter navigation, and keyboard controls", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    const pngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const ebookDocument = {
+      format: "epub",
+      metadata: {
+        title: "E2E Ebook",
+        authors: ["Test Author"],
+        language: "en",
+        publisher: "Kveria Press",
+      },
+      chapters: [
+        {
+          id: "chapter-0",
+          title: "Chapter One",
+          blocks: [
+            { id: "h1", kind: "heading", depth: 1, text: "Chapter One" },
+            {
+              id: "p1",
+              kind: "paragraph",
+              text: "First chapter paragraph 世界。",
+            },
+            {
+              id: "img1",
+              kind: "image",
+              image: {
+                src: `data:image/png;base64,${pngBase64}`,
+                alt: "Sample illustration",
+              },
+            },
+          ],
+        },
+        {
+          id: "chapter-1",
+          title: "Chapter Two",
+          blocks: [
+            { id: "h2", kind: "heading", depth: 1, text: "Chapter Two" },
+            {
+              id: "p2",
+              kind: "paragraph",
+              text: "Second chapter paragraph.",
+            },
+          ],
+        },
+      ],
+      toc: [
+        {
+          id: "toc-0",
+          label: "Chapter One",
+          href: "ch1.xhtml",
+          chapterIndex: 0,
+        },
+        {
+          id: "toc-1",
+          label: "Chapter Two",
+          href: "ch2.xhtml",
+          chapterIndex: 1,
+        },
+      ],
+      tocFlat: [
+        {
+          id: "toc-0",
+          label: "Chapter One",
+          chapterIndex: 0,
+          depth: 0,
+        },
+        {
+          id: "toc-1",
+          label: "Chapter Two",
+          chapterIndex: 1,
+          depth: 0,
+        },
+      ],
+    };
+    await installDeterministicKveriaBridge(page, { ebookDocument });
+    await completeOnboardingToQuickstart(page);
+
+    const explorer = page.getByTestId("kveria-vault-explorer");
+    await explorer.getByRole("button", { name: "demo-novel.epub" }).click();
+    await expect(
+      page.getByTestId("kveria-topbar-tab-tab-reader"),
+    ).toHaveAttribute("aria-selected", "true");
+
+    const reader = page.getByTestId("kveria-ebook-reader");
+    await expect(reader).toBeVisible();
+    await expect(page.getByTestId("kveria-multimodal-reader")).toHaveCount(0);
+    await expect(page.getByTestId("kveria-ebook-title")).toHaveText(
+      "E2E Ebook",
+    );
+    await expect(page.getByTestId("kveria-ebook-metadata")).toContainText(
+      "Test Author",
+    );
+    await expect(page.getByTestId("kveria-ebook-metadata")).toContainText(
+      "Kveria Press",
+    );
+    await expect(page.getByTestId("kveria-ebook-toc")).toContainText(
+      "Chapter One",
+    );
+    await expect(page.getByTestId("kveria-ebook-chapter-indicator")).toHaveText(
+      "Chapter 1 / 2",
+    );
+    await expect(page.getByTestId("kveria-ebook-content")).toContainText(
+      "First chapter paragraph 世界。",
+    );
+    const image = page.getByTestId("kveria-ebook-image");
+    await expect(image).toBeVisible();
+    await expect(image).toHaveAttribute(
+      "src",
+      `data:image/png;base64,${pngBase64}`,
+    );
+
+    await reader.getByRole("button", { name: "Next Chapter" }).click();
+    await expect(page.getByTestId("kveria-ebook-chapter-indicator")).toHaveText(
+      "Chapter 2 / 2",
+    );
+    await expect(page.getByTestId("kveria-ebook-content")).toContainText(
+      "Second chapter paragraph.",
+    );
+    await expect(
+      reader.getByRole("button", { name: "Next Chapter" }),
+    ).toBeDisabled();
+
+    await page.getByTestId("kveria-ebook-toc-entry-toc-0").click();
+    await expect(page.getByTestId("kveria-ebook-chapter-indicator")).toHaveText(
+      "Chapter 1 / 2",
+    );
+    await reader.focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(page.getByTestId("kveria-ebook-chapter-indicator")).toHaveText(
+      "Chapter 2 / 2",
+    );
+    await page.keyboard.press("ArrowLeft");
+    await expect(page.getByTestId("kveria-ebook-chapter-indicator")).toHaveText(
+      "Chapter 1 / 2",
+    );
+
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
+
+  test("4d. Ebook Reader fails closed with localized DRM error UI for encrypted books", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page, {
+      ebookErrorCode: "ENCRYPTED_DRM",
+      ebookErrorMessage: "Encrypted EPUB DRM is not supported.",
+    });
+    await completeOnboardingToQuickstart(page);
+
+    await page
+      .getByTestId("kveria-vault-explorer")
+      .getByRole("button", { name: "demo-novel.epub" })
+      .click();
+    const errorBox = page.getByTestId("kveria-ebook-error");
+    await expect(errorBox).toBeVisible();
+    await expect(errorBox).toContainText("encrypted or DRM-protected");
+    await expect(page.getByTestId("kveria-multimodal-reader")).toHaveCount(0);
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });

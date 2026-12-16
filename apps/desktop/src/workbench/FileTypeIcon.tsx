@@ -28,6 +28,7 @@ export type FileKind =
   | "image"
   | "pdf"
   | "comic"
+  | "ebook"
   | "archive"
   | "audio"
   | "video"
@@ -119,6 +120,11 @@ const FILE_KINDS_BY_EXTENSION: Readonly<Record<string, FileKind>> = {
   cbr: "comic",
   cbt: "comic",
   cb7: "comic",
+  // Ebooks
+  epub: "ebook",
+  mobi: "ebook",
+  azw3: "ebook",
+  azw: "ebook",
   // Generic archives
   zip: "archive",
   tar: "archive",
@@ -165,6 +171,7 @@ const FILE_KIND_ICON: Readonly<
   image: IconImage,
   pdf: IconFileText,
   comic: IconBookOpen,
+  ebook: IconBookOpen,
   archive: IconFileArchive,
   audio: IconFileAudio,
   video: IconFileVideo,

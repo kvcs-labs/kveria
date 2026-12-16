@@ -174,6 +174,16 @@ export function createDemoExplorerSources(
           readerAnchorId: DEMO_READER_ANCHORS[0]?.id,
           docId: "doc:demo:kvcs-chronicles-ch1",
         },
+        {
+          id: "media-demo-ebook",
+          parentId: "src-folder-media",
+          name: "demo-novel.epub",
+          path: `${cleanRoot}/media/demo-novel.epub`,
+          kind: "media",
+          status: "synced",
+          sourceRefId: "visual-media",
+          docId: "doc:demo:ebook",
+        },
       ],
     },
     {

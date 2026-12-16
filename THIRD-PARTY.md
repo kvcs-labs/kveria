@@ -2,11 +2,13 @@
 
 Runtime dependencies shipped or consumed by `@kveria/*` packages:
 
-| Package         | Version  | License      | Purpose                                                                                        |
-| :-------------- | :------- | :----------- | :--------------------------------------------------------------------------------------------- |
-| `@kvcs/core`    | `0.0.2`  | `Apache-2.0` | Rust/WASM KVCS ledger engine, QCCE closure builder, TMS impact analyzer, and `doctor` verifier |
-| `node-pty`      | `1.1.0`  | `MIT`        | Native pseudo-terminal backend for the opt-in Agent Terminal drawer                            |
-| `react`         | `19.3.1` | `MIT`        | UI component runtime for `@kveria/desktop`                                                     |
-| `react-dom`     | `19.3.1` | `MIT`        | DOM renderer for `@kveria/desktop`                                                             |
-| `zustand`       | `5.1.0`  | `MIT`        | Lightweight reactive store for UI & multi-Vault state                                          |
-| `dockview-core` | `8.11.1` | `MIT`        | Multi-tab and split-pane docking layout engine                                                 |
+| Package          | Version  | License      | Purpose                                                                                        |
+| :--------------- | :------- | :----------- | :--------------------------------------------------------------------------------------------- |
+| `@kvcs/core`     | `0.0.2`  | `Apache-2.0` | Rust/WASM KVCS ledger engine, QCCE closure builder, TMS impact analyzer, and `doctor` verifier |
+| `node-pty`       | `1.1.0`  | `MIT`        | Native pseudo-terminal backend for the opt-in Agent Terminal drawer                            |
+| `react`          | `19.3.1` | `MIT`        | UI component runtime for `@kveria/desktop`                                                     |
+| `react-dom`      | `19.3.1` | `MIT`        | DOM renderer for `@kveria/desktop`                                                             |
+| `zustand`        | `5.1.0`  | `MIT`        | Lightweight reactive store for UI & multi-Vault state                                          |
+| `dockview-core`  | `8.11.1` | `MIT`        | Multi-tab and split-pane docking layout engine                                                 |
+| `rebook`         | `0.8.0`  | `MIT`        | Pure-TS EPUB, MOBI, and KF8/AZW3 ebook parser used by the Electron main process                |
+| `@xmldom/xmldom` | `0.9.12` | `MIT`        | XML DOM parser and serializer for the main-process ebook DOM adapter                           |

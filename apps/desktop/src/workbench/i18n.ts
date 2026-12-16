@@ -671,6 +671,13 @@ export interface WorkbenchTranslationCatalog {
   readonly readerAnchorJumpFailed: string;
   readonly readerVisualDocumentLoadFailed: string;
   readonly readerPdfDocumentLoadFailed: string;
+  readonly readerEbookUnsupported: string;
+  readonly readerEbookEncrypted: string;
+  readonly readerEbookCorrupt: string;
+  readonly readerEbookOversized: string;
+  readonly readerEbookLimitExceeded: string;
+  readonly readerEbookEmpty: string;
+  readonly readerEbookParseFailed: string;
   readonly commandCmdSwitchEvidence: string;
   readonly commandCmdSwitchAgents: string;
   readonly commandCmdNewNote: string;
@@ -1721,6 +1728,15 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     readerAnchorJumpFailed: "Unable to jump to the visual anchor.",
     readerVisualDocumentLoadFailed: "Unable to load the visual document.",
     readerPdfDocumentLoadFailed: "Unable to render this PDF document.",
+    readerEbookUnsupported: "This ebook format is not supported.",
+    readerEbookEncrypted:
+      "This ebook is encrypted or DRM-protected and cannot be opened.",
+    readerEbookCorrupt: "This ebook file is corrupt or malformed.",
+    readerEbookOversized: "This ebook is too large to open in the Reader.",
+    readerEbookLimitExceeded:
+      "This ebook exceeds Reader safety limits and cannot be opened.",
+    readerEbookEmpty: "No readable content was found in this ebook.",
+    readerEbookParseFailed: "Unable to parse this ebook document.",
     commandCmdSwitchEvidence: "Switch to QCCE Evidence",
     commandCmdSwitchAgents: "Switch to Agent Multiplexer",
     commandCmdNewNote: "Create New Note",
@@ -2762,6 +2778,13 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     readerAnchorJumpFailed: "无法跳转到视觉定位锚点。",
     readerVisualDocumentLoadFailed: "无法加载视觉文档。",
     readerPdfDocumentLoadFailed: "无法渲染此 PDF 文档。",
+    readerEbookUnsupported: "不支持此电子书格式。",
+    readerEbookEncrypted: "此电子书已加密或受 DRM 保护，无法打开。",
+    readerEbookCorrupt: "此电子书文件已损坏或格式异常。",
+    readerEbookOversized: "此电子书过大，无法在阅读器中打开。",
+    readerEbookLimitExceeded: "此电子书超出阅读器安全限制，无法打开。",
+    readerEbookEmpty: "此电子书中未找到可阅读的内容。",
+    readerEbookParseFailed: "无法解析此电子书文档。",
     commandCmdSwitchEvidence: "切换到 QCCE 证据链",
     commandCmdSwitchAgents: "切换到 Agent 终端监控",
     commandCmdNewNote: "新建笔记",

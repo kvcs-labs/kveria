@@ -120,6 +120,9 @@ describe("Workbench UX (VaultExplorer, EvidenceInspector, RecoveryBar, SettingsD
     // Ingesting dropped/manual files infers note vs media without node:path.
     expect(inferExplorerKindFromName("chapter-2.cbz")).toBe("media");
     expect(inferExplorerKindFromName("scan.PDF")).toBe("media");
+    expect(inferExplorerKindFromName("novel.epub")).toBe("media");
+    expect(inferExplorerKindFromName("novel.MOBI")).toBe("media");
+    expect(inferExplorerKindFromName("novel.azw3")).toBe("media");
     expect(inferExplorerKindFromName("summary.md")).toBe("note");
 
     store.getState().ingestDroppedFiles([

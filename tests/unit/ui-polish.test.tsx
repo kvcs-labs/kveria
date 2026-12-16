@@ -41,6 +41,10 @@ describe("Desktop UI polish", () => {
     expect(classifyFileKind("assets/cover.webp")).toBe("image");
     expect(classifyFileKind("papers/main.pdf")).toBe("pdf");
     expect(classifyFileKind("comics/chapter1.cbz")).toBe("comic");
+    expect(classifyFileKind("books/novel.epub")).toBe("ebook");
+    expect(classifyFileKind("books/novel.mobi")).toBe("ebook");
+    expect(classifyFileKind("books/novel.azw3")).toBe("ebook");
+    expect(classifyFileKind("books/novel.azw")).toBe("ebook");
     expect(classifyFileKind("archive/backup.tar.gz")).toBe("archive");
     expect(classifyFileKind("audio/theme.flac")).toBe("audio");
     expect(classifyFileKind("video/demo.mp4")).toBe("video");
@@ -55,6 +59,10 @@ describe("Desktop UI polish", () => {
     expect(html).toContain('data-testid="kveria-file-type-icon"');
     expect(html).toContain('data-file-kind="table"');
     expect(html).toContain('aria-hidden="true"');
+    const ebookHtml = renderToStaticMarkup(
+      <FileTypeIcon filePath="books/novel.epub" size={14} />,
+    );
+    expect(ebookHtml).toContain('data-file-kind="ebook"');
   });
 
   test("accepts richer theme presets with signature accents and keeps defaults stable", () => {
@@ -459,5 +467,19 @@ describe("Desktop UI polish", () => {
       "reports",
     );
     expect(fallback.mode).toBe("core-note");
+    for (const ebookPath of [
+      "/vault/books/novel.epub",
+      "/vault/books/novel.mobi",
+      "/vault/books/novel.azw3",
+      "/vault/books/novel.azw",
+    ]) {
+      const resolution = resolvePluginViewerTarget(
+        ebookPath,
+        { llmProviders: [], fileViewers: [], ingestors: [], tools: [] },
+        [],
+        "books",
+      );
+      expect(resolution.mode).toBe("core-note");
+    }
   });
 });
