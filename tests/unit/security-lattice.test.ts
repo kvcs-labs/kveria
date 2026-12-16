@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { computeManifestSha256, evaluateCapabilityAccess } from "@kveria/core";
+import {
+  computeManifestSha256,
+  evaluateCapabilityAccess,
+  type CapabilityAccessRequest,
+  type CapabilityGrantMode,
+} from "@kveria/core";
 import {
   KveriaCustomProvider,
   ProviderFeatureFlags,
@@ -94,6 +99,67 @@ describe("6-Layer Security Lattice & Plugin SDK", () => {
         runtimeSandboxPassed: true,
       }).verdict,
     ).toBe("prompt");
+  });
+
+  test("fails closed on unrecognized, missing, or malformed profileGrantMode values", () => {
+    const baseRequest = {
+      pluginId: "org.kveria.sample",
+      capability: "vault:read",
+      manifestCapabilities: ["vault:read"],
+      expectedManifestSha256: digest,
+      actualManifestSha256: digest,
+      globalPluginsEnabled: true,
+      profileGrantMode: "allow",
+      allowedVaultIds: ["vault-a"],
+      activeVaultId: "vault-a",
+      runtimeSandboxPassed: true,
+    } satisfies CapabilityAccessRequest;
+
+    expect(
+      evaluateCapabilityAccess({
+        ...baseRequest,
+        profileGrantMode: "deny",
+      }),
+    ).toEqual({
+      verdict: "deny",
+      blockingLayer: "profileGrantMode",
+      reasonCode: "PROFILE_CAPABILITY_DENIED",
+    });
+
+    const malformedModes: readonly unknown[] = [
+      "allow-all",
+      "ALLOW",
+      "",
+      null,
+      false,
+      1,
+      {},
+      ["allow"],
+    ];
+    for (const profileGrantMode of malformedModes) {
+      expect(
+        evaluateCapabilityAccess({
+          ...baseRequest,
+          profileGrantMode: profileGrantMode as CapabilityGrantMode,
+        }),
+      ).toEqual({
+        verdict: "deny",
+        blockingLayer: "profileGrantMode",
+        reasonCode: "PROFILE_CAPABILITY_DENIED",
+      });
+    }
+
+    const { profileGrantMode: _missingMode, ...missingModeRequest } =
+      baseRequest;
+    expect(
+      evaluateCapabilityAccess(
+        missingModeRequest as unknown as CapabilityAccessRequest,
+      ),
+    ).toEqual({
+      verdict: "deny",
+      blockingLayer: "profileGrantMode",
+      reasonCode: "PROFILE_CAPABILITY_DENIED",
+    });
   });
 
   test("validates plugin manifests and routes provider calls via scoped fetchFor", async () => {
