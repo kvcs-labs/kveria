@@ -203,6 +203,145 @@ describe("Desktop UI polish", () => {
     expect(invalidDataset.theme).toBeUndefined();
   });
 
+  test("pre-paint theme-init restores validated custom hex accents consistently with theme-applier", async () => {
+    const { applyProfileAppearanceToDocument, hexToOklchHueChroma } =
+      await import("../../apps/desktop/src/theme-applier.ts");
+    const source = readFileSync(
+      join(import.meta.dir, "../../apps/desktop/src/theme-init.ts"),
+      "utf8",
+    );
+    const customAccents: readonly `#${string}`[] = [
+      "#10b981",
+      "#FF5500",
+      "#3366FF",
+      "#808080",
+      "#000000",
+    ];
+    for (const accent of customAccents) {
+      const dataset: Record<string, string> = {};
+      const styleProps = new Map<string, string>();
+      const root = {
+        dataset,
+        style: {
+          setProperty(name: string, value: string) {
+            styleProps.set(name, value);
+          },
+          removeProperty(name: string) {
+            styleProps.delete(name);
+          },
+        },
+      };
+      runInNewContext(source, {
+        localStorage: {
+          getItem(key: string) {
+            return key === "kveria.accent" ? accent : null;
+          },
+        },
+        document: { documentElement: root },
+      });
+      expect(dataset.accent).toBe(accent);
+      const expected = hexToOklchHueChroma(accent);
+      expect(expected).not.toBeNull();
+      expect(styleProps.get("--md-primary-hue")).toBe(String(expected?.hue));
+      expect(styleProps.get("--md-primary-chroma")).toBe(
+        String(expected?.chroma),
+      );
+
+      const applierDataset: Record<string, string> = {};
+      const applierProps = new Map<string, string>();
+      const applierDoc = {
+        documentElement: {
+          dataset: applierDataset,
+          style: {
+            setProperty(name: string, value: string) {
+              applierProps.set(name, value);
+            },
+            removeProperty(name: string) {
+              applierProps.delete(name);
+            },
+          },
+        },
+      } as unknown as Document;
+      applyProfileAppearanceToDocument(
+        {
+          theme: "light",
+          appearance: {
+            ...DEFAULT_PROFILE_APPEARANCE,
+            accentSeed: accent,
+          },
+        },
+        applierDoc,
+      );
+      expect(dataset.accent).toBe(applierDataset.accent);
+      expect(styleProps.get("--md-primary-hue")).toBe(
+        applierProps.get("--md-primary-hue"),
+      );
+      expect(styleProps.get("--md-primary-chroma")).toBe(
+        applierProps.get("--md-primary-chroma"),
+      );
+    }
+  });
+
+  test("pre-paint theme-init ignores malformed accent values and preserves presets", () => {
+    const source = readFileSync(
+      join(import.meta.dir, "../../apps/desktop/src/theme-init.ts"),
+      "utf8",
+    );
+    const malformed = [
+      "#12345",
+      "#gggggg",
+      "rgb(16, 185, 129)",
+      "#10b981; background: red",
+      "not-a-color",
+      "",
+    ];
+    for (const accent of malformed) {
+      const dataset: Record<string, string> = {};
+      const styleProps = new Map<string, string>();
+      runInNewContext(source, {
+        localStorage: {
+          getItem(key: string) {
+            return key === "kveria.accent" ? accent : null;
+          },
+        },
+        document: {
+          documentElement: {
+            dataset,
+            style: {
+              setProperty(name: string, value: string) {
+                styleProps.set(name, value);
+              },
+            },
+          },
+        },
+      });
+      expect(dataset.accent).toBeUndefined();
+      expect(styleProps.size).toBe(0);
+    }
+
+    const presetDataset: Record<string, string> = {};
+    const presetStyle = new Map<string, string>();
+    runInNewContext(source, {
+      localStorage: {
+        getItem(key: string) {
+          return key === "kveria.accent" ? "emerald" : null;
+        },
+      },
+      document: {
+        documentElement: {
+          dataset: presetDataset,
+          style: {
+            setProperty(name: string, value: string) {
+              presetStyle.set(name, value);
+            },
+          },
+        },
+      },
+    });
+    expect(presetDataset.accent).toBe("emerald");
+    expect(presetStyle.size).toBe(0);
+  });
+
   test("renders visual theme picker cards with accessible selection and localized labels", () => {
     const enLabels = getWorkbenchTranslations("en");
     const zhLabels = getWorkbenchTranslations("zh-CN");

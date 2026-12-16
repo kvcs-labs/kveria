@@ -47,11 +47,16 @@ export function KveriaApp({
   }, [store, floatingParams?.notePath, floatingParams?.agentSessionId]);
 
   useEffect(() => {
+    // Preserve the pre-paint theme-init state until the persisted profile is
+    // loaded so default initial store values never repaint or overwrite it.
+    if (!state.hydrated) {
+      return;
+    }
     applyProfileAppearanceToDocument({
       theme: state.theme,
       appearance: state.appearance,
     });
-  }, [state.theme, state.appearance]);
+  }, [state.hydrated, state.theme, state.appearance]);
 
   if (floatingParams !== null) {
     return <FloatingWindowShell state={state} params={floatingParams} />;
