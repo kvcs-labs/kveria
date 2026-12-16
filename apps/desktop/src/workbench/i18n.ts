@@ -162,6 +162,75 @@ export interface WorkbenchTranslationCatalog {
   readonly settingsNavPrivacy: string;
   readonly settingsNavPlugins: string;
   readonly settingsNavHardware: string;
+  readonly settingsNavProviders: string;
+  readonly settingsProvidersSection: string;
+  readonly settingsProvidersIntro: string;
+  readonly settingsProvidersAirGapNotice: string;
+  readonly settingsActiveProviderLabel: string;
+  readonly settingsActiveProviderNone: string;
+  readonly settingsProviderListHeading: string;
+  readonly settingsProviderEmptyState: string;
+  readonly settingsProviderActiveBadge: string;
+  readonly settingsProviderKindLabel: string;
+  readonly settingsProviderKindBuiltin: string;
+  readonly settingsProviderKindPlugin: string;
+  readonly settingsProviderIdLabel: string;
+  readonly settingsProviderIdPlaceholder: string;
+  readonly settingsProviderLabelLabel: string;
+  readonly settingsProviderLabelPlaceholder: string;
+  readonly settingsProviderEndpointLabel: string;
+  readonly settingsProviderEndpointPlaceholder: string;
+  readonly settingsProviderModelLabel: string;
+  readonly settingsProviderModelPlaceholder: string;
+  readonly settingsProviderTierLabel: string;
+  readonly settingsProviderTierLocal: string;
+  readonly settingsProviderTierIntranet: string;
+  readonly settingsProviderTierCloud: string;
+  readonly settingsProviderTierInvalid: string;
+  readonly settingsProviderCredentialRefLabel: string;
+  readonly settingsProviderCredentialRefPlaceholder: string;
+  readonly settingsProviderCredentialMissing: string;
+  readonly settingsProviderCredentialStored: string;
+  readonly settingsProviderCredentialUnconfigured: string;
+  readonly settingsProviderSecretLabel: string;
+  readonly settingsProviderSecretPlaceholder: string;
+  readonly settingsProviderSecretHint: string;
+  readonly settingsProviderStoreCredentialButton: string;
+  readonly settingsProviderCredentialDeleteButton: string;
+  readonly settingsProviderAddButton: string;
+  readonly settingsProviderEditButton: string;
+  readonly settingsProviderRemoveButton: string;
+  readonly settingsProviderSetActiveButton: string;
+  readonly settingsProviderSaveButton: string;
+  readonly settingsProviderCancelButton: string;
+  readonly settingsProviderFormAddTitle: string;
+  readonly settingsProviderFormEditTitle: string;
+  readonly settingsProviderSavedNotice: string;
+  readonly settingsProviderRemovedNotice: string;
+  readonly settingsProviderActiveNotice: string;
+  readonly settingsProviderCredentialStoredNotice: string;
+  readonly settingsProviderCredentialDeletedNotice: string;
+  readonly settingsProviderErrorDuplicateId: string;
+  readonly settingsProviderErrorIdRequired: string;
+  readonly settingsProviderErrorInvalidId: string;
+  readonly settingsProviderErrorModelRequired: string;
+  readonly settingsProviderErrorEndpointRequired: string;
+  readonly settingsProviderErrorInvalidUrl: string;
+  readonly settingsProviderErrorUnsupportedScheme: string;
+  readonly settingsProviderErrorEmbeddedCredentials: string;
+  readonly settingsProviderErrorCredentialRefInvalid: string;
+  readonly settingsProviderErrorAirGapBlocked: string;
+  readonly settingsProviderErrorAirGapActiveBlocked: string;
+  readonly settingsProviderErrorSaveFailed: string;
+  readonly settingsProviderErrorKeychainUnavailable: string;
+  readonly settingsProviderErrorSecretRequired: string;
+  readonly settingsPluginProvidersHeading: string;
+  readonly settingsPluginProvidersEmpty: string;
+  readonly settingsPluginProvidersPendingHint: string;
+  readonly settingsPluginProviderAddButton: string;
+  readonly settingsPluginProviderStateLabel: string;
+  readonly settingsPluginProviderOfflineBadge: string;
+  readonly settingsProviderPluginConsentHint: string;
   readonly settingsAppearanceSection: string;
   readonly settingsLocaleLabel: string;
   readonly settingsThemeLabel: string;
@@ -1023,6 +1092,92 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsNavPrivacy: "Privacy, Cost & AI",
     settingsNavPlugins: "Plugins (.kvpkg)",
     settingsNavHardware: "Hardware & Diagnostics",
+    settingsNavProviders: "AI Providers",
+    settingsProvidersSection: "AI Providers",
+    settingsProvidersIntro:
+      "Manage built-in and plugin LLM provider bindings for Agent Chat and L1 extraction. Secrets stay in the OS keychain and are referenced only by opaque key references.",
+    settingsProvidersAirGapNotice:
+      "Air-Gapped mode is active: cloud providers are blocked while local and intranet endpoints remain available.",
+    settingsActiveProviderLabel: "Active Provider",
+    settingsActiveProviderNone:
+      "No configured provider (fallback: Built-in Local / Ollama)",
+    settingsProviderListHeading: "Configured Providers",
+    settingsProviderEmptyState:
+      "No provider bindings configured yet. Use Add Provider to connect a local Ollama runner or an OpenAI-compatible endpoint.",
+    settingsProviderActiveBadge: "Active",
+    settingsProviderKindLabel: "Provider Kind",
+    settingsProviderKindBuiltin: "Built-in",
+    settingsProviderKindPlugin: "Plugin",
+    settingsProviderIdLabel: "Provider ID",
+    settingsProviderIdPlaceholder: "local-ollama",
+    settingsProviderLabelLabel: "Display Label",
+    settingsProviderLabelPlaceholder: "Local Ollama",
+    settingsProviderEndpointLabel: "Endpoint URL",
+    settingsProviderEndpointPlaceholder: "http://127.0.0.1:11434/v1",
+    settingsProviderModelLabel: "Model ID",
+    settingsProviderModelPlaceholder: "qwen2.5-coder",
+    settingsProviderTierLabel: "Deployment Tier",
+    settingsProviderTierLocal: "Local-only",
+    settingsProviderTierIntranet: "Intranet-only",
+    settingsProviderTierCloud: "Cloud",
+    settingsProviderTierInvalid: "Invalid URL",
+    settingsProviderCredentialRefLabel: "Credential Key Ref",
+    settingsProviderCredentialRefPlaceholder:
+      "kveria.provider.default.local-ollama",
+    settingsProviderCredentialMissing: "Key not stored in OS keychain",
+    settingsProviderCredentialStored: "Key stored in OS keychain",
+    settingsProviderCredentialUnconfigured: "No credential configured",
+    settingsProviderSecretLabel: "API Key / Token",
+    settingsProviderSecretPlaceholder: "Enter secret to store in OS keychain",
+    settingsProviderSecretHint:
+      "Secrets are sent only to the host CredentialVault and never saved in profile.json or renderer state.",
+    settingsProviderStoreCredentialButton: "Store Key in OS Keychain",
+    settingsProviderCredentialDeleteButton: "Delete Stored Key",
+    settingsProviderAddButton: "Add Provider",
+    settingsProviderEditButton: "Edit",
+    settingsProviderRemoveButton: "Remove",
+    settingsProviderSetActiveButton: "Set Active",
+    settingsProviderSaveButton: "Save Provider",
+    settingsProviderCancelButton: "Cancel",
+    settingsProviderFormAddTitle: "Add Provider",
+    settingsProviderFormEditTitle: "Edit Provider",
+    settingsProviderSavedNotice: "Provider binding saved.",
+    settingsProviderRemovedNotice: "Provider binding removed.",
+    settingsProviderActiveNotice: "Active provider updated.",
+    settingsProviderCredentialStoredNotice: "Credential stored in OS keychain.",
+    settingsProviderCredentialDeletedNotice: "Stored credential removed.",
+    settingsProviderErrorDuplicateId: "A provider with this ID already exists.",
+    settingsProviderErrorIdRequired: "Provider ID is required.",
+    settingsProviderErrorInvalidId:
+      "Use 1–64 letters, digits, or . _ : - characters, starting with a letter or digit.",
+    settingsProviderErrorModelRequired: "Model ID is required.",
+    settingsProviderErrorEndpointRequired: "Endpoint URL is required.",
+    settingsProviderErrorInvalidUrl: "Enter a valid HTTP or HTTPS URL.",
+    settingsProviderErrorUnsupportedScheme:
+      "Only http:// and https:// endpoints are supported.",
+    settingsProviderErrorEmbeddedCredentials:
+      "Remove embedded username/password from the URL; use a credential reference instead.",
+    settingsProviderErrorCredentialRefInvalid:
+      "Credential reference must match the vault keyRef format.",
+    settingsProviderErrorAirGapBlocked:
+      "Cloud providers are blocked while Air-Gapped mode is active.",
+    settingsProviderErrorAirGapActiveBlocked:
+      "This cloud provider cannot be activated while Air-Gapped mode is active.",
+    settingsProviderErrorSaveFailed: "Unable to save provider settings.",
+    settingsProviderErrorKeychainUnavailable:
+      "OS keychain encryption is unavailable; refusing to store secrets.",
+    settingsProviderErrorSecretRequired:
+      "Enter an API key or token before storing it.",
+    settingsPluginProvidersHeading: "Plugin-Provided LLM Providers",
+    settingsPluginProvidersEmpty:
+      "No active plugin LLM providers. Enable and consent to a plugin below to expose its providers.",
+    settingsPluginProvidersPendingHint:
+      "Plugin providers appear after activation and consent.",
+    settingsPluginProviderAddButton: "Add as Provider",
+    settingsPluginProviderStateLabel: "State",
+    settingsPluginProviderOfflineBadge: "Offline",
+    settingsProviderPluginConsentHint:
+      "Enable the plugin and approve its permissions in Settings → Plugins before using its LLM provider.",
     settingsAppearanceSection: "Appearance & Fonts",
     settingsLocaleLabel: "Interface Language",
     settingsThemeLabel: "Color Theme",
@@ -1955,6 +2110,89 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsNavPrivacy: "隐私、费用与 AI",
     settingsNavPlugins: "插件 (.kvpkg)",
     settingsNavHardware: "硬件与诊断",
+    settingsNavProviders: "AI 模型提供方",
+    settingsProvidersSection: "AI 模型提供方",
+    settingsProvidersIntro:
+      "管理用于 Agent 对话与 L1 语义抽取的内置及插件 LLM 模型提供方绑定。密钥仅保存在系统钥匙串中，配置仅保留不透明引用。",
+    settingsProvidersAirGapNotice:
+      "离线隔离模式已开启：云端提供方将被阻止，本地与内网接口仍可使用。",
+    settingsActiveProviderLabel: "当前提供方",
+    settingsActiveProviderNone: "尚未配置提供方（回退：内置本地 / Ollama）",
+    settingsProviderListHeading: "已配置提供方",
+    settingsProviderEmptyState:
+      "尚未配置提供方绑定。点击“添加提供方”连接本地 Ollama 服务或 OpenAI 兼容接口。",
+    settingsProviderActiveBadge: "当前使用",
+    settingsProviderKindLabel: "提供方类型",
+    settingsProviderKindBuiltin: "内置",
+    settingsProviderKindPlugin: "插件",
+    settingsProviderIdLabel: "提供方 ID",
+    settingsProviderIdPlaceholder: "local-ollama",
+    settingsProviderLabelLabel: "显示名称",
+    settingsProviderLabelPlaceholder: "本地 Ollama",
+    settingsProviderEndpointLabel: "接口地址 (URL)",
+    settingsProviderEndpointPlaceholder: "http://127.0.0.1:11434/v1",
+    settingsProviderModelLabel: "模型 ID",
+    settingsProviderModelPlaceholder: "qwen2.5-coder",
+    settingsProviderTierLabel: "部署层级",
+    settingsProviderTierLocal: "仅本地 (local-only)",
+    settingsProviderTierIntranet: "仅内网 (intranet-only)",
+    settingsProviderTierCloud: "云端 (cloud)",
+    settingsProviderTierInvalid: "无效 URL",
+    settingsProviderCredentialRefLabel: "凭据引用 (credentialKeyRef)",
+    settingsProviderCredentialRefPlaceholder:
+      "kveria.provider.default.local-ollama",
+    settingsProviderCredentialMissing: "钥匙串中尚未存储此密钥",
+    settingsProviderCredentialStored: "密钥已保存在系统钥匙串",
+    settingsProviderCredentialUnconfigured: "未配置凭据",
+    settingsProviderSecretLabel: "API 密钥 / 令牌",
+    settingsProviderSecretPlaceholder: "输入要保存到系统钥匙串的密钥",
+    settingsProviderSecretHint:
+      "密钥仅发送到主进程 CredentialVault，绝不会保存到 profile.json 或渲染器状态中。",
+    settingsProviderStoreCredentialButton: "保存密钥到系统钥匙串",
+    settingsProviderCredentialDeleteButton: "删除已存密钥",
+    settingsProviderAddButton: "添加提供方",
+    settingsProviderEditButton: "编辑",
+    settingsProviderRemoveButton: "移除",
+    settingsProviderSetActiveButton: "设为当前",
+    settingsProviderSaveButton: "保存提供方",
+    settingsProviderCancelButton: "取消",
+    settingsProviderFormAddTitle: "添加提供方",
+    settingsProviderFormEditTitle: "编辑提供方",
+    settingsProviderSavedNotice: "提供方绑定已保存。",
+    settingsProviderRemovedNotice: "提供方绑定已移除。",
+    settingsProviderActiveNotice: "当前提供方已更新。",
+    settingsProviderCredentialStoredNotice: "凭据已保存到系统钥匙串。",
+    settingsProviderCredentialDeletedNotice: "已删除保存的凭据。",
+    settingsProviderErrorDuplicateId: "已存在相同 ID 的提供方。",
+    settingsProviderErrorIdRequired: "请填写提供方 ID。",
+    settingsProviderErrorInvalidId:
+      "请使用以字母或数字开头的 1–64 位字母、数字或 . _ : - 字符。",
+    settingsProviderErrorModelRequired: "请填写模型 ID。",
+    settingsProviderErrorEndpointRequired: "请填写接口地址。",
+    settingsProviderErrorInvalidUrl: "请输入有效的 HTTP 或 HTTPS URL。",
+    settingsProviderErrorUnsupportedScheme:
+      "仅支持 http:// 与 https:// 接口地址。",
+    settingsProviderErrorEmbeddedCredentials:
+      "请移除 URL 中内嵌的用户名/密码，改用凭据引用。",
+    settingsProviderErrorCredentialRefInvalid:
+      "凭据引用必须符合钥匙串 keyRef 格式。",
+    settingsProviderErrorAirGapBlocked:
+      "离线隔离模式开启时无法使用云端模型提供方。",
+    settingsProviderErrorAirGapActiveBlocked:
+      "离线隔离模式开启时无法启用该云端模型提供方。",
+    settingsProviderErrorSaveFailed: "无法保存提供方设置。",
+    settingsProviderErrorKeychainUnavailable:
+      "系统钥匙串加密不可用，已拒绝保存密钥。",
+    settingsProviderErrorSecretRequired: "请先输入 API 密钥或令牌。",
+    settingsPluginProvidersHeading: "插件提供的 LLM 模型提供方",
+    settingsPluginProvidersEmpty:
+      "暂无已激活的插件 LLM 模型提供方。请在插件设置中启用并授权插件以显示其提供方。",
+    settingsPluginProvidersPendingHint: "插件提供方会在启用并授权后显示。",
+    settingsPluginProviderAddButton: "添加为提供方",
+    settingsPluginProviderStateLabel: "状态",
+    settingsPluginProviderOfflineBadge: "离线",
+    settingsProviderPluginConsentHint:
+      "请先在 设置 → 插件 中启用插件并批准其权限，然后再使用其 LLM 模型提供方。",
     settingsAppearanceSection: "外观与字体",
     settingsLocaleLabel: "界面语言",
     settingsThemeLabel: "配色主题",

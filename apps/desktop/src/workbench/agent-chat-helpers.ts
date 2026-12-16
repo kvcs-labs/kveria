@@ -3,6 +3,7 @@ import type {
   LocaleId,
   ProfileConfig,
 } from "@kveria/core";
+import { classifyProviderEndpointTier } from "@kveria/core";
 import { utf8ByteLength } from "@kveria/editor";
 import { isLocalProviderEndpoint } from "./qcce-helpers.ts";
 import type {
@@ -131,6 +132,7 @@ export interface AgentProviderPreset {
   readonly pluginId?: string;
   readonly pluginProviderId?: string;
   readonly pluginName?: string;
+  readonly credentialKeyRef?: string;
 }
 
 /** Built-in and external ACP provider presets available before custom profile providers are configured. */
@@ -525,17 +527,21 @@ export function resolveAgentProviderPresets(
 
   if (profile !== null) {
     for (const binding of profile.providers) {
-      const isLocal = isLocalProviderEndpoint(binding.endpointUrl);
+      const tier = classifyProviderEndpointTier(binding.endpointUrl);
+      const isLocalFree = tier !== "cloud";
       if (!seenIds.has(binding.id)) {
         seenIds.add(binding.id);
         presets.push({
           id: binding.id,
-          label: `${binding.id} (${binding.modelId})`,
-          kind: isLocal ? "local" : "cloud",
+          label: `${binding.label ?? binding.id} (${binding.modelId})`,
+          kind: tier,
           model: binding.modelId,
           baseUrl: binding.endpointUrl,
-          runtime: binding.kind === "plugin" ? "external-acp" : "built-in",
-          isLocalFree: isLocal,
+          runtime: "built-in",
+          isLocalFree,
+          ...(binding.credentialKeyRef !== undefined
+            ? { credentialKeyRef: binding.credentialKeyRef }
+            : {}),
         });
       }
     }
@@ -614,6 +620,9 @@ export function buildAgentProviderConfigFromPreset(
     ...(preset.pluginId !== undefined ? { pluginId: preset.pluginId } : {}),
     ...(preset.pluginProviderId !== undefined
       ? { pluginProviderId: preset.pluginProviderId }
+      : {}),
+    ...(preset.credentialKeyRef !== undefined
+      ? { credentialKeyRef: preset.credentialKeyRef }
       : {}),
   };
 }
