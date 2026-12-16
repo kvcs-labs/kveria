@@ -272,6 +272,8 @@ export interface KvpkgLockRecord {
   readonly bundleSha256: string;
   /** Lowercase SHA-256 hex digest of `manifest.json`. */
   readonly manifestSha256: string;
+  /** Lowercase SHA-256 hex digest of the installed `CHECKSUMS.sha256` document. */
+  readonly checksumsSha256: string;
   /** Trust classification assigned at install time. */
   readonly trustLevel: KvpkgTrustLevel;
   /** ISO-8601 UTC timestamp when installation completed. */
@@ -649,8 +651,13 @@ export function packKvpkgFromEntries(
 
 /**
  * Recursively packs a local plugin directory into a deterministic `.kvpkg`
- * archive, avoiding symlink loops via `realpathSync`, preserving executable
- * bits (`0o755` vs `0o644`), and regenerating `CHECKSUMS.sha256`.
+ * archive. Every entry is resolved through `realpathSync` and confined to the
+ * canonical source directory with a separator-aware prefix check: symlinks
+ * (files or directories) whose canonical target escapes the source directory
+ * are rejected with `SOURCE_INVALID`, while internal symlinks resolve to their
+ * target content and directory symlinks pointing at already visited canonical
+ * directories are skipped to prevent loops. Preserves executable bits
+ * (`0o755` vs `0o644`) and regenerates `CHECKSUMS.sha256`.
  *
  * Time Complexity: O(N log N + B), where N is files visited and B is total bytes.
  * Space Complexity: O(N + B).
@@ -658,7 +665,7 @@ export function packKvpkgFromEntries(
  * @param sourceDir Local plugin directory path containing `manifest.json`.
  * @param options Optional packing options including an external manifest validator.
  * @returns Deterministic `.kvpkg` bytes, bundle/manifest digests, and ordered paths.
- * @throws {KvpkgError} If `sourceDir` is unreadable, contains symlink loops, or fails manifest checks.
+ * @throws {KvpkgError} If `sourceDir` is unreadable, contains broken/escaping symlinks, or fails manifest checks.
  */
 export function packKvpkgFromDirectory(
   sourceDir: string,
@@ -678,7 +685,14 @@ export function packKvpkgFromDirectory(
     );
   }
 
-  const visitedDirs = new Set<string>([realpathSync(sourceDir)]);
+  const canonicalRoot = realpathSync(sourceDir);
+  const canonicalRootPrefix = canonicalRoot.endsWith(sep)
+    ? canonicalRoot
+    : canonicalRoot + sep;
+  const isWithinCanonicalRoot = (realTarget: string): boolean =>
+    realTarget === canonicalRoot || realTarget.startsWith(canonicalRootPrefix);
+
+  const visitedDirs = new Set<string>([canonicalRoot]);
   const collected: TarEntryInput[] = [];
 
   const walk = (currentDir: string, relPrefix: string): void => {
@@ -686,27 +700,34 @@ export function packKvpkgFromDirectory(
     for (const name of names) {
       const fullPath = join(currentDir, name);
       const relPath = relPrefix.length > 0 ? `${relPrefix}/${name}` : name;
-      const lstat = lstatSync(fullPath);
+      const entryLstat = lstatSync(fullPath);
 
-      let targetStat: ReturnType<typeof statSync>;
+      let realTarget: string;
       try {
-        targetStat = statSync(fullPath);
+        realTarget = realpathSync(fullPath);
       } catch {
         throw new KvpkgError(
           "SOURCE_INVALID",
-          `Broken symbolic link encountered at ${relPath}`,
+          entryLstat.isSymbolicLink()
+            ? `Broken symbolic link encountered at ${relPath}`
+            : `Unable to resolve path inside source directory: ${relPath}`,
         );
       }
 
+      if (!isWithinCanonicalRoot(realTarget)) {
+        throw new KvpkgError(
+          "SOURCE_INVALID",
+          `Symbolic link escapes source directory at ${relPath}`,
+        );
+      }
+
+      const targetStat = statSync(realTarget);
+
       if (targetStat.isDirectory()) {
-        const realChild = realpathSync(fullPath);
-        if (visitedDirs.has(realChild)) {
-          if (lstat.isSymbolicLink()) {
-            continue;
-          }
+        if (visitedDirs.has(realTarget)) {
           continue;
         }
-        visitedDirs.add(realChild);
+        visitedDirs.add(realTarget);
         walk(fullPath, relPath);
         continue;
       }
@@ -719,7 +740,7 @@ export function packKvpkgFromDirectory(
         continue;
       }
 
-      const data = new Uint8Array(readFileSync(fullPath));
+      const data = new Uint8Array(readFileSync(realTarget));
       collected.push({
         path: relPath,
         data,
@@ -1083,6 +1104,17 @@ export async function installKvpkgAtomically(
     );
   }
 
+  const checksumsEntry = verification.entries.find(
+    (entry) => entry.path === "CHECKSUMS.sha256",
+  );
+  if (checksumsEntry === undefined) {
+    throw new KvpkgError(
+      "CHECKSUMS_MISSING",
+      "Verified bundle is missing required CHECKSUMS.sha256 entry.",
+    );
+  }
+  const checksumsSha256 = sha256Hex(checksumsEntry.data);
+
   const stagingDir = mkdtempSync(join(basePluginsDir, ".staging-"));
   const stagingPrefix = resolve(stagingDir) + sep;
 
@@ -1106,6 +1138,7 @@ export async function installKvpkgAtomically(
       runtime: verification.manifest.runtime ?? "js-utility",
       bundleSha256: verification.bundleSha256,
       manifestSha256: verification.manifestSha256,
+      checksumsSha256,
       trustLevel: verification.trustLevel,
       installedAt: new Date().toISOString(),
     };

@@ -2,11 +2,12 @@ import { createHash } from "node:crypto";
 import {
   existsSync,
   lstatSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   statSync,
 } from "node:fs";
-import { resolve, sep } from "node:path";
+import { join, resolve, sep } from "node:path";
 import type { LatticeLayerName } from "@kveria/core";
 import { parsePluginContributesField } from "../host/contributes.ts";
 import { PluginHostError, type PluginHostManifest } from "../host/types.ts";
@@ -89,6 +90,59 @@ function resolveConfinedRegularFile(
   return realTarget;
 }
 
+function findUnexpectedInstalledEntries(
+  resolvedInstallDir: string,
+  listedFiles: ReadonlySet<string>,
+): {
+  readonly errorCode: "TAR_SLIP" | "CHECKSUM_MISMATCH";
+  readonly errorMessage: string;
+} | null {
+  const scan = (
+    currentDir: string,
+    relPrefix: string,
+  ): {
+    readonly errorCode: "TAR_SLIP" | "CHECKSUM_MISMATCH";
+    readonly errorMessage: string;
+  } | null => {
+    const names = readdirSync(currentDir).sort();
+    for (const name of names) {
+      const fullPath = join(currentDir, name);
+      const relPath = relPrefix.length > 0 ? `${relPrefix}/${name}` : name;
+      const entryStat = lstatSync(fullPath);
+      if (entryStat.isSymbolicLink()) {
+        return {
+          errorCode: "TAR_SLIP",
+          errorMessage: `Symbolic link is not permitted in installed plugin: ${relPath}`,
+        };
+      }
+      if (entryStat.isDirectory()) {
+        const nested = scan(fullPath, relPath);
+        if (nested !== null) {
+          return nested;
+        }
+        continue;
+      }
+      if (!entryStat.isFile()) {
+        return {
+          errorCode: "CHECKSUM_MISMATCH",
+          errorMessage: `Unsupported non-regular file in installed plugin: ${relPath}`,
+        };
+      }
+      if (relPath === ".kvpkg-lock.json" || relPath === "CHECKSUMS.sha256") {
+        continue;
+      }
+      if (!listedFiles.has(relPath)) {
+        return {
+          errorCode: "CHECKSUM_MISMATCH",
+          errorMessage: `Unlisted file in installed plugin: ${relPath}`,
+        };
+      }
+    }
+    return null;
+  };
+  return scan(resolvedInstallDir, "");
+}
+
 /**
  * Parses and validates `.kvpkg-lock.json` metadata from disk.
  *
@@ -130,6 +184,10 @@ export function parseKvpkgLockRecord(rawJson: string): KvpkgLockRecord {
     typeof parsed.manifestSha256 === "string"
       ? parsed.manifestSha256.trim().toLowerCase()
       : "";
+  const checksumsSha256 =
+    typeof parsed.checksumsSha256 === "string"
+      ? parsed.checksumsSha256.trim().toLowerCase()
+      : "";
   const trustLevel =
     typeof parsed.trustLevel === "string" ? parsed.trustLevel.trim() : "";
   const installedAt =
@@ -149,7 +207,8 @@ export function parseKvpkgLockRecord(rawJson: string): KvpkgLockRecord {
   }
   if (
     !SHA256_HEX_RE.test(bundleSha256) ||
-    !SHA256_HEX_RE.test(manifestSha256)
+    !SHA256_HEX_RE.test(manifestSha256) ||
+    !SHA256_HEX_RE.test(checksumsSha256)
   ) {
     throw new KvpkgError(
       "CHECKSUM_MISMATCH",
@@ -175,6 +234,7 @@ export function parseKvpkgLockRecord(rawJson: string): KvpkgLockRecord {
     runtime: runtime as KvpkgLockRecord["runtime"],
     bundleSha256,
     manifestSha256,
+    checksumsSha256,
     trustLevel: trustLevel as KvpkgLockRecord["trustLevel"],
     installedAt,
   };
@@ -362,7 +422,9 @@ function parseChecksumsDocument(rawContent: string): Map<string, string> {
 /**
  * Verifies an installed plugin directory strictly offline against `.kvpkg-lock.json`,
  * `manifest.json`, `CHECKSUMS.sha256`, and optional pinned bundle/manifest hashes.
- * Performs zero network calls and rejects symlinks or path escapes.
+ * Authenticates `CHECKSUMS.sha256` against the lockfile digest, requires
+ * `manifest.json` coverage, rejects unlisted extra files, and rejects symlinks
+ * or path escapes while performing zero network calls.
  *
  * Time Complexity: O(F + B), where F is listed files and B is total file bytes.
  * Space Complexity: O(F + max file size).
@@ -513,9 +575,53 @@ export function verifyInstalledPluginOffline(
       installPrefix,
       "CHECKSUMS.sha256",
     );
+    const checksumsBytes = new Uint8Array(readFileSync(checksumsPath));
+    const actualChecksumsSha256 = sha256Hex(checksumsBytes);
+    if (actualChecksumsSha256 !== lockRecord.checksumsSha256) {
+      return {
+        valid: false,
+        pluginId: manifest.id,
+        version: manifest.version,
+        installDir: resolvedInstallDir,
+        manifestSha256: actualManifestSha256,
+        bundleSha256: lockRecord.bundleSha256,
+        verifiedFileCount: 0,
+        errorCode: "CHECKSUM_MISMATCH",
+        errorMessage: `Installed CHECKSUMS.sha256 SHA-256 mismatch against .kvpkg-lock.json for "${manifest.id}".`,
+      };
+    }
+
     const checksums = parseChecksumsDocument(
-      readFileSync(checksumsPath, "utf8"),
+      Buffer.from(checksumsBytes).toString("utf8"),
     );
+
+    const checksummedManifest = checksums.get("manifest.json");
+    if (checksummedManifest === undefined) {
+      return {
+        valid: false,
+        pluginId: manifest.id,
+        version: manifest.version,
+        installDir: resolvedInstallDir,
+        manifestSha256: actualManifestSha256,
+        bundleSha256: lockRecord.bundleSha256,
+        verifiedFileCount: 0,
+        errorCode: "CHECKSUM_MISMATCH",
+        errorMessage: `CHECKSUMS.sha256 is missing manifest.json coverage for "${manifest.id}".`,
+      };
+    }
+    if (checksummedManifest !== actualManifestSha256) {
+      return {
+        valid: false,
+        pluginId: manifest.id,
+        version: manifest.version,
+        installDir: resolvedInstallDir,
+        manifestSha256: actualManifestSha256,
+        bundleSha256: lockRecord.bundleSha256,
+        verifiedFileCount: 0,
+        errorCode: "CHECKSUM_MISMATCH",
+        errorMessage: `CHECKSUMS.sha256 manifest.json digest mismatch for "${manifest.id}".`,
+      };
+    }
 
     const normalizedEntryPoint = validateTarEntryPath(manifest.entryPoint);
     if (!checksums.has(normalizedEntryPoint)) {
@@ -554,6 +660,24 @@ export function verifyInstalledPluginOffline(
         };
       }
       verifiedFileCount += 1;
+    }
+
+    const unexpectedEntry = findUnexpectedInstalledEntries(
+      resolvedInstallDir,
+      new Set(checksums.keys()),
+    );
+    if (unexpectedEntry !== null) {
+      return {
+        valid: false,
+        pluginId: manifest.id,
+        version: manifest.version,
+        installDir: resolvedInstallDir,
+        manifestSha256: actualManifestSha256,
+        bundleSha256: lockRecord.bundleSha256,
+        verifiedFileCount,
+        errorCode: unexpectedEntry.errorCode,
+        errorMessage: unexpectedEntry.errorMessage,
+      };
     }
 
     return {

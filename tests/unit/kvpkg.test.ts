@@ -9,6 +9,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -251,7 +252,59 @@ describe("@kveria/core .kvpkg archive format, security, and atomic install", () 
     expect(lockJson.runtime).toBe("sidecar");
     expect(lockJson.bundleSha256).toBe(packedA.bundleSha256);
     expect(lockJson.manifestSha256).toBe(packedA.manifestSha256);
+    expect(lockJson.checksumsSha256).toMatch(/^[0-9a-f]{64}$/);
     expect(lockJson.trustLevel).toBe("official");
+  });
+
+  test("confines packKvpkgFromDirectory to canonical source directory and rejects escaping symlinks", async () => {
+    const srcDir = makeTempDir("kveria-kvpkg-symlink-src-");
+    const externalDir = makeTempDir("kveria-kvpkg-symlink-ext-");
+
+    mkdirSync(join(srcDir, "dist"), { recursive: true });
+    writeFileSync(
+      join(srcDir, "manifest.json"),
+      JSON.stringify(makeSampleManifest()),
+      "utf8",
+    );
+    writeFileSync(
+      join(srcDir, "dist", "index.js"),
+      "export const safe = true;\n",
+      "utf8",
+    );
+    writeFileSync(join(externalDir, "secret.txt"), "external-secret\n", "utf8");
+
+    // Regular files still pack cleanly.
+    const baseline = packKvpkgFromDirectory(srcDir);
+    expect(baseline.entryPaths).toContain("manifest.json");
+    expect(baseline.entryPaths).toContain("dist/index.js");
+
+    // File symlink escaping the source directory must be rejected.
+    const leakingFileLink = join(srcDir, "dist", "leak.txt");
+    symlinkSync(join(externalDir, "secret.txt"), leakingFileLink);
+    await expectKvpkgErrorCode(
+      () => packKvpkgFromDirectory(srcDir),
+      "SOURCE_INVALID",
+    );
+    rmSync(leakingFileLink);
+
+    // Directory symlink escaping the source directory must be rejected.
+    const leakingDirLink = join(srcDir, "dist", "external-dir");
+    symlinkSync(externalDir, leakingDirLink);
+    await expectKvpkgErrorCode(
+      () => packKvpkgFromDirectory(srcDir),
+      "SOURCE_INVALID",
+    );
+    rmSync(leakingDirLink);
+
+    // Internal file symlinks resolve to their target content and internal
+    // directory symlink loops are skipped deterministically.
+    const internalFileLink = join(srcDir, "dist", "alias.js");
+    symlinkSync(join(srcDir, "dist", "index.js"), internalFileLink);
+    const loopLink = join(srcDir, "dist", "loop");
+    symlinkSync(srcDir, loopLink);
+    const internalPacked = packKvpkgFromDirectory(srcDir);
+    expect(internalPacked.entryPaths).toContain("dist/alias.js");
+    expect(internalPacked.entryPaths).not.toContain("dist/loop/manifest.json");
   });
 
   test("previewKvpkg performs O(1) early-stop extraction on a 40-file bundle", async () => {

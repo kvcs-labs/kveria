@@ -1087,6 +1087,97 @@ describe("Strict Offline Activation Enforcement", () => {
     ).toBe(pinnedPacked.manifestSha256);
   });
 
+  test("authenticates CHECKSUMS.sha256 via lockfile metadata and rejects rewritten payloads, unlisted files, and missing manifest coverage", async () => {
+    const root = makeTempDir();
+    const env = makeIsolatedEnv(root);
+    const registry = createGlobalPluginRegistry({ env });
+
+    const manifest = makeManifest({
+      id: "org.kveria.lock-authenticated",
+      runtime: "wasm",
+      entryPoint: "dist/plugin.wasm",
+      capabilities: ["vault:read"],
+    });
+    const packed = packTestPlugin(manifest, [
+      { path: "dist/plugin.wasm", data: VALID_ADD_WASM },
+    ]);
+    const installed = await registry.installFromKvpkg({
+      bundleBytes: packed.bundleBytes,
+    });
+
+    // Valid installations verify cleanly and persist the CHECKSUMS digest.
+    const validResult = verifyInstalledPluginOffline(installed.installDir);
+    expect(validResult.valid).toBe(true);
+    expect(validResult.verifiedFileCount).toBe(2);
+    const initialLock = JSON.parse(
+      readFileSync(installed.lockFilePath, "utf8"),
+    ) as Record<string, unknown>;
+    expect(typeof initialLock.checksumsSha256).toBe("string");
+    expect(initialLock.checksumsSha256).toMatch(/^[0-9a-f]{64}$/);
+
+    // Modify payload and rewrite CHECKSUMS.sha256 to match consistently.
+    const tamperedPayload = new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, 0xde, 0xad,
+    ]);
+    writeFileSync(
+      join(installed.installDir, "dist", "plugin.wasm"),
+      tamperedPayload,
+    );
+    const manifestDigest = createHash("sha256")
+      .update(readFileSync(installed.manifestPath))
+      .digest("hex");
+    const payloadDigest = createHash("sha256")
+      .update(tamperedPayload)
+      .digest("hex");
+    writeFileSync(
+      installed.checksumsFilePath,
+      `${payloadDigest}  dist/plugin.wasm\n${manifestDigest}  manifest.json\n`,
+      "utf8",
+    );
+    const rewrittenResult = verifyInstalledPluginOffline(installed.installDir);
+    expect(rewrittenResult.valid).toBe(false);
+    expect(rewrittenResult.errorCode).toBe("CHECKSUM_MISMATCH");
+
+    // Reinstall cleanly and add an unlisted file to the install directory.
+    const reinstalled = await registry.installFromKvpkg({
+      bundleBytes: packed.bundleBytes,
+      overwrite: true,
+    });
+    expect(verifyInstalledPluginOffline(reinstalled.installDir).valid).toBe(
+      true,
+    );
+    const extraFilePath = join(reinstalled.installDir, "dist", "unlisted.js");
+    writeFileSync(extraFilePath, "export const extra = true;\n", "utf8");
+    const extraResult = verifyInstalledPluginOffline(reinstalled.installDir);
+    expect(extraResult.valid).toBe(false);
+    expect(extraResult.errorCode).toBe("CHECKSUM_MISMATCH");
+
+    // Remove the unlisted file but drop manifest.json coverage from CHECKSUMS
+    // while matching the lockfile digest to isolate manifest coverage checks.
+    rmSync(extraFilePath);
+    const payloadOnlyDigest = createHash("sha256")
+      .update(readFileSync(join(reinstalled.installDir, "dist", "plugin.wasm")))
+      .digest("hex");
+    const payloadOnlyChecksums = `${payloadOnlyDigest}  dist/plugin.wasm\n`;
+    writeFileSync(reinstalled.checksumsFilePath, payloadOnlyChecksums, "utf8");
+    const updatedLock = JSON.parse(
+      readFileSync(reinstalled.lockFilePath, "utf8"),
+    ) as Record<string, unknown>;
+    updatedLock.checksumsSha256 = createHash("sha256")
+      .update(payloadOnlyChecksums)
+      .digest("hex");
+    writeFileSync(
+      reinstalled.lockFilePath,
+      `${JSON.stringify(updatedLock, null, 2)}\n`,
+      "utf8",
+    );
+    const missingManifestResult = verifyInstalledPluginOffline(
+      reinstalled.installDir,
+    );
+    expect(missingManifestResult.valid).toBe(false);
+    expect(missingManifestResult.errorCode).toBe("CHECKSUM_MISMATCH");
+  });
+
   test("blocks silent network fetches during plugin activation and in offline mode", async () => {
     const root = makeTempDir();
     const env = makeIsolatedEnv(root);
