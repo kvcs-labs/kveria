@@ -111,6 +111,8 @@ import {
   clampZoomPercent,
   mergeAnnotationsIntoReaderAnchors,
   resolveReaderPageIndex,
+  type EbookDocument,
+  type EbookParseErrorCode,
   type NormalizedBbox,
   type PdfDocumentHandle,
   type ReaderPageItem,
@@ -367,6 +369,9 @@ export interface WorkbenchState {
   readonly groundedCardCount: number;
   readonly readerPages: readonly ReaderPageItem[];
   readonly readerPdfDocument: PdfDocumentHandle | null;
+  readonly readerBook: EbookDocument | null;
+  readonly readerBookChapterIndex: number;
+  readonly readerEbookErrorCode: EbookParseErrorCode | null;
   readonly readerAnchors: readonly ReaderVisualAnchor[];
   readonly readerBookmarks: readonly VisualBookmark[];
   readonly readerDocId: string | null;
@@ -684,6 +689,7 @@ export interface WorkbenchState {
   setReaderZoomPercent: (zoomPercent: number) => void;
   setReaderDirection: (direction: ReadingDirection) => void;
   setReaderTwoPageSpread: (twoPageSpread: boolean) => void;
+  setReaderBookChapterIndex: (chapterIndex: number) => void;
   setActiveVisualAnchorId: (anchorId: string | null) => void;
   addVisualBookmark: (bookmark?: Partial<VisualBookmark>) => VisualBookmark;
   removeVisualBookmark: (bookmarkId: string) => void;
@@ -1289,6 +1295,32 @@ function translateKnownTerminalBanner(
     }
   }
   return message;
+}
+
+function localizeEbookParseError(
+  code: EbookParseErrorCode,
+  locale: LocaleId,
+  fallbackMessage?: string,
+): string {
+  const t = getWorkbenchTranslations(locale);
+  switch (code) {
+    case "UNSUPPORTED_FORMAT":
+      return t.readerEbookUnsupported;
+    case "ENCRYPTED_DRM":
+      return t.readerEbookEncrypted;
+    case "CORRUPT_FILE":
+      return t.readerEbookCorrupt;
+    case "OVERSIZED_INPUT":
+      return t.readerEbookOversized;
+    case "LIMIT_EXCEEDED":
+      return t.readerEbookLimitExceeded;
+    case "EMPTY_BOOK":
+      return t.readerEbookEmpty;
+    default:
+      return fallbackMessage !== undefined && fallbackMessage.trim().length > 0
+        ? fallbackMessage
+        : t.readerEbookParseFailed;
+  }
 }
 
 const MAX_PTY_OUTPUT_CHARS = 128_000;
@@ -3566,6 +3598,9 @@ export function createWorkbenchStore(
         countGroundedEvidenceCards(initialEvidenceCards),
       readerPages: initial.readerPages ?? DEMO_READER_PAGES,
       readerPdfDocument: null,
+      readerBook: null,
+      readerBookChapterIndex: 0,
+      readerEbookErrorCode: null,
       readerAnchors: initial.readerAnchors ?? DEMO_READER_ANCHORS,
       readerBookmarks: [],
       readerDocId:
@@ -10030,6 +10065,24 @@ export function createWorkbenchStore(
         set({ readerTwoPageSpread: twoPageSpread });
       },
 
+      setReaderBookChapterIndex: (nextChapterIndex) => {
+        const state = get();
+        const chapterCount = state.readerBook?.chapters.length ?? 0;
+        const clamped =
+          chapterCount <= 0
+            ? 0
+            : Math.max(
+                0,
+                Math.min(
+                  chapterCount - 1,
+                  Number.isFinite(nextChapterIndex)
+                    ? Math.trunc(nextChapterIndex)
+                    : 0,
+                ),
+              );
+        set({ readerBookChapterIndex: clamped });
+      },
+
       setActiveVisualAnchorId: (anchorId) => {
         const state = get();
         const merged = mergeAnnotationsIntoReaderAnchors(
@@ -10134,6 +10187,9 @@ export function createWorkbenchStore(
           return {
             readerPages: pages,
             readerPdfDocument: null,
+            readerBook: null,
+            readerBookChapterIndex: 0,
+            readerEbookErrorCode: null,
             readerAnchors: anchors,
             readerAnnotations:
               options.annotations !== undefined
@@ -10213,6 +10269,15 @@ export function createWorkbenchStore(
             }
           }
 
+          const localizedEbookError =
+            res.ebookErrorCode !== undefined
+              ? localizeEbookParseError(
+                  res.ebookErrorCode,
+                  state.locale,
+                  res.errorMessage,
+                )
+              : null;
+
           set((prev) => {
             const nextLayout = ensurePanelVisible(
               prev.workspaceLayout,
@@ -10221,6 +10286,9 @@ export function createWorkbenchStore(
             return {
               readerPages: res.pages,
               readerPdfDocument: pdfDocument,
+              readerBook: res.book ?? null,
+              readerBookChapterIndex: 0,
+              readerEbookErrorCode: res.ebookErrorCode ?? null,
               readerAnchors: [],
               readerAnnotations: res.annotations,
               readerDocId: res.docId,
@@ -10230,7 +10298,8 @@ export function createWorkbenchStore(
               readerDirection: res.readingDirection ?? prev.readerDirection,
               activeVisualAnchorId: null,
               readerPendingHighlight: null,
-              readerErrorMessage: res.errorMessage ?? pdfErrorMessage,
+              readerErrorMessage:
+                localizedEbookError ?? res.errorMessage ?? pdfErrorMessage,
               readerNotice: null,
               activeTabId: "reader",
               workspaceLayout: nextLayout,
@@ -10244,6 +10313,9 @@ export function createWorkbenchStore(
             readerDocId: docId,
             ...(filePath !== undefined ? { readerSourcePath: filePath } : {}),
             readerAnnotations: [],
+            readerBook: null,
+            readerBookChapterIndex: 0,
+            readerEbookErrorCode: null,
           });
         } else if (filePath !== undefined) {
           set({ readerSourcePath: filePath });

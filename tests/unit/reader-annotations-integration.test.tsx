@@ -183,6 +183,44 @@ const PNG_BYTES = new Uint8Array([
   0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
 ]);
 
+function buildMinimalEpub(): Uint8Array {
+  const container = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>`;
+  const opf = `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="id">urn:uuid:ipc-ebook</dc:identifier>
+    <dc:title>IPC Ebook</dc:title>
+    <dc:creator>Test Author</dc:creator>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="ch1"/></spine>
+</package>`;
+  const nav = `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<head><title>Nav</title></head><body><nav epub:type="toc"><ol><li><a href="ch1.xhtml">First Chapter</a></li></ol></nav></body>
+</html>`;
+  const chapter = `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>One</title></head>
+<body><h1>First Chapter</h1><p>IPC ebook CJK 内容检查。</p></body></html>`;
+  return buildStoredZip([
+    {
+      name: "mimetype",
+      data: TEXT_ENCODER.encode("application/epub+zip"),
+    },
+    { name: "META-INF/container.xml", data: TEXT_ENCODER.encode(container) },
+    { name: "OEBPS/content.opf", data: TEXT_ENCODER.encode(opf) },
+    { name: "OEBPS/nav.xhtml", data: TEXT_ENCODER.encode(nav) },
+    { name: "OEBPS/ch1.xhtml", data: TEXT_ENCODER.encode(chapter) },
+  ]);
+}
+
 interface Fixture {
   readonly env: EnvMap;
   readonly baseDir: string;
@@ -191,6 +229,8 @@ interface Fixture {
   readonly pdfPath: string;
   readonly brokenPdfPath: string;
   readonly cbzPath: string;
+  readonly epubPath: string;
+  readonly brokenEpubPath: string;
   readonly api: ReturnType<typeof createKveriaPreloadApi>;
   readonly host: ReturnType<typeof createKveriaMainHost>;
   readonly vaultId: string;
@@ -199,6 +239,8 @@ interface Fixture {
   readonly pdfDocId: string;
   readonly brokenPdfDocId: string;
   readonly cbzDocId: string;
+  readonly epubDocId: string;
+  readonly brokenEpubDocId: string;
   readonly dispose: () => void;
 }
 
@@ -211,12 +253,16 @@ async function createFixture(): Promise<Fixture> {
   const pdfPath = join(mediaDir, "paper.pdf");
   const brokenPdfPath = join(mediaDir, "broken.pdf");
   const cbzPath = join(mediaDir, "chapter-01.cbz");
+  const epubPath = join(mediaDir, "novel.epub");
+  const brokenEpubPath = join(mediaDir, "broken.epub");
   writeFileSync(imagePath, PNG_BYTES);
   writeFileSync(
     pdfPath,
     readFileSync(new URL("../fixtures/sample-3-page.pdf", import.meta.url)),
   );
   writeFileSync(brokenPdfPath, "%PDF-1.4\nnot a valid document\n", "utf8");
+  writeFileSync(epubPath, buildMinimalEpub());
+  writeFileSync(brokenEpubPath, "not a zip archive", "utf8");
   const comicInfo = [
     '<?xml version="1.0" encoding="utf-8"?>',
     "<ComicInfo><Title>Chapter One</Title><Manga>YesAndRightToLeft</Manga></ComicInfo>",
@@ -281,6 +327,8 @@ async function createFixture(): Promise<Fixture> {
       pdfPath,
       brokenPdfPath,
       cbzPath,
+      epubPath,
+      brokenEpubPath,
       api,
       host,
       vaultId: created.manifest.id,
@@ -289,6 +337,8 @@ async function createFixture(): Promise<Fixture> {
       pdfDocId: findDocId("paper.pdf"),
       brokenPdfDocId: findDocId("broken.pdf"),
       cbzDocId: findDocId("chapter-01.cbz"),
+      epubDocId: findDocId("novel.epub"),
+      brokenEpubDocId: findDocId("broken.epub"),
       dispose,
     };
   } catch (error: unknown) {
@@ -427,8 +477,10 @@ describe("Reader Sidecar Annotations, Companion Export & Anchor Links", () => {
       expect(rawSidecar).toContain('"machineOcrText": "HeIIo World v2"');
       expect(rawSidecar).not.toContain(fx.mediaDir);
       expect([...readdirSync(fx.mediaDir)].sort()).toEqual([
+        "broken.epub",
         "broken.pdf",
         "chapter-01.cbz",
+        "novel.epub",
         "paper.pdf",
         "scan.png",
       ]);
@@ -548,8 +600,10 @@ describe("Reader Sidecar Annotations, Companion Export & Anchor Links", () => {
 
       // Read-only media directory still contains only original media files.
       expect([...readdirSync(fx.mediaDir)].sort()).toEqual([
+        "broken.epub",
         "broken.pdf",
         "chapter-01.cbz",
+        "novel.epub",
         "paper.pdf",
         "scan.png",
       ]);
@@ -738,6 +792,44 @@ describe("Reader Sidecar Annotations, Companion Export & Anchor Links", () => {
       expect(missing.mediaKind).toBe("pdf");
       expect(missing.pages).toEqual([]);
       expect(missing.errorMessage).toContain("unavailable");
+    } finally {
+      fx.dispose();
+    }
+  });
+
+  test("4c. readVisualDocument parses EPUB into normalized EbookDocument and fails closed for corrupt ebooks", async () => {
+    const fx = await createFixture();
+    try {
+      const ebook = await fx.api.readVisualDocument({
+        vaultId: fx.vaultId,
+        filePath: fx.epubPath,
+      });
+      expect(ebook.docId).toBe(fx.epubDocId);
+      expect(ebook.mediaKind).toBe("other");
+      expect(ebook.pages).toEqual([]);
+      expect(ebook.ebookErrorCode).toBeUndefined();
+      expect(ebook.errorMessage).toBeUndefined();
+      expect(ebook.book?.format).toBe("epub");
+      expect(ebook.book?.metadata.title).toBe("IPC Ebook");
+      expect(ebook.book?.metadata.authors).toEqual(["Test Author"]);
+      expect(ebook.book?.chapters).toHaveLength(1);
+      expect(ebook.book?.tocFlat[0]?.label).toBe("First Chapter");
+      expect(ebook.book?.tocFlat[0]?.chapterIndex).toBe(0);
+      const blockText = ebook.book?.chapters[0]?.blocks
+        ?.map((block) => block.text ?? "")
+        .join("\n");
+      expect(blockText).toContain("IPC ebook CJK 内容检查。");
+
+      const corrupt = await fx.api.readVisualDocument({
+        vaultId: fx.vaultId,
+        filePath: fx.brokenEpubPath,
+      });
+      expect(corrupt.docId).toBe(fx.brokenEpubDocId);
+      expect(corrupt.mediaKind).toBe("other");
+      expect(corrupt.pages).toEqual([]);
+      expect(corrupt.book).toBeUndefined();
+      expect(corrupt.ebookErrorCode).toBe("CORRUPT_FILE");
+      expect(corrupt.errorMessage).toContain("ZIP header");
     } finally {
       fx.dispose();
     }

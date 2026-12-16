@@ -36,7 +36,7 @@ import {
   formatLeafTabDisplayTitle,
   type FloatingWindowParams,
 } from "./layout/index.ts";
-import { MultimodalReader } from "@kveria/reader";
+import { EbookReader, MultimodalReader } from "@kveria/reader";
 import type { WorkbenchState } from "./store.ts";
 import { AgentTerminalDrawer } from "@kveria/terminal";
 import {
@@ -1951,79 +1951,103 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                     );
                   }
                   if (tab.kind === "reader") {
+                    const ebookMode =
+                      state.readerBook !== null ||
+                      state.readerEbookErrorCode !== null;
                     return (
                       <>
                         <h1 className="sr-only">{t("appTitle")}</h1>
-                        <MultimodalReader
-                          locale={state.locale}
-                          docId={state.readerDocId ?? undefined}
-                          sourcePath={state.readerSourcePath ?? undefined}
-                          pages={state.readerPages}
-                          anchors={state.readerAnchors}
-                          annotations={state.readerAnnotations}
-                          bookmarks={state.readerBookmarks}
-                          currentPage={state.readerCurrentPage}
-                          zoomPercent={state.readerZoomPercent}
-                          readingDirection={state.readerDirection}
-                          twoPageSpread={state.readerTwoPageSpread}
-                          activeVisualAnchorId={state.activeVisualAnchorId}
-                          pdfDocument={state.readerPdfDocument}
-                          errorMessage={state.readerErrorMessage}
-                          notice={state.readerNotice}
-                          pendingHighlight={state.readerPendingHighlight}
-                          onPageChange={(page) =>
-                            state.setReaderCurrentPage(page)
-                          }
-                          onZoomChange={(zoom) =>
-                            state.setReaderZoomPercent(zoom)
-                          }
-                          onDirectionChange={(dir) =>
-                            state.setReaderDirection(dir)
-                          }
-                          onToggleTwoPageSpread={(spread) =>
-                            state.setReaderTwoPageSpread(spread)
-                          }
-                          onSelectVisualAnchor={(anchorId) =>
-                            state.setActiveVisualAnchorId(anchorId)
-                          }
-                          onAddBookmark={(bm) => state.addVisualBookmark(bm)}
-                          onRemoveBookmark={(bmId) =>
-                            state.removeVisualBookmark(bmId)
-                          }
-                          onJumpToBookmark={(bm) =>
-                            state.jumpToVisualBookmark(bm.id)
-                          }
-                          onSaveAnnotation={async (input) => {
-                            await state.saveReaderAnnotation(input);
-                          }}
-                          onDeleteAnnotation={async (anchorId) => {
-                            await state.deleteReaderAnnotation(anchorId);
-                          }}
-                          onApplyUserOcrCorrection={async (
-                            anchorId,
-                            userCorrectedText,
-                          ) => {
-                            await state.applyReaderUserOcrCorrection(
+                        {ebookMode ? (
+                          <EbookReader
+                            key={
+                              state.readerDocId ??
+                              state.readerSourcePath ??
+                              "ebook"
+                            }
+                            locale={state.locale}
+                            book={state.readerBook}
+                            title={
+                              state.readerSourcePath?.split(/[\\/]/).pop() ??
+                              undefined
+                            }
+                            chapterIndex={state.readerBookChapterIndex}
+                            errorMessage={state.readerErrorMessage}
+                            onChapterChange={(chapterIndex) =>
+                              state.setReaderBookChapterIndex(chapterIndex)
+                            }
+                          />
+                        ) : (
+                          <MultimodalReader
+                            locale={state.locale}
+                            docId={state.readerDocId ?? undefined}
+                            sourcePath={state.readerSourcePath ?? undefined}
+                            pages={state.readerPages}
+                            anchors={state.readerAnchors}
+                            annotations={state.readerAnnotations}
+                            bookmarks={state.readerBookmarks}
+                            currentPage={state.readerCurrentPage}
+                            zoomPercent={state.readerZoomPercent}
+                            readingDirection={state.readerDirection}
+                            twoPageSpread={state.readerTwoPageSpread}
+                            activeVisualAnchorId={state.activeVisualAnchorId}
+                            pdfDocument={state.readerPdfDocument}
+                            errorMessage={state.readerErrorMessage}
+                            notice={state.readerNotice}
+                            pendingHighlight={state.readerPendingHighlight}
+                            onPageChange={(page) =>
+                              state.setReaderCurrentPage(page)
+                            }
+                            onZoomChange={(zoom) =>
+                              state.setReaderZoomPercent(zoom)
+                            }
+                            onDirectionChange={(dir) =>
+                              state.setReaderDirection(dir)
+                            }
+                            onToggleTwoPageSpread={(spread) =>
+                              state.setReaderTwoPageSpread(spread)
+                            }
+                            onSelectVisualAnchor={(anchorId) =>
+                              state.setActiveVisualAnchorId(anchorId)
+                            }
+                            onAddBookmark={(bm) => state.addVisualBookmark(bm)}
+                            onRemoveBookmark={(bmId) =>
+                              state.removeVisualBookmark(bmId)
+                            }
+                            onJumpToBookmark={(bm) =>
+                              state.jumpToVisualBookmark(bm.id)
+                            }
+                            onSaveAnnotation={async (input) => {
+                              await state.saveReaderAnnotation(input);
+                            }}
+                            onDeleteAnnotation={async (anchorId) => {
+                              await state.deleteReaderAnnotation(anchorId);
+                            }}
+                            onApplyUserOcrCorrection={async (
                               anchorId,
                               userCorrectedText,
-                            );
-                          }}
-                          onApplyMachineOcr={async (
-                            anchorId,
-                            machineOcrText,
-                          ) => {
-                            await state.applyReaderMachineOcr(
+                            ) => {
+                              await state.applyReaderUserOcrCorrection(
+                                anchorId,
+                                userCorrectedText,
+                              );
+                            }}
+                            onApplyMachineOcr={async (
                               anchorId,
                               machineOcrText,
-                            );
-                          }}
-                          onExportCompanionNote={async (options) => {
-                            await state.exportReaderCompanionNote(options);
-                          }}
-                          onCopyAnchorLink={async (uri) => {
-                            await state.copyReaderAnchorLink(uri);
-                          }}
-                        />
+                            ) => {
+                              await state.applyReaderMachineOcr(
+                                anchorId,
+                                machineOcrText,
+                              );
+                            }}
+                            onExportCompanionNote={async (options) => {
+                              await state.exportReaderCompanionNote(options);
+                            }}
+                            onCopyAnchorLink={async (uri) => {
+                              await state.copyReaderAnchorLink(uri);
+                            }}
+                          />
+                        )}
                       </>
                     );
                   }
@@ -3072,59 +3096,72 @@ export function FloatingWindowShell({
             }
           />
         )}
-        {params.panel === "reader" && (
-          <MultimodalReader
-            locale={state.locale}
-            docId={state.readerDocId ?? undefined}
-            sourcePath={state.readerSourcePath ?? undefined}
-            pages={state.readerPages}
-            anchors={state.readerAnchors}
-            annotations={state.readerAnnotations}
-            bookmarks={state.readerBookmarks}
-            currentPage={state.readerCurrentPage}
-            zoomPercent={state.readerZoomPercent}
-            readingDirection={state.readerDirection}
-            twoPageSpread={state.readerTwoPageSpread}
-            activeVisualAnchorId={state.activeVisualAnchorId}
-            pdfDocument={state.readerPdfDocument}
-            errorMessage={state.readerErrorMessage}
-            notice={state.readerNotice}
-            pendingHighlight={state.readerPendingHighlight}
-            onPageChange={(page) => state.setReaderCurrentPage(page)}
-            onZoomChange={(zoom) => state.setReaderZoomPercent(zoom)}
-            onDirectionChange={(dir) => state.setReaderDirection(dir)}
-            onToggleTwoPageSpread={(spread) =>
-              state.setReaderTwoPageSpread(spread)
-            }
-            onSelectVisualAnchor={(anchorId) =>
-              state.setActiveVisualAnchorId(anchorId)
-            }
-            onAddBookmark={(bm) => state.addVisualBookmark(bm)}
-            onRemoveBookmark={(bmId) => state.removeVisualBookmark(bmId)}
-            onJumpToBookmark={(bm) => state.jumpToVisualBookmark(bm.id)}
-            onSaveAnnotation={async (input) => {
-              await state.saveReaderAnnotation(input);
-            }}
-            onDeleteAnnotation={async (anchorId) => {
-              await state.deleteReaderAnnotation(anchorId);
-            }}
-            onApplyUserOcrCorrection={async (anchorId, userCorrectedText) => {
-              await state.applyReaderUserOcrCorrection(
-                anchorId,
-                userCorrectedText,
-              );
-            }}
-            onApplyMachineOcr={async (anchorId, machineOcrText) => {
-              await state.applyReaderMachineOcr(anchorId, machineOcrText);
-            }}
-            onExportCompanionNote={async (options) => {
-              await state.exportReaderCompanionNote(options);
-            }}
-            onCopyAnchorLink={async (uri) => {
-              await state.copyReaderAnchorLink(uri);
-            }}
-          />
-        )}
+        {params.panel === "reader" &&
+          (state.readerBook !== null || state.readerEbookErrorCode !== null ? (
+            <EbookReader
+              key={state.readerDocId ?? state.readerSourcePath ?? "ebook"}
+              locale={state.locale}
+              book={state.readerBook}
+              title={state.readerSourcePath?.split(/[\\/]/).pop() ?? undefined}
+              chapterIndex={state.readerBookChapterIndex}
+              errorMessage={state.readerErrorMessage}
+              onChapterChange={(chapterIndex) =>
+                state.setReaderBookChapterIndex(chapterIndex)
+              }
+            />
+          ) : (
+            <MultimodalReader
+              locale={state.locale}
+              docId={state.readerDocId ?? undefined}
+              sourcePath={state.readerSourcePath ?? undefined}
+              pages={state.readerPages}
+              anchors={state.readerAnchors}
+              annotations={state.readerAnnotations}
+              bookmarks={state.readerBookmarks}
+              currentPage={state.readerCurrentPage}
+              zoomPercent={state.readerZoomPercent}
+              readingDirection={state.readerDirection}
+              twoPageSpread={state.readerTwoPageSpread}
+              activeVisualAnchorId={state.activeVisualAnchorId}
+              pdfDocument={state.readerPdfDocument}
+              errorMessage={state.readerErrorMessage}
+              notice={state.readerNotice}
+              pendingHighlight={state.readerPendingHighlight}
+              onPageChange={(page) => state.setReaderCurrentPage(page)}
+              onZoomChange={(zoom) => state.setReaderZoomPercent(zoom)}
+              onDirectionChange={(dir) => state.setReaderDirection(dir)}
+              onToggleTwoPageSpread={(spread) =>
+                state.setReaderTwoPageSpread(spread)
+              }
+              onSelectVisualAnchor={(anchorId) =>
+                state.setActiveVisualAnchorId(anchorId)
+              }
+              onAddBookmark={(bm) => state.addVisualBookmark(bm)}
+              onRemoveBookmark={(bmId) => state.removeVisualBookmark(bmId)}
+              onJumpToBookmark={(bm) => state.jumpToVisualBookmark(bm.id)}
+              onSaveAnnotation={async (input) => {
+                await state.saveReaderAnnotation(input);
+              }}
+              onDeleteAnnotation={async (anchorId) => {
+                await state.deleteReaderAnnotation(anchorId);
+              }}
+              onApplyUserOcrCorrection={async (anchorId, userCorrectedText) => {
+                await state.applyReaderUserOcrCorrection(
+                  anchorId,
+                  userCorrectedText,
+                );
+              }}
+              onApplyMachineOcr={async (anchorId, machineOcrText) => {
+                await state.applyReaderMachineOcr(anchorId, machineOcrText);
+              }}
+              onExportCompanionNote={async (options) => {
+                await state.exportReaderCompanionNote(options);
+              }}
+              onCopyAnchorLink={async (uri) => {
+                await state.copyReaderAnchorLink(uri);
+              }}
+            />
+          ))}
         {params.panel === "evidence" && (
           <EvidenceInspector
             locale={state.locale}

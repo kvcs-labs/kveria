@@ -1794,6 +1794,10 @@ dialog.kveria-map-folders-dialog[open] {
   color: light-dark(oklch(52% 0.17 38), oklch(81% 0.13 42));
 }
 
+.kveria-file-icon[data-file-kind="ebook"] {
+  color: light-dark(oklch(50% 0.15 318), oklch(80% 0.11 318));
+}
+
 .kveria-file-icon[data-file-kind="archive"] {
   color: light-dark(oklch(50% 0.13 55), oklch(80% 0.12 58));
 }

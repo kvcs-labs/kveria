@@ -55,6 +55,10 @@ export const CORE_WORKBENCH_TEXT_EXTENSIONS: ReadonlySet<string> = new Set([
 /** File extensions handled natively by Kveria's core multimodal media reader. */
 export const CORE_WORKBENCH_MEDIA_EXTENSIONS: ReadonlySet<string> = new Set([
   ".pdf",
+  ".epub",
+  ".mobi",
+  ".azw3",
+  ".azw",
   ".png",
   ".jpg",
   ".jpeg",
