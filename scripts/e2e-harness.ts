@@ -19,9 +19,26 @@ const MIME_TYPES: Readonly<Record<string, string>> = {
   ".mjs": "application/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
+  ".pdf": "application/pdf",
   ".svg": "image/svg+xml",
   ".png": "image/png",
 };
+
+function resolvePdfWorkerFile(): string {
+  const candidates = [
+    join(
+      REPO_ROOT,
+      "packages/reader/node_modules/pdfjs-dist/build/pdf.worker.min.mjs",
+    ),
+    join(REPO_ROOT, "node_modules/pdfjs-dist/build/pdf.worker.min.mjs"),
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  throw new Error("Unable to locate pdfjs-dist worker bundle.");
+}
 
 /** Options accepted by `startDesktopE2eServer`. */
 export interface DesktopE2eServerOptions {
@@ -89,7 +106,8 @@ export function buildStrictE2eCsp(
     "style-src 'self'",
     "img-src 'self' kveria-media: data: blob:",
     "font-src 'self' data:",
-    "connect-src 'self'",
+    "connect-src 'self' kveria-media:",
+    "worker-src 'self'",
     "object-src 'none'",
     "base-uri 'none'",
     ...(includeFrameAncestors ? ["frame-ancestors 'none'"] : []),
@@ -173,6 +191,11 @@ export async function startDesktopE2eServer(
 
   try {
     mkdirSync(distDir, { recursive: true });
+    copyFileSync(resolvePdfWorkerFile(), join(tempDir, "pdf.worker.min.mjs"));
+    copyFileSync(
+      join(REPO_ROOT, "tests/fixtures/sample-3-page.pdf"),
+      join(tempDir, "sample.pdf"),
+    );
 
     const buildResult = await Bun.build({
       entrypoints: [join(REPO_ROOT, "apps/desktop/src/main.tsx")],

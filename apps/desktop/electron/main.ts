@@ -55,7 +55,12 @@ import {
   type VisualAnnotationEntry,
   type VisualAnnotationSidecar,
 } from "@kveria/core";
-import { parseCbzArchive } from "@kveria/reader";
+import {
+  clampPdfPageCount,
+  parseCbzArchive,
+  readPdfPageCount,
+  type PdfJsModuleLike,
+} from "@kveria/reader";
 import {
   createPluginLifecycleManager,
   describeCapabilityPlainLanguage,
@@ -301,6 +306,11 @@ import {
   type ProfileKeybindingsDocument,
   type XdgPersistenceStore,
 } from "./xdg-store.ts";
+
+async function loadNodePdfJs(): Promise<PdfJsModuleLike> {
+  const mod = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  return mod as unknown as PdfJsModuleLike;
+}
 
 const ELECTRON_SPECIFIER: string = "electron";
 const IGNORED_SCAN_DIRS: ReadonlySet<string> = new Set([
@@ -4648,8 +4658,9 @@ export function createKveriaMainHost(
     }
 
     if (locator.mediaKind === "pdf") {
+      let resolved: ReturnType<typeof resolveMediaRegion>;
       try {
-        const resolved = resolveMediaRegion(
+        resolved = resolveMediaRegion(
           {
             vaultId: manifest.id,
             sourceId: locator.sourceRefId,
@@ -4659,12 +4670,52 @@ export function createKveriaMainHost(
           },
           mediaOptions,
         );
-        const maxAnnotatedPage = annotations.reduce(
-          (max, item) =>
-            Math.max(max, parsePageOrEntryIndex(item.pageOrEntry) + 1),
-          0,
+      } catch {
+        return {
+          ...baseResult,
+          pages: [],
+          errorMessage: "PDF media is unavailable for this document.",
+        };
+      }
+
+      let canonicalPdfPath: string;
+      try {
+        const locatorRoot = roots.find(
+          (root) => root.sourceRef.id === locator.sourceRefId,
         );
-        const pageCount = Math.min(Math.max(1, maxAnnotatedPage), 500);
+        const locatorFilePath =
+          locatorRoot !== undefined
+            ? join(locatorRoot.canonicalRoot, locator.relativePath)
+            : locator.relativePath;
+        canonicalPdfPath = assertExistingNoteInsideVault(
+          locatorFilePath,
+          roots,
+          channel,
+        ).canonicalPath;
+      } catch {
+        return {
+          ...baseResult,
+          pages: [],
+          errorMessage: "PDF media is unavailable for this document.",
+        };
+      }
+
+      let pdfBytes: Uint8Array;
+      try {
+        pdfBytes = new Uint8Array(readFileSync(canonicalPdfPath));
+      } catch {
+        return {
+          ...baseResult,
+          pages: [],
+          errorMessage: "PDF media is unavailable for this document.",
+        };
+      }
+
+      try {
+        const actualPageCount = await readPdfPageCount(pdfBytes, {
+          loadPdfJs: loadNodePdfJs,
+        });
+        const pageCount = clampPdfPageCount(actualPageCount);
         return {
           ...baseResult,
           pages: Array.from({ length: pageCount }, (_, pageIndex) => ({
@@ -4678,7 +4729,7 @@ export function createKveriaMainHost(
         return {
           ...baseResult,
           pages: [],
-          errorMessage: "PDF media is unavailable for this document.",
+          errorMessage: "Unable to parse this PDF document.",
         };
       }
     }

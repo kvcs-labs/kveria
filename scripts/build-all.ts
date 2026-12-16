@@ -184,6 +184,18 @@ writeFileSync(
   "utf8",
 );
 
+const pdfWorkerCandidates = [
+  `${ROOT}/packages/reader/node_modules/pdfjs-dist/build/pdf.worker.min.mjs`,
+  `${ROOT}/node_modules/pdfjs-dist/build/pdf.worker.min.mjs`,
+];
+const pdfWorkerSource = pdfWorkerCandidates.find((candidate) =>
+  existsSync(candidate),
+);
+if (pdfWorkerSource === undefined) {
+  throw new Error("Unable to locate pdfjs-dist worker bundle.");
+}
+cpSync(pdfWorkerSource, `${ROOT}/apps/desktop/dist/pdf.worker.min.mjs`);
+
 const kvcsCoreSource = existsSync(
   `${ROOT}/packages/storage/node_modules/@kvcs/core`,
 )

@@ -1924,6 +1924,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                           readingDirection={state.readerDirection}
                           twoPageSpread={state.readerTwoPageSpread}
                           activeVisualAnchorId={state.activeVisualAnchorId}
+                          pdfDocument={state.readerPdfDocument}
                           errorMessage={state.readerErrorMessage}
                           notice={state.readerNotice}
                           pendingHighlight={state.readerPendingHighlight}
@@ -3025,6 +3026,7 @@ export function FloatingWindowShell({
             readingDirection={state.readerDirection}
             twoPageSpread={state.readerTwoPageSpread}
             activeVisualAnchorId={state.activeVisualAnchorId}
+            pdfDocument={state.readerPdfDocument}
             errorMessage={state.readerErrorMessage}
             notice={state.readerNotice}
             pendingHighlight={state.readerPendingHighlight}

@@ -31,6 +31,7 @@ export interface ReaderTranslationCatalog {
   readonly regionLabel: string;
   readonly cbrPluginNotice: string;
   readonly emptyReader: string;
+  readonly pdfUnavailable: string;
   readonly drawHighlight: string;
   readonly cancelDraw: string;
   readonly drawHint: string;
@@ -91,6 +92,7 @@ export const READER_I18N_DICTIONARY: Readonly<
     cbrPluginNotice:
       ".cbr (RAR) archives require an optional sandboxed plugin; native unrar decoders are not bundled in core.",
     emptyReader: "No visual pages loaded.",
+    pdfUnavailable: "PDF preview unavailable.",
     drawHighlight: "Highlight Region",
     cancelDraw: "Cancel Highlight",
     drawHint: "Drag on the page to draw a highlight region.",
@@ -145,6 +147,7 @@ export const READER_I18N_DICTIONARY: Readonly<
     cbrPluginNotice:
       ".cbr (RAR) 归档需要可选沙箱插件解码；核心包不包含原生 unrar 解码器。",
     emptyReader: "暂无已加载的视觉页面。",
+    pdfUnavailable: "PDF 预览不可用。",
     drawHighlight: "框选高亮区域",
     cancelDraw: "取消框选",
     drawHint: "在页面上拖动即可创建高亮区域。",

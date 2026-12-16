@@ -170,6 +170,7 @@ describe("Scoped kveria-media:// Protocol Handler", () => {
     );
     expect(r1.status).toBe(206);
     expect(r1.headers.get("content-type")).toBe("application/pdf");
+    expect(r1.headers.get("access-control-allow-origin")).toBe("*");
     expect(r1.headers.get("content-range")).toBe("bytes 2-5/16");
     expect(r1.headers.get("content-length")).toBe("4");
     expect(r1.headers.get("accept-ranges")).toBe("bytes");
