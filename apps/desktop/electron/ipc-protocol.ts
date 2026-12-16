@@ -138,6 +138,7 @@ import type {
   CredentialAuthScheme,
   CredentialMetadata,
 } from "./security/credential-vault.ts";
+import { classifyOutboundHostname } from "./security/scoped-fetch.ts";
 import type {
   CompleteOnboardingDiskInput,
   CompleteOnboardingDiskResult,
@@ -2060,11 +2061,13 @@ function validateVaultExtractScope(
  * Validates payload for `kveria:vault:extractPlan`.
  *
  * @param payload Raw IPC request payload.
+ * @param options Optional Air-Gapped validation context.
  * @returns Validated `VaultExtractPlanRequest`.
  * @throws {IpcProtocolError} If vault, scope, or provider fields are invalid.
  */
 export function validateVaultExtractPlanRequest(
   payload: unknown,
+  options: AgentProviderValidationOptions = {},
 ): VaultExtractPlanRequest {
   const channel = IPC_CHANNELS.vaultExtractPlan;
   const record = assertPlainObject(payload, channel);
@@ -2072,7 +2075,7 @@ export function validateVaultExtractPlanRequest(
   const scope = validateVaultExtractScope(record.scope, channel);
   const provider =
     record.provider !== undefined
-      ? validateAgentProviderConfig(record.provider, channel)
+      ? validateAgentProviderConfig(record.provider, channel, options)
       : undefined;
   return {
     vaultId,
@@ -2085,15 +2088,17 @@ export function validateVaultExtractPlanRequest(
  * Validates payload for `kveria:vault:extractRun`.
  *
  * @param payload Raw IPC request payload.
+ * @param options Optional Air-Gapped validation context.
  * @returns Validated `VaultExtractRunRequest`.
  * @throws {IpcProtocolError} If vault, scope, provider, trigger, or budget fields are invalid.
  */
 export function validateVaultExtractRunRequest(
   payload: unknown,
+  options: AgentProviderValidationOptions = {},
 ): VaultExtractRunRequest {
   const channel = IPC_CHANNELS.vaultExtractRun;
   const record = assertPlainObject(payload, channel);
-  const planReq = validateVaultExtractPlanRequest(payload);
+  const planReq = validateVaultExtractPlanRequest(payload, options);
   const confirmed = optionalBoolean(record, "confirmed", channel);
   let trigger: "batch" | "on-demand" | undefined;
   if (record.trigger !== undefined) {
@@ -3393,6 +3398,53 @@ function validateFileGroups(
   return out;
 }
 
+/** Validation context controlling Air-Gapped provider destination enforcement. */
+export interface AgentProviderValidationOptions {
+  /** Whether the active profile has Air-Gapped mode enabled. */
+  readonly airGapped?: boolean;
+}
+
+function assertProviderEndpointDestinationPolicy(options: {
+  readonly baseUrl: string;
+  readonly field: string;
+  readonly channel: string;
+  readonly airGapped?: boolean;
+  readonly declaredKind?: AgentProviderKind;
+}): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(options.baseUrl);
+  } catch {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${options.field} must be a valid HTTP(S) URL.`,
+      options.channel,
+    );
+  }
+  const category = classifyOutboundHostname(parsed.hostname);
+  const endpointValidation = validateProviderEndpointUrl(options.baseUrl);
+  const tier = endpointValidation.ok ? endpointValidation.tier : "cloud";
+  if (
+    options.airGapped === true &&
+    (options.declaredKind === "cloud" ||
+      tier === "cloud" ||
+      category !== "loopback")
+  ) {
+    throw new IpcProtocolError(
+      "AIR_GAP_BLOCKED",
+      `${options.field} destination is blocked while Air-Gapped mode is active.`,
+      options.channel,
+    );
+  }
+  if (category === "link-local") {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${options.field} must not target a link-local, metadata, or unspecified destination.`,
+      options.channel,
+    );
+  }
+}
+
 const PROFILE_PROVIDER_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
 const CREDENTIAL_KEY_REF_IPC_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
 const CREDENTIAL_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,64}$/;
@@ -3490,6 +3542,11 @@ function validateProfileProviderBinding(
       channel,
     );
   }
+  assertProviderEndpointDestinationPolicy({
+    baseUrl: endpointValidation.endpointUrl,
+    field: `providers[${index}].endpointUrl`,
+    channel,
+  });
   let credentialKeyRef: string | undefined;
   if (rec.credentialKeyRef !== undefined) {
     if (typeof rec.credentialKeyRef !== "string") {
@@ -5260,6 +5317,7 @@ function validateAgentCredentialHandle(
 function validateAgentProviderConfig(
   rawProvider: unknown,
   channel: string,
+  options: AgentProviderValidationOptions = {},
 ): AgentProviderConfig {
   const rec = assertPlainObject(rawProvider, channel);
   for (const key of Object.keys(rec)) {
@@ -5305,6 +5363,15 @@ function validateAgentProviderConfig(
       channel,
     );
   }
+  assertProviderEndpointDestinationPolicy({
+    baseUrl,
+    field: "provider.baseUrl",
+    channel,
+    ...(options.airGapped !== undefined
+      ? { airGapped: options.airGapped }
+      : {}),
+    declaredKind: kind as AgentProviderKind,
+  });
   const model = requireNonEmptyString(rec, "model", channel);
   const flagsRec = assertPlainObject(rec.featureFlags, channel);
   const readBoolFlag = (field: string): boolean => {
@@ -5602,11 +5669,13 @@ function validateAgentStartRunAcpConfig(
  * Validates payload for `kveria:agent:startRun`.
  *
  * @param payload Raw IPC request payload.
+ * @param options Optional Air-Gapped validation context.
  * @returns Validated `AgentStartRunRequest`.
  * @throws {IpcProtocolError} If `question`, `sessionId`, `vaultId`, or `provider` is invalid or polluted.
  */
 export function validateAgentStartRunRequest(
   payload: unknown,
+  options: AgentProviderValidationOptions = {},
 ): AgentStartRunRequest {
   const channel = IPC_CHANNELS.agentStartRun;
   const record = assertPlainObject(payload, channel);
@@ -5673,7 +5742,7 @@ export function validateAgentStartRunRequest(
 
   const provider =
     record.provider !== undefined
-      ? validateAgentProviderConfig(record.provider, channel)
+      ? validateAgentProviderConfig(record.provider, channel, options)
       : undefined;
   const acp =
     record.acp !== undefined

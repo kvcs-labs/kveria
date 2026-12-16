@@ -18,6 +18,7 @@ import {
   filterAgentSlashCommands,
   formatAgentUsd,
   getAgentCommandRuntimeSupport,
+  isAgentProviderPresetBlockedByAirGap,
   isAgentSlashCommandSupported,
   normalizeAgentRuntimeKind,
   resolveAgentProviderPresets,
@@ -141,6 +142,14 @@ export function AgentChatPanel({
   );
   const effectiveRuntime = normalizeAgentRuntimeKind(
     session.runtimeKind || activePreset.runtime,
+  );
+  const airGapBlocked = isAgentProviderPresetBlockedByAirGap(
+    activePreset,
+    state.privacyCostSettings.airGapped,
+  );
+  const airGapBlockedMessage = uxT.agentAirGapProviderBlocked.replace(
+    "{provider}",
+    activePreset.label,
   );
   const builtInPresets = useMemo(
     () => providerPresets.filter((preset) => preset.runtime === "built-in"),
@@ -622,6 +631,22 @@ export function AgentChatPanel({
           </button>
         </div>
       </header>
+
+      {airGapBlocked && (
+        <div
+          role="alert"
+          data-testid="kveria-agent-airgap-provider-blocked"
+          data-error-code="AIR_GAP_BLOCKED"
+          className="border-b px-3 py-2 text-[11px] font-medium"
+          style={{
+            backgroundColor: "var(--surface-elevated)",
+            borderColor: "var(--status-warning)",
+            color: "var(--status-warning)",
+          }}
+        >
+          {airGapBlockedMessage}
+        </div>
+      )}
 
       {contextPopoverOpen && (
         <div
@@ -1314,7 +1339,7 @@ export function AgentChatPanel({
                 <button
                   type="button"
                   data-testid="kveria-agent-synthesis-send"
-                  disabled={isRunning}
+                  disabled={isRunning || airGapBlocked}
                   onClick={() => {
                     void submitPromptText(draft);
                   }}
@@ -1545,6 +1570,7 @@ export function AgentChatPanel({
                 data-testid="kveria-agent-send-button"
                 disabled={
                   isRunning ||
+                  airGapBlocked ||
                   (draft.trim().length === 0 &&
                     state.pendingSynthesisContext === null)
                 }

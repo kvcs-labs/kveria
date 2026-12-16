@@ -12,6 +12,7 @@ export {
   formatAgentUsd,
   getAgentApprovalTrustBadgeLabel,
   getAgentCommandRuntimeSupport,
+  isAgentProviderPresetBlockedByAirGap,
   isAgentSlashCommandSupported,
   normalizeAgentRuntimeKind,
   normalizeStreamCitations,

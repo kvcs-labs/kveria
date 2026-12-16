@@ -22,6 +22,10 @@ export interface L1ExtractionConsentDialogProps {
   readonly error: string | null;
   /** False when no LLM provider is configured for paid extraction. */
   readonly providerConfigured?: boolean;
+  /** True when the selected cloud provider is blocked by Air-Gapped mode. */
+  readonly airGapBlocked?: boolean;
+  /** Human-readable provider label included in the localized Air-Gap notice. */
+  readonly airGapBlockedProvider?: string;
   /** Current opt-in local-only auto-extract toggle state. */
   readonly autoExtractLocalOnly?: boolean;
   /** Toggle handler; disabled automatically for paid/cloud providers. */
@@ -76,6 +80,8 @@ export function L1ExtractionConsentDialog({
   running = false,
   error,
   providerConfigured = true,
+  airGapBlocked = false,
+  airGapBlockedProvider,
   autoExtractLocalOnly = false,
   onAutoExtractLocalOnlyChange,
   onConfirm,
@@ -127,7 +133,13 @@ export function L1ExtractionConsentDialog({
   const providerMissing =
     providerConfigured === false && plan?.isFreeLocalModel !== true;
   const confirmDisabled =
-    busy || plan === null || noEligibleDocs || providerMissing;
+    busy || plan === null || noEligibleDocs || providerMissing || airGapBlocked;
+  const airGapBlockedMessage = airGapBlocked
+    ? t.l1ExtractAirGapBlocked.replace(
+        "{provider}",
+        airGapBlockedProvider ?? plan?.providerId ?? "cloud",
+      )
+    : null;
   const ssrOpenProp = typeof window === "undefined" ? { open: true } : {};
   const excludedDocs = plan?.excludedDocuments ?? [];
   const providerText =
@@ -284,6 +296,22 @@ export function L1ExtractionConsentDialog({
             {plan.isFreeLocalModel
               ? t.l1ExtractCostLocalNote
               : t.l1ExtractCostPaidNote}
+          </p>
+        )}
+
+        {airGapBlockedMessage !== null && (
+          <p
+            role="alert"
+            data-testid="kveria-l1-extract-airgap-blocked"
+            data-error-code="AIR_GAP_BLOCKED"
+            className="rounded-lg border px-3 py-2"
+            style={{
+              backgroundColor: "var(--surface-panel)",
+              borderColor: "var(--status-warning)",
+              color: "var(--status-warning)",
+            }}
+          >
+            {airGapBlockedMessage}
           </p>
         )}
 

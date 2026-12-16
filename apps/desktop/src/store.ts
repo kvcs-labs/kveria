@@ -156,6 +156,7 @@ import {
   deriveAgentApprovalTrustBoundary,
   findAgentPresetForRuntime,
   getAgentCommandRuntimeSupport,
+  isAgentProviderPresetBlockedByAirGap,
   normalizeAgentRuntimeKind,
   normalizeStreamCitations,
   parseAgentSlashCommand,
@@ -3416,12 +3417,21 @@ export function createWorkbenchStore(
     const planSeq = ++latestL1PlanReqSeq;
     const state = get();
     const airGapped = state.privacyCostSettings.airGapped;
-    const { provider } = resolveActiveExtractionProvider(
+    const { preset, provider } = resolveActiveExtractionProvider(
       state.profile,
       state.activePluginContributions,
       state.agentSelectedProviderId,
       airGapped,
     );
+    if (isAgentProviderPresetBlockedByAirGap(preset, airGapped)) {
+      set({
+        l1ExtractPlanLoading: false,
+        l1ExtractPlanError: null,
+        l1ExtractPlan: null,
+        l1ExtractProviderConfigured: true,
+      });
+      return;
+    }
     set({
       l1ExtractPlanLoading: true,
       l1ExtractPlanError: null,
@@ -9446,21 +9456,30 @@ export function createWorkbenchStore(
               bridge.vaultExtractPlan !== undefined
             ) {
               try {
-                const extractionProvider = resolveActiveExtractionProvider(
+                const extraction = resolveActiveExtractionProvider(
                   state.profile,
                   state.activePluginContributions,
                   state.agentSelectedProviderId,
                   state.privacyCostSettings.airGapped,
-                ).provider;
-                const planRes = await bridge.vaultExtractPlan({
-                  vaultId: state.activeVault.id,
-                  scope: { docIds: [...unextractedIds] },
-                  provider: extractionProvider,
-                });
-                if (reqSeq !== latestQcceQueryReqSeq) {
-                  return null;
+                );
+                if (
+                  isAgentProviderPresetBlockedByAirGap(
+                    extraction.preset,
+                    state.privacyCostSettings.airGapped,
+                  )
+                ) {
+                  hitExtractPlan = null;
+                } else {
+                  const planRes = await bridge.vaultExtractPlan({
+                    vaultId: state.activeVault.id,
+                    scope: { docIds: [...unextractedIds] },
+                    provider: extraction.provider,
+                  });
+                  if (reqSeq !== latestQcceQueryReqSeq) {
+                    return null;
+                  }
+                  hitExtractPlan = planRes.plan;
                 }
-                hitExtractPlan = planRes.plan;
               } catch {
                 hitExtractPlan = null;
               }
@@ -9526,23 +9545,28 @@ export function createWorkbenchStore(
           let fallbackHitPlan: L1ExtractionBatchPlan | null = null;
           if (fallbackUnextractedIds.length > 0) {
             try {
-              const extractionProvider = resolveActiveExtractionProvider(
+              const extraction = resolveActiveExtractionProvider(
                 state.profile,
                 state.activePluginContributions,
                 state.agentSelectedProviderId,
                 state.privacyCostSettings.airGapped,
-              ).provider;
-              fallbackHitPlan = buildFallbackL1ExtractionPlan({
-                scope: {
-                  kind: "query-hits",
-                  label: fallbackUnextractedIds.length.toString(),
-                  docIds: fallbackUnextractedIds,
-                },
-                explorerNodes: state.explorerSources,
-                evidenceCards: fallbackCards,
-                provider: extractionProvider,
-                locale: state.locale,
-              });
+              );
+              fallbackHitPlan = isAgentProviderPresetBlockedByAirGap(
+                extraction.preset,
+                state.privacyCostSettings.airGapped,
+              )
+                ? null
+                : buildFallbackL1ExtractionPlan({
+                    scope: {
+                      kind: "query-hits",
+                      label: fallbackUnextractedIds.length.toString(),
+                      docIds: fallbackUnextractedIds,
+                    },
+                    explorerNodes: state.explorerSources,
+                    evidenceCards: fallbackCards,
+                    provider: extraction.provider,
+                    locale: state.locale,
+                  });
             } catch {
               fallbackHitPlan = null;
             }
@@ -9701,6 +9725,26 @@ export function createWorkbenchStore(
         const scope = state.l1ExtractScope;
         const plan = state.l1ExtractPlan;
         const t = getWorkbenchTranslations(state.locale);
+        const { preset, provider } = resolveActiveExtractionProvider(
+          state.profile,
+          state.activePluginContributions,
+          state.agentSelectedProviderId,
+          state.privacyCostSettings.airGapped,
+        );
+        if (
+          isAgentProviderPresetBlockedByAirGap(
+            preset,
+            state.privacyCostSettings.airGapped,
+          )
+        ) {
+          set({
+            l1ExtractError: t.l1ExtractAirGapBlocked.replace(
+              "{provider}",
+              preset.label,
+            ),
+          });
+          return false;
+        }
         if (
           scope === null ||
           plan === null ||
@@ -9710,12 +9754,6 @@ export function createWorkbenchStore(
           return false;
         }
         const bridge = getKveriaBridge();
-        const { provider } = resolveActiveExtractionProvider(
-          state.profile,
-          state.activePluginContributions,
-          state.agentSelectedProviderId,
-          state.privacyCostSettings.airGapped,
-        );
         set({ l1ExtractRunning: true, l1ExtractError: null });
         try {
           if (
@@ -14509,6 +14547,55 @@ export function createWorkbenchStore(
               return;
             }
           }
+        }
+
+        if (
+          isAgentProviderPresetBlockedByAirGap(
+            activePreset,
+            state.privacyCostSettings.airGapped,
+          )
+        ) {
+          const uxT = getWorkbenchTranslations(state.locale);
+          const blockedMessage = uxT.agentAirGapProviderBlocked.replace(
+            "{provider}",
+            activePreset.label,
+          );
+          set((prev) => {
+            const target =
+              prev.agentSessionStatesById[sessionId] ??
+              makeEmptyAgentSessionState(sessionId);
+            const now = new Date().toISOString();
+            const sysMsg: AgentChatTurnMessage = {
+              id: createAgentId("sys"),
+              turnId: target.messages.length + 1,
+              role: "system",
+              content: blockedMessage,
+              streaming: false,
+              toolCalls: [],
+              approvals: [],
+              citations: [],
+              timestamp: now,
+            };
+            const patched: AgentChatSessionState = {
+              ...target,
+              status: "idle",
+              activeRunId: null,
+              lastError: blockedMessage,
+              messages: [...target.messages, sysMsg],
+              updatedAt: now,
+            };
+            return {
+              agentSessionStatesById: {
+                ...prev.agentSessionStatesById,
+                [sessionId]: patched,
+              },
+              agentSessions: upsertAgentSessionSummary(
+                prev.agentSessions,
+                patched,
+              ),
+            };
+          });
+          return;
         }
 
         if (

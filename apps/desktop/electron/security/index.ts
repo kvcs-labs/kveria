@@ -12,8 +12,10 @@ export {
   type SafeStorageAdapter,
 } from "./credential-vault.ts";
 export {
+  classifyOutboundHostname,
   createHostScopedFetch,
   createK10SafeLogger,
+  createScopedStandardFetch,
   redactMetadataForLog,
   redactSecretsForLog,
   redactUrlForLog,
@@ -21,6 +23,7 @@ export {
   ScopedFetchError,
   validateAndLoadCaPemBundle,
   type CreateHostScopedFetchOptions,
+  type CreateScopedStandardFetchOptions,
   type DnsLookupFn,
   type EnterpriseNetworkPolicy,
   type EnterpriseProxyPolicy,
@@ -30,10 +33,12 @@ export {
   type K10SafeLogger,
   type K10SafeLoggerOptions,
   type K10SafeLogRecord,
+  type OutboundHostClassification,
   type ProxyProtocol,
   type ResolvedProxyRoute,
   type ScopedFetchErrorCode,
   type ScopedFetchTransport,
   type ScopedFetchTransportInit,
+  type ScopedStandardFetchFn,
   type ValidatedTlsConfig,
 } from "./scoped-fetch.ts";

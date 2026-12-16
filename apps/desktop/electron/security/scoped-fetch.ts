@@ -170,11 +170,31 @@ export type ScopedFetchTransport = (
 /** Optional async DNS resolver hook used for pre-secret DNS-rebinding SSRF checks. */
 export type DnsLookupFn = (hostname: string) => Promise<readonly string[]>;
 
+/** Classification of an outbound destination host for SSRF and Air-Gap policy. */
+export type OutboundHostClassification =
+  "loopback" | "link-local" | "private" | "public";
+
 /** Configuration options accepted by `createHostScopedFetch`. */
 export interface CreateHostScopedFetchOptions {
   /** Host-owned `CredentialVault` storing encrypted API secrets. */
   readonly vault: CredentialVault;
   /** Plugin or provider `networkAllow` allowlist rules. */
+  readonly networkAllow: readonly string[];
+  /** Optional enterprise air-gapped, TLS, and proxy policy. */
+  readonly policy?: EnterpriseNetworkPolicy;
+  /** Optional K-10 compliant logger receiving redacted metadata only. */
+  readonly logger?: K10SafeLogger;
+  /** Optional custom HTTP transport (defaults to Bun `fetch` with TLS/proxy options). */
+  readonly transport?: ScopedFetchTransport;
+  /** Optional DNS lookup callback for pre-secret DNS-rebinding SSRF validation. */
+  readonly dnsLookup?: DnsLookupFn;
+  /** Optional correlation ID factory for request logs. */
+  readonly correlationIdFactory?: () => string;
+}
+
+/** Configuration options accepted by `createScopedStandardFetch`. */
+export interface CreateScopedStandardFetchOptions {
+  /** Provider or host `networkAllow` allowlist rules. */
   readonly networkAllow: readonly string[];
   /** Optional enterprise air-gapped, TLS, and proxy policy. */
   readonly policy?: EnterpriseNetworkPolicy;
@@ -194,6 +214,16 @@ export interface CreateHostScopedFetchOptions {
  */
 export type HostScopedFetchFn = (
   creds: PluginCredentialHandle,
+  url: string,
+  init?: RequestInit,
+) => Promise<Response>;
+
+/**
+ * Policy-checked standard `fetch` signature for unauthenticated provider calls.
+ * Enforces the same destination, `networkAllow`, Air-Gap, DNS-rebinding, and
+ * redirect policy as `HostScopedFetchFn` without injecting credentials.
+ */
+export type ScopedStandardFetchFn = (
   url: string,
   init?: RequestInit,
 ) => Promise<Response>;
@@ -1184,6 +1214,32 @@ function isPrivateOrRestrictedResolvedIp(ip: string): boolean {
   return false;
 }
 
+/**
+ * Classifies an outbound hostname or IP literal into loopback, link-local
+ * (including cloud metadata and unspecified addresses), private/intranet, or
+ * public destination categories for SSRF and Air-Gap policy enforcement.
+ *
+ * Complexity: Time `O(L)` in host length, Space `O(1)`.
+ *
+ * @param rawHostname Hostname or IP literal extracted from a URL.
+ * @returns Normalized destination host classification.
+ */
+export function classifyOutboundHostname(
+  rawHostname: string,
+): OutboundHostClassification {
+  const hostname = normalizeHostname(rawHostname);
+  if (isLoopbackIpOrHost(hostname)) {
+    return "loopback";
+  }
+  if (isHardSsrfMetadataOrUnspecifiedIp(hostname)) {
+    return "link-local";
+  }
+  if (isPrivateOrRestrictedResolvedIp(hostname)) {
+    return "private";
+  }
+  return "public";
+}
+
 async function validateOutboundDestination(
   rawUrl: string,
   networkAllow: readonly string[],
@@ -1267,7 +1323,15 @@ async function validateOutboundDestination(
     parseIpv4ToUint32(hostname) !== null ||
     parseIpv6ToHextets(hostname) !== null;
   if (dnsLookup !== undefined && !isLiteralIp && hostname !== "localhost") {
-    const resolvedIps = await dnsLookup(hostname);
+    let resolvedIps: readonly string[];
+    try {
+      resolvedIps = await dnsLookup(hostname);
+    } catch {
+      throw new PluginHostError(
+        "NETWORK_NOT_ALLOWED",
+        `DNS resolution failed for "${hostname}".`,
+      );
+    }
     if (resolvedIps.length === 0) {
       throw new PluginHostError(
         "NETWORK_NOT_ALLOWED",
@@ -1321,17 +1385,26 @@ function stripSensitiveHeadersForHost(
   return out;
 }
 
-function stripHeadersCrossOrigin(
+function stripHeadersOnCrossOrigin(
   headers: Headers,
-  injectedHeaderName: string,
+  injectedHeaderName?: string,
 ): Headers {
   const out = new Headers(headers);
   out.delete("authorization");
   out.delete("proxy-authorization");
   out.delete("x-api-key");
   out.delete("cookie");
-  out.delete(injectedHeaderName.toLowerCase());
+  if (injectedHeaderName !== undefined) {
+    out.delete(injectedHeaderName.toLowerCase());
+  }
   return out;
+}
+
+function stripHeadersCrossOrigin(
+  headers: Headers,
+  injectedHeaderName: string,
+): Headers {
+  return stripHeadersOnCrossOrigin(headers, injectedHeaderName);
 }
 
 /**
@@ -1610,6 +1683,211 @@ export function createHostScopedFetch(
       }
 
       throw new ScopedFetchError("PROXY_OR_TLS_FAILED", sanitizedReason);
+    }
+  };
+}
+
+/**
+ * Builds a policy-checked standard `fetch` wrapper for unauthenticated provider
+ * calls. It applies the same pre-request destination validation, Air-Gap,
+ * `networkAllow`, DNS-rebinding, TLS/proxy, and manual redirect validation as
+ * `createHostScopedFetch` without decrypting or injecting any credential.
+ *
+ * Security invariants enforced on every call:
+ * 1. Validates scheme, userinfo, Air-Gap, metadata/link-local, loopback/private
+ *    DNS resolution, `networkAllow`, TLS CA, and proxy routing before transport.
+ * 2. Forces manual redirect inspection and re-validates every redirect target.
+ * 3. Strips sensitive headers on cross-origin redirect hops and logs only K-10
+ *    redacted metadata.
+ *
+ * @param options `networkAllow`, enterprise policy, logger, transport, and DNS options.
+ * @returns Policy-checked `ScopedStandardFetchFn`.
+ * @throws {ScopedFetchError} At creation if TLS CA, proxy, or redirect config is invalid.
+ */
+export function createScopedStandardFetch(
+  options: CreateScopedStandardFetchOptions,
+): ScopedStandardFetchFn {
+  const policy: EnterpriseNetworkPolicy = options.policy ?? {};
+  const validatedTls = validateAndLoadCaPemBundle(policy.tls);
+  validateProxyPolicy(policy.proxy);
+
+  const maxRedirects = policy.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
+  if (
+    !Number.isInteger(maxRedirects) ||
+    maxRedirects < 0 ||
+    maxRedirects > 20
+  ) {
+    throw new ScopedFetchError(
+      "INVALID_PROXY_CONFIG",
+      "policy.maxRedirects must be an integer between 0 and 20.",
+    );
+  }
+
+  const transport = options.transport ?? defaultBunFetchTransport;
+  const logger = options.logger ?? createK10SafeLogger();
+  const correlationIdFactory =
+    options.correlationIdFactory ?? (() => randomUUID());
+
+  return async (url: string, init?: RequestInit): Promise<Response> => {
+    const startedAt = Date.now();
+    const correlationId = correlationIdFactory();
+    const method = (init?.method ?? "GET").toUpperCase();
+
+    if (init?.signal?.aborted) {
+      throw new DOMException("The operation was aborted.", "AbortError");
+    }
+
+    let initialRoute: {
+      readonly parsedUrl: URL;
+      readonly proxyRoute: ResolvedProxyRoute;
+    };
+    try {
+      initialRoute = await validateOutboundDestination(
+        url,
+        options.networkAllow,
+        policy,
+        options.dnsLookup,
+      );
+    } catch (error: unknown) {
+      logger.warn("scoped_fetch.denied", {
+        correlationId,
+        method,
+        url: redactUrlForLog(url),
+        reason: redactSecretsForLog(error),
+      });
+      throw error;
+    }
+
+    const redirectMode = init?.redirect ?? "follow";
+    const initialOrigin = initialRoute.parsedUrl.origin;
+    let currentUrl = initialRoute.parsedUrl;
+    let currentProxy = initialRoute.proxyRoute;
+    let currentMethod = method;
+    let currentBody: RequestInit["body"] | undefined = init?.body;
+    let currentHeaders = new Headers(init?.headers);
+    let redirectCount = 0;
+
+    try {
+      while (true) {
+        const response = await transport(currentUrl.toString(), {
+          method: currentMethod,
+          headers: currentHeaders,
+          body: currentBody,
+          signal: init?.signal,
+          redirect: "manual",
+          tls: validatedTls,
+          proxyRoute: currentProxy,
+        });
+
+        const isRedirect = REDIRECT_STATUSES.has(response.status);
+        const locationHeader = response.headers.get("location");
+        if (!isRedirect || locationHeader === null) {
+          logger.info("scoped_fetch.completed", {
+            correlationId,
+            method: currentMethod,
+            url: redactUrlForLog(currentUrl.toString()),
+            proxyUsed: currentProxy.redactedProxyUrl ?? "direct",
+            proxyBypassed: currentProxy.bypassed,
+            status: response.status,
+            redirectCount,
+            durationMs: Date.now() - startedAt,
+          });
+          return response;
+        }
+
+        if (redirectMode === "manual") {
+          logger.info("scoped_fetch.redirect_manual", {
+            correlationId,
+            method: currentMethod,
+            url: redactUrlForLog(currentUrl.toString()),
+            status: response.status,
+            durationMs: Date.now() - startedAt,
+          });
+          return response;
+        }
+
+        if (redirectMode === "error") {
+          await response.body?.cancel();
+          throw new PluginHostError(
+            "NETWORK_NOT_ALLOWED",
+            `Redirect blocked by redirect="error" policy from ${redactSecretsForLog(redactUrlForLog(currentUrl.toString()))}.`,
+          );
+        }
+
+        if (redirectCount >= maxRedirects) {
+          await response.body?.cancel();
+          throw new ScopedFetchError(
+            "REDIRECT_LIMIT_EXCEEDED",
+            `Exceeded maximum redirect limit (${maxRedirects}).`,
+          );
+        }
+
+        let resolvedTargetUrl: string;
+        try {
+          resolvedTargetUrl = new URL(locationHeader, currentUrl).toString();
+        } catch {
+          await response.body?.cancel();
+          throw new PluginHostError(
+            "NETWORK_NOT_ALLOWED",
+            "Malformed redirect Location header rejected.",
+          );
+        }
+
+        await response.body?.cancel();
+
+        const nextHop = await validateOutboundDestination(
+          resolvedTargetUrl,
+          options.networkAllow,
+          policy,
+          options.dnsLookup,
+        );
+
+        const crossOrigin =
+          nextHop.parsedUrl.origin !== currentUrl.origin ||
+          nextHop.parsedUrl.origin !== initialOrigin;
+        if (crossOrigin) {
+          currentHeaders = stripHeadersOnCrossOrigin(currentHeaders);
+        }
+
+        if (
+          response.status === 303 ||
+          ((response.status === 301 || response.status === 302) &&
+            currentMethod === "POST")
+        ) {
+          currentMethod = "GET";
+          currentBody = undefined;
+          currentHeaders.delete("content-length");
+          currentHeaders.delete("content-type");
+        }
+
+        currentUrl = nextHop.parsedUrl;
+        currentProxy = nextHop.proxyRoute;
+        redirectCount += 1;
+      }
+    } catch (error: unknown) {
+      logger.error("scoped_fetch.failed", {
+        correlationId,
+        method: currentMethod,
+        url: redactUrlForLog(currentUrl.toString()),
+        proxyUsed: currentProxy.redactedProxyUrl ?? "direct",
+        redirectCount,
+        durationMs: Date.now() - startedAt,
+        reason: redactSecretsForLog(error),
+      });
+
+      if (
+        error instanceof PluginHostError ||
+        error instanceof ScopedFetchError
+      ) {
+        throw error;
+      }
+      if (error instanceof Error && error.name === "AbortError") {
+        throw error;
+      }
+      throw new ScopedFetchError(
+        "PROXY_OR_TLS_FAILED",
+        redactSecretsForLog(error),
+      );
     }
   };
 }
