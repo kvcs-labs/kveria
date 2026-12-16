@@ -241,6 +241,12 @@ export interface WorkbenchTranslationCatalog {
   readonly settingsThemeMidnight: string;
   readonly settingsThemeSepia: string;
   readonly settingsThemeRose: string;
+  readonly settingsThemeNord: string;
+  readonly settingsThemeTokyoNight: string;
+  readonly settingsThemeGruvbox: string;
+  readonly settingsThemeCatppuccin: string;
+  readonly settingsThemeSolarized: string;
+  readonly settingsThemeEverforest: string;
   readonly settingsAccentSeedLabel: string;
   readonly settingsAccentIndigo: string;
   readonly settingsAccentBlue: string;
@@ -1188,6 +1194,12 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsThemeMidnight: "Midnight Ocean",
     settingsThemeSepia: "Warm Sepia",
     settingsThemeRose: "Rose Quartz",
+    settingsThemeNord: "Nord Frost",
+    settingsThemeTokyoNight: "Tokyo Night",
+    settingsThemeGruvbox: "Gruvbox Warm",
+    settingsThemeCatppuccin: "Catppuccin Mocha",
+    settingsThemeSolarized: "Solarized Light",
+    settingsThemeEverforest: "Everforest Pine",
     settingsAccentSeedLabel: "Material 3 Accent Seed",
     settingsAccentIndigo: "Indigo",
     settingsAccentBlue: "Blue",
@@ -1630,7 +1642,7 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     commandCmdNewNote: "Create New Note",
     commandCmdSaveNote: "Save Active Note",
     commandCmdOpenFolderVault: "Open Local Folder as Vault",
-    commandCmdToggleTheme: "Cycle Color Theme (System / Light / Dark)",
+    commandCmdToggleTheme: "Cycle Color Theme",
     commandCmdToggleSidebar: "Toggle Vault Explorer Sidebar",
     commandCmdToggleInspector: "Toggle Document Inspector Sidebar",
     commandCmdOpenContextInspector: "Open Context Inspector Panel",
@@ -2203,6 +2215,12 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsThemeMidnight: "午夜蓝",
     settingsThemeSepia: "暖褐纸",
     settingsThemeRose: "玫瑰石英",
+    settingsThemeNord: "北欧霜蓝",
+    settingsThemeTokyoNight: "东京夜色",
+    settingsThemeGruvbox: "复古暖棕",
+    settingsThemeCatppuccin: "摩卡卡布奇诺",
+    settingsThemeSolarized: "日晒浅色",
+    settingsThemeEverforest: "常青松林",
     settingsAccentSeedLabel: "Material 3 主题色种子",
     settingsAccentIndigo: "靛蓝",
     settingsAccentBlue: "晴蓝",
@@ -2622,7 +2640,7 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     commandCmdNewNote: "新建笔记",
     commandCmdSaveNote: "保存当前笔记",
     commandCmdOpenFolderVault: "打开本地文件夹作为 Vault",
-    commandCmdToggleTheme: "切换配色主题（跟随系统 / 浅色 / 深色）",
+    commandCmdToggleTheme: "切换配色主题",
     commandCmdToggleSidebar: "切换 Vault 浏览器侧边栏",
     commandCmdToggleInspector: "切换右侧文档检查器侧边栏",
     commandCmdOpenContextInspector: "打开上下文检查器面板",

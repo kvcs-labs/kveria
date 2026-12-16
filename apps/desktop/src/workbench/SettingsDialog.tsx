@@ -53,6 +53,7 @@ import {
   IconTrash,
 } from "./Icons.tsx";
 import { PluginConsentDialog } from "./PluginConsentDialog.tsx";
+import { ThemePicker } from "./ThemePicker.tsx";
 import {
   getKveriaBridge,
   type ActivePluginContributionsUi,
@@ -397,7 +398,6 @@ export function SettingsDialog({
   const titleId = useId();
   const panelId = useId();
   const localeSelectId = useId();
-  const themeSelectId = useId();
   const uiFontPresetId = useId();
   const uiFontCustomId = useId();
   const uiFontSizeId = useId();
@@ -974,40 +974,32 @@ export function SettingsDialog({
                       <option value="zh-CN">简体中文 (zh-CN)</option>
                     </select>
                   </div>
+                </div>
 
-                  <div>
-                    <label
-                      htmlFor={themeSelectId}
-                      className="mb-1 block font-medium"
-                    >
-                      {t.settingsThemeLabel}
-                    </label>
-                    <select
-                      id={themeSelectId}
-                      value={theme}
-                      onChange={(event) =>
-                        onSelectTheme(event.target.value as ThemeMode)
-                      }
-                      className="min-h-8 w-full rounded-lg border px-2.5 py-1 text-xs"
-                      style={{
-                        backgroundColor: "var(--surface-canvas)",
-                        borderColor: "var(--border-subtle)",
-                        color: "var(--text-primary)",
-                      }}
-                    >
-                      <option value="system">{t.settingsThemeSystem}</option>
-                      <option value="light">{t.settingsThemeLight}</option>
-                      <option value="dark">{t.settingsThemeDark}</option>
-                      <option value="obsidian">
-                        {t.settingsThemeObsidian}
-                      </option>
-                      <option value="midnight">
-                        {t.settingsThemeMidnight}
-                      </option>
-                      <option value="sepia">{t.settingsThemeSepia}</option>
-                      <option value="rose">{t.settingsThemeRose}</option>
-                    </select>
-                  </div>
+                <div className="space-y-2">
+                  <div className="font-medium">{t.settingsThemeLabel}</div>
+                  <ThemePicker
+                    locale={locale}
+                    selectedTheme={theme}
+                    ariaLabel={t.settingsThemeLabel}
+                    testIdPrefix="kveria-theme-option"
+                    labels={{
+                      system: t.settingsThemeSystem,
+                      light: t.settingsThemeLight,
+                      dark: t.settingsThemeDark,
+                      obsidian: t.settingsThemeObsidian,
+                      midnight: t.settingsThemeMidnight,
+                      sepia: t.settingsThemeSepia,
+                      rose: t.settingsThemeRose,
+                      nord: t.settingsThemeNord,
+                      "tokyo-night": t.settingsThemeTokyoNight,
+                      gruvbox: t.settingsThemeGruvbox,
+                      catppuccin: t.settingsThemeCatppuccin,
+                      solarized: t.settingsThemeSolarized,
+                      everforest: t.settingsThemeEverforest,
+                    }}
+                    onSelectTheme={onSelectTheme}
+                  />
                 </div>
 
                 <div

@@ -40,6 +40,7 @@ import {
   parseKveriaAnchorUri,
   resolveSafeAttachmentType,
   SUPPORTED_LOCALES,
+  THEME_MODES,
   validateProviderEndpointUrl,
   validateSafeAnchorId,
   validateSafeAnnotationDocId,
@@ -1337,15 +1338,7 @@ const PTY_DISALLOWED_RUNNERS: ReadonlySet<string> = new Set([
 ]);
 const PTY_MAX_WRITE_BYTES = 65_536;
 const PTY_MAX_ARGS = 64;
-const VALID_THEMES: ReadonlySet<string> = new Set([
-  "system",
-  "light",
-  "dark",
-  "obsidian",
-  "midnight",
-  "sepia",
-  "rose",
-]);
+const VALID_THEMES: ReadonlySet<string> = new Set<string>(THEME_MODES);
 const VALID_DIALOG_MODES: ReadonlySet<string> = new Set([
   "open-folder",
   "open-files",

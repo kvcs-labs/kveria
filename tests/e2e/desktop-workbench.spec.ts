@@ -72,7 +72,10 @@ function attachErrorTracker(page: Page): AttachedErrorTracker {
 
 async function installDeterministicKveriaBridge(
   page: Page,
-  options: { readonly pdfDocumentUrl?: string } = {},
+  options: {
+    readonly pdfDocumentUrl?: string;
+    readonly persistProfile?: boolean;
+  } = {},
 ): Promise<void> {
   await page.addInitScript((initOptions) => {
     const dataListeners = new Set<
@@ -203,6 +206,43 @@ async function installDeterministicKveriaBridge(
       },
       updateProfile(request: Record<string, unknown>) {
         mockLog.profileUpdates.push(request);
+        if (initOptions.persistProfile === true) {
+          const storedRaw = localStorage.getItem("__kveriaE2eProfile");
+          const stored =
+            storedRaw !== null
+              ? (JSON.parse(storedRaw) as Record<string, unknown>)
+              : {
+                  schemaVersion: 1,
+                  id: "default",
+                  locale: "en",
+                  theme: "system",
+                  vimPreviewEnabled: false,
+                  recentVaultIds: [],
+                  providers: [],
+                  keymapOverrides: {},
+                };
+          const previousAppearance =
+            typeof stored.appearance === "object" && stored.appearance !== null
+              ? (stored.appearance as Record<string, unknown>)
+              : {};
+          const requestAppearance =
+            typeof request.appearance === "object" &&
+            request.appearance !== null
+              ? (request.appearance as Record<string, unknown>)
+              : null;
+          const nextProfile = {
+            ...stored,
+            ...request,
+            ...(requestAppearance !== null
+              ? { appearance: { ...previousAppearance, ...requestAppearance } }
+              : {}),
+          };
+          localStorage.setItem(
+            "__kveriaE2eProfile",
+            JSON.stringify(nextProfile),
+          );
+          return Promise.resolve({ profile: nextProfile });
+        }
         return Promise.resolve({ profile: request });
       },
       storeCredential(request: {
@@ -290,6 +330,48 @@ async function installDeterministicKveriaBridge(
           fullScreen: false,
         });
       },
+      ...(initOptions.persistProfile === true
+        ? {
+            getProfile() {
+              const storedRaw = localStorage.getItem("__kveriaE2eProfile");
+              const profile =
+                storedRaw !== null
+                  ? (JSON.parse(storedRaw) as Record<string, unknown>)
+                  : null;
+              return Promise.resolve({
+                profile,
+                activeVault: null,
+                paths: { profilesDir: "/mock-config/profiles" },
+                isFirstLaunch: profile === null,
+              });
+            },
+            completeOnboarding(input: {
+              readonly locale: "en" | "zh-CN";
+              readonly theme: string;
+              readonly createQuickstart: boolean;
+            }) {
+              const profile = {
+                schemaVersion: 1,
+                id: "default",
+                locale: input.locale,
+                theme: input.theme,
+                vimPreviewEnabled: false,
+                recentVaultIds: input.createQuickstart ? ["quickstart"] : [],
+                providers: [],
+                keymapOverrides: {},
+              };
+              localStorage.setItem(
+                "__kveriaE2eProfile",
+                JSON.stringify(profile),
+              );
+              return Promise.resolve({
+                paths: { profilesDir: "/mock-config/profiles" },
+                profile,
+                quickstartVault: null,
+              });
+            },
+          }
+        : {}),
       ...(initOptions.pdfDocumentUrl !== undefined
         ? {
             readVisualDocument(request: {
@@ -444,6 +526,9 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     await page.getByRole("button", { name: "Continue" }).click();
     await expect(
       page.getByRole("heading", { name: "Select your visual theme" }),
+    ).toBeVisible();
+    await expect(
+      page.getByTestId("kveria-theme-option-tokyo-night"),
     ).toBeVisible();
     const lightBtn = page.getByRole("button", { name: "Light Paper" });
     await lightBtn.click();
@@ -785,11 +870,11 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     expect(tracker.pageErrors).toEqual([]);
   });
 
-  test("5. Settings native <dialog> toggles Air-Gapped, runtime mode, .kvpkg import, Dark + zh-CN, and closes on Escape", async ({
+  test("5. Settings native <dialog> toggles Air-Gapped, runtime mode, .kvpkg import, Tokyo Night + zh-CN, persists across reload, and closes on Escape", async ({
     page,
   }) => {
     const tracker = attachErrorTracker(page);
-    await installDeterministicKveriaBridge(page);
+    await installDeterministicKveriaBridge(page, { persistProfile: true });
     await completeOnboardingToQuickstart(page);
 
     await page.getByRole("button", { name: "Settings & Plugins" }).click();
@@ -838,14 +923,24 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
       dialog.getByTestId("kveria-plugin-entry-local-comic-upscaler"),
     ).toBeVisible();
 
-    // Switch Color Theme to Dark and Interface Language to zh-CN (Appearance section).
+    // Pick Tokyo Night from the visual theme picker and switch Interface Language to zh-CN.
     await dialog.getByTestId("kveria-settings-nav-appearance").click();
-    await dialog.getByLabel("Color Theme").selectOption("dark");
+    const themeGroup = dialog.getByRole("group", { name: "Color Theme" });
+    await expect(themeGroup).toBeVisible();
+    const tokyoNightCard = dialog.getByTestId(
+      "kveria-theme-option-tokyo-night",
+    );
+    await expect(tokyoNightCard).toHaveAttribute("aria-pressed", "false");
+    await tokyoNightCard.click();
+    await expect(tokyoNightCard).toHaveAttribute("aria-pressed", "true");
+    await expect(
+      dialog.getByTestId("kveria-theme-option-light"),
+    ).toHaveAttribute("aria-pressed", "false");
     await dialog.getByLabel("Interface Language").selectOption("zh-CN");
     await expect(
       dialog.getByRole("heading", { name: "工作台设置与插件管理" }),
     ).toBeVisible();
-    await expect(page.locator('[data-theme="dark"]')).toHaveCount(1);
+    await expect(page.locator('[data-theme="tokyo-night"]')).toHaveCount(1);
 
     // Escape closes native <dialog>.
     await page.keyboard.press("Escape");
@@ -868,6 +963,17 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     const mockLog = await readMockLog(page);
     expect(mockLog.pluginInstalls).toHaveLength(1);
     expect(mockLog.pluginInstalls[0]?.bundlePath).toBe("comic-upscaler.kvpkg");
+    expect(
+      mockLog.profileUpdates.some((update) => update.theme === "tokyo-night"),
+    ).toBe(true);
+
+    // Reloading restores the persisted profile theme and pre-paint localStorage state.
+    await page.reload();
+    await expect(page.locator('[data-theme="tokyo-night"]')).toHaveCount(1);
+    const persistedTheme = await page.evaluate(() =>
+      localStorage.getItem("kveria.theme"),
+    );
+    expect(persistedTheme).toBe("tokyo-night");
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });
