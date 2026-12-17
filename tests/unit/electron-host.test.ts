@@ -459,6 +459,127 @@ describe("Electron Security & Sandbox Enforcement", () => {
     legacyUnregister();
     host.dispose();
   });
+
+  test("window fullscreen IPC validates payloads, calls BrowserWindow.setFullScreen, and rejects foreign senders", async () => {
+    const tempDir = makeTempDir();
+    const env = makeIsolatedEnv(tempDir);
+    const host = createKveriaMainHost({ env });
+    const fullscreenCalls: boolean[] = [];
+    let fullscreenState = false;
+    host.setWindowControlResolver(() => ({
+      webContents: {
+        send() {},
+      },
+      loadFile: () => Promise.resolve(),
+      loadURL: () => Promise.resolve(),
+      setFullScreen(value: boolean) {
+        fullscreenCalls.push(value);
+        fullscreenState = value;
+      },
+      isFullScreen() {
+        return fullscreenState;
+      },
+    }));
+    const handlers = new Map<string, IpcMainInvokeHandler>();
+    const ipcMain: IpcMainLike = {
+      handle(channel, listener) {
+        handlers.set(channel, listener);
+      },
+      removeHandler(channel) {
+        handlers.delete(channel);
+      },
+    };
+    const unregister = registerIpcHandlers(ipcMain, host, {
+      expectedRendererUrl: "file:///virtual/index.html",
+    });
+    const setFullscreen = handlers.get(IPC_CHANNELS.windowSetFullscreen);
+    const toggleFullscreen = handlers.get(IPC_CHANNELS.windowToggleFullscreen);
+    const getState = handlers.get(IPC_CHANNELS.windowGetState);
+    expect(setFullscreen).toBeDefined();
+    expect(toggleFullscreen).toBeDefined();
+    expect(getState).toBeDefined();
+    const allowedEvent = {
+      senderFrame: { url: "file:///virtual/index.html" },
+    };
+
+    await expectProtocolError(
+      Promise.resolve().then(() =>
+        setFullscreen!(
+          { senderFrame: { url: "https://evil.example/" } },
+          { fullscreen: true },
+        ),
+      ),
+      "CAPABILITY_DENIED",
+    );
+    await expectProtocolError(
+      Promise.resolve().then(() =>
+        toggleFullscreen!(
+          { senderFrame: { url: "file:///etc/passwd" } },
+          undefined,
+        ),
+      ),
+      "CAPABILITY_DENIED",
+    );
+    expect(fullscreenCalls).toEqual([]);
+
+    for (const invalidPayload of [
+      undefined,
+      "true",
+      { fullscreen: "yes" },
+      { fullscreen: 1 },
+      { fullscreen: true, force: true },
+    ]) {
+      await expectProtocolError(
+        Promise.resolve().then(() =>
+          setFullscreen!(allowedEvent, invalidPayload),
+        ),
+        "INVALID_PAYLOAD",
+      );
+    }
+    await expectProtocolError(
+      Promise.resolve().then(() =>
+        toggleFullscreen!(allowedEvent, { force: true }),
+      ),
+      "INVALID_PAYLOAD",
+    );
+    expect(fullscreenCalls).toEqual([]);
+
+    expect(await setFullscreen!(allowedEvent, { fullscreen: true })).toEqual({
+      ok: true,
+      fullscreen: true,
+    });
+    expect(fullscreenCalls).toEqual([true]);
+    expect(await getState!(allowedEvent, undefined)).toEqual({
+      maximized: false,
+      frameless: true,
+      fullscreen: true,
+    });
+    expect(await toggleFullscreen!(allowedEvent, undefined)).toEqual({
+      ok: true,
+      fullscreen: false,
+    });
+    expect(fullscreenCalls).toEqual([true, false]);
+    expect(await setFullscreen!(allowedEvent, { fullscreen: false })).toEqual({
+      ok: true,
+      fullscreen: false,
+    });
+
+    host.setWindowControlResolver(() => ({
+      loadFile: () => Promise.resolve(),
+      loadURL: () => Promise.resolve(),
+    }));
+    expect(await setFullscreen!(allowedEvent, { fullscreen: true })).toEqual({
+      ok: false,
+      fullscreen: false,
+    });
+    expect(await toggleFullscreen!(allowedEvent, undefined)).toEqual({
+      ok: false,
+      fullscreen: false,
+    });
+
+    unregister();
+    host.dispose();
+  });
 });
 
 describe("Atomic XDG Store & JSONC Persistence", () => {
@@ -609,9 +730,11 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       "scanVaultTree",
       "setPtyApproval",
       "setVaultMountOverride",
+      "setWindowFullscreen",
       "startAgentRun",
       "storeCredential",
       "toggleMaximizeWindow",
+      "toggleWindowFullscreen",
       "trashVaultItem",
       "updateProfile",
       "updateVaultAttachmentSettings",
@@ -2286,6 +2409,7 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
     }> = [];
     const createdOptions: Array<Record<string, unknown>> = [];
     let maximizedState = false;
+    let fullscreenState = false;
     let maximizeListener: (() => void) | undefined;
     let unmaximizeListener: (() => void) | undefined;
 
@@ -2332,6 +2456,13 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       isMaximized() {
         return maximizedState;
       }
+      setFullScreen(fullscreen: boolean) {
+        fullscreenState = fullscreen;
+        windowActions.push(`fullscreen:${fullscreen}`);
+      }
+      isFullScreen() {
+        return fullscreenState;
+      }
       close() {
         windowActions.push("close");
       }
@@ -2368,6 +2499,7 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
     expect(await api.getWindowState()).toEqual({
       maximized: false,
       frameless: true,
+      fullscreen: false,
     });
     expect(await api.toggleMaximizeWindow()).toEqual({
       ok: true,
@@ -2377,10 +2509,25 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       ok: true,
       maximized: false,
     });
+    expect(await api.setWindowFullscreen(true)).toEqual({
+      ok: true,
+      fullscreen: true,
+    });
+    expect(await api.getWindowState()).toEqual({
+      maximized: false,
+      frameless: true,
+      fullscreen: true,
+    });
+    expect(await api.toggleWindowFullscreen()).toEqual({
+      ok: true,
+      fullscreen: false,
+    });
     expect(await api.minimizeWindow()).toEqual({ ok: true });
     expect(await api.closeWindow()).toEqual({ ok: true });
     expect(windowActions).toContain("maximize");
     expect(windowActions).toContain("unmaximize");
+    expect(windowActions).toContain("fullscreen:true");
+    expect(windowActions).toContain("fullscreen:false");
     expect(windowActions).toContain("minimize");
     expect(windowActions).toContain("close");
 
@@ -2403,6 +2550,23 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
     );
     await expectProtocolError(
       launched.host.invoke("kveria:window:close", "bad"),
+      "INVALID_PAYLOAD",
+    );
+    await expectProtocolError(
+      launched.host.invoke("kveria:window:setFullscreen", {
+        fullscreen: "true",
+      }),
+      "INVALID_PAYLOAD",
+    );
+    await expectProtocolError(
+      launched.host.invoke("kveria:window:setFullscreen", {
+        fullscreen: true,
+        extra: 1,
+      }),
+      "INVALID_PAYLOAD",
+    );
+    await expectProtocolError(
+      launched.host.invoke("kveria:window:toggleFullscreen", { force: true }),
       "INVALID_PAYLOAD",
     );
 

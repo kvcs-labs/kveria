@@ -928,16 +928,23 @@ export interface WindowPanelDockedBackEvent {
   readonly restoreToLayout: boolean;
 }
 
-/** Response returned by `kveria:window:minimize`, `kveria:window:toggleMaximize`, and `kveria:window:close`. */
+/** Response returned by `kveria:window:minimize`, `kveria:window:toggleMaximize`, `kveria:window:close`, and fullscreen control channels. */
 export interface WindowControlActionResult {
   readonly ok: boolean;
   readonly maximized?: boolean;
+  readonly fullscreen?: boolean;
+}
+
+/** Request payload accepted by `kveria:window:setFullscreen`. */
+export interface WindowSetFullscreenRequest {
+  readonly fullscreen: boolean;
 }
 
 /** Response returned by `kveria:window:getState`. */
 export interface WindowStateResult {
   readonly maximized: boolean;
   readonly frameless: boolean;
+  readonly fullscreen: boolean;
 }
 
 /** Push event emitted on `kveria:window:maximizeChanged` when the window state toggles. */
@@ -4864,8 +4871,42 @@ const VALID_POPOUT_PANELS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Validates payload for `kveria:window:setFullscreen`, requiring a plain object
+ * containing only a boolean `fullscreen` field.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `WindowSetFullscreenRequest`.
+ * @throws {IpcProtocolError} If payload is invalid or contains unexpected keys.
+ */
+export function validateWindowSetFullscreenRequest(
+  payload: unknown,
+): WindowSetFullscreenRequest {
+  const channel = IPC_CHANNELS.windowSetFullscreen;
+  const record = assertPlainObject(payload, channel);
+  for (const key of Object.keys(record)) {
+    if (key !== "fullscreen") {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${channel} received unexpected parameter "${key}".`,
+        channel,
+      );
+    }
+  }
+  const fullscreen = record["fullscreen"];
+  if (typeof fullscreen !== "boolean") {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${channel} requires a boolean "fullscreen" parameter.`,
+      channel,
+    );
+  }
+  return { fullscreen };
+}
+
+/**
  * Validates that window control IPC requests (`minimize`, `toggleMaximize`, `close`,
- * `getState`) carry either no payload or an empty plain object without unexpected keys.
+ * `getState`, `toggleFullscreen`) carry either no payload or an empty plain object
+ * without unexpected keys.
  *
  * @param payload Raw IPC request payload.
  * @param channel Originating IPC channel name.

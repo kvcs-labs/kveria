@@ -1869,6 +1869,16 @@ export interface KveriaRendererBridge {
   readonly getWindowState?: () => Promise<{
     readonly maximized: boolean;
     readonly frameless: boolean;
+    readonly fullscreen?: boolean;
+    readonly fullScreen?: boolean;
+  }>;
+  readonly setWindowFullscreen?: (fullscreen: boolean) => Promise<{
+    readonly ok: boolean;
+    readonly fullscreen?: boolean;
+  }>;
+  readonly toggleWindowFullscreen?: () => Promise<{
+    readonly ok: boolean;
+    readonly fullscreen?: boolean;
   }>;
   readonly relocateVaultSource?: (request: {
     readonly vaultIdOrPath: string;

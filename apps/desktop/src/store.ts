@@ -405,6 +405,7 @@ export interface WorkbenchState {
   readonly readerTwoPageSpread: boolean;
   readonly activeVisualAnchorId: string | null;
   readonly readerErrorMessage: string | null;
+  readonly readerFullscreen: boolean;
   readonly explorerSources: readonly VaultExplorerNode[];
   readonly explorerSearchQuery: string;
   readonly activeExplorerNodeId: string | null;
@@ -706,6 +707,9 @@ export interface WorkbenchState {
   setReaderZoomPercent: (zoomPercent: number) => void;
   setReaderDirection: (direction: ReadingDirection) => void;
   setReaderTwoPageSpread: (twoPageSpread: boolean) => void;
+  enterReaderFullscreen: () => boolean;
+  exitReaderFullscreen: () => void;
+  toggleReaderFullscreen: () => boolean;
   setReaderBookChapterIndex: (chapterIndex: number) => void;
   setActiveVisualAnchorId: (anchorId: string | null) => void;
   addVisualBookmark: (bookmark?: Partial<VisualBookmark>) => VisualBookmark;
@@ -933,6 +937,7 @@ export interface WorkbenchStoreOptions {
   readonly readerSourcePath?: string | null;
   readonly readerAnnotations?: readonly VisualAnnotationEntry[];
   readonly readerCurrentPage?: number;
+  readonly readerFullscreen?: boolean;
   readonly explorerSources?: readonly VaultExplorerNode[];
   readonly evidenceCards?: readonly EvidenceCard[];
   readonly settingsOpen?: boolean;
@@ -2855,6 +2860,20 @@ function visualBboxTupleMatches(
   );
 }
 
+function isFocusedActiveReaderTab(layout: WorkspaceLayoutState): boolean {
+  const focused =
+    findLeafById(layout.root, layout.focusedLeafId) ??
+    collectLeaves(layout.root)[0] ??
+    null;
+  if (focused === null) {
+    return false;
+  }
+  const activeTab = focused.tabs.find(
+    (tab) => tab.key === focused.activeTabKey,
+  );
+  return activeTab?.kind === "reader";
+}
+
 /**
  * Creates an isolated Zustand store instance for Kveria desktop UI and tests.
  * Zero-config first launch starts with `profile: null` and `activeVault: null`
@@ -4079,6 +4098,7 @@ export function createWorkbenchStore(
       activeVisualAnchorId:
         (initial.readerAnchors ?? DEMO_READER_ANCHORS)[0]?.id ?? null,
       readerErrorMessage: null,
+      readerFullscreen: initial.readerFullscreen ?? false,
       explorerSources: initial.explorerSources ?? [],
       explorerSearchQuery: "",
       activeExplorerNodeId: null,
@@ -4593,6 +4613,10 @@ export function createWorkbenchStore(
             activeTabId: nextTabId,
             workspaceLayout: nextLayout,
             layoutHistory: pushLayoutSnapshot(prev.layoutHistory, nextLayout),
+            readerFullscreen:
+              prev.readerFullscreen &&
+              nextTabId === "reader" &&
+              isFocusedActiveReaderTab(nextLayout),
           };
         });
         syncNoteSelectionFromTab(tab);
@@ -5018,6 +5042,8 @@ export function createWorkbenchStore(
             activeTabId: nextTabId,
             workspaceLayout: nextLayout,
             layoutHistory: { ...prev.layoutHistory, present: nextLayout },
+            readerFullscreen:
+              prev.readerFullscreen && isFocusedActiveReaderTab(nextLayout),
           };
         });
         syncNoteSelectionFromTab(focusedTab);
@@ -5039,6 +5065,8 @@ export function createWorkbenchStore(
           return {
             workspaceLayout: nextLayout,
             layoutHistory: pushLayoutSnapshot(prev.layoutHistory, nextLayout),
+            readerFullscreen:
+              prev.readerFullscreen && isFocusedActiveReaderTab(nextLayout),
           };
         });
       },
@@ -5059,9 +5087,20 @@ export function createWorkbenchStore(
           movedTab = destLeaf?.tabs.find(
             (item) => item.key === destLeaf.activeTabKey,
           );
+          const nextActiveTabId: WorkbenchTabId =
+            movedTab?.kind === "notes" ||
+            movedTab?.kind === "graph" ||
+            movedTab?.kind === "reader" ||
+            movedTab?.kind === "evidence" ||
+            movedTab?.kind === "agents"
+              ? movedTab.kind
+              : prev.activeTabId;
           return {
+            activeTabId: nextActiveTabId,
             workspaceLayout: nextLayout,
             layoutHistory: pushLayoutSnapshot(prev.layoutHistory, nextLayout),
+            readerFullscreen:
+              prev.readerFullscreen && isFocusedActiveReaderTab(nextLayout),
           };
         });
         syncNoteSelectionFromTab(movedTab);
@@ -5135,6 +5174,8 @@ export function createWorkbenchStore(
           return {
             workspaceLayout: nextLayout,
             layoutHistory: pushLayoutSnapshot(prev.layoutHistory, nextLayout),
+            readerFullscreen:
+              prev.readerFullscreen && isFocusedActiveReaderTab(nextLayout),
           };
         });
       },
@@ -5268,6 +5309,8 @@ export function createWorkbenchStore(
           return {
             workspaceLayout: nextLayout,
             layoutHistory: pushLayoutSnapshot(prev.layoutHistory, nextLayout),
+            readerFullscreen:
+              prev.readerFullscreen && isFocusedActiveReaderTab(nextLayout),
           };
         });
       },
@@ -5290,6 +5333,8 @@ export function createWorkbenchStore(
           return {
             workspaceLayout: nextLayout,
             layoutHistory: pushLayoutSnapshot(prev.layoutHistory, nextLayout),
+            readerFullscreen:
+              prev.readerFullscreen && isFocusedActiveReaderTab(nextLayout),
           };
         });
         syncNoteSelectionFromTab(recalledTab);
@@ -5304,6 +5349,9 @@ export function createWorkbenchStore(
           return {
             workspaceLayout: nextHistory.present,
             layoutHistory: nextHistory,
+            readerFullscreen:
+              prev.readerFullscreen &&
+              isFocusedActiveReaderTab(nextHistory.present),
           };
         });
       },
@@ -5317,6 +5365,9 @@ export function createWorkbenchStore(
           return {
             workspaceLayout: nextHistory.present,
             layoutHistory: nextHistory,
+            readerFullscreen:
+              prev.readerFullscreen &&
+              isFocusedActiveReaderTab(nextHistory.present),
           };
         });
       },
@@ -5330,6 +5381,8 @@ export function createWorkbenchStore(
           return {
             workspaceLayout: nextLayout,
             layoutHistory: pushLayoutSnapshot(prev.layoutHistory, nextLayout),
+            readerFullscreen:
+              prev.readerFullscreen && isFocusedActiveReaderTab(nextLayout),
           };
         });
       },
@@ -5489,6 +5542,10 @@ export function createWorkbenchStore(
             activeTabId: tab,
             workspaceLayout: nextLayout,
             layoutHistory: { ...prev.layoutHistory, present: nextLayout },
+            readerFullscreen:
+              prev.readerFullscreen &&
+              tab === "reader" &&
+              isFocusedActiveReaderTab(nextLayout),
           };
         });
         if (tab === "graph") {
@@ -10325,6 +10382,37 @@ export function createWorkbenchStore(
 
       setReaderTwoPageSpread: (twoPageSpread) => {
         set({ readerTwoPageSpread: twoPageSpread });
+      },
+
+      enterReaderFullscreen: () => {
+        const state = get();
+        if (!isFocusedActiveReaderTab(state.workspaceLayout)) {
+          return false;
+        }
+        if (!state.readerFullscreen) {
+          set({ readerFullscreen: true });
+        }
+        return true;
+      },
+
+      exitReaderFullscreen: () => {
+        if (!get().readerFullscreen) {
+          return;
+        }
+        set({ readerFullscreen: false });
+      },
+
+      toggleReaderFullscreen: () => {
+        const state = get();
+        if (state.readerFullscreen) {
+          set({ readerFullscreen: false });
+          return false;
+        }
+        if (!isFocusedActiveReaderTab(state.workspaceLayout)) {
+          return false;
+        }
+        set({ readerFullscreen: true });
+        return true;
       },
 
       setReaderBookChapterIndex: (nextChapterIndex) => {

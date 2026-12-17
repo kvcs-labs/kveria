@@ -61,6 +61,8 @@ export interface MultimodalReaderProps {
     readonly pageIndex: number;
     readonly bbox: NormalizedBbox;
   } | null;
+  readonly isFullscreen?: boolean;
+  readonly onToggleFullscreen?: () => void;
   readonly onPageChange?: (pageIndex: number) => void;
   readonly onZoomChange?: (zoomPercent: number) => void;
   readonly onDirectionChange?: (direction: ReadingDirection) => void;
@@ -198,6 +200,8 @@ export function MultimodalReader({
   errorMessage = null,
   notice = null,
   pendingHighlight = null,
+  isFullscreen = false,
+  onToggleFullscreen,
   onPageChange,
   onZoomChange,
   onDirectionChange,
@@ -214,6 +218,19 @@ export function MultimodalReader({
   onCopyAnchorLink,
 }: MultimodalReaderProps) {
   const t = getReaderTranslations(locale);
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const toggleRef = useRef<HTMLButtonElement | null>(null);
+  const wasFullscreenRef = useRef(isFullscreen);
+
+  useEffect(() => {
+    const wasFullscreen = wasFullscreenRef.current;
+    if (isFullscreen && !wasFullscreen) {
+      sectionRef.current?.focus();
+    } else if (!isFullscreen && wasFullscreen) {
+      toggleRef.current?.focus();
+    }
+    wasFullscreenRef.current = isFullscreen;
+  }, [isFullscreen]);
 
   const [localPage, setLocalPage] = useState(0);
   const [localZoom, setLocalZoom] = useState(100);
@@ -681,12 +698,21 @@ export function MultimodalReader({
     [mergedAnchors, visiblePageSet],
   );
 
+  const fullscreenLabel = isFullscreen ? t.fullscreenExit : t.fullscreenEnter;
+
   return (
     <section
+      ref={sectionRef}
       aria-label={title ?? t.readerAriaLabel}
       data-testid="kveria-multimodal-reader"
       data-direction={effectiveDirection}
-      className="kveria-reader-shell rounded-lg border"
+      data-fullscreen={isFullscreen ? "true" : "false"}
+      tabIndex={0}
+      className={
+        isFullscreen
+          ? "kveria-reader-shell flex min-h-0 flex-1 flex-col overflow-hidden rounded-none border-0"
+          : "kveria-reader-shell rounded-lg border"
+      }
       style={{
         backgroundColor: "var(--surface-elevated)",
         borderColor: "var(--border-subtle)",
@@ -696,7 +722,7 @@ export function MultimodalReader({
       <div
         role="toolbar"
         aria-label={t.toolbarAriaLabel}
-        className="kveria-reader-toolbar flex flex-wrap items-center gap-2 border-b px-3 py-2 text-xs"
+        className="kveria-reader-toolbar flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2 text-xs"
         style={{
           backgroundColor: "var(--surface-panel)",
           borderColor: "var(--border-subtle)",
@@ -817,6 +843,19 @@ export function MultimodalReader({
         >
           {t.addBookmark}
         </button>
+
+        <button
+          ref={toggleRef}
+          type="button"
+          data-testid="kveria-reader-toggle-fullscreen"
+          aria-pressed={isFullscreen}
+          aria-label={fullscreenLabel}
+          title={fullscreenLabel}
+          onClick={() => onToggleFullscreen?.()}
+          className="rounded border px-2 py-1 font-semibold"
+        >
+          {fullscreenLabel}
+        </button>
       </div>
 
       {drawMode && (
@@ -854,10 +893,20 @@ export function MultimodalReader({
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-4 p-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
+      <div
+        className={
+          isFullscreen
+            ? "grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-hidden p-4"
+            : "grid grid-cols-1 gap-4 p-4 lg:grid-cols-[minmax(0,1fr)_20rem]"
+        }
+      >
         <div
           data-testid="kveria-reader-stage"
-          className="min-h-96 overflow-auto rounded border p-4"
+          className={
+            isFullscreen
+              ? "min-h-0 flex-1 overflow-auto rounded border p-4"
+              : "min-h-96 overflow-auto rounded border p-4"
+          }
           style={{
             backgroundColor: "var(--surface-canvas)",
             borderColor: "var(--border-subtle)",
@@ -1015,304 +1064,309 @@ export function MultimodalReader({
           )}
         </div>
 
-        <aside
-          aria-label={t.inspectorAriaLabel}
-          className="flex flex-col gap-4 rounded border p-3 text-xs"
-          style={{
-            backgroundColor: "var(--surface-panel)",
-            borderColor: "var(--border-subtle)",
-          }}
-        >
-          <div>
-            <h2 className="text-sm font-semibold">{t.inspectorTitle}</h2>
-            {activeAnchor === null ? (
-              <p className="mt-2" style={{ color: "var(--text-muted)" }}>
-                {t.noActiveAnchor}
-              </p>
-            ) : (
-              <div
-                data-testid="kveria-reader-active-inspector"
-                className="mt-2 space-y-2 rounded border p-2.5"
-                style={{
-                  backgroundColor: "var(--surface-elevated)",
-                  borderColor: "var(--border-subtle)",
-                }}
-              >
-                <span
-                  data-testid="kveria-reader-epistemic-badge"
-                  data-epistemic={activeAnchor.epistemicKind}
-                  className="kveria-reader-epistemic-badge inline-block rounded border px-2 py-0.5 font-semibold"
-                >
-                  {activeAnchor.epistemicKind === "ocr-verbatim"
-                    ? t.epistemicOcrVerbatim
-                    : t.epistemicVlmCaption}
-                </span>
-                <blockquote className="border-l-2 pl-2 text-xs leading-relaxed">
-                  {activeAnchor.transcriptExcerpt}
-                </blockquote>
+        {!isFullscreen && (
+          <aside
+            aria-label={t.inspectorAriaLabel}
+            data-testid="kveria-reader-inspector"
+            className="flex flex-col gap-4 rounded border p-3 text-xs"
+            style={{
+              backgroundColor: "var(--surface-panel)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <div>
+              <h2 className="text-sm font-semibold">{t.inspectorTitle}</h2>
+              {activeAnchor === null ? (
+                <p className="mt-2" style={{ color: "var(--text-muted)" }}>
+                  {t.noActiveAnchor}
+                </p>
+              ) : (
                 <div
-                  className="space-y-0.5 text-[11px]"
-                  style={{ color: "var(--text-muted)" }}
+                  data-testid="kveria-reader-active-inspector"
+                  className="mt-2 space-y-2 rounded border p-2.5"
+                  style={{
+                    backgroundColor: "var(--surface-elevated)",
+                    borderColor: "var(--border-subtle)",
+                  }}
                 >
-                  <div>
-                    {t.regionLabel}: {activeAnchor.regionKind}
-                  </div>
-                  <div>
-                    {t.extractorLabel}: {activeAnchor.extractorId}
-                    {activeAnchor.extractorVersion !== undefined
-                      ? `@${activeAnchor.extractorVersion}`
-                      : ""}
-                  </div>
-                </div>
-
-                <div
-                  data-testid="kveria-reader-annotation-editor"
-                  className="space-y-2 border-t pt-2"
-                  style={{ borderColor: "var(--border-subtle)" }}
-                >
-                  <h3 className="font-semibold">{t.annotationEditorHeading}</h3>
-                  {onApplyMachineOcr !== undefined &&
-                    activeAnnotation !== null &&
-                    activeAnnotation.machineOcrText.length > 0 && (
-                      <button
-                        type="button"
-                        data-testid="kveria-reader-reapply-machine-ocr"
-                        onClick={() => {
-                          void Promise.resolve(
-                            onApplyMachineOcr(
-                              activeAnnotation.anchorId,
-                              activeAnnotation.machineOcrText,
-                            ),
-                          ).catch(() =>
-                            setLocalNotice(t.annotationEditorHeading),
-                          );
-                        }}
-                        className="rounded border px-2 py-1 text-[11px] font-medium"
-                      >
-                        {t.reapplyMachineOcr}
-                      </button>
-                    )}
+                  <span
+                    data-testid="kveria-reader-epistemic-badge"
+                    data-epistemic={activeAnchor.epistemicKind}
+                    className="kveria-reader-epistemic-badge inline-block rounded border px-2 py-0.5 font-semibold"
+                  >
+                    {activeAnchor.epistemicKind === "ocr-verbatim"
+                      ? t.epistemicOcrVerbatim
+                      : t.epistemicVlmCaption}
+                  </span>
+                  <blockquote className="border-l-2 pl-2 text-xs leading-relaxed">
+                    {activeAnchor.transcriptExcerpt}
+                  </blockquote>
                   <div
-                    data-testid="kveria-reader-ocr-provenance"
-                    data-provenance={
-                      activeAnnotation?.ocrProvenance ??
-                      (activeAnchor.epistemicKind === "ocr-verbatim"
-                        ? "machine-ocr"
-                        : "none")
-                    }
-                    className="text-[11px]"
+                    className="space-y-0.5 text-[11px]"
                     style={{ color: "var(--text-muted)" }}
                   >
-                    {t.ocrProvenanceLabel}:{" "}
-                    {provenanceLabel(
-                      activeAnnotation?.ocrProvenance ??
-                        (activeAnchor.epistemicKind === "ocr-verbatim"
-                          ? "machine-ocr"
-                          : "none"),
-                      t,
-                    )}
-                  </div>
-
-                  {activeAnnotation !== null &&
-                    activeAnnotation.machineOcrText.length > 0 && (
-                      <div className="space-y-1">
-                        <div
-                          className="text-[11px] font-medium"
-                          style={{ color: "var(--text-muted)" }}
-                        >
-                          {t.machineOcrLabel}
-                        </div>
-                        <pre
-                          data-testid="kveria-reader-machine-ocr"
-                          className="max-h-24 overflow-auto whitespace-pre-wrap rounded border p-1.5 font-mono text-[11px]"
-                          style={{
-                            borderColor: "var(--border-subtle)",
-                            backgroundColor: "var(--surface-canvas)",
-                          }}
-                        >
-                          {activeAnnotation.machineOcrText}
-                        </pre>
-                      </div>
-                    )}
-
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="kveria-reader-margin-note"
-                      className="block text-[11px] font-medium"
-                    >
-                      {t.marginNoteLabel}
-                    </label>
-                    <textarea
-                      id="kveria-reader-margin-note"
-                      data-testid="kveria-reader-margin-note"
-                      value={marginDraft}
-                      onChange={(event) => setMarginDraft(event.target.value)}
-                      placeholder={t.marginNotePlaceholder}
-                      rows={2}
-                      className="w-full rounded border p-1.5 text-xs"
-                      style={{
-                        backgroundColor: "var(--surface-canvas)",
-                        borderColor: "var(--border-subtle)",
-                        color: "var(--text-primary)",
-                      }}
-                    />
-                    <button
-                      type="button"
-                      data-testid="kveria-reader-save-margin"
-                      onClick={handleSaveMarginNote}
-                      className="rounded border px-2 py-1 font-medium"
-                    >
-                      {t.saveAnnotation}
-                    </button>
-                  </div>
-
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="kveria-reader-user-ocr"
-                      className="block text-[11px] font-medium"
-                    >
-                      {t.userOcrLabel}
-                    </label>
-                    <textarea
-                      id="kveria-reader-user-ocr"
-                      data-testid="kveria-reader-user-ocr"
-                      value={ocrDraft}
-                      onChange={(event) => setOcrDraft(event.target.value)}
-                      placeholder={t.userOcrPlaceholder}
-                      rows={2}
-                      className="w-full rounded border p-1.5 text-xs"
-                      style={{
-                        backgroundColor: "var(--surface-canvas)",
-                        borderColor: "var(--border-subtle)",
-                        color: "var(--text-primary)",
-                      }}
-                    />
-                    <div className="flex flex-wrap gap-1.5">
-                      <button
-                        type="button"
-                        data-testid="kveria-reader-save-ocr"
-                        onClick={() => handleSaveUserOcrCorrection(ocrDraft)}
-                        className="rounded border px-2 py-1 font-medium"
-                      >
-                        {t.saveOcrCorrection}
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="kveria-reader-clear-ocr"
-                        onClick={() => handleSaveUserOcrCorrection("")}
-                        disabled={ocrDraft.length === 0}
-                        className="rounded border px-2 py-1 font-medium disabled:opacity-50"
-                      >
-                        {t.clearOcrCorrection}
-                      </button>
+                    <div>
+                      {t.regionLabel}: {activeAnchor.regionKind}
+                    </div>
+                    <div>
+                      {t.extractorLabel}: {activeAnchor.extractorId}
+                      {activeAnchor.extractorVersion !== undefined
+                        ? `@${activeAnchor.extractorVersion}`
+                        : ""}
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap gap-1.5">
-                    <button
-                      type="button"
-                      data-testid="kveria-reader-copy-anchor"
-                      disabled={docId === undefined}
-                      onClick={handleCopyActiveAnchorLink}
-                      className="rounded border px-2 py-1 font-medium disabled:opacity-50"
+                  <div
+                    data-testid="kveria-reader-annotation-editor"
+                    className="space-y-2 border-t pt-2"
+                    style={{ borderColor: "var(--border-subtle)" }}
+                  >
+                    <h3 className="font-semibold">
+                      {t.annotationEditorHeading}
+                    </h3>
+                    {onApplyMachineOcr !== undefined &&
+                      activeAnnotation !== null &&
+                      activeAnnotation.machineOcrText.length > 0 && (
+                        <button
+                          type="button"
+                          data-testid="kveria-reader-reapply-machine-ocr"
+                          onClick={() => {
+                            void Promise.resolve(
+                              onApplyMachineOcr(
+                                activeAnnotation.anchorId,
+                                activeAnnotation.machineOcrText,
+                              ),
+                            ).catch(() =>
+                              setLocalNotice(t.annotationEditorHeading),
+                            );
+                          }}
+                          className="rounded border px-2 py-1 text-[11px] font-medium"
+                        >
+                          {t.reapplyMachineOcr}
+                        </button>
+                      )}
+                    <div
+                      data-testid="kveria-reader-ocr-provenance"
+                      data-provenance={
+                        activeAnnotation?.ocrProvenance ??
+                        (activeAnchor.epistemicKind === "ocr-verbatim"
+                          ? "machine-ocr"
+                          : "none")
+                      }
+                      className="text-[11px]"
+                      style={{ color: "var(--text-muted)" }}
                     >
-                      {t.copyAnchorLink}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="kveria-reader-delete-annotation"
-                      disabled={activeAnnotation === null}
-                      onClick={handleDeleteActiveAnnotation}
-                      className="rounded border px-2 py-1 font-medium disabled:opacity-50"
-                    >
-                      {t.deleteAnnotation}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
+                      {t.ocrProvenanceLabel}:{" "}
+                      {provenanceLabel(
+                        activeAnnotation?.ocrProvenance ??
+                          (activeAnchor.epistemicKind === "ocr-verbatim"
+                            ? "machine-ocr"
+                            : "none"),
+                        t,
+                      )}
+                    </div>
 
-          {visibleAnchors.length > 0 && (
-            <div>
-              <h3 className="font-semibold">{t.anchorsHeading}</h3>
-              <ul className="mt-1.5 space-y-1">
-                {visibleAnchors.map((anchor) => {
-                  const selected = anchor.id === effectiveAnchorId;
-                  return (
-                    <li key={anchor.id}>
+                    {activeAnnotation !== null &&
+                      activeAnnotation.machineOcrText.length > 0 && (
+                        <div className="space-y-1">
+                          <div
+                            className="text-[11px] font-medium"
+                            style={{ color: "var(--text-muted)" }}
+                          >
+                            {t.machineOcrLabel}
+                          </div>
+                          <pre
+                            data-testid="kveria-reader-machine-ocr"
+                            className="max-h-24 overflow-auto whitespace-pre-wrap rounded border p-1.5 font-mono text-[11px]"
+                            style={{
+                              borderColor: "var(--border-subtle)",
+                              backgroundColor: "var(--surface-canvas)",
+                            }}
+                          >
+                            {activeAnnotation.machineOcrText}
+                          </pre>
+                        </div>
+                      )}
+
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="kveria-reader-margin-note"
+                        className="block text-[11px] font-medium"
+                      >
+                        {t.marginNoteLabel}
+                      </label>
+                      <textarea
+                        id="kveria-reader-margin-note"
+                        data-testid="kveria-reader-margin-note"
+                        value={marginDraft}
+                        onChange={(event) => setMarginDraft(event.target.value)}
+                        placeholder={t.marginNotePlaceholder}
+                        rows={2}
+                        className="w-full rounded border p-1.5 text-xs"
+                        style={{
+                          backgroundColor: "var(--surface-canvas)",
+                          borderColor: "var(--border-subtle)",
+                          color: "var(--text-primary)",
+                        }}
+                      />
                       <button
                         type="button"
-                        aria-pressed={selected}
-                        onClick={() => selectAnchor(anchor.id)}
-                        className="w-full rounded border px-2 py-1 text-left"
-                        style={{
-                          backgroundColor: selected
-                            ? "var(--surface-k5-highlight)"
-                            : "var(--surface-elevated)",
-                          borderColor: selected
-                            ? "var(--border-k5-highlight)"
-                            : "var(--border-subtle)",
-                        }}
+                        data-testid="kveria-reader-save-margin"
+                        onClick={handleSaveMarginNote}
+                        className="rounded border px-2 py-1 font-medium"
                       >
-                        <div className="font-semibold">
-                          {anchor.epistemicKind === "ocr-verbatim"
-                            ? t.epistemicOcrVerbatim
-                            : t.epistemicVlmCaption}
-                        </div>
-                        <div className="truncate opacity-80">
-                          {anchor.transcriptExcerpt}
-                        </div>
+                        {t.saveAnnotation}
+                      </button>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="kveria-reader-user-ocr"
+                        className="block text-[11px] font-medium"
+                      >
+                        {t.userOcrLabel}
+                      </label>
+                      <textarea
+                        id="kveria-reader-user-ocr"
+                        data-testid="kveria-reader-user-ocr"
+                        value={ocrDraft}
+                        onChange={(event) => setOcrDraft(event.target.value)}
+                        placeholder={t.userOcrPlaceholder}
+                        rows={2}
+                        className="w-full rounded border p-1.5 text-xs"
+                        style={{
+                          backgroundColor: "var(--surface-canvas)",
+                          borderColor: "var(--border-subtle)",
+                          color: "var(--text-primary)",
+                        }}
+                      />
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          data-testid="kveria-reader-save-ocr"
+                          onClick={() => handleSaveUserOcrCorrection(ocrDraft)}
+                          className="rounded border px-2 py-1 font-medium"
+                        >
+                          {t.saveOcrCorrection}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="kveria-reader-clear-ocr"
+                          onClick={() => handleSaveUserOcrCorrection("")}
+                          disabled={ocrDraft.length === 0}
+                          className="rounded border px-2 py-1 font-medium disabled:opacity-50"
+                        >
+                          {t.clearOcrCorrection}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="kveria-reader-copy-anchor"
+                        disabled={docId === undefined}
+                        onClick={handleCopyActiveAnchorLink}
+                        className="rounded border px-2 py-1 font-medium disabled:opacity-50"
+                      >
+                        {t.copyAnchorLink}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="kveria-reader-delete-annotation"
+                        disabled={activeAnnotation === null}
+                        onClick={handleDeleteActiveAnnotation}
+                        className="rounded border px-2 py-1 font-medium disabled:opacity-50"
+                      >
+                        {t.deleteAnnotation}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {visibleAnchors.length > 0 && (
+              <div>
+                <h3 className="font-semibold">{t.anchorsHeading}</h3>
+                <ul className="mt-1.5 space-y-1">
+                  {visibleAnchors.map((anchor) => {
+                    const selected = anchor.id === effectiveAnchorId;
+                    return (
+                      <li key={anchor.id}>
+                        <button
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => selectAnchor(anchor.id)}
+                          className="w-full rounded border px-2 py-1 text-left"
+                          style={{
+                            backgroundColor: selected
+                              ? "var(--surface-k5-highlight)"
+                              : "var(--surface-elevated)",
+                            borderColor: selected
+                              ? "var(--border-k5-highlight)"
+                              : "var(--border-subtle)",
+                          }}
+                        >
+                          <div className="font-semibold">
+                            {anchor.epistemicKind === "ocr-verbatim"
+                              ? t.epistemicOcrVerbatim
+                              : t.epistemicVlmCaption}
+                          </div>
+                          <div className="truncate opacity-80">
+                            {anchor.transcriptExcerpt}
+                          </div>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
+
+            <div>
+              <h3 className="font-semibold">{t.bookmarksHeading}</h3>
+              {effectiveBookmarks.length === 0 ? (
+                <p className="mt-1" style={{ color: "var(--text-muted)" }}>
+                  {t.noBookmarks}
+                </p>
+              ) : (
+                <ul
+                  data-testid="kveria-reader-bookmarks"
+                  className="mt-1.5 space-y-1.5"
+                >
+                  {effectiveBookmarks.map((bm) => (
+                    <li
+                      key={bm.id}
+                      className="flex items-center justify-between gap-2 rounded border px-2 py-1"
+                      style={{
+                        backgroundColor: "var(--surface-elevated)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleJumpBookmark(bm)}
+                        className="min-w-0 flex-1 truncate text-left font-medium"
+                        title={bm.label}
+                      >
+                        {bm.label}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveBookmark(bm.id)}
+                        aria-label={`${t.deleteBookmark}: ${bm.label}`}
+                        className="rounded border px-1.5 py-0.5"
+                      >
+                        {t.deleteBookmark}
                       </button>
                     </li>
-                  );
-                })}
-              </ul>
+                  ))}
+                </ul>
+              )}
             </div>
-          )}
-
-          <div>
-            <h3 className="font-semibold">{t.bookmarksHeading}</h3>
-            {effectiveBookmarks.length === 0 ? (
-              <p className="mt-1" style={{ color: "var(--text-muted)" }}>
-                {t.noBookmarks}
-              </p>
-            ) : (
-              <ul
-                data-testid="kveria-reader-bookmarks"
-                className="mt-1.5 space-y-1.5"
-              >
-                {effectiveBookmarks.map((bm) => (
-                  <li
-                    key={bm.id}
-                    className="flex items-center justify-between gap-2 rounded border px-2 py-1"
-                    style={{
-                      backgroundColor: "var(--surface-elevated)",
-                      borderColor: "var(--border-subtle)",
-                    }}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => handleJumpBookmark(bm)}
-                      className="min-w-0 flex-1 truncate text-left font-medium"
-                      title={bm.label}
-                    >
-                      {bm.label}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveBookmark(bm.id)}
-                      aria-label={`${t.deleteBookmark}: ${bm.label}`}
-                      className="rounded border px-1.5 py-0.5"
-                    >
-                      {t.deleteBookmark}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </aside>
+          </aside>
+        )}
       </div>
     </section>
   );

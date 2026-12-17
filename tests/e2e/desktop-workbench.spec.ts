@@ -79,6 +79,7 @@ async function installDeterministicKveriaBridge(
     readonly ebookDocument?: Record<string, unknown>;
     readonly ebookErrorCode?: string;
     readonly ebookErrorMessage?: string;
+    readonly initialNativeFullscreen?: boolean;
   } = {},
 ): Promise<void> {
   await page.addInitScript((initOptions) => {
@@ -110,6 +111,8 @@ async function installDeterministicKveriaBridge(
       windowActions: [],
       externalUrls: [],
     };
+
+    let nativeFullscreenState = initOptions.initialNativeFullscreen === true;
 
     const storedCredentials = new Map<
       string,
@@ -336,7 +339,25 @@ async function installDeterministicKveriaBridge(
         return Promise.resolve({
           maximized: false,
           minimized: false,
-          fullScreen: false,
+          frameless: true,
+          fullscreen: nativeFullscreenState,
+          fullScreen: nativeFullscreenState,
+        });
+      },
+      setWindowFullscreen(fullscreen: boolean) {
+        nativeFullscreenState = fullscreen === true;
+        mockLog.windowActions.push(`fullscreen:${nativeFullscreenState}`);
+        return Promise.resolve({
+          ok: true,
+          fullscreen: nativeFullscreenState,
+        });
+      },
+      toggleWindowFullscreen() {
+        nativeFullscreenState = !nativeFullscreenState;
+        mockLog.windowActions.push(`fullscreen:${nativeFullscreenState}`);
+        return Promise.resolve({
+          ok: true,
+          fullscreen: nativeFullscreenState,
         });
       },
       ...(initOptions.persistProfile === true
@@ -1083,6 +1104,259 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     await expect(errorBox).toBeVisible();
     await expect(errorBox).toContainText("encrypted or DRM-protected");
     await expect(page.getByTestId("kveria-multimodal-reader")).toHaveCount(0);
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
+
+  test("4e. Ebook Reader fullscreen mode hides Kveria chrome, syncs native window fullscreen, keeps chapter navigation, and restores via Escape/F11 and toggle", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    const ebookDocument = {
+      format: "epub",
+      metadata: {
+        title: "Fullscreen E2E Ebook",
+        authors: ["Test Author"],
+        language: "en",
+      },
+      chapters: [
+        {
+          id: "chapter-0",
+          title: "Chapter One",
+          blocks: [
+            { id: "h1", kind: "heading", depth: 1, text: "Chapter One" },
+            {
+              id: "p1",
+              kind: "paragraph",
+              text: "Fullscreen chapter one paragraph.",
+            },
+          ],
+        },
+        {
+          id: "chapter-1",
+          title: "Chapter Two",
+          blocks: [
+            { id: "h2", kind: "heading", depth: 1, text: "Chapter Two" },
+            {
+              id: "p2",
+              kind: "paragraph",
+              text: "Fullscreen chapter two paragraph.",
+            },
+          ],
+        },
+      ],
+      toc: [],
+      tocFlat: [
+        { id: "toc-0", label: "Chapter One", chapterIndex: 0, depth: 0 },
+        { id: "toc-1", label: "Chapter Two", chapterIndex: 1, depth: 0 },
+      ],
+    };
+    await installDeterministicKveriaBridge(page, {
+      ebookDocument,
+      initialNativeFullscreen: false,
+    });
+    await completeOnboardingToQuickstart(page);
+
+    await page
+      .getByTestId("kveria-vault-explorer")
+      .getByRole("button", { name: "demo-novel.epub" })
+      .click();
+    const reader = page.getByTestId("kveria-ebook-reader");
+    await expect(reader).toBeVisible();
+    await page.getByTestId("kveria-ribbon-terminal").click();
+    await expect(
+      page.getByTestId("kveria-agent-terminal-drawer"),
+    ).toBeVisible();
+    const toggle = page.getByTestId("kveria-ebook-toggle-fullscreen");
+    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await expect(toggle).toHaveAttribute(
+      "aria-label",
+      "Enter fullscreen reading",
+    );
+    await toggle.click();
+
+    const shell = page.getByTestId("kveria-workbench-shell");
+    await expect(shell).toHaveAttribute("data-reader-fullscreen", "true");
+    await expect(reader).toHaveAttribute("data-fullscreen", "true");
+    await expect(
+      page.getByTestId("kveria-reader-fullscreen-surface"),
+    ).toBeVisible();
+    await expect(page.getByTestId("kveria-frameless-titlebar")).toHaveCount(0);
+    await expect(page.getByTestId("kveria-left-ribbon")).toHaveCount(0);
+    await expect(page.getByTestId("kveria-vault-explorer")).toHaveCount(0);
+    await expect(page.getByTestId("kveria-document-inspector")).toHaveCount(0);
+    await expect(page.getByTestId("kveria-status-bar")).toHaveCount(0);
+    await expect(page.getByTestId("kveria-agent-terminal-drawer")).toHaveCount(
+      0,
+    );
+    await expect(page.getByTestId("kveria-ebook-metadata")).toHaveCount(0);
+    await expect(page.getByTestId("kveria-ebook-toc")).toHaveCount(0);
+    await expect(page.getByTestId("kveria-ebook-title")).toHaveText(
+      "Fullscreen E2E Ebook",
+    );
+    await expect(page.getByTestId("kveria-ebook-chapter-indicator")).toHaveText(
+      "Chapter 1 / 2",
+    );
+    const toggleInFullscreen = page.getByTestId(
+      "kveria-ebook-toggle-fullscreen",
+    );
+    await expect(toggleInFullscreen).toHaveAttribute("aria-pressed", "true");
+    await expect(toggleInFullscreen).toHaveAttribute(
+      "aria-label",
+      "Exit fullscreen reading",
+    );
+    await expect(reader).toBeFocused();
+    const box = await reader.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.width).toBeGreaterThanOrEqual(1350);
+    expect(box!.height).toBeGreaterThanOrEqual(950);
+
+    await page.keyboard.press("ArrowRight");
+    await expect(page.getByTestId("kveria-ebook-chapter-indicator")).toHaveText(
+      "Chapter 2 / 2",
+    );
+    await page.keyboard.press("ArrowLeft");
+    await expect(page.getByTestId("kveria-ebook-chapter-indicator")).toHaveText(
+      "Chapter 1 / 2",
+    );
+    await reader.getByRole("button", { name: "Next Chapter" }).click();
+    await expect(page.getByTestId("kveria-ebook-chapter-indicator")).toHaveText(
+      "Chapter 2 / 2",
+    );
+    await expect(page.getByTestId("kveria-ebook-content")).toContainText(
+      "Fullscreen chapter two paragraph.",
+    );
+
+    await page.keyboard.press("Escape");
+    await expect(shell).toHaveAttribute("data-reader-fullscreen", "false");
+    await expect(reader).toHaveAttribute("data-fullscreen", "false");
+    await expect(page.getByTestId("kveria-frameless-titlebar")).toBeVisible();
+    await expect(page.getByTestId("kveria-left-ribbon")).toBeVisible();
+    await expect(page.getByTestId("kveria-vault-explorer")).toBeVisible();
+    await expect(page.getByTestId("kveria-document-inspector")).toBeVisible();
+    await expect(page.getByTestId("kveria-status-bar")).toBeVisible();
+    await expect(
+      page.getByTestId("kveria-agent-terminal-drawer"),
+    ).toBeVisible();
+    await expect(page.getByTestId("kveria-ebook-metadata")).toBeVisible();
+    await expect(page.getByTestId("kveria-ebook-toc")).toBeVisible();
+    await expect(
+      page.getByTestId("kveria-ebook-toggle-fullscreen"),
+    ).toBeFocused();
+
+    // Scratchpad/tab-strip overlays are hidden in reader fullscreen too.
+    await page.getByTestId("kveria-header-scratchpad-toggle").click();
+    await expect(page.getByTestId("kveria-scratchpad-drawer")).toBeVisible();
+    await page.keyboard.press("F11");
+    await expect(shell).toHaveAttribute("data-reader-fullscreen", "true");
+    await expect(reader).toHaveAttribute("data-fullscreen", "true");
+    await expect(page.getByTestId("kveria-scratchpad-drawer")).toHaveCount(0);
+    await expect(page.getByTestId("kveria-agent-terminal-drawer")).toHaveCount(
+      0,
+    );
+    await page.keyboard.press("F11");
+    await expect(shell).toHaveAttribute("data-reader-fullscreen", "false");
+    await expect(reader).toHaveAttribute("data-fullscreen", "false");
+    await expect(page.getByTestId("kveria-scratchpad-drawer")).toBeVisible();
+    await expect(
+      page.getByTestId("kveria-agent-terminal-drawer"),
+    ).toBeVisible();
+
+    // F11 on a non-reader tab toggles native window fullscreen without hiding chrome.
+    await page.getByTestId("kveria-topbar-tab-tab-notes").click();
+    await expect(
+      page.getByTestId("kveria-topbar-tab-tab-notes"),
+    ).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("F11");
+    await expect(shell).toHaveAttribute("data-reader-fullscreen", "false");
+    await expect(page.getByTestId("kveria-frameless-titlebar")).toBeVisible();
+    await expect(page.getByTestId("kveria-left-ribbon")).toBeVisible();
+    await page.keyboard.press("F11");
+    await expect(shell).toHaveAttribute("data-reader-fullscreen", "false");
+    await expect(page.getByTestId("kveria-frameless-titlebar")).toBeVisible();
+
+    const mockLog = await readMockLog(page);
+    expect(
+      mockLog.windowActions.filter((action) =>
+        action.startsWith("fullscreen:"),
+      ),
+    ).toEqual([
+      "fullscreen:true",
+      "fullscreen:false",
+      "fullscreen:true",
+      "fullscreen:false",
+      "fullscreen:true",
+      "fullscreen:false",
+    ]);
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
+
+  test("4f. Multimodal Reader fullscreen hides its inspector, preserves page/zoom controls, and restores a pre-existing native fullscreen state", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page, {
+      initialNativeFullscreen: true,
+    });
+    await completeOnboardingToQuickstart(page);
+
+    await page
+      .getByTestId("kveria-vault-explorer")
+      .getByRole("button", { name: "kvcs-chronicles-ch1.cbz" })
+      .click();
+    const reader = page.getByTestId("kveria-multimodal-reader");
+    await expect(reader).toBeVisible();
+    await expect(page.getByTestId("kveria-reader-inspector")).toBeVisible();
+
+    const toggle = page.getByTestId("kveria-reader-toggle-fullscreen");
+    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await toggle.click();
+    const shell = page.getByTestId("kveria-workbench-shell");
+    await expect(shell).toHaveAttribute("data-reader-fullscreen", "true");
+    await expect(reader).toHaveAttribute("data-fullscreen", "true");
+    await expect(page.getByTestId("kveria-reader-inspector")).toHaveCount(0);
+    await expect(page.getByTestId("kveria-frameless-titlebar")).toHaveCount(0);
+    await expect(page.getByTestId("kveria-left-ribbon")).toHaveCount(0);
+    await expect(page.getByTestId("kveria-status-bar")).toHaveCount(0);
+    await expect(page.getByTestId("kveria-reader-stage")).toBeVisible();
+
+    await reader.getByRole("button", { name: "Next Page" }).click();
+    await expect(page.getByTestId("kveria-reader-page-indicator")).toHaveText(
+      "Page 2 / 2",
+    );
+    await reader.getByRole("button", { name: "Zoom In" }).click();
+    await expect(page.getByTestId("kveria-reader-zoom-reset")).toHaveText(
+      "125%",
+    );
+
+    const exitToggle = page.getByTestId("kveria-reader-toggle-fullscreen");
+    await expect(exitToggle).toHaveAttribute("aria-pressed", "true");
+    await expect(exitToggle).toHaveAttribute(
+      "aria-label",
+      "Exit fullscreen reading",
+    );
+    await exitToggle.click();
+    await expect(shell).toHaveAttribute("data-reader-fullscreen", "false");
+    await expect(reader).toHaveAttribute("data-fullscreen", "false");
+    await expect(page.getByTestId("kveria-reader-inspector")).toBeVisible();
+    await expect(page.getByTestId("kveria-frameless-titlebar")).toBeVisible();
+    await expect(page.getByTestId("kveria-reader-page-indicator")).toHaveText(
+      "Page 2 / 2",
+    );
+    await expect(page.getByTestId("kveria-reader-zoom-reset")).toHaveText(
+      "125%",
+    );
+    await expect(
+      page.getByTestId("kveria-reader-toggle-fullscreen"),
+    ).toBeFocused();
+
+    const mockLog = await readMockLog(page);
+    const fullscreenActions = mockLog.windowActions.filter((action) =>
+      action.startsWith("fullscreen:"),
+    );
+    expect(fullscreenActions).toEqual(["fullscreen:true", "fullscreen:true"]);
+    expect(fullscreenActions).not.toContain("fullscreen:false");
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });

@@ -17,6 +17,8 @@ export interface ReaderTranslationCatalog {
   readonly directionVertical: string;
   readonly twoPageSpread: string;
   readonly addBookmark: string;
+  readonly fullscreenEnter: string;
+  readonly fullscreenExit: string;
   readonly inspectorAriaLabel: string;
   readonly inspectorTitle: string;
   readonly anchorsHeading: string;
@@ -89,6 +91,8 @@ export const READER_I18N_DICTIONARY: Readonly<
     directionVertical: "Vertical",
     twoPageSpread: "Two-Page Spread",
     addBookmark: "Add Visual Bookmark",
+    fullscreenEnter: "Enter fullscreen reading",
+    fullscreenExit: "Exit fullscreen reading",
     inspectorAriaLabel: "Visual evidence and bookmarks inspector",
     inspectorTitle: "Visual Evidence Inspector",
     anchorsHeading: "Visual Anchors",
@@ -158,6 +162,8 @@ export const READER_I18N_DICTIONARY: Readonly<
     directionVertical: "纵向滚动",
     twoPageSpread: "双页模式",
     addBookmark: "添加视觉书签",
+    fullscreenEnter: "进入全屏阅读",
+    fullscreenExit: "退出全屏阅读",
     inspectorAriaLabel: "视觉证据与书签检查器",
     inspectorTitle: "视觉证据检查器",
     anchorsHeading: "视觉空间锚点",
