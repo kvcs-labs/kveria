@@ -152,6 +152,79 @@ export interface DroppedFileEntry {
   readonly textContent?: string;
 }
 
+/** One absolute filesystem path resolved from a dropped OS `File`. */
+export interface DroppedImportEntry {
+  readonly path: string;
+  readonly name?: string;
+}
+
+/** Machine-readable per-item failures surfaced by dropped-item import. */
+export type VaultImportDroppedItemErrorCodeUi =
+  | "INVALID_PATH"
+  | "NOT_FOUND"
+  | "UNREADABLE"
+  | "UNSUPPORTED_TYPE"
+  | "FILE_TOO_LARGE"
+  | "LIMIT_EXCEEDED"
+  | "READ_ONLY"
+  | "FAILED";
+
+/** Structured metadata for one regular file copied into the active Vault. */
+export interface VaultImportedFileItemUi {
+  readonly kind: "file";
+  readonly sourcePath: string;
+  readonly originalName: string;
+  readonly fileName: string;
+  readonly filePath: string;
+  readonly sourceRefId: string;
+  readonly relativePath: string;
+  readonly byteSize: number;
+  readonly sha256: string;
+  readonly collided: boolean;
+  readonly hiddenByGlob?: boolean;
+  readonly globWarning?: string;
+}
+
+/** Structured metadata for one folder attached as an external SourceRef. */
+export interface VaultAttachedFolderItemUi {
+  readonly kind: "folder";
+  readonly sourcePath: string;
+  readonly source: SourceRef;
+}
+
+/** Structured per-item error returned by dropped-item import. */
+export interface VaultImportDroppedItemErrorUi {
+  readonly path?: string;
+  readonly name?: string;
+  readonly code: VaultImportDroppedItemErrorCodeUi;
+  readonly message: string;
+}
+
+/** Request payload accepted by the preload dropped-item import bridge. */
+export interface VaultImportDroppedItemsRequestUi {
+  readonly vaultId?: string;
+  readonly items: readonly DroppedImportEntry[];
+  readonly parentDir?: string;
+  readonly sourceRefId?: string;
+  readonly activePath?: string;
+  readonly activeSourceRefId?: string;
+  readonly viewKind?: VaultCreationViewKindUi;
+  readonly placement?: VaultNewFilePlacement;
+  readonly folderAccess?: SourceRefAccessMode;
+}
+
+/** Response returned by the preload dropped-item import bridge. */
+export interface VaultImportDroppedItemsResultUi {
+  readonly vaultId: string;
+  readonly manifest: VaultManifest;
+  readonly manifestPath: string;
+  readonly imported: readonly VaultImportedFileItemUi[];
+  readonly attached: readonly VaultAttachedFolderItemUi[];
+  readonly errors: readonly VaultImportDroppedItemErrorUi[];
+  readonly fellBackToDefault?: boolean;
+  readonly fallbackReason?: VaultTargetFallbackReasonUi;
+}
+
 /** Explorer view context passed to Vault file/folder creation target resolution. */
 export type VaultCreationViewKindUi =
   "tree" | "clusters" | "graph" | "file-group";
@@ -1424,6 +1497,10 @@ export interface KveriaRendererBridge {
     readonly source: SourceRef;
     readonly homeSourceCreated?: boolean;
   }>;
+  readonly importVaultDroppedItems?: (
+    request: VaultImportDroppedItemsRequestUi,
+  ) => Promise<VaultImportDroppedItemsResultUi>;
+  readonly getPathForFile?: (file: File) => string | null;
   readonly detachVaultSource?: (request: {
     readonly vaultId?: string;
     readonly sourceRefId: string;

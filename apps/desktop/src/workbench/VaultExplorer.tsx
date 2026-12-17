@@ -25,6 +25,12 @@ import { ACCENT_SEED_LIST, EmojiAvatarPicker } from "./EmojiAvatarPicker.tsx";
 import { FileTypeIcon } from "./FileTypeIcon.tsx";
 import { getWorkbenchTranslations } from "./i18n.ts";
 import {
+  KVERIA_EXPLORER_ITEM_DRAG_MIME,
+  KVERIA_PANEL_DRAG_MIME,
+  readLegacyDroppedEntries,
+  useExternalFileDrop,
+} from "./drop-import.tsx";
+import {
   IconBoxes,
   IconCheck,
   IconChevronDown,
@@ -40,49 +46,10 @@ import {
   IconTrash,
   IconUpload,
 } from "./Icons.tsx";
-import {
-  getKveriaBridge,
-  type CreateVaultFolderOptions,
-  type CreateVaultNoteOptions,
-  type CreationWarningBanner,
-  type DroppedFileEntry,
-  type EvidenceCard,
-  type ExplorerNodeKind,
-  type L1ExtractionScopeUi,
-  type ExplorerSourceStatus,
-  type PendingCrossSourceMovePrompt,
-  type VaultExplorerNode,
-} from "./types.ts";
-
-const MEDIA_EXTENSIONS: ReadonlySet<string> = new Set([
-  "cbz",
-  "cbr",
-  "pdf",
-  "epub",
-  "mobi",
-  "azw3",
-  "azw",
-  "png",
-  "jpg",
-  "jpeg",
-  "webp",
-  "svg",
-  "gif",
-  "avif",
-]);
-
-const MAX_BROWSER_READ_BYTES = 2 * 1024 * 1024;
 const EXPLORER_VIEW_MODES: readonly ExplorerViewMode[] = [
   "tree",
   "clusters",
 ] as const;
-
-/** MIME type carrying internal Kveria panel/explorer drag-to-dock descriptors. */
-export const KVERIA_PANEL_DRAG_MIME = "application/x-kveria-panel-tab";
-
-/** MIME type carrying internal Explorer tree item drag-and-drop descriptors. */
-export const KVERIA_EXPLORER_ITEM_DRAG_MIME =
-  "application/x-kveria-explorer-item";
 
 interface ExplorerItemDragPayload {
   readonly path: string;
@@ -127,24 +94,18 @@ function runScopedViewTransition(
   transition.ready.catch(() => {});
 }
 
-/**
- * Infers whether a file name represents visual reader media or a text/Markdown note
- * using pure string extension inspection (zero `node:path` imports).
- *
- * @param fileName File or path string.
- * @returns `"media"` for image/CBZ/PDF extensions; `"note"` otherwise.
- */
-export function inferExplorerKindFromName(
-  fileName: string,
-): Exclude<ExplorerNodeKind, "folder"> {
-  const cleanName = fileName.trim().split(/[\\/]/).pop() ?? "";
-  const dotIdx = cleanName.lastIndexOf(".");
-  if (dotIdx <= 0 || dotIdx === cleanName.length - 1) {
-    return "note";
-  }
-  const ext = cleanName.slice(dotIdx + 1).toLowerCase();
-  return MEDIA_EXTENSIONS.has(ext) ? "media" : "note";
-}
+import {
+  getKveriaBridge,
+  type CreateVaultFolderOptions,
+  type CreateVaultNoteOptions,
+  type CreationWarningBanner,
+  type DroppedFileEntry,
+  type EvidenceCard,
+  type L1ExtractionScopeUi,
+  type ExplorerSourceStatus,
+  type PendingCrossSourceMovePrompt,
+  type VaultExplorerNode,
+} from "./types.ts";
 
 /**
  * Filters a hierarchical `VaultExplorerNode` tree by case-insensitive substring
@@ -205,6 +166,12 @@ function flattenLeafAndFolderNodes(
   return out;
 }
 
+export { inferExplorerKindFromName } from "./file-kind.ts";
+export {
+  KVERIA_EXPLORER_ITEM_DRAG_MIME,
+  KVERIA_PANEL_DRAG_MIME,
+} from "./drop-import.tsx";
+
 /** Props accepted by `VaultExplorer`. */
 export interface VaultExplorerProps {
   readonly locale: LocaleId;
@@ -230,6 +197,12 @@ export interface VaultExplorerProps {
   readonly onSelectNode: (nodeId: string) => void;
   readonly onLocateMissingSource: (sourceNodeId: string) => void;
   readonly onIngestFiles: (files: readonly DroppedFileEntry[]) => void;
+  readonly onImportExternalFiles?: (
+    files: readonly File[],
+  ) => Promise<unknown> | void;
+  readonly onImportPaths?: (
+    entries: readonly DroppedFileEntry[],
+  ) => Promise<unknown> | void;
   readonly onCreateNote?: (
     fileName: string,
     options?: CreateVaultNoteOptions,
@@ -338,6 +311,8 @@ export function VaultExplorer({
   onSelectNode,
   onLocateMissingSource,
   onIngestFiles,
+  onImportExternalFiles,
+  onImportPaths,
   onCreateNote,
   onCreateFile,
   onCreateFolder,
@@ -389,7 +364,6 @@ export function VaultExplorer({
   const activeViewMode: "tree" | "clusters" =
     resolvedMode === "clusters" ? "clusters" : "tree";
 
-  const [dragActive, setDragActive] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
   const [manualPath, setManualPath] = useState("");
   const [attachAccess, setAttachAccess] =
@@ -425,6 +399,24 @@ export function VaultExplorer({
   const [newGroupName, setNewGroupName] = useState("");
   const [newGroupEmoji, setNewGroupEmoji] = useState("🗂️");
   const [newGroupColor, setNewGroupColor] = useState<AccentSeedId>("indigo");
+
+  const externalDrop = useExternalFileDrop({
+    stopPropagationOnDrop: true,
+    onDropFiles: (files) => {
+      if (onImportExternalFiles !== undefined) {
+        void Promise.resolve(onImportExternalFiles(files)).catch(() => {});
+        return;
+      }
+      void (async () => {
+        const entries = await readLegacyDroppedEntries(files, {
+          inferDirectories: true,
+        });
+        if (entries.length > 0) {
+          onIngestFiles(entries);
+        }
+      })();
+    },
+  });
 
   const visibleNodes = filterExplorerTree(nodes, searchQuery);
   const flatVisibleNodes = useMemo(
@@ -591,78 +583,18 @@ export function VaultExplorer({
     return activeDraggedItemRef.current;
   };
 
-  const handleDragOver = (event: DragEvent<HTMLDivElement>): void => {
-    if (
-      event.dataTransfer?.types?.includes(KVERIA_PANEL_DRAG_MIME) ||
-      isInternalExplorerDrag(event)
-    ) {
-      return;
-    }
-    event.preventDefault();
-    if (!dragActive) {
-      setDragActive(true);
-    }
+  const handleExternalDragLeave = (event: DragEvent<HTMLDivElement>): void => {
+    externalDrop.handlers.onDragLeave(event);
   };
 
-  const handleDragEnter = (event: DragEvent<HTMLDivElement>): void => {
-    if (
-      event.dataTransfer?.types?.includes(KVERIA_PANEL_DRAG_MIME) ||
-      isInternalExplorerDrag(event)
-    ) {
-      return;
-    }
-    event.preventDefault();
-    setDragActive(true);
-  };
-
-  const handleDragLeave = (event: DragEvent<HTMLDivElement>): void => {
-    event.preventDefault();
-    setDragActive(false);
-  };
-
-  const handleDrop = (event: DragEvent<HTMLDivElement>): void => {
-    event.preventDefault();
-    setDragActive(false);
+  const handleExternalDrop = (event: DragEvent<HTMLDivElement>): void => {
     setDropTargetNodeId(null);
     setDropTargetGroupId(null);
     if (isInternalExplorerDrag(event)) {
       activeDraggedItemRef.current = null;
       return;
     }
-    const droppedFiles = event.dataTransfer?.files;
-    if (droppedFiles === undefined || droppedFiles.length === 0) {
-      return;
-    }
-    void (async () => {
-      const entries: DroppedFileEntry[] = [];
-      for (let i = 0; i < droppedFiles.length; i += 1) {
-        const file = droppedFiles[i];
-        if (file !== undefined && file.name.trim().length > 0) {
-          const isDirectory = !file.name.includes(".") && file.size === 0;
-          let textContent: string | undefined;
-          if (
-            !isDirectory &&
-            inferExplorerKindFromName(file.name) === "note" &&
-            file.size <= MAX_BROWSER_READ_BYTES &&
-            typeof file.text === "function"
-          ) {
-            try {
-              textContent = await file.text();
-            } catch {
-              textContent = undefined;
-            }
-          }
-          entries.push({
-            name: file.name.trim(),
-            isDirectory,
-            ...(textContent !== undefined ? { textContent } : {}),
-          });
-        }
-      }
-      if (entries.length > 0) {
-        onIngestFiles(entries);
-      }
-    })();
+    externalDrop.handlers.onDrop(event);
   };
 
   const KNOWN_MANUAL_FILE_EXT_RE =
@@ -688,13 +620,16 @@ export function VaultExplorer({
         label: basename,
       });
     } else {
-      onIngestFiles([
-        {
-          name: basename,
-          path: trimmed,
-          isDirectory: isDir,
-        },
-      ]);
+      const entry: DroppedFileEntry = {
+        name: basename,
+        path: trimmed,
+        isDirectory: isDir,
+      };
+      if (onImportPaths !== undefined) {
+        void Promise.resolve(onImportPaths([entry])).catch(() => {});
+      } else {
+        onIngestFiles([entry]);
+      }
     }
     setManualPath("");
     setManualOpen(false);
@@ -929,7 +864,11 @@ export function VaultExplorer({
           path: fp,
           isDirectory: false,
         }));
-        onIngestFiles(entries);
+        if (onImportPaths !== undefined) {
+          void Promise.resolve(onImportPaths(entries)).catch(() => {});
+        } else {
+          onIngestFiles(entries);
+        }
       } catch {
         // Ignore picker cancellation/unavailable.
       }
@@ -1090,7 +1029,6 @@ export function VaultExplorer({
       event.preventDefault();
       event.stopPropagation();
       setDropTargetNodeId(null);
-      setDragActive(false);
       const dragged = readDraggedExplorerItem(event);
       activeDraggedItemRef.current = null;
       if (dragged === null) {
@@ -1688,7 +1626,6 @@ export function VaultExplorer({
                 event.preventDefault();
                 event.stopPropagation();
                 setDropTargetGroupId(null);
-                setDragActive(false);
                 const dragged = readDraggedExplorerItem(event);
                 activeDraggedItemRef.current = null;
                 if (
@@ -1938,10 +1875,10 @@ export function VaultExplorer({
     <section
       aria-label={t.explorerSectionLabel}
       data-testid="kveria-vault-explorer"
-      onDragEnter={handleDragEnter}
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
+      onDragEnter={externalDrop.handlers.onDragEnter}
+      onDragOver={externalDrop.handlers.onDragOver}
+      onDragLeave={handleExternalDragLeave}
+      onDrop={handleExternalDrop}
       className="relative flex h-full min-h-0 flex-col gap-2.5 text-xs"
     >
       <div
@@ -2292,27 +2229,17 @@ export function VaultExplorer({
                   }
                   const pickedFiles = Array.from(fileList);
                   event.target.value = "";
+                  if (onImportExternalFiles !== undefined) {
+                    void Promise.resolve(
+                      onImportExternalFiles(pickedFiles),
+                    ).catch(() => {});
+                    return;
+                  }
                   void (async () => {
-                    const entries: DroppedFileEntry[] = [];
-                    for (const file of pickedFiles) {
-                      let textContent: string | undefined;
-                      if (
-                        inferExplorerKindFromName(file.name) === "note" &&
-                        file.size <= MAX_BROWSER_READ_BYTES &&
-                        typeof file.text === "function"
-                      ) {
-                        try {
-                          textContent = await file.text();
-                        } catch {
-                          textContent = undefined;
-                        }
-                      }
-                      entries.push({
-                        name: file.name,
-                        isDirectory: false,
-                        ...(textContent !== undefined ? { textContent } : {}),
-                      });
-                    }
+                    const entries = await readLegacyDroppedEntries(
+                      pickedFiles,
+                      { inferDirectories: false },
+                    );
                     if (entries.length > 0) {
                       onIngestFiles(entries);
                     }
@@ -2396,8 +2323,10 @@ export function VaultExplorer({
         />
       </div>
 
-      {dragActive && (
+      {externalDrop.active && (
         <div
+          role="status"
+          aria-live="polite"
           data-testid="kveria-explorer-dropzone"
           data-drag-active="true"
           aria-label={t.explorerDropzoneLabel}

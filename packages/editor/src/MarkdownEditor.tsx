@@ -651,13 +651,30 @@ export function MarkdownEditor({
             });
             return true;
           },
+          dragenter: (event) => {
+            if (callbacksRef.current.onPasteOrDropAttachment === undefined) {
+              return false;
+            }
+            const files = extractAttachmentFilesFromDataTransfer(
+              event.dataTransfer,
+            );
+            if (files.length === 0) {
+              return false;
+            }
+            event.preventDefault();
+            event.stopPropagation();
+            return true;
+          },
           dragover: (event) => {
             if (callbacksRef.current.onPasteOrDropAttachment === undefined) {
               return false;
             }
-            const types = event.dataTransfer?.types;
-            if (types !== undefined && Array.from(types).includes("Files")) {
+            const files = extractAttachmentFilesFromDataTransfer(
+              event.dataTransfer,
+            );
+            if (files.length > 0) {
               event.preventDefault();
+              event.stopPropagation();
               return true;
             }
             return false;
@@ -674,6 +691,7 @@ export function MarkdownEditor({
               return false;
             }
             event.preventDefault();
+            event.stopPropagation();
             const dropPos =
               view.posAtCoords({ x: event.clientX, y: event.clientY }) ??
               undefined;

@@ -76,6 +76,8 @@ import type {
   VaultApplyUserOcrCorrectionRequest,
   VaultAttachSourceRequest,
   VaultAttachSourceResult,
+  VaultImportDroppedItemsRequest,
+  VaultImportDroppedItemsResult,
   VaultCreateFolderRequest,
   VaultCreateFolderResult,
   VaultCreateNoteRequest,
@@ -158,6 +160,11 @@ export interface ContextBridgeLike {
   exposeInMainWorld(apiKey: string, api: unknown): void;
 }
 
+/** Minimal Electron `webUtils` surface exposing OS paths for dropped `File` objects. */
+export interface WebUtilsLike {
+  getPathForFile(file: File): string;
+}
+
 /** Strict frozen preload API surface exposed to the sandboxed renderer process. */
 export interface KveriaPreloadApi {
   resolvePaths(): Promise<PathsResolveResult>;
@@ -182,6 +189,10 @@ export interface KveriaPreloadApi {
   attachVaultSource(
     request: VaultAttachSourceRequest,
   ): Promise<VaultAttachSourceResult>;
+  importVaultDroppedItems(
+    request: VaultImportDroppedItemsRequest,
+  ): Promise<VaultImportDroppedItemsResult>;
+  getPathForFile(file: File): string | null;
   detachVaultSource(
     request: VaultDetachSourceRequest,
   ): Promise<VaultDetachSourceResult>;
@@ -337,11 +348,13 @@ const VALID_GLOBAL_KEY_RE = /^[a-zA-Z_$][a-zA-Z0-9_$]{0,63}$/;
  * `child_process`, or `require` capabilities leaked to the renderer world.
  *
  * @param ipcRenderer Sandboxed Electron `ipcRenderer` instance or test stub.
+ * @param webUtils Optional Electron `webUtils` adapter for OS dropped-file paths.
  * @returns Deep-frozen `KveriaPreloadApi` object.
  * @throws {Error} If `ipcRenderer.invoke` is missing or not a function.
  */
 export function createKveriaPreloadApi(
   ipcRenderer: IpcRendererLike,
+  webUtils?: WebUtilsLike,
 ): KveriaPreloadApi {
   if (
     ipcRenderer === null ||
@@ -376,6 +389,35 @@ export function createKveriaPreloadApi(
       active = false;
       ipcRenderer.removeListener?.(channel, wrapped);
     };
+  };
+
+  /**
+   * Resolves the real OS filesystem path for a dropped renderer `File` using
+   * Electron's sandboxed preload `webUtils.getPathForFile`; returns `null` when
+   * the API is unavailable or rejects a synthetic/non-disk file.
+   *
+   * @param file Renderer `File` instance passed through `contextBridge`.
+   * @returns Absolute host path or `null`.
+   */
+  const resolvePathForFile = (file: File): string | null => {
+    if (
+      webUtils === undefined ||
+      webUtils === null ||
+      typeof webUtils.getPathForFile !== "function"
+    ) {
+      return null;
+    }
+    if (file === null || typeof file !== "object") {
+      return null;
+    }
+    try {
+      const path = webUtils.getPathForFile(file);
+      return typeof path === "string" && path.trim().length > 0
+        ? path.trim()
+        : null;
+    } catch {
+      return null;
+    }
   };
 
   const api: KveriaPreloadApi = {
@@ -417,6 +459,12 @@ export function createKveriaPreloadApi(
         IPC_CHANNELS.vaultAttachSource,
         request,
       ),
+    importVaultDroppedItems: (request) =>
+      invokeChannel<VaultImportDroppedItemsResult>(
+        IPC_CHANNELS.vaultImportDroppedItems,
+        request,
+      ),
+    getPathForFile: (file) => resolvePathForFile(file),
     detachVaultSource: (request) =>
       invokeChannel<VaultDetachSourceResult>(
         IPC_CHANNELS.vaultDetachSource,
@@ -691,6 +739,7 @@ export function createKveriaPreloadApi(
  * @param contextBridge Electron `contextBridge` instance or test stub.
  * @param ipcRenderer Electron `ipcRenderer` instance or test stub.
  * @param globalKey Property name attached to the renderer global (`"kveria"` by default).
+ * @param webUtils Optional Electron `webUtils` adapter for OS file path resolution.
  * @returns The frozen `KveriaPreloadApi` object exposed to the main world.
  * @throws {Error} If `contextBridge.exposeInMainWorld` is missing or `globalKey` is invalid.
  */
@@ -698,6 +747,7 @@ export function exposeKveriaPreloadBridge(
   contextBridge: ContextBridgeLike,
   ipcRenderer: IpcRendererLike,
   globalKey = "kveria",
+  webUtils?: WebUtilsLike,
 ): KveriaPreloadApi {
   if (
     contextBridge === null ||
@@ -712,7 +762,7 @@ export function exposeKveriaPreloadBridge(
     throw new Error(`Invalid preload globalKey identifier: ${globalKey}`);
   }
 
-  const api = createKveriaPreloadApi(ipcRenderer);
+  const api = createKveriaPreloadApi(ipcRenderer, webUtils);
   contextBridge.exposeInMainWorld(globalKey, api);
   return api;
 }

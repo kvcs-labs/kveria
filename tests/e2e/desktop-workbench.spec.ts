@@ -57,6 +57,15 @@ interface RecordedProviderRunRequest {
   readonly sessionId?: string;
 }
 
+interface RecordedDropImportRequest {
+  readonly vaultId?: string;
+  readonly items: readonly {
+    readonly path: string;
+    readonly name?: string;
+  }[];
+  readonly folderAccess?: string;
+}
+
 function attachErrorTracker(page: Page): AttachedErrorTracker {
   const consoleErrors: string[] = [];
   const pageErrors: string[] = [];
@@ -4999,6 +5008,647 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     const mockLog = await readMockLog(page);
     expect(mockLog.externalUrls).toEqual(["https://example.com/docs"]);
     await expect(page.getByTestId("kveria-reading-exit-button")).toBeVisible();
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
+
+  test("KVR-0088: real OS drag/drop imports files, attaches folders, clears overlay, and shows localized EN/zh-CN status", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page);
+
+    await page.addInitScript(() => {
+      interface MockSource {
+        readonly id: string;
+        readonly label: string;
+        readonly rootUri: string;
+        readonly includeGlobs: readonly string[];
+        readonly excludeGlobs: readonly string[];
+        readonly access: string;
+      }
+      interface MockDropRequest {
+        readonly vaultId?: string;
+        readonly items: readonly {
+          readonly path: string;
+          readonly name?: string;
+        }[];
+        readonly folderAccess?: string;
+      }
+      interface MockImportFile {
+        readonly kind: "file";
+        readonly sourcePath: string;
+        readonly originalName: string;
+        readonly fileName: string;
+        readonly filePath: string;
+        readonly sourceRefId: string;
+        readonly relativePath: string;
+        readonly byteSize: number;
+        readonly sha256: string;
+        readonly collided: boolean;
+        readonly hiddenByGlob: boolean;
+      }
+      interface MockAttachedFolder {
+        readonly kind: "folder";
+        readonly sourcePath: string;
+        readonly source: MockSource;
+      }
+      interface MockImportError {
+        readonly path: string;
+        readonly name: string;
+        readonly code: string;
+        readonly message: string;
+      }
+
+      const host = window as unknown as {
+        kveria?: Record<string, unknown>;
+        __kveriaDropPaths?: Record<string, string>;
+        __kveriaDropLog?: { imports: RecordedDropImportRequest[] };
+      };
+      const bridge = host.kveria;
+      if (bridge === undefined) {
+        return;
+      }
+      const dropPaths: Record<string, string> = {};
+      const dropLog: { imports: MockDropRequest[] } = { imports: [] };
+      host.__kveriaDropPaths = dropPaths;
+      host.__kveriaDropLog = dropLog;
+
+      const manifest: {
+        schemaVersion: number;
+        id: string;
+        name: string;
+        createdAt: string;
+        relocationHint: string;
+        sources: MockSource[];
+      } = {
+        schemaVersion: 1,
+        id: "drop-vault",
+        name: "Drop Vault",
+        createdAt: "2026-12-17T10:00:00.000Z",
+        relocationHint: "prompt",
+        sources: [
+          {
+            id: "notes",
+            label: "Notes",
+            rootUri: "/mock-vault/notes",
+            includeGlobs: ["**/*"],
+            excludeGlobs: [],
+            access: "read-write",
+          },
+        ],
+      };
+      const files = new Map<string, { content: string; sha256: string }>([
+        [
+          "/mock-vault/notes/welcome.md",
+          {
+            content: "# Welcome\n\nDrop files here.\n",
+            sha256: "sha-welcome",
+          },
+        ],
+      ]);
+      const attachedSources: MockSource[] = [];
+      const slugify = (value: string): string =>
+        value
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-|-$/g, "") || "source";
+
+      bridge.getProfile = () =>
+        Promise.resolve({
+          isFirstLaunch: false,
+          paths: { profilesDir: "/config/profiles" },
+          profile: {
+            schemaVersion: 1,
+            id: "default",
+            locale: "en",
+            theme: "light",
+            vimPreviewEnabled: false,
+            keymapOverrides: {},
+            recentVaultIds: ["drop-vault"],
+          },
+          activeVault: {
+            manifest,
+            manifestPath: "/mock-vault/drop.vault.jsonc",
+          },
+        });
+
+      bridge.getPathForFile = (file: File): string | null => {
+        if (file.name in dropPaths) {
+          return dropPaths[file.name] ?? null;
+        }
+        return `/mock-drop/${file.name}`;
+      };
+
+      bridge.importVaultDroppedItems = (request: MockDropRequest) => {
+        dropLog.imports.push(request);
+        const imported: MockImportFile[] = [];
+        const attached: MockAttachedFolder[] = [];
+        const errors: MockImportError[] = [];
+        for (const item of request.items) {
+          const cleanPath = item.path;
+          const name =
+            cleanPath.split("/").filter(Boolean).pop() ?? item.name ?? "item";
+          if (cleanPath.includes("/folders/")) {
+            const taken = new Set(manifest.sources.map((src) => src.id));
+            const baseId = slugify(name);
+            let sourceId = baseId;
+            let suffix = 2;
+            while (taken.has(sourceId)) {
+              sourceId = `${baseId}-${suffix}`;
+              suffix += 1;
+            }
+            const source: MockSource = {
+              id: sourceId,
+              label: name,
+              rootUri: cleanPath,
+              includeGlobs: ["**/*"],
+              excludeGlobs: [],
+              access: request.folderAccess ?? "read-write",
+            };
+            manifest.sources.push(source);
+            attachedSources.push(source);
+            attached.push({
+              kind: "folder",
+              sourcePath: cleanPath,
+              source,
+            });
+            continue;
+          }
+          if (name === "too-big.bin") {
+            errors.push({
+              path: cleanPath,
+              name,
+              code: "FILE_TOO_LARGE",
+              message: "Dropped file exceeds the import size limit.",
+            });
+            continue;
+          }
+          const existingNames = new Set(
+            [...files.keys()].map((path) => path.split("/").pop() ?? path),
+          );
+          let fileName = name;
+          let suffix = 1;
+          let collided = false;
+          while (existingNames.has(fileName)) {
+            collided = true;
+            const dotIdx = name.lastIndexOf(".");
+            const stem = dotIdx > 0 ? name.slice(0, dotIdx) : name;
+            const ext = dotIdx > 0 ? name.slice(dotIdx) : "";
+            fileName = `${stem} ${suffix}${ext}`;
+            suffix += 1;
+          }
+          const filePath = `/mock-vault/notes/${fileName}`;
+          const content = fileName.endsWith(".md")
+            ? `# ${fileName}\n\nImported from OS drop.\n`
+            : "binary";
+          files.set(filePath, { content, sha256: `sha-${fileName}` });
+          imported.push({
+            kind: "file",
+            sourcePath: cleanPath,
+            originalName: name,
+            fileName,
+            filePath,
+            sourceRefId: "notes",
+            relativePath: `notes/${fileName}`,
+            byteSize: content.length,
+            sha256: `sha-${fileName}`,
+            collided,
+            hiddenByGlob: false,
+          });
+        }
+        return Promise.resolve({
+          vaultId: "drop-vault",
+          manifest,
+          manifestPath: "/mock-vault/drop.vault.jsonc",
+          imported,
+          attached,
+          errors,
+        });
+      };
+
+      bridge.scanVaultTree = () => {
+        const noteChildren = [...files.keys()].sort().map((filePath) => {
+          const name = filePath.split("/").pop() ?? "note.md";
+          return {
+            id: `node:notes:${name}`,
+            parentId: "source:notes",
+            name,
+            path: filePath,
+            kind: name.endsWith(".md") ? "note" : "media",
+            status: "synced",
+            sourceRefId: "notes",
+            access: "read-write",
+          };
+        });
+        return Promise.resolve({
+          vaultId: "drop-vault",
+          nodes: [
+            {
+              id: "source:notes",
+              parentId: null,
+              name: "Notes",
+              path: "/mock-vault/notes",
+              kind: "folder",
+              status: "synced",
+              sourceRefId: "notes",
+              access: "read-write",
+              expanded: true,
+              children: noteChildren,
+            },
+            ...attachedSources.map((source) => ({
+              id: `source:${source.id}`,
+              parentId: null,
+              name: source.label,
+              path: source.rootUri,
+              kind: "folder",
+              status: "synced",
+              sourceRefId: source.id,
+              access: source.access,
+              expanded: true,
+              children: [],
+            })),
+          ],
+        });
+      };
+
+      bridge.readNote = (request: { readonly filePath: string }) => {
+        const entry = files.get(request.filePath);
+        if (entry === undefined) {
+          return Promise.reject(
+            Object.assign(new Error(`Note not found: ${request.filePath}`), {
+              code: "FILE_NOT_FOUND",
+            }),
+          );
+        }
+        return Promise.resolve({
+          vaultId: "drop-vault",
+          filePath: request.filePath,
+          content: entry.content,
+          byteSize: entry.content.length,
+          mtimeMs: 1700000000000,
+          sha256: entry.sha256,
+        });
+      };
+    });
+
+    await page.goto("/");
+    await expect(
+      page.getByTestId("kveria-explorer-vault-switcher"),
+    ).toContainText("Drop Vault");
+    const explorer = page.getByTestId("kveria-vault-explorer");
+    await expect(
+      explorer.getByRole("button", { name: "welcome.md" }),
+    ).toBeVisible();
+
+    // Internal Explorer drag MIME never opens the external drop overlay.
+    await page.evaluate(() => {
+      const shell = document.querySelector(
+        '[data-testid="kveria-workbench-shell"]',
+      );
+      if (shell === null) {
+        throw new Error("Missing workbench shell");
+      }
+      const dt = new DataTransfer();
+      dt.setData(
+        "application/x-kveria-explorer-item",
+        JSON.stringify({
+          path: "/mock-vault/notes/welcome.md",
+          name: "welcome.md",
+          isDirectory: false,
+          sourceRefId: "notes",
+        }),
+      );
+      shell.dispatchEvent(
+        new DragEvent("dragenter", {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: dt,
+        }),
+      );
+    });
+    await expect(page.getByTestId("kveria-drop-overlay")).toHaveCount(0);
+
+    // Real external drag over the workbench + Explorer shows localized overlay and explorer dropzone
+    // without flickering when moving across nested children.
+    await page.evaluate(() => {
+      const shell = document.querySelector(
+        '[data-testid="kveria-workbench-shell"]',
+      );
+      const explorerEl = document.querySelector(
+        '[data-testid="kveria-vault-explorer"]',
+      );
+      if (shell === null || explorerEl === null) {
+        throw new Error("Missing workbench shell or explorer");
+      }
+      const dt = new DataTransfer();
+      dt.items.add(
+        new File(
+          ["# Imported Note\n\nBody from OS drag.\n"],
+          "imported-note.md",
+          {
+            type: "text/markdown",
+          },
+        ),
+      );
+      shell.dispatchEvent(
+        new DragEvent("dragenter", {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: dt,
+        }),
+      );
+      explorerEl.dispatchEvent(
+        new DragEvent("dragenter", {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: dt,
+        }),
+      );
+      explorerEl.dispatchEvent(
+        new DragEvent("dragover", {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: dt,
+        }),
+      );
+    });
+    const overlayEn = page.getByTestId("kveria-drop-overlay");
+    await expect(overlayEn).toBeVisible();
+    await expect(overlayEn).toContainText(
+      "Drop files or folders into the active Vault",
+    );
+    await expect(page.getByTestId("kveria-explorer-dropzone")).toBeVisible();
+
+    await page.evaluate(() => {
+      const explorerEl = document.querySelector(
+        '[data-testid="kveria-vault-explorer"]',
+      );
+      if (explorerEl === null) {
+        throw new Error("Missing explorer");
+      }
+      const dt = new DataTransfer();
+      dt.items.add(
+        new File(
+          ["# Imported Note\n\nBody from OS drag.\n"],
+          "imported-note.md",
+          {
+            type: "text/markdown",
+          },
+        ),
+      );
+      explorerEl.dispatchEvent(
+        new DragEvent("dragleave", {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: dt,
+        }),
+      );
+    });
+    // Root overlay must stay visible after a child dragleave (depth counter).
+    await expect(overlayEn).toBeVisible();
+
+    await page.evaluate(() => {
+      const explorerEl = document.querySelector(
+        '[data-testid="kveria-vault-explorer"]',
+      );
+      if (explorerEl === null) {
+        throw new Error("Missing explorer");
+      }
+      const dt = new DataTransfer();
+      dt.items.add(
+        new File(
+          ["# Imported Note\n\nBody from OS drag.\n"],
+          "imported-note.md",
+          {
+            type: "text/markdown",
+          },
+        ),
+      );
+      explorerEl.dispatchEvent(
+        new DragEvent("drop", {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: dt,
+        }),
+      );
+    });
+    await expect(page.getByTestId("kveria-drop-overlay")).toHaveCount(0);
+    await expect(page.getByTestId("kveria-explorer-dropzone")).toHaveCount(0);
+    await expect(page.getByTestId("kveria-drop-import-notice")).toContainText(
+      "Imported 1 file(s) into the Vault.",
+    );
+    await expect(
+      explorer.getByRole("button", { name: "imported-note.md" }),
+    ).toBeVisible();
+    await expect(
+      page.getByTestId("kveria-topbar-tab-tab-notes"),
+    ).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator(".kveria-editor-viewport")).toContainText(
+      "Imported from OS drop.",
+    );
+
+    // Dropped folder attaches as SourceRef in place via the same IPC/bridge path.
+    await page.evaluate(() => {
+      const host = window as unknown as {
+        __kveriaDropPaths?: Record<string, string>;
+      };
+      if (host.__kveriaDropPaths !== undefined) {
+        host.__kveriaDropPaths["reading-list"] =
+          "/mock-drop/folders/reading-list";
+      }
+      const main = document.querySelector(
+        '[data-testid="kveria-workbench-shell"] main',
+      );
+      if (main === null) {
+        throw new Error("Missing workbench main area");
+      }
+      const dt = new DataTransfer();
+      dt.items.add(new File([], "reading-list"));
+      main.dispatchEvent(
+        new DragEvent("dragenter", {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: dt,
+        }),
+      );
+      main.dispatchEvent(
+        new DragEvent("dragover", {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: dt,
+        }),
+      );
+    });
+    await expect(page.getByTestId("kveria-drop-overlay")).toBeVisible();
+    await page.evaluate(() => {
+      const main = document.querySelector(
+        '[data-testid="kveria-workbench-shell"] main',
+      );
+      if (main === null) {
+        throw new Error("Missing workbench main area");
+      }
+      const dt = new DataTransfer();
+      dt.items.add(new File([], "reading-list"));
+      main.dispatchEvent(
+        new DragEvent("drop", {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: dt,
+        }),
+      );
+    });
+    await expect(page.getByTestId("kveria-drop-overlay")).toHaveCount(0);
+    await expect(page.getByTestId("kveria-drop-import-notice")).toContainText(
+      "Attached 1 folder(s) as Vault sources.",
+    );
+    await expect(
+      explorer.getByRole("button", { name: /reading-list/ }).first(),
+    ).toBeVisible();
+
+    // Dropping a supported image onto the note editor still inserts an attachment and never imports via OS drop.
+    const importsBeforeImageDrop = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __kveriaDropLog?: { imports: RecordedDropImportRequest[] };
+          }
+        ).__kveriaDropLog?.imports.length ?? 0,
+    );
+    await page.locator(".kveria-editor-viewport .cm-content").click();
+    await page.evaluate(() => {
+      const viewport = document.querySelector(".kveria-editor-viewport");
+      const root = (viewport as HTMLElement | null)?.shadowRoot ?? viewport;
+      const contentEl = root?.querySelector(".cm-content");
+      if (contentEl === null || contentEl === undefined) {
+        throw new Error("Missing .cm-content element");
+      }
+      const pngBytes = new Uint8Array([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      ]);
+      const file = new File([pngBytes], "diagram.png", { type: "image/png" });
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      contentEl.dispatchEvent(
+        new DragEvent("drop", {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: dt,
+        }),
+      );
+    });
+    await expect(explorer).toContainText("diagram.png");
+    const importsAfterImageDrop = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __kveriaDropLog?: { imports: RecordedDropImportRequest[] };
+          }
+        ).__kveriaDropLog?.imports.length ?? 0,
+    );
+    expect(importsAfterImageDrop).toBe(importsBeforeImageDrop);
+
+    // Switch to zh-CN and verify localized overlay + too-large alert copy.
+    await page.getByTestId("kveria-ribbon-settings").click();
+    const settingsDialog = page.getByTestId("kveria-settings-dialog");
+    await expect(settingsDialog).toBeVisible();
+    await settingsDialog.getByTestId("kveria-settings-nav-appearance").click();
+    await settingsDialog.getByLabel("Interface Language").selectOption("zh-CN");
+    await page.keyboard.press("Escape");
+    await expect(settingsDialog).not.toBeVisible();
+
+    await page.evaluate(() => {
+      const shell = document.querySelector(
+        '[data-testid="kveria-workbench-shell"]',
+      );
+      if (shell === null) {
+        throw new Error("Missing workbench shell");
+      }
+      const host = window as unknown as {
+        __kveriaDropPaths?: Record<string, string>;
+      };
+      if (host.__kveriaDropPaths !== undefined) {
+        host.__kveriaDropPaths["too-big.bin"] = "/mock-drop/too-big.bin";
+      }
+      const dt = new DataTransfer();
+      dt.items.add(new File(["oversized"], "too-big.bin"));
+      shell.dispatchEvent(
+        new DragEvent("dragenter", {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: dt,
+        }),
+      );
+      shell.dispatchEvent(
+        new DragEvent("dragover", {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: dt,
+        }),
+      );
+    });
+    const overlayZh = page.getByTestId("kveria-drop-overlay");
+    await expect(overlayZh).toBeVisible();
+    await expect(overlayZh).toContainText("将文件或文件夹拖放到当前 Vault");
+    await page.evaluate(() => {
+      const shell = document.querySelector(
+        '[data-testid="kveria-workbench-shell"]',
+      );
+      if (shell === null) {
+        throw new Error("Missing workbench shell");
+      }
+      const dt = new DataTransfer();
+      dt.items.add(new File(["oversized"], "too-big.bin"));
+      shell.dispatchEvent(
+        new DragEvent("drop", {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: dt,
+        }),
+      );
+    });
+    await expect(page.getByTestId("kveria-drop-overlay")).toHaveCount(0);
+    await expect(page.getByTestId("kveria-drop-import-error")).toContainText(
+      "一个或多个拖放文件超过了导入大小限制。",
+    );
+
+    // Escape clears an active overlay.
+    await page.evaluate(() => {
+      const shell = document.querySelector(
+        '[data-testid="kveria-workbench-shell"]',
+      );
+      if (shell === null) {
+        throw new Error("Missing workbench shell");
+      }
+      const dt = new DataTransfer();
+      dt.items.add(new File(["x"], "escape.md", { type: "text/markdown" }));
+      shell.dispatchEvent(
+        new DragEvent("dragenter", {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: dt,
+        }),
+      );
+    });
+    await expect(page.getByTestId("kveria-drop-overlay")).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("kveria-drop-overlay")).toHaveCount(0);
+
+    const dropLog = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __kveriaDropLog?: { imports: RecordedDropImportRequest[] };
+          }
+        ).__kveriaDropLog ?? { imports: [] },
+    );
+    expect(dropLog.imports.map((entry) => entry.items[0]?.path)).toEqual([
+      "/mock-drop/imported-note.md",
+      "/mock-drop/folders/reading-list",
+      "/mock-drop/too-big.bin",
+    ]);
+    expect(dropLog.imports[1]?.folderAccess).toBe("read-write");
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });
