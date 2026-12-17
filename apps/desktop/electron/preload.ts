@@ -136,6 +136,7 @@ import type {
   WindowPanelDockedBackEvent,
   WindowPopoutPanelRequest,
   WindowPopoutPanelResult,
+  WindowSetFullscreenRequest,
   WindowStateResult,
 } from "./ipc-protocol.ts";
 
@@ -289,6 +290,8 @@ export interface KveriaPreloadApi {
   toggleMaximizeWindow(): Promise<WindowControlActionResult>;
   closeWindow(): Promise<WindowControlActionResult>;
   getWindowState(): Promise<WindowStateResult>;
+  setWindowFullscreen(fullscreen: boolean): Promise<WindowControlActionResult>;
+  toggleWindowFullscreen(): Promise<WindowControlActionResult>;
   startAgentRun(request: AgentStartRunRequest): Promise<AgentStartRunResult>;
   cancelAgentRun(request: AgentCancelRunRequest): Promise<AgentCancelRunResult>;
   resolveAgentApproval(
@@ -604,6 +607,15 @@ export function createKveriaPreloadApi(
       invokeChannel<WindowControlActionResult>(IPC_CHANNELS.windowClose),
     getWindowState: () =>
       invokeChannel<WindowStateResult>(IPC_CHANNELS.windowGetState),
+    setWindowFullscreen: (fullscreen) =>
+      invokeChannel<WindowControlActionResult>(
+        IPC_CHANNELS.windowSetFullscreen,
+        { fullscreen } satisfies WindowSetFullscreenRequest,
+      ),
+    toggleWindowFullscreen: () =>
+      invokeChannel<WindowControlActionResult>(
+        IPC_CHANNELS.windowToggleFullscreen,
+      ),
     startAgentRun: (request) =>
       invokeChannel<AgentStartRunResult>(IPC_CHANNELS.agentStartRun, request),
     cancelAgentRun: (request) =>

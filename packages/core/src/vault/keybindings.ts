@@ -63,6 +63,12 @@ export const DEFAULT_KEYBINDINGS: readonly KeybindingEntry[] = [
     description: "Toggle Agent PTY multiplexer drawer",
   },
   {
+    commandId: "workbench.toggleReaderFullscreen",
+    chord: "F11",
+    when: "global",
+    description: "Toggle fullscreen reading mode",
+  },
+  {
     commandId: "editor.closeActiveTab",
     chord: "Mod+W",
     when: "editor",

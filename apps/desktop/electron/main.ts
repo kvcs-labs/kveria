@@ -232,6 +232,7 @@ import {
   validateVaultUpdateAttachmentSettingsRequest,
   validateWindowDockBackPanelRequest,
   validateWindowPopoutPanelRequest,
+  validateWindowSetFullscreenRequest,
   validateEmptyWindowControlPayload,
   type AgentCancelRunResult,
   type AgentGetSessionHistoryResult,
@@ -573,6 +574,8 @@ export interface ElectronBrowserWindowLike {
   maximize?(): void;
   unmaximize?(): void;
   isMaximized?(): boolean;
+  setFullScreen?(fullscreen: boolean): void;
+  isFullScreen?(): boolean;
   close?(): void;
   setMenuBarVisibility?(visible: boolean): void;
   removeMenu?(): void;
@@ -7371,6 +7374,50 @@ export function createKveriaMainHost(
     return { ok: true };
   };
 
+  const handleWindowSetFullscreen = (
+    event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): WindowControlActionResult => {
+    const req = validateWindowSetFullscreenRequest(payload);
+    const target = windowControlResolver?.(event.sender) ?? null;
+    if (target === null || typeof target.setFullScreen !== "function") {
+      return {
+        ok: false,
+        fullscreen: target?.isFullScreen?.() === true,
+      };
+    }
+    target.setFullScreen(req.fullscreen);
+    const nextFullscreen =
+      typeof target.isFullScreen === "function"
+        ? target.isFullScreen()
+        : req.fullscreen;
+    return { ok: true, fullscreen: nextFullscreen };
+  };
+
+  const handleWindowToggleFullscreen = (
+    event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): WindowControlActionResult => {
+    validateEmptyWindowControlPayload(
+      payload,
+      IPC_CHANNELS.windowToggleFullscreen,
+    );
+    const target = windowControlResolver?.(event.sender) ?? null;
+    if (target === null || typeof target.setFullScreen !== "function") {
+      return {
+        ok: false,
+        fullscreen: target?.isFullScreen?.() === true,
+      };
+    }
+    const nextFullscreen = target.isFullScreen?.() !== true;
+    target.setFullScreen(nextFullscreen);
+    const appliedFullscreen =
+      typeof target.isFullScreen === "function"
+        ? target.isFullScreen()
+        : nextFullscreen;
+    return { ok: true, fullscreen: appliedFullscreen };
+  };
+
   const handleWindowGetState = (
     event: IpcMainInvokeEventLike,
     payload?: unknown,
@@ -7380,6 +7427,7 @@ export function createKveriaMainHost(
     return {
       maximized: target?.isMaximized?.() === true,
       frameless: true,
+      fullscreen: target?.isFullScreen?.() === true,
     };
   };
 
@@ -7536,6 +7584,8 @@ export function createKveriaMainHost(
     [IPC_CHANNELS.windowToggleMaximize]: handleWindowToggleMaximize,
     [IPC_CHANNELS.windowClose]: handleWindowClose,
     [IPC_CHANNELS.windowGetState]: handleWindowGetState,
+    [IPC_CHANNELS.windowSetFullscreen]: handleWindowSetFullscreen,
+    [IPC_CHANNELS.windowToggleFullscreen]: handleWindowToggleFullscreen,
     [IPC_CHANNELS.agentStartRun]: handleAgentStartRun,
     [IPC_CHANNELS.agentCancelRun]: handleAgentCancelRun,
     [IPC_CHANNELS.agentResolveApproval]: handleAgentResolveApproval,

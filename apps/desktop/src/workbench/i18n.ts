@@ -691,6 +691,7 @@ export interface WorkbenchTranslationCatalog {
   readonly commandCmdToggleVim: string;
   readonly commandCmdToggleLivePreview: string;
   readonly commandCmdToggleTerminal: string;
+  readonly commandCmdToggleReaderFullscreen: string;
   readonly commandCmdOpenSettings: string;
   readonly agentsTabTitle: string;
   readonly agentsTabBody: string;
@@ -1753,6 +1754,7 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     commandCmdToggleVim: "Toggle Vim Preview Mode",
     commandCmdToggleLivePreview: "Toggle Markdown Live Preview",
     commandCmdToggleTerminal: "Toggle Agent PTY Drawer",
+    commandCmdToggleReaderFullscreen: "Toggle Fullscreen Reading",
     commandCmdOpenSettings: "Open Workbench Settings & Plugins",
     agentsTabTitle: "Agent Multiplexer & Governance",
     agentsTabBody:
@@ -2805,6 +2807,7 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     commandCmdToggleVim: "切换 Vim 文本预览模式",
     commandCmdToggleLivePreview: "切换 Markdown 实时预览",
     commandCmdToggleTerminal: "切换 Agent PTY 面板",
+    commandCmdToggleReaderFullscreen: "切换全屏阅读",
     commandCmdOpenSettings: "打开工作台设置与插件",
     agentsTabTitle: "Agent 多路复用器与治理策略",
     agentsTabBody:

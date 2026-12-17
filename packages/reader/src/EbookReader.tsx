@@ -1,5 +1,7 @@
 import {
+  useEffect,
   useMemo,
+  useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
@@ -19,6 +21,8 @@ export interface EbookReaderProps {
   readonly title?: string;
   readonly chapterIndex?: number;
   readonly errorMessage?: string | null;
+  readonly isFullscreen?: boolean;
+  readonly onToggleFullscreen?: () => void;
   readonly onChapterChange?: (chapterIndex: number) => void;
 }
 
@@ -255,10 +259,25 @@ export function EbookReader({
   title,
   chapterIndex,
   errorMessage = null,
+  isFullscreen = false,
+  onToggleFullscreen,
   onChapterChange,
 }: EbookReaderProps): ReactNode {
   const t = getReaderTranslations(locale);
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const toggleRef = useRef<HTMLButtonElement | null>(null);
+  const wasFullscreenRef = useRef(isFullscreen);
   const [localChapterIndex, setLocalChapterIndex] = useState(0);
+
+  useEffect(() => {
+    const wasFullscreen = wasFullscreenRef.current;
+    if (isFullscreen && !wasFullscreen) {
+      sectionRef.current?.focus();
+    } else if (!isFullscreen && wasFullscreen) {
+      toggleRef.current?.focus();
+    }
+    wasFullscreenRef.current = isFullscreen;
+  }, [isFullscreen]);
   const chapters = book?.chapters ?? [];
   const rawChapterIndex = chapterIndex ?? localChapterIndex;
   const activeChapterIndex = clampChapterIndex(
@@ -326,21 +345,54 @@ export function EbookReader({
   );
 
   const hasError = errorMessage !== null && errorMessage.trim().length > 0;
+  const fullscreenLabel = isFullscreen ? t.fullscreenExit : t.fullscreenEnter;
 
   if (book === null || chapters.length === 0) {
     return (
       <section
+        ref={sectionRef}
         aria-label={t.ebookReaderAriaLabel}
         data-testid="kveria-ebook-reader"
+        data-fullscreen={isFullscreen ? "true" : "false"}
         tabIndex={0}
         onKeyDown={handleKeyDown}
-        className="kveria-ebook-reader rounded-lg border"
+        className={
+          isFullscreen
+            ? "kveria-ebook-reader flex min-h-0 flex-1 flex-col overflow-hidden rounded-none border-0"
+            : "kveria-ebook-reader rounded-lg border"
+        }
         style={{
           backgroundColor: "var(--surface-elevated)",
           borderColor: "var(--border-subtle)",
           color: "var(--text-primary)",
         }}
       >
+        <header
+          className="flex flex-wrap items-center gap-2 border-b px-3 py-2"
+          style={{
+            backgroundColor: "var(--surface-panel)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          <div
+            role="toolbar"
+            aria-label={t.toolbarAriaLabel}
+            className="flex flex-wrap items-center gap-2 text-xs"
+          >
+            <button
+              ref={toggleRef}
+              type="button"
+              data-testid="kveria-ebook-toggle-fullscreen"
+              aria-pressed={isFullscreen}
+              aria-label={fullscreenLabel}
+              title={fullscreenLabel}
+              onClick={() => onToggleFullscreen?.()}
+              className="rounded border px-2 py-1 font-medium"
+            >
+              {fullscreenLabel}
+            </button>
+          </div>
+        </header>
         {hasError ? (
           <div
             role="alert"
@@ -365,12 +417,18 @@ export function EbookReader({
 
   return (
     <section
+      ref={sectionRef}
       aria-label={t.ebookReaderAriaLabel}
       data-testid="kveria-ebook-reader"
       data-format={book.format}
+      data-fullscreen={isFullscreen ? "true" : "false"}
       tabIndex={0}
       onKeyDown={handleKeyDown}
-      className="kveria-ebook-reader rounded-lg border"
+      className={
+        isFullscreen
+          ? "kveria-ebook-reader flex min-h-0 flex-1 flex-col overflow-hidden rounded-none border-0"
+          : "kveria-ebook-reader rounded-lg border"
+      }
       style={{
         backgroundColor: "var(--surface-elevated)",
         borderColor: "var(--border-subtle)",
@@ -420,6 +478,18 @@ export function EbookReader({
         >
           {displayTitle}
         </h2>
+        <button
+          ref={toggleRef}
+          type="button"
+          data-testid="kveria-ebook-toggle-fullscreen"
+          aria-pressed={isFullscreen}
+          aria-label={fullscreenLabel}
+          title={fullscreenLabel}
+          onClick={() => onToggleFullscreen?.()}
+          className="rounded border px-2 py-1 text-xs font-medium"
+        >
+          {fullscreenLabel}
+        </button>
       </header>
 
       {hasError && (
@@ -436,7 +506,13 @@ export function EbookReader({
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-4 p-4 lg:grid-cols-[minmax(0,1fr)_18rem]">
+      <div
+        className={
+          isFullscreen
+            ? "grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-auto p-4"
+            : "grid grid-cols-1 gap-4 p-4 lg:grid-cols-[minmax(0,1fr)_18rem]"
+        }
+      >
         <main
           data-testid="kveria-ebook-content"
           aria-label={activeChapter?.title ?? displayTitle}
@@ -456,106 +532,134 @@ export function EbookReader({
           )}
         </main>
 
-        <aside
-          aria-label={t.ebookMetadataHeading}
-          className="flex min-w-0 flex-col gap-4"
-        >
-          <section
-            data-testid="kveria-ebook-metadata"
-            className="rounded border p-3"
-            style={{
-              backgroundColor: "var(--surface-panel)",
-              borderColor: "var(--border-subtle)",
-            }}
+        {!isFullscreen && (
+          <aside
+            aria-label={t.ebookMetadataHeading}
+            className="flex min-w-0 flex-col gap-4"
           >
-            <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide">
-              {t.ebookMetadataHeading}
-            </h2>
-            <dl className="space-y-1 text-xs">
-              <div>
-                <dt
-                  className="font-medium"
-                  style={{ color: "var(--text-muted)" }}
-                >
-                  {t.ebookAuthorLabel}
-                </dt>
-                <dd>{authors.length > 0 ? authors.join(", ") : "—"}</dd>
-              </div>
-              {book.metadata.publisher !== undefined && (
+            <section
+              data-testid="kveria-ebook-metadata"
+              className="rounded border p-3"
+              style={{
+                backgroundColor: "var(--surface-panel)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide">
+                {t.ebookMetadataHeading}
+              </h2>
+              <dl className="space-y-1 text-xs">
                 <div>
                   <dt
                     className="font-medium"
                     style={{ color: "var(--text-muted)" }}
                   >
-                    {t.ebookPublisherLabel}
+                    {t.ebookAuthorLabel}
                   </dt>
-                  <dd>{book.metadata.publisher}</dd>
+                  <dd>{authors.length > 0 ? authors.join(", ") : "—"}</dd>
                 </div>
-              )}
-              {book.metadata.language !== undefined && (
-                <div>
-                  <dt
-                    className="font-medium"
-                    style={{ color: "var(--text-muted)" }}
-                  >
-                    {t.ebookLanguageLabel}
-                  </dt>
-                  <dd>{book.metadata.language}</dd>
-                </div>
-              )}
-              {metadataDescription !== undefined &&
-                metadataDescription.length > 0 && (
+                {book.metadata.publisher !== undefined && (
                   <div>
                     <dt
                       className="font-medium"
                       style={{ color: "var(--text-muted)" }}
                     >
-                      {t.ebookDescriptionLabel}
+                      {t.ebookPublisherLabel}
                     </dt>
-                    <dd className="whitespace-pre-line">
-                      {metadataDescription}
-                    </dd>
+                    <dd>{book.metadata.publisher}</dd>
                   </div>
                 )}
-            </dl>
-          </section>
-
-          <nav
-            aria-label={t.ebookTocHeading}
-            data-testid="kveria-ebook-toc"
-            className="rounded border p-3"
-            style={{
-              backgroundColor: "var(--surface-panel)",
-              borderColor: "var(--border-subtle)",
-            }}
-          >
-            <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide">
-              {t.ebookTocHeading}
-            </h2>
-            {tocEntries.length > 0 ? (
-              <ul className="space-y-1 text-xs">
-                {tocEntries.map((entry) => {
-                  const isCurrent = entry.chapterIndex === activeChapterIndex;
-                  return (
-                    <li
-                      key={entry.id}
-                      style={{
-                        paddingInlineStart: `${Math.min(entry.depth, 6) * 0.75}rem`,
-                      }}
+                {book.metadata.language !== undefined && (
+                  <div>
+                    <dt
+                      className="font-medium"
+                      style={{ color: "var(--text-muted)" }}
                     >
+                      {t.ebookLanguageLabel}
+                    </dt>
+                    <dd>{book.metadata.language}</dd>
+                  </div>
+                )}
+                {metadataDescription !== undefined &&
+                  metadataDescription.length > 0 && (
+                    <div>
+                      <dt
+                        className="font-medium"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        {t.ebookDescriptionLabel}
+                      </dt>
+                      <dd className="whitespace-pre-line">
+                        {metadataDescription}
+                      </dd>
+                    </div>
+                  )}
+              </dl>
+            </section>
+
+            <nav
+              aria-label={t.ebookTocHeading}
+              data-testid="kveria-ebook-toc"
+              className="rounded border p-3"
+              style={{
+                backgroundColor: "var(--surface-panel)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide">
+                {t.ebookTocHeading}
+              </h2>
+              {tocEntries.length > 0 ? (
+                <ul className="space-y-1 text-xs">
+                  {tocEntries.map((entry) => {
+                    const isCurrent = entry.chapterIndex === activeChapterIndex;
+                    return (
+                      <li
+                        key={entry.id}
+                        style={{
+                          paddingInlineStart: `${Math.min(entry.depth, 6) * 0.75}rem`,
+                        }}
+                      >
+                        <button
+                          type="button"
+                          data-testid={`kveria-ebook-toc-entry-${entry.id}`}
+                          disabled={entry.chapterIndex === null}
+                          aria-current={isCurrent ? "page" : undefined}
+                          onClick={() => {
+                            if (entry.chapterIndex !== null) {
+                              setChapter(entry.chapterIndex);
+                            }
+                          }}
+                          className="w-full rounded px-1 py-0.5 text-left disabled:opacity-50"
+                          style={
+                            isCurrent
+                              ? {
+                                  backgroundColor:
+                                    "var(--md-secondary-container)",
+                                  color: "var(--md-on-secondary-container)",
+                                }
+                              : undefined
+                          }
+                        >
+                          {entry.label}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <ul className="space-y-1 text-xs">
+                  {chapters.map((chapter, index) => (
+                    <li key={chapter.id}>
                       <button
                         type="button"
-                        data-testid={`kveria-ebook-toc-entry-${entry.id}`}
-                        disabled={entry.chapterIndex === null}
-                        aria-current={isCurrent ? "page" : undefined}
-                        onClick={() => {
-                          if (entry.chapterIndex !== null) {
-                            setChapter(entry.chapterIndex);
-                          }
-                        }}
-                        className="w-full rounded px-1 py-0.5 text-left disabled:opacity-50"
+                        aria-current={
+                          index === activeChapterIndex ? "page" : undefined
+                        }
+                        onClick={() => setChapter(index)}
+                        className="w-full rounded px-1 py-0.5 text-left"
                         style={
-                          isCurrent
+                          index === activeChapterIndex
                             ? {
                                 backgroundColor:
                                   "var(--md-secondary-container)",
@@ -564,40 +668,15 @@ export function EbookReader({
                             : undefined
                         }
                       >
-                        {entry.label}
+                        {chapter.title}
                       </button>
                     </li>
-                  );
-                })}
-              </ul>
-            ) : (
-              <ul className="space-y-1 text-xs">
-                {chapters.map((chapter, index) => (
-                  <li key={chapter.id}>
-                    <button
-                      type="button"
-                      aria-current={
-                        index === activeChapterIndex ? "page" : undefined
-                      }
-                      onClick={() => setChapter(index)}
-                      className="w-full rounded px-1 py-0.5 text-left"
-                      style={
-                        index === activeChapterIndex
-                          ? {
-                              backgroundColor: "var(--md-secondary-container)",
-                              color: "var(--md-on-secondary-container)",
-                            }
-                          : undefined
-                      }
-                    >
-                      {chapter.title}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </nav>
-        </aside>
+                  ))}
+                </ul>
+              )}
+            </nav>
+          </aside>
+        )}
       </div>
     </section>
   );

@@ -159,6 +159,78 @@ function matchesShortcutChord(
   return event.key.toLowerCase() === keyToken;
 }
 
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  const element = target as {
+    readonly tagName?: string;
+    readonly isContentEditable?: boolean;
+    readonly closest?: (selector: string) => unknown;
+  } | null;
+  if (element === null || typeof element !== "object") {
+    return false;
+  }
+  if (
+    element.tagName === "INPUT" ||
+    element.tagName === "TEXTAREA" ||
+    element.tagName === "SELECT" ||
+    element.isContentEditable === true
+  ) {
+    return true;
+  }
+  if (typeof element.closest === "function") {
+    return (
+      element.closest(
+        '[contenteditable="true"], [role="textbox"], [role="combobox"], [role="listbox"], [role="menu"]',
+      ) !== null
+    );
+  }
+  return false;
+}
+
+function hasOpenModalSurface(): boolean {
+  if (
+    typeof document === "undefined" ||
+    typeof document.querySelector !== "function"
+  ) {
+    return false;
+  }
+  try {
+    if (
+      document.querySelector(
+        'dialog[open], [role="dialog"], [role="alertdialog"]',
+      ) !== null
+    ) {
+      return true;
+    }
+  } catch {
+    return true;
+  }
+  try {
+    if (document.querySelector("[popover]:popover-open") !== null) {
+      return true;
+    }
+  } catch {
+    // Ignore unsupported popover selector in non-browser test environments.
+  }
+  return false;
+}
+
+function isActiveReaderTab(state: WorkbenchState): boolean {
+  const focused =
+    findLeafById(
+      state.workspaceLayout.root,
+      state.workspaceLayout.focusedLeafId,
+    ) ??
+    collectLeaves(state.workspaceLayout.root)[0] ??
+    null;
+  if (focused === null) {
+    return false;
+  }
+  const activeTab = focused.tabs.find(
+    (tab) => tab.key === focused.activeTabKey,
+  );
+  return activeTab?.kind === "reader";
+}
+
 function findExplorerNodeByPath(
   nodes: readonly VaultExplorerNode[],
   targetPath: string,
@@ -240,6 +312,88 @@ function renderPanelKindIcon(kind: PanelKind): ReactNode {
   }
 }
 
+interface ReaderSurfaceProps {
+  readonly state: WorkbenchState;
+  readonly isFullscreen: boolean;
+  readonly onToggleFullscreen: () => void;
+}
+
+function ReaderSurface({
+  state,
+  isFullscreen,
+  onToggleFullscreen,
+}: ReaderSurfaceProps): ReactNode {
+  const ebookMode =
+    state.readerBook !== null || state.readerEbookErrorCode !== null;
+  if (ebookMode) {
+    return (
+      <EbookReader
+        key={state.readerDocId ?? state.readerSourcePath ?? "ebook"}
+        locale={state.locale}
+        book={state.readerBook}
+        title={state.readerSourcePath?.split(/[\\/]/).pop() ?? undefined}
+        chapterIndex={state.readerBookChapterIndex}
+        errorMessage={state.readerErrorMessage}
+        isFullscreen={isFullscreen}
+        onToggleFullscreen={onToggleFullscreen}
+        onChapterChange={(chapterIndex) =>
+          state.setReaderBookChapterIndex(chapterIndex)
+        }
+      />
+    );
+  }
+  return (
+    <MultimodalReader
+      locale={state.locale}
+      docId={state.readerDocId ?? undefined}
+      sourcePath={state.readerSourcePath ?? undefined}
+      pages={state.readerPages}
+      anchors={state.readerAnchors}
+      annotations={state.readerAnnotations}
+      bookmarks={state.readerBookmarks}
+      currentPage={state.readerCurrentPage}
+      zoomPercent={state.readerZoomPercent}
+      readingDirection={state.readerDirection}
+      twoPageSpread={state.readerTwoPageSpread}
+      activeVisualAnchorId={state.activeVisualAnchorId}
+      pdfDocument={state.readerPdfDocument}
+      errorMessage={state.readerErrorMessage}
+      notice={state.readerNotice}
+      pendingHighlight={state.readerPendingHighlight}
+      isFullscreen={isFullscreen}
+      onToggleFullscreen={onToggleFullscreen}
+      onPageChange={(page) => state.setReaderCurrentPage(page)}
+      onZoomChange={(zoom) => state.setReaderZoomPercent(zoom)}
+      onDirectionChange={(dir) => state.setReaderDirection(dir)}
+      onToggleTwoPageSpread={(spread) => state.setReaderTwoPageSpread(spread)}
+      onSelectVisualAnchor={(anchorId) =>
+        state.setActiveVisualAnchorId(anchorId)
+      }
+      onAddBookmark={(bm) => state.addVisualBookmark(bm)}
+      onRemoveBookmark={(bmId) => state.removeVisualBookmark(bmId)}
+      onJumpToBookmark={(bm) => state.jumpToVisualBookmark(bm.id)}
+      onSaveAnnotation={async (input) => {
+        await state.saveReaderAnnotation(input);
+      }}
+      onDeleteAnnotation={async (anchorId) => {
+        await state.deleteReaderAnnotation(anchorId);
+      }}
+      onApplyUserOcrCorrection={async (anchorId, userCorrectedText) => {
+        await state.applyReaderUserOcrCorrection(anchorId, userCorrectedText);
+      }}
+      onApplyMachineOcr={async (anchorId, machineOcrText) => {
+        await state.applyReaderMachineOcr(anchorId, machineOcrText);
+      }}
+      onExportCompanionNote={async (options) => {
+        await state.exportReaderCompanionNote(options);
+      }}
+      onCopyAnchorLink={async (uri) => {
+        await state.copyReaderAnchorLink(uri);
+      }}
+    />
+  );
+}
+
 /**
  * Obsidian-style 4-zone frameless Kveria workbench shell:
  * 1. Frameless top titlebar (`-webkit-app-region: drag`) with single unified
@@ -258,6 +412,16 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
   const edT = getEditorTranslations(state.locale);
 
   const [windowMaximized, setWindowMaximized] = useState(false);
+  const [windowFullscreen, setWindowFullscreen] = useState(false);
+  const windowFullscreenRef = useRef(false);
+  windowFullscreenRef.current = windowFullscreen;
+  const nativeFullscreenRequestSeqRef = useRef(0);
+  const readerFullscreenActive =
+    state.readerFullscreen && isActiveReaderTab(state);
+  const wasReaderFullscreenRef = useRef(readerFullscreenActive);
+  const wasReaderFullscreenFocusRef = useRef(readerFullscreenActive);
+  const previousWindowFullscreenRef = useRef(false);
+  const readerFullscreenToggledNativeRef = useRef(false);
   const [vimStatus, setVimStatus] = useState<VimPreviewState>(() =>
     createInitialVimState(state.vimPreviewEnabled),
   );
@@ -287,6 +451,113 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
     setVimStatus(createInitialVimState(state.vimPreviewEnabled));
   }, [state.vimPreviewEnabled]);
 
+  const applyNativeWindowFullscreen = (target: boolean): void => {
+    const bridge = getKveriaBridge();
+    const previous = windowFullscreenRef.current;
+    const requestSeq = ++nativeFullscreenRequestSeqRef.current;
+    windowFullscreenRef.current = target;
+    setWindowFullscreen(target);
+    if (bridge?.setWindowFullscreen !== undefined) {
+      void bridge
+        .setWindowFullscreen(target)
+        .then((res) => {
+          if (requestSeq !== nativeFullscreenRequestSeqRef.current) {
+            return;
+          }
+          const next =
+            typeof res.fullscreen === "boolean" ? res.fullscreen : target;
+          windowFullscreenRef.current = next;
+          setWindowFullscreen(next);
+        })
+        .catch(() => {
+          if (requestSeq !== nativeFullscreenRequestSeqRef.current) {
+            return;
+          }
+          windowFullscreenRef.current = target;
+          setWindowFullscreen(target);
+        });
+      return;
+    }
+    if (bridge?.toggleWindowFullscreen !== undefined && target !== previous) {
+      void bridge
+        .toggleWindowFullscreen()
+        .then((res) => {
+          if (requestSeq !== nativeFullscreenRequestSeqRef.current) {
+            return;
+          }
+          const next =
+            typeof res.fullscreen === "boolean" ? res.fullscreen : target;
+          windowFullscreenRef.current = next;
+          setWindowFullscreen(next);
+        })
+        .catch(() => {
+          if (requestSeq !== nativeFullscreenRequestSeqRef.current) {
+            return;
+          }
+          windowFullscreenRef.current = previous;
+          setWindowFullscreen(previous);
+        });
+    }
+  };
+
+  const toggleNativeWindowFullscreen = (): void => {
+    applyNativeWindowFullscreen(!windowFullscreenRef.current);
+  };
+  const toggleNativeWindowFullscreenRef = useRef<() => void>(
+    toggleNativeWindowFullscreen,
+  );
+  toggleNativeWindowFullscreenRef.current = toggleNativeWindowFullscreen;
+
+  useEffect(() => {
+    const wasReaderFullscreen = wasReaderFullscreenRef.current;
+    if (readerFullscreenActive && !wasReaderFullscreen) {
+      previousWindowFullscreenRef.current = windowFullscreenRef.current;
+      const bridge = getKveriaBridge();
+      if (
+        bridge?.setWindowFullscreen === undefined &&
+        bridge?.toggleWindowFullscreen !== undefined &&
+        previousWindowFullscreenRef.current
+      ) {
+        readerFullscreenToggledNativeRef.current = false;
+      } else {
+        readerFullscreenToggledNativeRef.current =
+          bridge?.setWindowFullscreen === undefined &&
+          bridge?.toggleWindowFullscreen !== undefined &&
+          !previousWindowFullscreenRef.current;
+        applyNativeWindowFullscreen(true);
+      }
+    } else if (!readerFullscreenActive && wasReaderFullscreen) {
+      const restore = previousWindowFullscreenRef.current;
+      if (
+        readerFullscreenToggledNativeRef.current ||
+        getKveriaBridge()?.setWindowFullscreen !== undefined
+      ) {
+        applyNativeWindowFullscreen(restore);
+      }
+      readerFullscreenToggledNativeRef.current = false;
+    }
+    wasReaderFullscreenRef.current = readerFullscreenActive;
+  }, [readerFullscreenActive]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") {
+      return;
+    }
+    const wasReaderFullscreen = wasReaderFullscreenFocusRef.current;
+    if (readerFullscreenActive && !wasReaderFullscreen) {
+      const readerSurface = document.querySelector<HTMLElement>(
+        '[data-testid="kveria-reader-fullscreen-surface"] [data-testid="kveria-ebook-reader"], [data-testid="kveria-reader-fullscreen-surface"] [data-testid="kveria-multimodal-reader"]',
+      );
+      readerSurface?.focus();
+    } else if (!readerFullscreenActive && wasReaderFullscreen) {
+      const toggle = document.querySelector<HTMLElement>(
+        '[data-testid="kveria-ebook-toggle-fullscreen"], [data-testid="kveria-reader-toggle-fullscreen"]',
+      );
+      toggle?.focus();
+    }
+    wasReaderFullscreenFocusRef.current = readerFullscreenActive;
+  }, [readerFullscreenActive]);
+
   useEffect(() => {
     if (typeof window === "undefined") {
       return;
@@ -295,8 +566,16 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
     if (bridge === undefined) {
       return;
     }
+    const initialRequestSeq = nativeFullscreenRequestSeqRef.current;
     void bridge.getWindowState?.().then((winState) => {
       setWindowMaximized(winState.maximized);
+      if (initialRequestSeq !== nativeFullscreenRequestSeqRef.current) {
+        return;
+      }
+      const nextFullscreen =
+        winState.fullscreen === true || winState.fullScreen === true;
+      windowFullscreenRef.current = nextFullscreen;
+      setWindowFullscreen(nextFullscreen);
     });
     const unsubMax = bridge.onWindowMaximizeChanged?.((event) => {
       setWindowMaximized(event.maximized);
@@ -459,6 +738,43 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         shortcutForCommand.get("workbench.toggleSidebar") ?? "Mod+B";
       const terminalChord =
         shortcutForCommand.get("workbench.toggleAgentTerminal") ?? "Mod+`";
+      const readerFullscreenChord =
+        shortcutForCommand.get("workbench.toggleReaderFullscreen") ?? "F11";
+      const extraModalOpen =
+        current.l1ExtractDialogOpen ||
+        current.pendingConsentPluginId !== null ||
+        current.pendingTrashConfirmation !== null ||
+        current.pendingDetachConfirmation !== null ||
+        current.pendingCrossSourceMovePrompt !== null ||
+        current.pendingLinkUpdatePrompt !== null ||
+        hasOpenModalSurface();
+
+      if (
+        !extraModalOpen &&
+        event.key === "Escape" &&
+        current.readerFullscreen &&
+        !isEditableKeyboardTarget(event.target)
+      ) {
+        event.preventDefault();
+        current.exitReaderFullscreen();
+        return;
+      }
+      if (
+        !extraModalOpen &&
+        (matchesShortcutChord(event, "F11") ||
+          (readerFullscreenChord !== "F11" &&
+            matchesShortcutChord(event, readerFullscreenChord)))
+      ) {
+        event.preventDefault();
+        if (current.readerFullscreen) {
+          current.exitReaderFullscreen();
+        } else if (isActiveReaderTab(current)) {
+          current.enterReaderFullscreen();
+        } else {
+          toggleNativeWindowFullscreenRef.current();
+        }
+        return;
+      }
       const claimedNonTerminalChords = new Set(
         resolvedBindings
           .filter((binding) => binding.when !== "terminal")
@@ -682,6 +998,22 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
           shortcutForCommand.get("workbench.toggleAgentTerminal") ?? "Mod+`",
         keywords: "terminal pty drawer",
         onExecute: () => state.toggleAgentTerminal(),
+      },
+      {
+        id: "cmd-toggle-reader-fullscreen",
+        label: uxT.commandCmdToggleReaderFullscreen,
+        category: "action",
+        shortcut:
+          shortcutForCommand.get("workbench.toggleReaderFullscreen") ?? "F11",
+        keywords: "fullscreen reading immersive focus ebook pdf comic",
+        onExecute: () => {
+          const current = stateActionsRef.current;
+          if (current.readerFullscreen) {
+            current.exitReaderFullscreen();
+          } else {
+            current.enterReaderFullscreen();
+          }
+        },
       },
       {
         id: "cmd-vault-grep",
@@ -943,6 +1275,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
   return (
     <div
       data-testid="kveria-workbench-shell"
+      data-reader-fullscreen={readerFullscreenActive ? "true" : "false"}
       className="flex h-screen min-h-screen flex-col overflow-hidden"
       style={{
         backgroundColor: "var(--surface-canvas)",
@@ -950,246 +1283,255 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
       }}
     >
       {/* ZONE 1: Frameless Titlebar + Unified Single Tab Strip + Window Controls */}
-      <header
-        data-testid="kveria-frameless-titlebar"
-        className="kveria-titlebar"
-      >
-        <div className="kveria-titlebar-nodrag flex items-center gap-1">
-          <button
-            type="button"
-            data-testid="kveria-toggle-sidebar"
-            aria-label={uxT.headerToggleSidebar}
-            aria-expanded={state.sidebarOpen}
-            title={uxT.headerToggleSidebar}
-            onClick={() => state.toggleSidebar()}
-            className="kveria-win-ctrl"
-          >
-            <IconSidebar size={15} />
-          </button>
-        </div>
-
-        {focusedLeaf !== null && (
-          <div className="kveria-titlebar-nodrag flex min-w-0 items-center gap-1 overflow-x-auto">
-            <div
-              role="tablist"
-              aria-orientation="horizontal"
-              aria-label={uxT.wmPaneTabsLabel}
-              data-testid="kveria-unified-tablist"
-              className="flex items-center gap-1"
-            >
-              {focusedLeaf.tabs.map((tab, index) => {
-                const selected = focusedLeaf.activeTabKey === tab.key;
-                const displayTitle = formatLeafTabDisplayTitle(
-                  tab,
-                  state.locale,
-                );
-                const isTabDirty =
-                  tab.kind === "notes" &&
-                  (tab.notePath !== undefined
-                    ? state.noteBuffersByPath[tab.notePath]?.dirty === true
-                    : state.noteDirty);
-                const canClose =
-                  focusedLeaf.tabs.length > 1 && tab.closable !== false;
-
-                return (
-                  <div
-                    key={tab.key}
-                    className="inline-flex items-center rounded-md"
-                  >
-                    <button
-                      ref={(el) => {
-                        if (el === null) {
-                          topbarTabRefs.current.delete(tab.key);
-                        } else {
-                          topbarTabRefs.current.set(tab.key, el);
-                        }
-                      }}
-                      id={`kveria-tab-${tab.key}`}
-                      role="tab"
-                      type="button"
-                      aria-selected={selected}
-                      tabIndex={selected ? 0 : -1}
-                      data-testid={`kveria-topbar-tab-${tab.key}`}
-                      onClick={() =>
-                        state.focusWorkspaceLeafTab(focusedLeaf.id, tab.key)
-                      }
-                      onKeyDown={(event) =>
-                        handleTopbarTabKeyDown(event, index)
-                      }
-                      className="kveria-topbar-tab"
-                    >
-                      <span aria-hidden="true" className="shrink-0 opacity-90">
-                        {tab.kind === "notes" &&
-                        (tab.notePath ?? tab.title).match(/\.[a-zA-Z0-9]+$/) !==
-                          null ? (
-                          <FileTypeIcon
-                            filePath={tab.notePath ?? tab.title}
-                            size={13}
-                          />
-                        ) : (
-                          renderPanelKindIcon(tab.kind)
-                        )}
-                      </span>
-                      <span className="truncate">{displayTitle}</span>
-                      {isTabDirty && (
-                        <span
-                          aria-label={uxT.headerUnsavedBadge}
-                          className="h-1.5 w-1.5 shrink-0 rounded-full"
-                          style={{ backgroundColor: "var(--accent-primary)" }}
-                        />
-                      )}
-                    </button>
-                    {canClose && (
-                      <button
-                        type="button"
-                        data-testid={`kveria-topbar-close-tab-${tab.key}`}
-                        aria-label={`${uxT.wmCloseTab}: ${displayTitle}`}
-                        title={`${uxT.wmCloseTab}: ${displayTitle}`}
-                        onClick={() =>
-                          state.closeWorkspaceTabOrLeaf(focusedLeaf.id, tab.key)
-                        }
-                        className="kveria-win-ctrl ml-0.5 h-6 w-5 min-w-5"
-                      >
-                        <IconClose size={11} />
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
+      {!readerFullscreenActive && (
+        <header
+          data-testid="kveria-frameless-titlebar"
+          className="kveria-titlebar"
+        >
+          <div className="kveria-titlebar-nodrag flex items-center gap-1">
             <button
               type="button"
-              data-testid="kveria-topbar-new-tab"
-              aria-label={uxT.topbarNewTab}
-              title={uxT.topbarNewTab}
-              onClick={() => state.openNewBlankTab()}
-              className="kveria-win-ctrl h-7 w-7"
+              data-testid="kveria-toggle-sidebar"
+              aria-label={uxT.headerToggleSidebar}
+              aria-expanded={state.sidebarOpen}
+              title={uxT.headerToggleSidebar}
+              onClick={() => state.toggleSidebar()}
+              className="kveria-win-ctrl"
             >
-              <IconPlus size={13} />
+              <IconSidebar size={15} />
             </button>
+          </div>
 
-            {totalLeaves === 1 && state.activeVault !== null && (
+          {focusedLeaf !== null && (
+            <div className="kveria-titlebar-nodrag flex min-w-0 items-center gap-1 overflow-x-auto">
               <div
-                role="toolbar"
-                aria-label={uxT.wmPaneActionsLabel}
-                className="ml-1 flex items-center gap-0.5 border-l pl-1.5"
-                style={{ borderColor: "var(--border-subtle)" }}
+                role="tablist"
+                aria-orientation="horizontal"
+                aria-label={uxT.wmPaneTabsLabel}
+                data-testid="kveria-unified-tablist"
+                className="flex items-center gap-1"
               >
-                <button
-                  type="button"
-                  data-testid={`kveria-wm-split-right-${focusedLeaf.id}`}
-                  aria-label={uxT.wmSplitRight}
-                  title={uxT.wmSplitRight}
-                  onClick={() =>
-                    state.splitWorkspaceLeaf(focusedLeaf.id, "horizontal")
-                  }
-                  className="kveria-win-ctrl h-7 w-7"
+                {focusedLeaf.tabs.map((tab, index) => {
+                  const selected = focusedLeaf.activeTabKey === tab.key;
+                  const displayTitle = formatLeafTabDisplayTitle(
+                    tab,
+                    state.locale,
+                  );
+                  const isTabDirty =
+                    tab.kind === "notes" &&
+                    (tab.notePath !== undefined
+                      ? state.noteBuffersByPath[tab.notePath]?.dirty === true
+                      : state.noteDirty);
+                  const canClose =
+                    focusedLeaf.tabs.length > 1 && tab.closable !== false;
+
+                  return (
+                    <div
+                      key={tab.key}
+                      className="inline-flex items-center rounded-md"
+                    >
+                      <button
+                        ref={(el) => {
+                          if (el === null) {
+                            topbarTabRefs.current.delete(tab.key);
+                          } else {
+                            topbarTabRefs.current.set(tab.key, el);
+                          }
+                        }}
+                        id={`kveria-tab-${tab.key}`}
+                        role="tab"
+                        type="button"
+                        aria-selected={selected}
+                        tabIndex={selected ? 0 : -1}
+                        data-testid={`kveria-topbar-tab-${tab.key}`}
+                        onClick={() =>
+                          state.focusWorkspaceLeafTab(focusedLeaf.id, tab.key)
+                        }
+                        onKeyDown={(event) =>
+                          handleTopbarTabKeyDown(event, index)
+                        }
+                        className="kveria-topbar-tab"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="shrink-0 opacity-90"
+                        >
+                          {tab.kind === "notes" &&
+                          (tab.notePath ?? tab.title).match(
+                            /\.[a-zA-Z0-9]+$/,
+                          ) !== null ? (
+                            <FileTypeIcon
+                              filePath={tab.notePath ?? tab.title}
+                              size={13}
+                            />
+                          ) : (
+                            renderPanelKindIcon(tab.kind)
+                          )}
+                        </span>
+                        <span className="truncate">{displayTitle}</span>
+                        {isTabDirty && (
+                          <span
+                            aria-label={uxT.headerUnsavedBadge}
+                            className="h-1.5 w-1.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: "var(--accent-primary)" }}
+                          />
+                        )}
+                      </button>
+                      {canClose && (
+                        <button
+                          type="button"
+                          data-testid={`kveria-topbar-close-tab-${tab.key}`}
+                          aria-label={`${uxT.wmCloseTab}: ${displayTitle}`}
+                          title={`${uxT.wmCloseTab}: ${displayTitle}`}
+                          onClick={() =>
+                            state.closeWorkspaceTabOrLeaf(
+                              focusedLeaf.id,
+                              tab.key,
+                            )
+                          }
+                          className="kveria-win-ctrl ml-0.5 h-6 w-5 min-w-5"
+                        >
+                          <IconClose size={11} />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                data-testid="kveria-topbar-new-tab"
+                aria-label={uxT.topbarNewTab}
+                title={uxT.topbarNewTab}
+                onClick={() => state.openNewBlankTab()}
+                className="kveria-win-ctrl h-7 w-7"
+              >
+                <IconPlus size={13} />
+              </button>
+
+              {totalLeaves === 1 && state.activeVault !== null && (
+                <div
+                  role="toolbar"
+                  aria-label={uxT.wmPaneActionsLabel}
+                  className="ml-1 flex items-center gap-0.5 border-l pl-1.5"
+                  style={{ borderColor: "var(--border-subtle)" }}
                 >
-                  <IconSplitHorizontal size={13} />
-                </button>
-                <button
-                  type="button"
-                  data-testid={`kveria-wm-split-down-${focusedLeaf.id}`}
-                  aria-label={uxT.wmSplitDown}
-                  title={uxT.wmSplitDown}
-                  onClick={() =>
-                    state.splitWorkspaceLeaf(focusedLeaf.id, "vertical")
-                  }
-                  className="kveria-win-ctrl h-7 w-7"
-                >
-                  <IconSplitVertical size={13} />
-                </button>
-                <button
-                  type="button"
-                  data-testid={`kveria-wm-popout-${focusedLeaf.id}`}
-                  aria-label={uxT.wmPopOutFloating}
-                  title={uxT.wmPopOutFloating}
-                  onClick={() => {
-                    void state.popOutWorkspaceTab(focusedLeaf.id);
-                  }}
-                  className="kveria-win-ctrl h-7 w-7"
-                >
-                  <IconExternalWindow size={13} />
-                </button>
-                {state.layoutHistory.past.length > 0 && (
                   <button
                     type="button"
-                    data-testid={`kveria-wm-undo-${focusedLeaf.id}`}
-                    aria-label={uxT.wmUndoLayout}
-                    title={uxT.wmUndoLayout}
-                    onClick={() => state.undoWorkspaceLayout()}
+                    data-testid={`kveria-wm-split-right-${focusedLeaf.id}`}
+                    aria-label={uxT.wmSplitRight}
+                    title={uxT.wmSplitRight}
+                    onClick={() =>
+                      state.splitWorkspaceLeaf(focusedLeaf.id, "horizontal")
+                    }
                     className="kveria-win-ctrl h-7 w-7"
                   >
-                    <IconUndo size={13} />
+                    <IconSplitHorizontal size={13} />
                   </button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        <div className="h-full min-w-6 flex-1" />
-
-        <div className="kveria-titlebar-nodrag flex items-center gap-1">
-          <button
-            type="button"
-            data-testid="kveria-toggle-inspector"
-            aria-label={uxT.headerToggleInspector}
-            aria-expanded={state.inspectorOpen}
-            title={uxT.headerToggleInspector}
-            onClick={() => state.toggleInspector()}
-            className="kveria-win-ctrl"
-          >
-            <IconInspector size={15} />
-          </button>
-
-          <div
-            role="group"
-            aria-label={t("appTitle")}
-            className="ml-1 flex items-center gap-0.5 border-l pl-1.5"
-            style={{ borderColor: "var(--border-subtle)" }}
-          >
-            <button
-              type="button"
-              data-testid="kveria-window-minimize"
-              aria-label={uxT.windowMinimize}
-              title={uxT.windowMinimize}
-              onClick={handleMinimizeClick}
-              className="kveria-win-ctrl"
-            >
-              <IconWindowMinimize size={13} />
-            </button>
-            <button
-              type="button"
-              data-testid="kveria-window-maximize"
-              aria-label={
-                windowMaximized ? uxT.windowRestore : uxT.windowMaximize
-              }
-              title={windowMaximized ? uxT.windowRestore : uxT.windowMaximize}
-              aria-pressed={windowMaximized}
-              onClick={handleMaximizeClick}
-              className="kveria-win-ctrl"
-            >
-              {windowMaximized ? (
-                <IconWindowRestore size={12} />
-              ) : (
-                <IconWindowMaximize size={12} />
+                  <button
+                    type="button"
+                    data-testid={`kveria-wm-split-down-${focusedLeaf.id}`}
+                    aria-label={uxT.wmSplitDown}
+                    title={uxT.wmSplitDown}
+                    onClick={() =>
+                      state.splitWorkspaceLeaf(focusedLeaf.id, "vertical")
+                    }
+                    className="kveria-win-ctrl h-7 w-7"
+                  >
+                    <IconSplitVertical size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid={`kveria-wm-popout-${focusedLeaf.id}`}
+                    aria-label={uxT.wmPopOutFloating}
+                    title={uxT.wmPopOutFloating}
+                    onClick={() => {
+                      void state.popOutWorkspaceTab(focusedLeaf.id);
+                    }}
+                    className="kveria-win-ctrl h-7 w-7"
+                  >
+                    <IconExternalWindow size={13} />
+                  </button>
+                  {state.layoutHistory.past.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid={`kveria-wm-undo-${focusedLeaf.id}`}
+                      aria-label={uxT.wmUndoLayout}
+                      title={uxT.wmUndoLayout}
+                      onClick={() => state.undoWorkspaceLayout()}
+                      className="kveria-win-ctrl h-7 w-7"
+                    >
+                      <IconUndo size={13} />
+                    </button>
+                  )}
+                </div>
               )}
-            </button>
+            </div>
+          )}
+
+          <div className="h-full min-w-6 flex-1" />
+
+          <div className="kveria-titlebar-nodrag flex items-center gap-1">
             <button
               type="button"
-              data-testid="kveria-window-close"
-              aria-label={uxT.windowClose}
-              title={uxT.windowClose}
-              onClick={handleCloseClick}
-              className="kveria-win-ctrl kveria-win-ctrl-close"
+              data-testid="kveria-toggle-inspector"
+              aria-label={uxT.headerToggleInspector}
+              aria-expanded={state.inspectorOpen}
+              title={uxT.headerToggleInspector}
+              onClick={() => state.toggleInspector()}
+              className="kveria-win-ctrl"
             >
-              <IconClose size={13} />
+              <IconInspector size={15} />
             </button>
+
+            <div
+              role="group"
+              aria-label={t("appTitle")}
+              className="ml-1 flex items-center gap-0.5 border-l pl-1.5"
+              style={{ borderColor: "var(--border-subtle)" }}
+            >
+              <button
+                type="button"
+                data-testid="kveria-window-minimize"
+                aria-label={uxT.windowMinimize}
+                title={uxT.windowMinimize}
+                onClick={handleMinimizeClick}
+                className="kveria-win-ctrl"
+              >
+                <IconWindowMinimize size={13} />
+              </button>
+              <button
+                type="button"
+                data-testid="kveria-window-maximize"
+                aria-label={
+                  windowMaximized ? uxT.windowRestore : uxT.windowMaximize
+                }
+                title={windowMaximized ? uxT.windowRestore : uxT.windowMaximize}
+                aria-pressed={windowMaximized}
+                onClick={handleMaximizeClick}
+                className="kveria-win-ctrl"
+              >
+                {windowMaximized ? (
+                  <IconWindowRestore size={12} />
+                ) : (
+                  <IconWindowMaximize size={12} />
+                )}
+              </button>
+              <button
+                type="button"
+                data-testid="kveria-window-close"
+                aria-label={uxT.windowClose}
+                title={uxT.windowClose}
+                onClick={handleCloseClick}
+                className="kveria-win-ctrl kveria-win-ctrl-close"
+              >
+                <IconClose size={13} />
+              </button>
+            </div>
           </div>
-        </div>
-      </header>
+        </header>
+      )}
 
       {/* BODY: Zone 2 Ribbon + Zone 3 Explorer + Zone 4 Workspace + Inspector */}
       <div
@@ -1197,115 +1539,117 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         className="kveria-shell-columns flex min-h-0 flex-1 overflow-hidden"
       >
         {/* ZONE 2: 44px Left Icon Ribbon */}
-        <nav
-          aria-label={uxT.ribbonLabel}
-          data-testid="kveria-left-ribbon"
-          className="kveria-ribbon shrink-0"
-        >
-          <div className="flex flex-col items-center gap-1.5">
-            <button
-              type="button"
-              data-testid="kveria-ribbon-files"
-              aria-label={uxT.ribbonFiles}
-              aria-pressed={state.sidebarOpen}
-              title={uxT.ribbonFiles}
-              onClick={() => state.toggleSidebar()}
-              className="kveria-ribbon-btn"
-            >
-              <IconFolder size={16} />
-            </button>
+        {!readerFullscreenActive && (
+          <nav
+            aria-label={uxT.ribbonLabel}
+            data-testid="kveria-left-ribbon"
+            className="kveria-ribbon shrink-0"
+          >
+            <div className="flex flex-col items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="kveria-ribbon-files"
+                aria-label={uxT.ribbonFiles}
+                aria-pressed={state.sidebarOpen}
+                title={uxT.ribbonFiles}
+                onClick={() => state.toggleSidebar()}
+                className="kveria-ribbon-btn"
+              >
+                <IconFolder size={16} />
+              </button>
 
-            <button
-              type="button"
-              data-testid="kveria-ribbon-search"
-              aria-label={uxT.ribbonSearch}
-              title={`${uxT.ribbonSearch} (${vaultSearchShortcut})`}
-              onClick={() => {
-                state.setVaultSearchTier("grep");
-                state.setVaultGrepOpen(true);
-              }}
-              className="kveria-ribbon-btn"
-            >
-              <IconSearch size={16} />
-            </button>
+              <button
+                type="button"
+                data-testid="kveria-ribbon-search"
+                aria-label={uxT.ribbonSearch}
+                title={`${uxT.ribbonSearch} (${vaultSearchShortcut})`}
+                onClick={() => {
+                  state.setVaultSearchTier("grep");
+                  state.setVaultGrepOpen(true);
+                }}
+                className="kveria-ribbon-btn"
+              >
+                <IconSearch size={16} />
+              </button>
 
-            <button
-              type="button"
-              data-testid="kveria-ribbon-graph"
-              aria-label={uxT.ribbonGraph}
-              data-active={state.activeTabId === "graph" ? "true" : "false"}
-              title={`${uxT.ribbonGraph} (Mod+G)`}
-              onClick={() => state.openGraphPanel()}
-              className="kveria-ribbon-btn"
-            >
-              <IconNetwork size={16} />
-            </button>
+              <button
+                type="button"
+                data-testid="kveria-ribbon-graph"
+                aria-label={uxT.ribbonGraph}
+                data-active={state.activeTabId === "graph" ? "true" : "false"}
+                title={`${uxT.ribbonGraph} (Mod+G)`}
+                onClick={() => state.openGraphPanel()}
+                className="kveria-ribbon-btn"
+              >
+                <IconNetwork size={16} />
+              </button>
 
-            <button
-              type="button"
-              data-testid="kveria-ribbon-palette"
-              aria-label={uxT.ribbonPalette}
-              title={uxT.ribbonPalette}
-              onClick={() => state.setCommandPaletteOpen(true, "commands")}
-              className="kveria-ribbon-btn"
-            >
-              <IconCommand size={16} />
-            </button>
+              <button
+                type="button"
+                data-testid="kveria-ribbon-palette"
+                aria-label={uxT.ribbonPalette}
+                title={uxT.ribbonPalette}
+                onClick={() => state.setCommandPaletteOpen(true, "commands")}
+                className="kveria-ribbon-btn"
+              >
+                <IconCommand size={16} />
+              </button>
 
-            <button
-              type="button"
-              data-testid="kveria-header-scratchpad-toggle"
-              aria-label={uxT.ribbonScratchpad}
-              aria-expanded={state.workspaceLayout.scratchpadOpen}
-              title={uxT.ribbonScratchpad}
-              onClick={() => state.toggleWorkspaceScratchpad()}
-              className="kveria-ribbon-btn"
-            >
-              <IconLayers size={16} />
-            </button>
+              <button
+                type="button"
+                data-testid="kveria-header-scratchpad-toggle"
+                aria-label={uxT.ribbonScratchpad}
+                aria-expanded={state.workspaceLayout.scratchpadOpen}
+                title={uxT.ribbonScratchpad}
+                onClick={() => state.toggleWorkspaceScratchpad()}
+                className="kveria-ribbon-btn"
+              >
+                <IconLayers size={16} />
+              </button>
 
-            <button
-              type="button"
-              data-testid="kveria-ribbon-terminal"
-              aria-label={uxT.ribbonTerminal}
-              aria-expanded={state.agentTerminalOpen}
-              title={uxT.ribbonTerminal}
-              onClick={() => state.toggleAgentTerminal()}
-              className="kveria-ribbon-btn"
-            >
-              <IconTerminal size={16} />
-            </button>
-          </div>
+              <button
+                type="button"
+                data-testid="kveria-ribbon-terminal"
+                aria-label={uxT.ribbonTerminal}
+                aria-expanded={state.agentTerminalOpen}
+                title={uxT.ribbonTerminal}
+                onClick={() => state.toggleAgentTerminal()}
+                className="kveria-ribbon-btn"
+              >
+                <IconTerminal size={16} />
+              </button>
+            </div>
 
-          <div className="flex flex-col items-center gap-1.5">
-            <button
-              type="button"
-              data-testid="kveria-header-profile-avatar"
-              aria-label={uxT.profileAvatarButtonLabel}
-              aria-haspopup="dialog"
-              title={uxT.profileAvatarButtonLabel}
-              onClick={() => state.setSettingsOpen(true, "appearance")}
-              className="kveria-ribbon-btn"
-            >
-              <ProfileAvatarBadge avatar={state.avatar} size="sm" />
-            </button>
+            <div className="flex flex-col items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="kveria-header-profile-avatar"
+                aria-label={uxT.profileAvatarButtonLabel}
+                aria-haspopup="dialog"
+                title={uxT.profileAvatarButtonLabel}
+                onClick={() => state.setSettingsOpen(true, "appearance")}
+                className="kveria-ribbon-btn"
+              >
+                <ProfileAvatarBadge avatar={state.avatar} size="sm" />
+              </button>
 
-            <button
-              type="button"
-              data-testid="kveria-ribbon-settings"
-              aria-label={uxT.ribbonSettings}
-              aria-haspopup="dialog"
-              title={uxT.ribbonSettings}
-              onClick={() => state.setSettingsOpen(true)}
-              className="kveria-ribbon-btn"
-            >
-              <IconSettings size={16} />
-            </button>
-          </div>
-        </nav>
+              <button
+                type="button"
+                data-testid="kveria-ribbon-settings"
+                aria-label={uxT.ribbonSettings}
+                aria-haspopup="dialog"
+                title={uxT.ribbonSettings}
+                onClick={() => state.setSettingsOpen(true)}
+                className="kveria-ribbon-btn"
+              >
+                <IconSettings size={16} />
+              </button>
+            </div>
+          </nav>
+        )}
 
         {/* ZONE 3: Decluttered Left Explorer */}
-        {state.sidebarOpen && (
+        {!readerFullscreenActive && state.sidebarOpen && (
           <>
             <aside
               aria-label={t("workbenchSidebarTitle")}
@@ -1439,7 +1783,19 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
 
         {/* ZONE 4: Main Borderless Workspace Canvas */}
         <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          {state.activeVault === null ? (
+          {readerFullscreenActive ? (
+            <div
+              data-testid="kveria-reader-fullscreen-surface"
+              className="flex min-h-0 flex-1 flex-col overflow-hidden"
+            >
+              <h1 className="sr-only">{t("appTitle")}</h1>
+              <ReaderSurface
+                state={state}
+                isFullscreen={true}
+                onToggleFullscreen={() => state.exitReaderFullscreen()}
+              />
+            </div>
+          ) : state.activeVault === null ? (
             <div className="flex flex-1 items-center justify-center p-6">
               <div className="kveria-card max-w-xl p-6">
                 <h1 className="text-lg font-bold">
@@ -1978,103 +2334,20 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                     );
                   }
                   if (tab.kind === "reader") {
-                    const ebookMode =
-                      state.readerBook !== null ||
-                      state.readerEbookErrorCode !== null;
                     return (
                       <>
                         <h1 className="sr-only">{t("appTitle")}</h1>
-                        {ebookMode ? (
-                          <EbookReader
-                            key={
-                              state.readerDocId ??
-                              state.readerSourcePath ??
-                              "ebook"
+                        <ReaderSurface
+                          state={state}
+                          isFullscreen={readerFullscreenActive}
+                          onToggleFullscreen={() => {
+                            if (state.readerFullscreen) {
+                              state.exitReaderFullscreen();
+                            } else {
+                              state.enterReaderFullscreen();
                             }
-                            locale={state.locale}
-                            book={state.readerBook}
-                            title={
-                              state.readerSourcePath?.split(/[\\/]/).pop() ??
-                              undefined
-                            }
-                            chapterIndex={state.readerBookChapterIndex}
-                            errorMessage={state.readerErrorMessage}
-                            onChapterChange={(chapterIndex) =>
-                              state.setReaderBookChapterIndex(chapterIndex)
-                            }
-                          />
-                        ) : (
-                          <MultimodalReader
-                            locale={state.locale}
-                            docId={state.readerDocId ?? undefined}
-                            sourcePath={state.readerSourcePath ?? undefined}
-                            pages={state.readerPages}
-                            anchors={state.readerAnchors}
-                            annotations={state.readerAnnotations}
-                            bookmarks={state.readerBookmarks}
-                            currentPage={state.readerCurrentPage}
-                            zoomPercent={state.readerZoomPercent}
-                            readingDirection={state.readerDirection}
-                            twoPageSpread={state.readerTwoPageSpread}
-                            activeVisualAnchorId={state.activeVisualAnchorId}
-                            pdfDocument={state.readerPdfDocument}
-                            errorMessage={state.readerErrorMessage}
-                            notice={state.readerNotice}
-                            pendingHighlight={state.readerPendingHighlight}
-                            onPageChange={(page) =>
-                              state.setReaderCurrentPage(page)
-                            }
-                            onZoomChange={(zoom) =>
-                              state.setReaderZoomPercent(zoom)
-                            }
-                            onDirectionChange={(dir) =>
-                              state.setReaderDirection(dir)
-                            }
-                            onToggleTwoPageSpread={(spread) =>
-                              state.setReaderTwoPageSpread(spread)
-                            }
-                            onSelectVisualAnchor={(anchorId) =>
-                              state.setActiveVisualAnchorId(anchorId)
-                            }
-                            onAddBookmark={(bm) => state.addVisualBookmark(bm)}
-                            onRemoveBookmark={(bmId) =>
-                              state.removeVisualBookmark(bmId)
-                            }
-                            onJumpToBookmark={(bm) =>
-                              state.jumpToVisualBookmark(bm.id)
-                            }
-                            onSaveAnnotation={async (input) => {
-                              await state.saveReaderAnnotation(input);
-                            }}
-                            onDeleteAnnotation={async (anchorId) => {
-                              await state.deleteReaderAnnotation(anchorId);
-                            }}
-                            onApplyUserOcrCorrection={async (
-                              anchorId,
-                              userCorrectedText,
-                            ) => {
-                              await state.applyReaderUserOcrCorrection(
-                                anchorId,
-                                userCorrectedText,
-                              );
-                            }}
-                            onApplyMachineOcr={async (
-                              anchorId,
-                              machineOcrText,
-                            ) => {
-                              await state.applyReaderMachineOcr(
-                                anchorId,
-                                machineOcrText,
-                              );
-                            }}
-                            onExportCompanionNote={async (options) => {
-                              await state.exportReaderCompanionNote(options);
-                            }}
-                            onCopyAnchorLink={async (uri) => {
-                              await state.copyReaderAnchorLink(uri);
-                            }}
-                          />
-                        )}
+                          }}
+                        />
                       </>
                     );
                   }
@@ -2326,7 +2599,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
             </div>
           )}
 
-          {state.agentTerminalOpen && (
+          {!readerFullscreenActive && state.agentTerminalOpen && (
             <AgentTerminalDrawer
               locale={state.locale}
               theme={state.theme}
@@ -2358,7 +2631,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
           )}
         </main>
 
-        {state.inspectorOpen && (
+        {!readerFullscreenActive && state.inspectorOpen && (
           <>
             <ResizeDivider
               orientation="vertical"
@@ -2414,156 +2687,166 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
       </div>
 
       {/* 24px Quiet Bottom Status Bar */}
-      <footer
-        role="contentinfo"
-        aria-label={uxT.statusBarLabel}
-        data-testid="kveria-status-bar"
-        className="kveria-statusbar"
-      >
-        <div className="flex min-w-0 items-center gap-2">
-          <button
-            type="button"
-            data-testid="kveria-status-vault-health"
-            aria-expanded={showRecoveryPanel}
-            onClick={() => state.toggleRecoveryBar()}
-            className="kveria-statusbar-item"
-          >
-            <span
-              aria-hidden="true"
-              className="h-2 w-2 rounded-full"
-              style={{
-                backgroundColor:
-                  warningCount > 0
-                    ? "var(--status-warning)"
-                    : "var(--status-success)",
-              }}
-            />
-            <span>
-              {warningCount > 0
-                ? uxT.statusVaultWarningsFormat.replace(
-                    "{count}",
-                    String(warningCount),
-                  )
-                : uxT.statusVaultReady}
-            </span>
-          </button>
-
-          {state.privacyCostSettings.airGapped && (
+      {!readerFullscreenActive && (
+        <footer
+          role="contentinfo"
+          aria-label={uxT.statusBarLabel}
+          data-testid="kveria-status-bar"
+          className="kveria-statusbar"
+        >
+          <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
-              data-testid="kveria-header-airgap-badge"
-              onClick={() => state.setSettingsOpen(true, "privacy")}
-              className="kveria-statusbar-item font-semibold"
-              style={{ color: "var(--status-warning)" }}
+              data-testid="kveria-status-vault-health"
+              aria-expanded={showRecoveryPanel}
+              onClick={() => state.toggleRecoveryBar()}
+              className="kveria-statusbar-item"
             >
-              <IconShield size={11} />
-              <span>{uxT.settingsAirGapHeaderBadge}</span>
+              <span
+                aria-hidden="true"
+                className="h-2 w-2 rounded-full"
+                style={{
+                  backgroundColor:
+                    warningCount > 0
+                      ? "var(--status-warning)"
+                      : "var(--status-success)",
+                }}
+              />
+              <span>
+                {warningCount > 0
+                  ? uxT.statusVaultWarningsFormat.replace(
+                      "{count}",
+                      String(warningCount),
+                    )
+                  : uxT.statusVaultReady}
+              </span>
             </button>
-          )}
-        </div>
 
-        <div className="flex min-w-0 items-center gap-2">
-          <button
-            type="button"
-            data-testid="kveria-header-qcce-badge"
-            aria-label={uxT.statusBacklinksFormat.replace(
-              "{count}",
-              String(state.groundedCardCount),
+            {state.privacyCostSettings.airGapped && (
+              <button
+                type="button"
+                data-testid="kveria-header-airgap-badge"
+                onClick={() => state.setSettingsOpen(true, "privacy")}
+                className="kveria-statusbar-item font-semibold"
+                style={{ color: "var(--status-warning)" }}
+              >
+                <IconShield size={11} />
+                <span>{uxT.settingsAirGapHeaderBadge}</span>
+              </button>
             )}
-            title={uxT.statusBacklinksFormat.replace(
-              "{count}",
-              String(state.groundedCardCount),
-            )}
-            onClick={() => state.setActiveTab("evidence")}
-            className="kveria-statusbar-item"
-          >
-            <IconShield size={12} />
-            <span className="sr-only">
-              {uxT.statusBacklinksFormat.replace(
+          </div>
+
+          <div className="flex min-w-0 items-center gap-2">
+            <button
+              type="button"
+              data-testid="kveria-header-qcce-badge"
+              aria-label={uxT.statusBacklinksFormat.replace(
                 "{count}",
                 String(state.groundedCardCount),
               )}
-            </span>
-          </button>
-
-          <span data-testid="kveria-status-word-count">
-            {uxT.statusWordsFormat.replace("{count}", String(noteStats.words))}{" "}
-            ·{" "}
-            {uxT.statusCharsFormat.replace("{count}", String(noteStats.chars))}
-          </span>
-
-          <span data-testid="kveria-k5-offset" className="sr-only">
-            {edT.k5ByteOffsetLabel}: {state.cursorUtf8Offset}
-          </span>
-
-          {citationVerification !== null &&
-            (citationVerification.valid ? (
-              <span
-                data-testid="kveria-k5-badge"
-                data-status="verified"
-                className="kveria-statusbar-item font-semibold"
-                style={{ color: "var(--accent-primary)" }}
-              >
-                {edT.k5VerifiedBadge}
-              </span>
-            ) : (
-              <span
-                data-testid="kveria-k5-badge"
-                data-status="mismatch"
-                className="kveria-statusbar-item font-semibold"
-                style={{ color: "var(--status-danger)" }}
-              >
-                {edT.k5MismatchBadge}
-              </span>
-            ))}
-
-          <button
-            type="button"
-            data-testid="kveria-vim-badge"
-            aria-pressed={state.vimPreviewEnabled}
-            onClick={() => state.setVimPreviewEnabled(!state.vimPreviewEnabled)}
-            className="kveria-statusbar-item"
-          >
-            {vimBadgeText}
-          </button>
-
-          {state.activeVault !== null && state.noteSaveNotice !== null && (
-            <span
-              role="status"
-              aria-live="polite"
-              data-testid="kveria-note-sync-notice"
+              title={uxT.statusBacklinksFormat.replace(
+                "{count}",
+                String(state.groundedCardCount),
+              )}
+              onClick={() => state.setActiveTab("evidence")}
               className="kveria-statusbar-item"
-              style={{ color: "var(--accent-primary)" }}
             >
-              {state.noteSaveNotice}
-            </span>
-          )}
-
-          {state.activeVault !== null && (
-            <button
-              type="button"
-              data-testid="kveria-header-save-note"
-              data-dirty={state.noteDirty ? "true" : "false"}
-              onClick={() => {
-                void state.saveActiveNote();
-              }}
-              className="kveria-statusbar-item font-medium"
-              style={{
-                color: state.noteDirty
-                  ? "var(--accent-primary)"
-                  : "var(--text-muted)",
-              }}
-            >
-              <IconSave size={11} />
-              <span>
-                {state.noteDirty
-                  ? uxT.headerUnsavedBadge
-                  : uxT.headerSavedBadge}
+              <IconShield size={12} />
+              <span className="sr-only">
+                {uxT.statusBacklinksFormat.replace(
+                  "{count}",
+                  String(state.groundedCardCount),
+                )}
               </span>
             </button>
-          )}
-        </div>
-      </footer>
+
+            <span data-testid="kveria-status-word-count">
+              {uxT.statusWordsFormat.replace(
+                "{count}",
+                String(noteStats.words),
+              )}{" "}
+              ·{" "}
+              {uxT.statusCharsFormat.replace(
+                "{count}",
+                String(noteStats.chars),
+              )}
+            </span>
+
+            <span data-testid="kveria-k5-offset" className="sr-only">
+              {edT.k5ByteOffsetLabel}: {state.cursorUtf8Offset}
+            </span>
+
+            {citationVerification !== null &&
+              (citationVerification.valid ? (
+                <span
+                  data-testid="kveria-k5-badge"
+                  data-status="verified"
+                  className="kveria-statusbar-item font-semibold"
+                  style={{ color: "var(--accent-primary)" }}
+                >
+                  {edT.k5VerifiedBadge}
+                </span>
+              ) : (
+                <span
+                  data-testid="kveria-k5-badge"
+                  data-status="mismatch"
+                  className="kveria-statusbar-item font-semibold"
+                  style={{ color: "var(--status-danger)" }}
+                >
+                  {edT.k5MismatchBadge}
+                </span>
+              ))}
+
+            <button
+              type="button"
+              data-testid="kveria-vim-badge"
+              aria-pressed={state.vimPreviewEnabled}
+              onClick={() =>
+                state.setVimPreviewEnabled(!state.vimPreviewEnabled)
+              }
+              className="kveria-statusbar-item"
+            >
+              {vimBadgeText}
+            </button>
+
+            {state.activeVault !== null && state.noteSaveNotice !== null && (
+              <span
+                role="status"
+                aria-live="polite"
+                data-testid="kveria-note-sync-notice"
+                className="kveria-statusbar-item"
+                style={{ color: "var(--accent-primary)" }}
+              >
+                {state.noteSaveNotice}
+              </span>
+            )}
+
+            {state.activeVault !== null && (
+              <button
+                type="button"
+                data-testid="kveria-header-save-note"
+                data-dirty={state.noteDirty ? "true" : "false"}
+                onClick={() => {
+                  void state.saveActiveNote();
+                }}
+                className="kveria-statusbar-item font-medium"
+                style={{
+                  color: state.noteDirty
+                    ? "var(--accent-primary)"
+                    : "var(--text-muted)",
+                }}
+              >
+                <IconSave size={11} />
+                <span>
+                  {state.noteDirty
+                    ? uxT.headerUnsavedBadge
+                    : uxT.headerSavedBadge}
+                </span>
+              </button>
+            )}
+          </div>
+        </footer>
+      )}
 
       <CommandPaletteDialog
         open={state.commandPaletteOpen}
@@ -2843,6 +3126,138 @@ export function FloatingWindowShell({
   const loadNotePathIntoBuffer = state.loadNotePathIntoBuffer;
   const floatingStateRef = useRef(state);
   floatingStateRef.current = state;
+  const [floatingReaderFullscreen, setFloatingReaderFullscreen] =
+    useState(false);
+  const [floatingWindowFullscreen, setFloatingWindowFullscreen] =
+    useState(false);
+  const floatingWindowFullscreenRef = useRef(false);
+  floatingWindowFullscreenRef.current = floatingWindowFullscreen;
+  const floatingReaderFullscreenActive =
+    params.panel === "reader" && floatingReaderFullscreen;
+  const floatingWasReaderFullscreenRef = useRef(floatingReaderFullscreenActive);
+  const floatingPreviousWindowFullscreenRef = useRef(false);
+  const floatingToggledNativeRef = useRef(false);
+
+  const applyFloatingNativeWindowFullscreen = (target: boolean): void => {
+    const bridge = getKveriaBridge();
+    const previous = floatingWindowFullscreenRef.current;
+    floatingWindowFullscreenRef.current = target;
+    setFloatingWindowFullscreen(target);
+    if (bridge?.setWindowFullscreen !== undefined) {
+      void bridge
+        .setWindowFullscreen(target)
+        .then((res) => {
+          const next =
+            typeof res.fullscreen === "boolean" ? res.fullscreen : target;
+          floatingWindowFullscreenRef.current = next;
+          setFloatingWindowFullscreen(next);
+        })
+        .catch(() => {
+          floatingWindowFullscreenRef.current = target;
+          setFloatingWindowFullscreen(target);
+        });
+      return;
+    }
+    if (bridge?.toggleWindowFullscreen !== undefined && target !== previous) {
+      void bridge
+        .toggleWindowFullscreen()
+        .then((res) => {
+          const next =
+            typeof res.fullscreen === "boolean" ? res.fullscreen : target;
+          floatingWindowFullscreenRef.current = next;
+          setFloatingWindowFullscreen(next);
+        })
+        .catch(() => {
+          floatingWindowFullscreenRef.current = previous;
+          setFloatingWindowFullscreen(previous);
+        });
+    }
+  };
+
+  const toggleFloatingNativeWindowFullscreen = (): void => {
+    applyFloatingNativeWindowFullscreen(!floatingWindowFullscreenRef.current);
+  };
+  const toggleFloatingNativeWindowFullscreenRef = useRef<() => void>(
+    toggleFloatingNativeWindowFullscreen,
+  );
+  toggleFloatingNativeWindowFullscreenRef.current =
+    toggleFloatingNativeWindowFullscreen;
+
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return;
+    }
+    const bridge = getKveriaBridge();
+    if (bridge === undefined) {
+      return;
+    }
+    void bridge.getWindowState?.().then((winState) => {
+      const nextFullscreen =
+        winState.fullscreen === true || winState.fullScreen === true;
+      floatingWindowFullscreenRef.current = nextFullscreen;
+      setFloatingWindowFullscreen(nextFullscreen);
+    });
+  }, []);
+
+  useEffect(() => {
+    const wasReaderFullscreen = floatingWasReaderFullscreenRef.current;
+    if (floatingReaderFullscreenActive && !wasReaderFullscreen) {
+      floatingPreviousWindowFullscreenRef.current =
+        floatingWindowFullscreenRef.current;
+      const bridge = getKveriaBridge();
+      if (
+        bridge?.setWindowFullscreen === undefined &&
+        bridge?.toggleWindowFullscreen !== undefined &&
+        floatingPreviousWindowFullscreenRef.current
+      ) {
+        floatingToggledNativeRef.current = false;
+      } else {
+        floatingToggledNativeRef.current =
+          bridge?.setWindowFullscreen === undefined &&
+          bridge?.toggleWindowFullscreen !== undefined &&
+          !floatingPreviousWindowFullscreenRef.current;
+        applyFloatingNativeWindowFullscreen(true);
+      }
+    } else if (!floatingReaderFullscreenActive && wasReaderFullscreen) {
+      const restore = floatingPreviousWindowFullscreenRef.current;
+      if (
+        floatingToggledNativeRef.current ||
+        getKveriaBridge()?.setWindowFullscreen !== undefined
+      ) {
+        applyFloatingNativeWindowFullscreen(restore);
+      }
+      floatingToggledNativeRef.current = false;
+    }
+    floatingWasReaderFullscreenRef.current = floatingReaderFullscreenActive;
+  }, [floatingReaderFullscreenActive]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return;
+    }
+    const onFloatingKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (
+        event.key === "Escape" &&
+        floatingReaderFullscreenActive &&
+        !isEditableKeyboardTarget(event.target) &&
+        !hasOpenModalSurface()
+      ) {
+        event.preventDefault();
+        setFloatingReaderFullscreen(false);
+        return;
+      }
+      if (matchesShortcutChord(event, "F11") && !hasOpenModalSurface()) {
+        event.preventDefault();
+        if (params.panel === "reader") {
+          setFloatingReaderFullscreen((prev) => !prev);
+        } else {
+          toggleFloatingNativeWindowFullscreenRef.current();
+        }
+      }
+    };
+    window.addEventListener("keydown", onFloatingKeyDown);
+    return () => window.removeEventListener("keydown", onFloatingKeyDown);
+  }, [floatingReaderFullscreenActive, params.panel]);
 
   useEffect(() => {
     if (params.panel === "notes" && params.notePath !== undefined) {
@@ -2937,53 +3352,56 @@ export function FloatingWindowShell({
     <div
       data-testid="kveria-detached-floating-shell"
       data-panel={params.panel}
+      data-reader-fullscreen={floatingReaderFullscreenActive ? "true" : "false"}
       className="flex min-h-screen flex-col"
       style={{
         backgroundColor: "var(--surface-canvas)",
         color: "var(--text-primary)",
       }}
     >
-      <header className="kveria-titlebar justify-between">
-        <div className="flex min-w-0 items-center gap-2">
-          <span
-            className="rounded border px-1.5 py-0.5 text-[10px] font-semibold"
-            style={{
-              backgroundColor: "var(--md-secondary-container)",
-              borderColor: "var(--border-subtle)",
-              color: "var(--md-on-secondary-container)",
-            }}
-          >
-            {uxT.wmFloatingWindowBadge}
-          </span>
-          <h1 className="truncate text-sm font-semibold">{params.title}</h1>
-        </div>
-        <div className="kveria-titlebar-nodrag flex items-center gap-1.5">
-          <button
-            type="button"
-            data-testid="kveria-detached-dock-back"
-            onClick={() => {
-              void notifyMainAndClose(true);
-            }}
-            className="kveria-btn kveria-btn-tonal px-2.5 py-1 text-xs font-medium"
-          >
-            {uxT.wmDockBack}
-          </button>
-          <button
-            type="button"
-            data-testid="kveria-detached-close"
-            onClick={() => {
-              void notifyMainAndClose(false);
-            }}
-            className="kveria-btn px-2.5 py-1 text-xs font-medium"
-          >
-            {uxT.wmFloatingClose}
-          </button>
-        </div>
-      </header>
+      {!floatingReaderFullscreenActive && (
+        <header className="kveria-titlebar justify-between">
+          <div className="flex min-w-0 items-center gap-2">
+            <span
+              className="rounded border px-1.5 py-0.5 text-[10px] font-semibold"
+              style={{
+                backgroundColor: "var(--md-secondary-container)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--md-on-secondary-container)",
+              }}
+            >
+              {uxT.wmFloatingWindowBadge}
+            </span>
+            <h1 className="truncate text-sm font-semibold">{params.title}</h1>
+          </div>
+          <div className="kveria-titlebar-nodrag flex items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="kveria-detached-dock-back"
+              onClick={() => {
+                void notifyMainAndClose(true);
+              }}
+              className="kveria-btn kveria-btn-tonal px-2.5 py-1 text-xs font-medium"
+            >
+              {uxT.wmDockBack}
+            </button>
+            <button
+              type="button"
+              data-testid="kveria-detached-close"
+              onClick={() => {
+                void notifyMainAndClose(false);
+              }}
+              className="kveria-btn px-2.5 py-1 text-xs font-medium"
+            >
+              {uxT.wmFloatingClose}
+            </button>
+          </div>
+        </header>
+      )}
 
       <main
         className={
-          params.panel === "agents"
+          params.panel === "agents" || floatingReaderFullscreenActive
             ? "flex min-h-0 flex-1 flex-col overflow-hidden"
             : "flex min-h-0 flex-1 flex-col p-4"
         }
@@ -3128,72 +3546,15 @@ export function FloatingWindowShell({
             }
           />
         )}
-        {params.panel === "reader" &&
-          (state.readerBook !== null || state.readerEbookErrorCode !== null ? (
-            <EbookReader
-              key={state.readerDocId ?? state.readerSourcePath ?? "ebook"}
-              locale={state.locale}
-              book={state.readerBook}
-              title={state.readerSourcePath?.split(/[\\/]/).pop() ?? undefined}
-              chapterIndex={state.readerBookChapterIndex}
-              errorMessage={state.readerErrorMessage}
-              onChapterChange={(chapterIndex) =>
-                state.setReaderBookChapterIndex(chapterIndex)
-              }
-            />
-          ) : (
-            <MultimodalReader
-              locale={state.locale}
-              docId={state.readerDocId ?? undefined}
-              sourcePath={state.readerSourcePath ?? undefined}
-              pages={state.readerPages}
-              anchors={state.readerAnchors}
-              annotations={state.readerAnnotations}
-              bookmarks={state.readerBookmarks}
-              currentPage={state.readerCurrentPage}
-              zoomPercent={state.readerZoomPercent}
-              readingDirection={state.readerDirection}
-              twoPageSpread={state.readerTwoPageSpread}
-              activeVisualAnchorId={state.activeVisualAnchorId}
-              pdfDocument={state.readerPdfDocument}
-              errorMessage={state.readerErrorMessage}
-              notice={state.readerNotice}
-              pendingHighlight={state.readerPendingHighlight}
-              onPageChange={(page) => state.setReaderCurrentPage(page)}
-              onZoomChange={(zoom) => state.setReaderZoomPercent(zoom)}
-              onDirectionChange={(dir) => state.setReaderDirection(dir)}
-              onToggleTwoPageSpread={(spread) =>
-                state.setReaderTwoPageSpread(spread)
-              }
-              onSelectVisualAnchor={(anchorId) =>
-                state.setActiveVisualAnchorId(anchorId)
-              }
-              onAddBookmark={(bm) => state.addVisualBookmark(bm)}
-              onRemoveBookmark={(bmId) => state.removeVisualBookmark(bmId)}
-              onJumpToBookmark={(bm) => state.jumpToVisualBookmark(bm.id)}
-              onSaveAnnotation={async (input) => {
-                await state.saveReaderAnnotation(input);
-              }}
-              onDeleteAnnotation={async (anchorId) => {
-                await state.deleteReaderAnnotation(anchorId);
-              }}
-              onApplyUserOcrCorrection={async (anchorId, userCorrectedText) => {
-                await state.applyReaderUserOcrCorrection(
-                  anchorId,
-                  userCorrectedText,
-                );
-              }}
-              onApplyMachineOcr={async (anchorId, machineOcrText) => {
-                await state.applyReaderMachineOcr(anchorId, machineOcrText);
-              }}
-              onExportCompanionNote={async (options) => {
-                await state.exportReaderCompanionNote(options);
-              }}
-              onCopyAnchorLink={async (uri) => {
-                await state.copyReaderAnchorLink(uri);
-              }}
-            />
-          ))}
+        {params.panel === "reader" && (
+          <ReaderSurface
+            state={state}
+            isFullscreen={floatingReaderFullscreenActive}
+            onToggleFullscreen={() => {
+              setFloatingReaderFullscreen((prev) => !prev);
+            }}
+          />
+        )}
         {params.panel === "evidence" && (
           <EvidenceInspector
             locale={state.locale}

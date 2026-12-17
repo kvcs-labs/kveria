@@ -64,6 +64,8 @@ export const IPC_CHANNELS = {
   windowToggleMaximize: "kveria:window:toggleMaximize",
   windowClose: "kveria:window:close",
   windowGetState: "kveria:window:getState",
+  windowSetFullscreen: "kveria:window:setFullscreen",
+  windowToggleFullscreen: "kveria:window:toggleFullscreen",
   agentStartRun: "kveria:agent:startRun",
   agentCancelRun: "kveria:agent:cancelRun",
   agentResolveApproval: "kveria:agent:resolveApproval",
