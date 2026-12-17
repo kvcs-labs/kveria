@@ -88,8 +88,15 @@ import {
   resolveActiveExtractionProvider,
   resolvePluginViewerTarget,
   type CommandPaletteActionItem,
+  type DroppedFileEntry,
   type VaultExplorerNode,
 } from "./workbench/index.ts";
+import {
+  DropImportStatusBanner,
+  ExternalDropOverlay,
+  dispatchDroppedFiles,
+  useExternalFileDrop,
+} from "./workbench/drop-import.tsx";
 
 /** Props accepted by `WorkbenchShell`. */
 export interface WorkbenchShellProps {
@@ -410,6 +417,23 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
   const t = createTranslator(state.locale);
   const uxT = getWorkbenchTranslations(state.locale);
   const edT = getEditorTranslations(state.locale);
+  const dropImportActions = {
+    importDroppedEntries: state.importDroppedEntries,
+    ingestDroppedFiles: state.ingestDroppedFiles,
+  };
+  const handleImportExternalFiles = (
+    files: readonly File[],
+  ): Promise<boolean> => dispatchDroppedFiles(dropImportActions, files);
+  const handleImportExternalPaths =
+    getKveriaBridge()?.importVaultDroppedItems !== undefined
+      ? (entries: readonly DroppedFileEntry[]) =>
+          state.importDroppedEntries(entries)
+      : undefined;
+  const dropImport = useExternalFileDrop({
+    onDropFiles: (files) => {
+      void handleImportExternalFiles(files);
+    },
+  });
 
   const [windowMaximized, setWindowMaximized] = useState(false);
   const [windowFullscreen, setWindowFullscreen] = useState(false);
@@ -1276,12 +1300,17 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
     <div
       data-testid="kveria-workbench-shell"
       data-reader-fullscreen={readerFullscreenActive ? "true" : "false"}
-      className="flex h-screen min-h-screen flex-col overflow-hidden"
+      onDragEnter={dropImport.handlers.onDragEnter}
+      onDragOver={dropImport.handlers.onDragOver}
+      onDragLeave={dropImport.handlers.onDragLeave}
+      onDrop={dropImport.handlers.onDrop}
+      className="relative flex h-screen min-h-screen flex-col overflow-hidden"
       style={{
         backgroundColor: "var(--surface-canvas)",
         color: "var(--text-primary)",
       }}
     >
+      {dropImport.active && <ExternalDropOverlay locale={state.locale} />}
       {/* ZONE 1: Frameless Titlebar + Unified Single Tab Strip + Window Controls */}
       {!readerFullscreenActive && (
         <header
@@ -1702,6 +1731,8 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                     });
                   }}
                   onIngestFiles={(files) => state.ingestDroppedFiles(files)}
+                  onImportExternalFiles={handleImportExternalFiles}
+                  onImportPaths={handleImportExternalPaths}
                   onCreateNote={(fileName, options) =>
                     state.createNewNote(fileName, undefined, undefined, options)
                   }
@@ -1783,6 +1814,12 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
 
         {/* ZONE 4: Main Borderless Workspace Canvas */}
         <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <DropImportStatusBanner
+            locale={state.locale}
+            notice={state.dropImportNotice}
+            error={state.dropImportError}
+            onDismiss={() => state.dismissDropImportStatus()}
+          />
           {readerFullscreenActive ? (
             <div
               data-testid="kveria-reader-fullscreen-surface"
@@ -2494,6 +2531,8 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                         onIngestFiles={(files) =>
                           state.ingestDroppedFiles(files)
                         }
+                        onImportExternalFiles={handleImportExternalFiles}
+                        onImportPaths={handleImportExternalPaths}
                         onCreateNote={(fileName, options) =>
                           state.createNewNote(
                             fileName,
@@ -3122,6 +3161,23 @@ export function FloatingWindowShell({
   params,
 }: FloatingWindowShellProps) {
   const uxT = getWorkbenchTranslations(state.locale);
+  const floatingDropImportActions = {
+    importDroppedEntries: state.importDroppedEntries,
+    ingestDroppedFiles: state.ingestDroppedFiles,
+  };
+  const handleFloatingImportExternalFiles = (
+    files: readonly File[],
+  ): Promise<boolean> => dispatchDroppedFiles(floatingDropImportActions, files);
+  const handleFloatingImportExternalPaths =
+    getKveriaBridge()?.importVaultDroppedItems !== undefined
+      ? (entries: readonly DroppedFileEntry[]) =>
+          state.importDroppedEntries(entries)
+      : undefined;
+  const floatingDropImport = useExternalFileDrop({
+    onDropFiles: (files) => {
+      void handleFloatingImportExternalFiles(files);
+    },
+  });
 
   const loadNotePathIntoBuffer = state.loadNotePathIntoBuffer;
   const floatingStateRef = useRef(state);
@@ -3353,12 +3409,19 @@ export function FloatingWindowShell({
       data-testid="kveria-detached-floating-shell"
       data-panel={params.panel}
       data-reader-fullscreen={floatingReaderFullscreenActive ? "true" : "false"}
-      className="flex min-h-screen flex-col"
+      onDragEnter={floatingDropImport.handlers.onDragEnter}
+      onDragOver={floatingDropImport.handlers.onDragOver}
+      onDragLeave={floatingDropImport.handlers.onDragLeave}
+      onDrop={floatingDropImport.handlers.onDrop}
+      className="relative flex min-h-screen flex-col"
       style={{
         backgroundColor: "var(--surface-canvas)",
         color: "var(--text-primary)",
       }}
     >
+      {floatingDropImport.active && (
+        <ExternalDropOverlay locale={state.locale} />
+      )}
       {!floatingReaderFullscreenActive && (
         <header className="kveria-titlebar justify-between">
           <div className="flex min-w-0 items-center gap-2">
@@ -3406,6 +3469,12 @@ export function FloatingWindowShell({
             : "flex min-h-0 flex-1 flex-col p-4"
         }
       >
+        <DropImportStatusBanner
+          locale={state.locale}
+          notice={state.dropImportNotice}
+          error={state.dropImportError}
+          onDismiss={() => state.dismissDropImportStatus()}
+        />
         {params.panel === "notes" &&
           floatingNotePath !== null &&
           floatingPluginResolution.mode !== "core-note" && (
@@ -3669,6 +3738,8 @@ export function FloatingWindowShell({
               });
             }}
             onIngestFiles={(files) => state.ingestDroppedFiles(files)}
+            onImportExternalFiles={handleFloatingImportExternalFiles}
+            onImportPaths={handleFloatingImportExternalPaths}
             onCreateNote={(fileName, options) =>
               state.createNewNote(fileName, undefined, undefined, options)
             }

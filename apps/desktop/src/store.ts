@@ -221,6 +221,11 @@ import {
   type VaultSearchTier,
 } from "./workbench/types.ts";
 import { inferExplorerKindFromName } from "./workbench/VaultExplorer.tsx";
+import {
+  buildDropImportSuccessMessage,
+  localizeDropImportBridgeError,
+  summarizeDropImportErrors,
+} from "./workbench/drop-import.tsx";
 import type { L1ExtractionBatchPlan } from "@kveria/retrieval";
 
 export { DEFAULT_WORKBENCH_DOCUMENT } from "./workbench/demo-data.ts";
@@ -314,6 +319,8 @@ export interface WorkbenchState {
   readonly noteDirty: boolean;
   readonly savingNote: boolean;
   readonly noteSaveNotice: string | null;
+  readonly dropImportNotice: string | null;
+  readonly dropImportError: string | null;
   readonly livePreviewEnabled: boolean;
   readonly cursorUtf8Offset: number;
   readonly activeCitationSpan: K5CitationSpan | null;
@@ -764,6 +771,11 @@ export interface WorkbenchState {
     options?: { readonly openInNewTab?: boolean },
   ) => void;
   ingestDroppedFiles: (files: readonly DroppedFileEntry[]) => void;
+  importDroppedEntries: (
+    entries: readonly DroppedFileEntry[],
+    options?: { readonly folderAccess?: SourceRefAccessMode },
+  ) => Promise<boolean>;
+  dismissDropImportStatus: () => void;
   updateAvatar: (avatar: ProfileAvatarConfig) => void;
   setExplorerViewMode: (mode: ExplorerViewMode) => void;
   updateItemCustomization: (
@@ -3989,6 +4001,8 @@ export function createWorkbenchStore(
       noteDirty: false,
       savingNote: false,
       noteSaveNotice: null,
+      dropImportNotice: null,
+      dropImportError: null,
       livePreviewEnabled: initial.livePreviewEnabled ?? true,
       cursorUtf8Offset: 0,
       activeCitationSpan: initial.activeCitationSpan ?? null,
@@ -4379,6 +4393,16 @@ export function createWorkbenchStore(
           ),
           vaultRestoreNotice: translateKnownBanner(
             state.vaultRestoreNotice,
+            state.locale,
+            nextLocale,
+          ),
+          dropImportNotice: translateKnownBanner(
+            state.dropImportNotice,
+            state.locale,
+            nextLocale,
+          ),
+          dropImportError: translateKnownBanner(
+            state.dropImportError,
             state.locale,
             nextLocale,
           ),
@@ -11291,6 +11315,148 @@ export function createWorkbenchStore(
         });
 
         void get().loadNotePathIntoBuffer(target.path);
+      },
+
+      importDroppedEntries: async (entries, options) => {
+        const state = get();
+        const t = getWorkbenchTranslations(state.locale);
+        if (entries.length === 0) {
+          return false;
+        }
+        if (state.activeVault === null) {
+          set({
+            dropImportNotice: null,
+            dropImportError: t.dropImportErrorNoVault,
+          });
+          return false;
+        }
+        const bridge = getKveriaBridge();
+        if (bridge?.importVaultDroppedItems === undefined) {
+          set({
+            dropImportNotice: null,
+            dropImportError: t.dropImportErrorFallback,
+          });
+          return false;
+        }
+        const pathEntries: Array<{
+          readonly path: string;
+          readonly name: string;
+        }> = [];
+        for (const entry of entries) {
+          const cleanPath = entry.path?.trim();
+          if (cleanPath !== undefined && cleanPath.length > 0) {
+            pathEntries.push({
+              path: cleanPath,
+              name: entry.name.trim(),
+            });
+          }
+        }
+        if (pathEntries.length === 0) {
+          set({
+            dropImportNotice: null,
+            dropImportError: t.dropImportErrorInvalid,
+          });
+          return false;
+        }
+
+        const activeNode =
+          state.activeExplorerNodeId !== null
+            ? findNodeInTree(state.explorerSources, state.activeExplorerNodeId)
+            : null;
+        const activeNoteNode =
+          state.activeNotePath !== null
+            ? findNodeByPathInTree(state.explorerSources, state.activeNotePath)
+            : null;
+        const resolvedActiveNode = activeNode ?? activeNoteNode;
+        const rawActivePath =
+          resolvedActiveNode?.path ?? state.activeNotePath ?? undefined;
+        const activePath =
+          rawActivePath !== undefined && isAbsoluteFilesystemPath(rawActivePath)
+            ? rawActivePath
+            : undefined;
+        const activeSourceRefId = resolvedActiveNode?.sourceRefId;
+        const viewKind: VaultCreationViewKindUi =
+          state.explorerViewMode === "clusters"
+            ? state.activeFileGroupId !== null
+              ? "file-group"
+              : "clusters"
+            : "tree";
+        const placement = state.activeVault.newFilePlacement ?? "active-folder";
+
+        try {
+          const res = await bridge.importVaultDroppedItems({
+            vaultId: state.activeVault.id,
+            items: pathEntries.map((entry) => ({
+              path: entry.path,
+              ...(entry.name.length > 0 ? { name: entry.name } : {}),
+            })),
+            ...(activePath !== undefined ? { activePath } : {}),
+            ...(activeSourceRefId !== undefined ? { activeSourceRefId } : {}),
+            viewKind,
+            placement,
+            folderAccess: options?.folderAccess ?? "read-write",
+          });
+
+          set({ activeVault: res.manifest });
+          const preferredPath =
+            res.imported[0]?.filePath ?? state.activeNotePath ?? undefined;
+          await syncVaultTreeFromBridge(bridge, res.manifest.id, preferredPath);
+
+          if (bridge.scanVaultTree === undefined && res.imported.length > 0) {
+            const vaultRootUri =
+              res.manifest.sources[0]?.rootUri ??
+              "$KVERIA_VAULT_PATH/quickstart";
+            const ingested = appendIngestedNodesToTree(
+              get().explorerSources,
+              vaultRootUri,
+              res.imported.map((item) => ({
+                name: item.fileName,
+                path: item.filePath,
+                isDirectory: false,
+              })),
+            );
+            set({
+              explorerSources: ingested.nextNodes,
+              ...(ingested.lastAddedId !== null
+                ? { activeExplorerNodeId: ingested.lastAddedId }
+                : {}),
+            });
+          }
+
+          const firstImported = res.imported[0];
+          if (firstImported !== undefined) {
+            const firstNode = findNodeByPathInTree(
+              get().explorerSources,
+              firstImported.filePath,
+            );
+            if (firstNode !== null) {
+              get().selectExplorerNode(firstNode.id);
+            }
+          }
+
+          const notice = buildDropImportSuccessMessage(
+            state.locale,
+            res.imported.length,
+            res.attached.length,
+          );
+          const error = summarizeDropImportErrors(state.locale, res.errors);
+          set({
+            dropImportNotice: notice,
+            dropImportError: error,
+            ...(res.errors.length === 0 ? { creationWarning: null } : {}),
+          });
+          return res.errors.length === 0;
+        } catch (err: unknown) {
+          set({
+            dropImportNotice: null,
+            dropImportError: localizeDropImportBridgeError(err, state.locale),
+          });
+          return false;
+        }
+      },
+
+      dismissDropImportStatus: () => {
+        set({ dropImportNotice: null, dropImportError: null });
       },
 
       ingestDroppedFiles: (files) => {

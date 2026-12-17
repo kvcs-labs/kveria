@@ -10,6 +10,7 @@ export const IPC_CHANNELS = {
   vaultGetMountStatus: "kveria:vault:getMountStatus",
   vaultSetMountOverride: "kveria:vault:setMountOverride",
   vaultAttachSource: "kveria:vault:attachSource",
+  vaultImportDroppedItems: "kveria:vault:importDroppedItems",
   vaultDetachSource: "kveria:vault:detachSource",
   vaultUpdateSettings: "kveria:vault:updateSettings",
   vaultRenameItem: "kveria:vault:renameItem",

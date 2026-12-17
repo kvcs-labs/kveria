@@ -139,6 +139,7 @@ import {
   type SourceRefWatcherStatus,
   type VaultDatabase,
   type VaultTargetErrorCode,
+  type VaultTargetFallbackReason,
   type VisualAnchorRecord,
 } from "@kveria/storage";
 import {
@@ -162,6 +163,8 @@ import {
   IPC_CHANNELS,
   IPC_EVENT_CHANNELS,
   IpcProtocolError,
+  MAX_DROPPED_IMPORT_FILE_BYTES,
+  MAX_DROPPED_IMPORT_TOTAL_BYTES,
   MAX_NOTE_CONTENT_BYTES,
   MAX_PLUGIN_VIEWER_FILE_BYTES,
   validateAgentCancelRunRequest,
@@ -220,6 +223,7 @@ import {
   validateVaultRelocateSourceRequest,
   validateVaultAttachSourceRequest,
   validateVaultDetachSourceRequest,
+  validateVaultImportDroppedItemsRequest,
   validateVaultUpdateSettingsRequest,
   validateVaultRenameItemRequest,
   validateVaultTrashItemRequest,
@@ -277,6 +281,7 @@ import {
   type RelocateVaultSourceResult,
   type VaultAnnotationMutationResult,
   type VaultAttachSourceResult,
+  type VaultAttachedFolderItem,
   type VaultCreateFolderResult,
   type VaultCreateNoteResult,
   type VaultCreateResult,
@@ -289,6 +294,10 @@ import {
   type VaultFindUnusedAttachmentsResult,
   type VaultGetMountStatusResult,
   type VaultGrepResponse,
+  type VaultImportDroppedItemError,
+  type VaultImportDroppedItemErrorCode,
+  type VaultImportDroppedItemsResult,
+  type VaultImportedFileItem,
   type VaultMountStatusReport,
   type VaultMoveItemResult,
   type VaultOpenResult,
@@ -4225,6 +4234,427 @@ export function createKveriaMainHost(
     };
   };
 
+  const handleVaultImportDroppedItems = async (
+    event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<VaultImportDroppedItemsResult> => {
+    const channel = IPC_CHANNELS.vaultImportDroppedItems;
+    const req = validateVaultImportDroppedItemsRequest(payload);
+    const { manifest, roots } = resolveActiveVaultAndRoots(
+      req.vaultId,
+      channel,
+    );
+    const vaultBaseDir = resolveManifestBaseDir(manifest);
+    let currentManifest = manifest;
+    let currentManifestPath =
+      activeVaultManifest !== null &&
+      activeVaultManifest.id === manifest.id &&
+      activeVaultPath !== null
+        ? activeVaultPath
+        : store.resolveVaultManifestPath(manifest.id);
+
+    const imported: VaultImportedFileItem[] = [];
+    const attached: VaultAttachedFolderItem[] = [];
+    const errors: VaultImportDroppedItemError[] = [];
+
+    interface FileCandidate {
+      readonly sourcePath: string;
+      readonly originalName: string;
+      readonly fileName: string;
+      readonly byteSize: number;
+    }
+    const fileCandidates: FileCandidate[] = [];
+    const folderPaths: Array<{
+      readonly sourcePath: string;
+      readonly name: string;
+    }> = [];
+
+    const pushError = (
+      sourcePath: string | undefined,
+      name: string | undefined,
+      code: VaultImportDroppedItemErrorCode,
+      message: string,
+    ): void => {
+      errors.push({
+        ...(sourcePath !== undefined ? { path: sourcePath } : {}),
+        ...(name !== undefined ? { name } : {}),
+        code,
+        message,
+      });
+    };
+
+    const classifySourceError = (
+      sourcePath: string,
+      name: string,
+      error: unknown,
+    ): void => {
+      if (error instanceof VaultTargetError) {
+        if (error.code === "SOURCE_READ_ONLY") {
+          throw mapVaultTargetErrorToIpc(error, channel);
+        }
+        if (error.code === "INVALID_FILENAME") {
+          pushError(sourcePath, name, "INVALID_PATH", error.message);
+          return;
+        }
+      }
+      if (error instanceof IpcProtocolError) {
+        if (
+          error.code === "SOURCE_READ_ONLY" ||
+          error.code === "VAULT_SCOPE_VIOLATION" ||
+          error.code === "VAULT_NOT_FOUND"
+        ) {
+          throw error;
+        }
+        pushError(sourcePath, name, "FAILED", error.message);
+        return;
+      }
+      const nodeCode =
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        typeof (error as { readonly code?: unknown }).code === "string"
+          ? (error as { readonly code: string }).code
+          : "";
+      if (nodeCode === "ENOENT" || nodeCode === "ENOTDIR") {
+        pushError(sourcePath, name, "NOT_FOUND", "Dropped item not found.");
+        return;
+      }
+      if (
+        nodeCode === "EACCES" ||
+        nodeCode === "EPERM" ||
+        nodeCode === "EISDIR" ||
+        nodeCode === "ELOOP"
+      ) {
+        pushError(
+          sourcePath,
+          name,
+          "UNREADABLE",
+          "Dropped item is unreadable.",
+        );
+        return;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      pushError(sourcePath, name, "FAILED", message);
+    };
+
+    // Classify every dropped path using lstat so symlinks and special files never pass.
+    for (const item of req.items) {
+      const sourcePath = resolve(item.path);
+      const fallbackName = basename(sourcePath) || item.name || sourcePath;
+      let stat: ReturnType<typeof lstatSync>;
+      try {
+        stat = lstatSync(sourcePath);
+      } catch {
+        pushError(
+          sourcePath,
+          item.name ?? fallbackName,
+          "NOT_FOUND",
+          "Dropped item not found.",
+        );
+        continue;
+      }
+      if (stat.isSymbolicLink()) {
+        pushError(
+          sourcePath,
+          item.name ?? fallbackName,
+          "UNSUPPORTED_TYPE",
+          "Symbolic link dropped items are rejected.",
+        );
+        continue;
+      }
+      if (stat.isDirectory()) {
+        folderPaths.push({
+          sourcePath,
+          name: item.name ?? fallbackName,
+        });
+        continue;
+      }
+      if (!stat.isFile()) {
+        pushError(
+          sourcePath,
+          item.name ?? fallbackName,
+          "UNSUPPORTED_TYPE",
+          "Only regular files and folders can be imported.",
+        );
+        continue;
+      }
+      let safeFileName: string;
+      try {
+        safeFileName = validateSafeVaultSegmentName(
+          basename(sourcePath),
+          "fileName",
+        );
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : String(error);
+        pushError(
+          sourcePath,
+          item.name ?? fallbackName,
+          "INVALID_PATH",
+          message,
+        );
+        continue;
+      }
+      if (stat.size > MAX_DROPPED_IMPORT_FILE_BYTES) {
+        pushError(
+          sourcePath,
+          item.name ?? safeFileName,
+          "FILE_TOO_LARGE",
+          `Dropped file exceeds the ${MAX_DROPPED_IMPORT_FILE_BYTES}-byte size limit.`,
+        );
+        continue;
+      }
+      fileCandidates.push({
+        sourcePath,
+        originalName: item.name ?? basename(sourcePath),
+        fileName: safeFileName,
+        byteSize: stat.size,
+      });
+    }
+
+    const totalCandidateBytes = fileCandidates.reduce(
+      (sum, candidate) => sum + candidate.byteSize,
+      0,
+    );
+    let fellBackToDefault = false;
+    let fallbackReason: VaultTargetFallbackReason | undefined;
+    if (
+      fileCandidates.length > 0 &&
+      totalCandidateBytes > MAX_DROPPED_IMPORT_TOTAL_BYTES
+    ) {
+      for (const candidate of fileCandidates) {
+        pushError(
+          candidate.sourcePath,
+          candidate.originalName,
+          "LIMIT_EXCEEDED",
+          `Dropped batch exceeds the ${MAX_DROPPED_IMPORT_TOTAL_BYTES}-byte total limit.`,
+        );
+      }
+      fileCandidates.length = 0;
+    }
+
+    if (fileCandidates.length > 0) {
+      let target: ReturnType<typeof resolveVaultCreationTarget>;
+      try {
+        target = resolveVaultCreationTarget({
+          manifest,
+          vaultBaseDir,
+          env,
+          ...(req.parentDir !== undefined ? { parentDir: req.parentDir } : {}),
+          ...(req.sourceRefId !== undefined
+            ? { sourceRefId: req.sourceRefId }
+            : {}),
+          ...(req.activePath !== undefined
+            ? { activePath: req.activePath }
+            : {}),
+          ...(req.activeSourceRefId !== undefined
+            ? { activeSourceRefId: req.activeSourceRefId }
+            : {}),
+          ...(req.viewKind !== undefined ? { viewKind: req.viewKind } : {}),
+          ...(req.placement !== undefined ? { placement: req.placement } : {}),
+        });
+        assertSourceRefWritable(target.sourceRef, "import dropped file");
+      } catch (error: unknown) {
+        throw mapVaultTargetErrorToIpc(error, channel);
+      }
+      fellBackToDefault = target.fellBackToDefault;
+      if (target.fellBackToDefault) {
+        fallbackReason = target.reason;
+      }
+
+      for (const candidate of fileCandidates) {
+        try {
+          const freshStat = lstatSync(candidate.sourcePath);
+          if (freshStat.isSymbolicLink() || !freshStat.isFile()) {
+            pushError(
+              candidate.sourcePath,
+              candidate.originalName,
+              "UNSUPPORTED_TYPE",
+              "Dropped item is no longer a regular file.",
+            );
+            continue;
+          }
+          if (freshStat.size > MAX_DROPPED_IMPORT_FILE_BYTES) {
+            pushError(
+              candidate.sourcePath,
+              candidate.originalName,
+              "FILE_TOO_LARGE",
+              `Dropped file exceeds the ${MAX_DROPPED_IMPORT_FILE_BYTES}-byte size limit.`,
+            );
+            continue;
+          }
+          const allocated = allocateNonCollidingFileName({
+            targetDir: target.dirPath,
+            desiredName: candidate.fileName,
+            relativeDir: target.relativeDir,
+            sourceRefId: target.sourceRefId,
+          });
+          const targetFile = join(target.dirPath, allocated.fileName);
+          const { canonicalPath, root } = resolveWritablePathInsideVault(
+            targetFile,
+            roots,
+            channel,
+            false,
+          );
+          try {
+            assertSourceRefWritable(root.sourceRef, "import dropped file");
+          } catch (error: unknown) {
+            throw mapVaultTargetErrorToIpc(error, channel);
+          }
+          const relPosix = relative(root.canonicalRoot, canonicalPath)
+            .replace(/\\/g, "/")
+            .normalize("NFC");
+          const visibility = checkCreatedPathGlobVisibility(
+            root.sourceRef,
+            relPosix,
+          );
+
+          // Hash the source with bounded chunk reads before copying so watcher self-write
+          // suppression is registered prior to the atomic binary-preserving copy.
+          const sourceFd = openSync(candidate.sourcePath, "r");
+          let byteSize = 0;
+          let sha256: string;
+          try {
+            const fdStat = fstatSync(sourceFd);
+            if (!fdStat.isFile()) {
+              throw new IpcProtocolError(
+                "INVALID_PAYLOAD",
+                "Dropped item is not a regular file.",
+                channel,
+              );
+            }
+            if (fdStat.size > MAX_DROPPED_IMPORT_FILE_BYTES) {
+              throw new IpcProtocolError(
+                "FILE_TOO_LARGE",
+                `Dropped file exceeds the ${MAX_DROPPED_IMPORT_FILE_BYTES}-byte size limit.`,
+                channel,
+              );
+            }
+            const hash = createHash("sha256");
+            const chunk = Buffer.allocUnsafe(64 * 1024);
+            while (true) {
+              const bytesRead = readSync(
+                sourceFd,
+                chunk,
+                0,
+                chunk.byteLength,
+                null,
+              );
+              if (bytesRead <= 0) {
+                break;
+              }
+              hash.update(chunk.subarray(0, bytesRead));
+              byteSize += bytesRead;
+            }
+            sha256 = hash.digest("hex");
+          } finally {
+            closeSync(sourceFd);
+          }
+          mkdirSync(dirname(canonicalPath), { recursive: true });
+          watcherManager.recordSelfWrite(canonicalPath, sha256);
+          copyFileSync(
+            candidate.sourcePath,
+            canonicalPath,
+            fsConstants.COPYFILE_EXCL,
+          );
+          imported.push({
+            kind: "file",
+            sourcePath: candidate.sourcePath,
+            originalName: candidate.originalName,
+            fileName: allocated.fileName,
+            filePath: canonicalPath,
+            sourceRefId: root.sourceRef.id,
+            relativePath: relPosix,
+            byteSize,
+            sha256,
+            collided: allocated.collided,
+            hiddenByGlob: visibility.hiddenByGlob,
+            ...(visibility.warningMessage !== undefined
+              ? { globWarning: visibility.warningMessage }
+              : {}),
+          });
+        } catch (error: unknown) {
+          if (
+            error instanceof IpcProtocolError &&
+            (error.code === "FILE_TOO_LARGE" ||
+              error.code === "SOURCE_READ_ONLY" ||
+              error.code === "VAULT_SCOPE_VIOLATION")
+          ) {
+            if (error.code === "FILE_TOO_LARGE") {
+              pushError(
+                candidate.sourcePath,
+                candidate.originalName,
+                "FILE_TOO_LARGE",
+                error.message,
+              );
+              continue;
+            }
+            throw error;
+          }
+          classifySourceError(
+            candidate.sourcePath,
+            candidate.originalName,
+            error,
+          );
+        }
+      }
+
+      if (imported.length > 0) {
+        await reconcileActiveVault(manifest);
+      }
+    }
+
+    for (const folder of folderPaths) {
+      try {
+        const res = await handleVaultAttachSource(event, {
+          ...(req.vaultId !== undefined ? { vaultId: req.vaultId } : {}),
+          rootUri: folder.sourcePath,
+          label: folder.name || basename(folder.sourcePath) || "external",
+          access: req.folderAccess ?? "read-write",
+        });
+        currentManifest = res.manifest;
+        currentManifestPath = res.manifestPath;
+        attached.push({
+          kind: "folder",
+          sourcePath: folder.sourcePath,
+          source: res.source,
+        });
+      } catch (error: unknown) {
+        if (error instanceof IpcProtocolError) {
+          if (
+            error.code === "SOURCE_READ_ONLY" ||
+            error.code === "VAULT_SCOPE_VIOLATION" ||
+            error.code === "VAULT_NOT_FOUND"
+          ) {
+            throw error;
+          }
+        }
+        classifySourceError(folder.sourcePath, folder.name, error);
+      }
+    }
+
+    if (attached.length > 0 && activeVaultManifest !== null) {
+      currentManifest = activeVaultManifest;
+      if (activeVaultPath !== null) {
+        currentManifestPath = activeVaultPath;
+      }
+    }
+
+    return {
+      vaultId: currentManifest.id,
+      manifest: currentManifest,
+      manifestPath: currentManifestPath,
+      imported,
+      attached,
+      errors,
+      ...(fellBackToDefault
+        ? {
+            fellBackToDefault: true,
+            ...(fallbackReason !== undefined ? { fallbackReason } : {}),
+          }
+        : {}),
+    };
+  };
+
   const resolveExistingNonRootVaultItem = (
     itemPath: string,
     roots: readonly ScopedVaultRoot[],
@@ -7528,6 +7958,7 @@ export function createKveriaMainHost(
     [IPC_CHANNELS.vaultGetMountStatus]: handleVaultGetMountStatus,
     [IPC_CHANNELS.vaultSetMountOverride]: handleVaultSetMountOverride,
     [IPC_CHANNELS.vaultAttachSource]: handleVaultAttachSource,
+    [IPC_CHANNELS.vaultImportDroppedItems]: handleVaultImportDroppedItems,
     [IPC_CHANNELS.vaultDetachSource]: handleVaultDetachSource,
     [IPC_CHANNELS.vaultUpdateSettings]: handleVaultUpdateSettings,
     [IPC_CHANNELS.vaultRenameItem]: handleVaultRenameItem,

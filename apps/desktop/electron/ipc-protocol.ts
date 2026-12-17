@@ -573,6 +573,88 @@ export interface VaultAttachSourceResult {
   readonly homeSourceCreated?: boolean;
 }
 
+/** Maximum number of dropped filesystem entries accepted in one import batch. */
+export const MAX_DROPPED_IMPORT_ITEMS = 64;
+
+/** Maximum byte size accepted for a single imported dropped file (256 MiB). */
+export const MAX_DROPPED_IMPORT_FILE_BYTES = 256 * 1024 * 1024;
+
+/** Maximum aggregate byte size accepted for one dropped file import batch (512 MiB). */
+export const MAX_DROPPED_IMPORT_TOTAL_BYTES = 512 * 1024 * 1024;
+
+/** One absolute filesystem path dropped from the OS file manager. */
+export interface VaultImportDroppedItemInput {
+  readonly path: string;
+  readonly name?: string;
+}
+
+/** Request payload accepted by `kveria:vault:importDroppedItems`. */
+export interface VaultImportDroppedItemsRequest {
+  readonly vaultId?: string;
+  readonly items: readonly VaultImportDroppedItemInput[];
+  readonly parentDir?: string;
+  readonly sourceRefId?: string;
+  readonly activePath?: string;
+  readonly activeSourceRefId?: string;
+  readonly viewKind?: VaultCreationViewKind;
+  readonly placement?: VaultNewFilePlacement;
+  readonly folderAccess?: SourceRefAccessMode;
+}
+
+/** Machine-readable per-item failures returned by dropped-item import. */
+export type VaultImportDroppedItemErrorCode =
+  | "INVALID_PATH"
+  | "NOT_FOUND"
+  | "UNREADABLE"
+  | "UNSUPPORTED_TYPE"
+  | "FILE_TOO_LARGE"
+  | "LIMIT_EXCEEDED"
+  | "READ_ONLY"
+  | "FAILED";
+
+/** Structured metadata for one regular file copied into the active Vault. */
+export interface VaultImportedFileItem {
+  readonly kind: "file";
+  readonly sourcePath: string;
+  readonly originalName: string;
+  readonly fileName: string;
+  readonly filePath: string;
+  readonly sourceRefId: string;
+  readonly relativePath: string;
+  readonly byteSize: number;
+  readonly sha256: string;
+  readonly collided: boolean;
+  readonly hiddenByGlob?: boolean;
+  readonly globWarning?: string;
+}
+
+/** Structured metadata for one folder attached as an external SourceRef. */
+export interface VaultAttachedFolderItem {
+  readonly kind: "folder";
+  readonly sourcePath: string;
+  readonly source: SourceRef;
+}
+
+/** Structured per-item error returned by `kveria:vault:importDroppedItems`. */
+export interface VaultImportDroppedItemError {
+  readonly path?: string;
+  readonly name?: string;
+  readonly code: VaultImportDroppedItemErrorCode;
+  readonly message: string;
+}
+
+/** Response returned by `kveria:vault:importDroppedItems`. */
+export interface VaultImportDroppedItemsResult {
+  readonly vaultId: string;
+  readonly manifest: VaultManifest;
+  readonly manifestPath: string;
+  readonly imported: readonly VaultImportedFileItem[];
+  readonly attached: readonly VaultAttachedFolderItem[];
+  readonly errors: readonly VaultImportDroppedItemError[];
+  readonly fellBackToDefault?: boolean;
+  readonly fallbackReason?: VaultTargetFallbackReason;
+}
+
 /** Request payload accepted by `kveria:vault:updateSettings`. */
 export interface VaultUpdateSettingsRequest {
   readonly vaultId?: string;
@@ -4485,6 +4567,120 @@ export function validateVaultAttachSourceRequest(
     access: accessRaw,
     ...(includeGlobs !== undefined ? { includeGlobs } : {}),
     ...(excludeGlobs !== undefined ? { excludeGlobs } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:importDroppedItems`, enforcing bounded
+ * batch count, absolute traversal-free paths without control/NUL bytes, and
+ * optional destination/folder-access fields.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultImportDroppedItemsRequest`.
+ * @throws {IpcProtocolError} If items are empty/oversized or any path/field is invalid.
+ */
+export function validateVaultImportDroppedItemsRequest(
+  payload: unknown,
+): VaultImportDroppedItemsRequest {
+  const channel = IPC_CHANNELS.vaultImportDroppedItems;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const rawItemsValue: unknown = record.items;
+  if (!Array.isArray(rawItemsValue) || rawItemsValue.length === 0) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "items must be a non-empty array of dropped filesystem entries.",
+      channel,
+    );
+  }
+  const rawItems: readonly unknown[] = rawItemsValue;
+  if (rawItems.length > MAX_DROPPED_IMPORT_ITEMS) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `items must contain at most ${MAX_DROPPED_IMPORT_ITEMS} entries.`,
+      channel,
+    );
+  }
+  const items: VaultImportDroppedItemInput[] = [];
+  for (let i = 0; i < rawItems.length; i += 1) {
+    const item = rawItems[i];
+    if (typeof item !== "object" || item === null || Array.isArray(item)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `items[${i}] must be an object.`,
+        channel,
+      );
+    }
+    const itemRecord = assertPlainObject(item, channel);
+    const itemPath = requireNonEmptyString(itemRecord, "path", channel);
+    if (!isAbsolute(itemPath)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `items[${i}].path must be an absolute path: "${itemPath}".`,
+        channel,
+      );
+    }
+    if (hasParentTraversalSegment(itemPath)) {
+      throw new IpcProtocolError(
+        "VAULT_SCOPE_VIOLATION",
+        `items[${i}].path must not contain '..' traversal segments: "${itemPath}".`,
+        channel,
+      );
+    }
+    const name = optionalNonEmptyString(itemRecord, "name", channel);
+    if (name !== undefined && name.length > 512) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `items[${i}].name must not exceed 512 characters.`,
+        channel,
+      );
+    }
+    items.push({
+      path: itemPath,
+      ...(name !== undefined ? { name } : {}),
+    });
+  }
+  const parentDir = optionalConfinedAbsolutePath(record, "parentDir", channel);
+  const sourceRefId =
+    record.sourceRefId !== undefined
+      ? requireSourceRefId(record, "sourceRefId", channel)
+      : undefined;
+  const activePath = optionalConfinedAbsolutePath(
+    record,
+    "activePath",
+    channel,
+  );
+  const activeSourceRefId =
+    record.activeSourceRefId !== undefined
+      ? requireSourceRefId(record, "activeSourceRefId", channel)
+      : undefined;
+  const viewKind = optionalCreationViewKind(record, channel);
+  const placement = optionalVaultPlacement(record, "placement", channel);
+  let folderAccess: SourceRefAccessMode | undefined;
+  if (record.folderAccess !== undefined) {
+    const rawAccess = requireNonEmptyString(record, "folderAccess", channel);
+    if (rawAccess !== "read-write" && rawAccess !== "read-only") {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `folderAccess must be "read-write" or "read-only", received "${rawAccess}".`,
+        channel,
+      );
+    }
+    folderAccess = rawAccess;
+  }
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    items,
+    ...(parentDir !== undefined ? { parentDir } : {}),
+    ...(sourceRefId !== undefined ? { sourceRefId } : {}),
+    ...(activePath !== undefined ? { activePath } : {}),
+    ...(activeSourceRefId !== undefined ? { activeSourceRefId } : {}),
+    ...(viewKind !== undefined ? { viewKind } : {}),
+    ...(placement !== undefined ? { placement } : {}),
+    ...(folderAccess !== undefined ? { folderAccess } : {}),
   };
 }
 

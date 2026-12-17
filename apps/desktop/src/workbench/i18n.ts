@@ -873,6 +873,19 @@ export interface WorkbenchTranslationCatalog {
   readonly workbenchRecentVaultsTitle: string;
   readonly workbenchOpenRecentVaultLabel: string;
   readonly explorerDropOverlayTitle: string;
+  readonly dropOverlayTitle: string;
+  readonly dropOverlayHint: string;
+  readonly dropImportSuccessFiles: string;
+  readonly dropImportSuccessFolders: string;
+  readonly dropImportSuccessMixed: string;
+  readonly dropImportErrorNoVault: string;
+  readonly dropImportErrorReadOnly: string;
+  readonly dropImportErrorTooLarge: string;
+  readonly dropImportErrorInvalid: string;
+  readonly dropImportErrorUnsupported: string;
+  readonly dropImportErrorNotFound: string;
+  readonly dropImportErrorFallback: string;
+  readonly dropImportStatusRegionLabel: string;
   readonly explorerLinkPathButton: string;
   readonly statusBarLabel: string;
   readonly statusVaultReady: string;
@@ -1956,6 +1969,27 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     workbenchRecentVaultsTitle: "Recent Vaults",
     workbenchOpenRecentVaultLabel: "Open recent Vault: {vaultId}",
     explorerDropOverlayTitle: "Drop files or folders to reference",
+    dropOverlayTitle: "Drop files or folders into the active Vault",
+    dropOverlayHint:
+      "Files are copied into a writable Vault folder; folders are attached as Vault sources in place.",
+    dropImportSuccessFiles: "Imported {count} file(s) into the Vault.",
+    dropImportSuccessFolders: "Attached {count} folder(s) as Vault sources.",
+    dropImportSuccessMixed:
+      "Imported {files} file(s) and attached {folders} folder(s).",
+    dropImportErrorNoVault: "Open or create a Vault before dropping files.",
+    dropImportErrorReadOnly:
+      "The active Vault has no writable folder that can receive imported files.",
+    dropImportErrorTooLarge:
+      "One or more dropped files exceed the import size limit.",
+    dropImportErrorInvalid:
+      "One or more dropped items have an invalid or unsafe path.",
+    dropImportErrorUnsupported:
+      "Only regular files and folders can be imported; symbolic links and special files are rejected.",
+    dropImportErrorNotFound:
+      "One or more dropped items could not be found or read.",
+    dropImportErrorFallback:
+      "Could not import the dropped items. Check the Vault sources and try again.",
+    dropImportStatusRegionLabel: "Vault drop import status",
     explorerLinkPathButton: "Link Path",
     statusBarLabel: "Workspace status bar",
     statusVaultReady: "Vault Ready",
@@ -3002,6 +3036,22 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     workbenchRecentVaultsTitle: "最近打开的 Vault",
     workbenchOpenRecentVaultLabel: "打开最近的 Vault：{vaultId}",
     explorerDropOverlayTitle: "拖放文件或文件夹以关联到 Vault",
+    dropOverlayTitle: "将文件或文件夹拖放到当前 Vault",
+    dropOverlayHint:
+      "文件会复制到可写的 Vault 文件夹中；文件夹将就地附加为 Vault 源。",
+    dropImportSuccessFiles: "已导入 {count} 个文件到 Vault。",
+    dropImportSuccessFolders: "已将 {count} 个文件夹附加为 Vault 源。",
+    dropImportSuccessMixed:
+      "已导入 {files} 个文件，并附加 {folders} 个文件夹。",
+    dropImportErrorNoVault: "请先打开或创建 Vault，再拖放文件。",
+    dropImportErrorReadOnly: "当前 Vault 没有可写入的文件夹来接收导入的文件。",
+    dropImportErrorTooLarge: "一个或多个拖放文件超过了导入大小限制。",
+    dropImportErrorInvalid: "一个或多个拖放项目的路径无效或不安全。",
+    dropImportErrorUnsupported:
+      "仅支持导入常规文件和文件夹；符号链接和特殊文件会被拒绝。",
+    dropImportErrorNotFound: "一个或多个拖放项目无法找到或读取。",
+    dropImportErrorFallback: "无法导入拖放的项目，请检查 Vault 源后重试。",
+    dropImportStatusRegionLabel: "Vault 拖放导入状态",
     explorerLinkPathButton: "链接路径",
     statusBarLabel: "工作区状态栏",
     statusVaultReady: "Vault 就绪",

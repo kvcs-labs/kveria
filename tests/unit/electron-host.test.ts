@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import * as nodeFs from "node:fs";
 import {
@@ -42,6 +43,7 @@ import {
   IPC_CHANNELS,
   IpcProtocolError,
   launchElectronApp,
+  MAX_DROPPED_IMPORT_FILE_BYTES,
   MAX_NOTE_CONTENT_BYTES,
   MAX_PLUGIN_VIEWER_FILE_BYTES,
   parseJsoncContent,
@@ -59,6 +61,7 @@ import {
   type IpcMainLike,
   type IpcRendererLike,
   type KveriaPreloadApi,
+  type WebUtilsLike,
 } from "../../apps/desktop/electron/index.ts";
 
 const TEXT_ENCODER = new TextEncoder();
@@ -685,10 +688,12 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       "getActivePluginContributions",
       "getAgentSessionHistory",
       "getGpuStatus",
+      "getPathForFile",
       "getProfile",
       "getVaultMountStatus",
       "getWindowState",
       "grantPluginCapabilities",
+      "importVaultDroppedItems",
       "inspectContextSession",
       "inspectContextSnapshot",
       "installLocalPlugin",
@@ -2392,6 +2397,225 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
     });
     expect(updatedSettings.manifest.newFilePlacement).toBe("always-default");
 
+    host.dispose();
+  });
+
+  test("KVR-0088 dropped item import copies binary files collision-safely, attaches folders, rejects unsafe paths/limits, and guards sender origin", async () => {
+    const tempDir = makeTempDir();
+    const env = makeIsolatedEnv(tempDir);
+    const host = createKveriaMainHost({
+      env,
+      nowIso: () => "2026-12-17T10:00:00.000Z",
+    });
+    const { ipcMain, ipcRenderer } = createInMemoryIpcPair();
+    registerIpcHandlers(ipcMain, host);
+    const pathByFile = new Map<File, string>();
+    const webUtils: WebUtilsLike = {
+      getPathForFile(file: File): string {
+        const resolved = pathByFile.get(file);
+        if (resolved === undefined) {
+          throw new Error("Synthetic file has no host path.");
+        }
+        return resolved;
+      },
+    };
+    const api = createKveriaPreloadApi(ipcRenderer, webUtils);
+    expect(api.getPathForFile({} as File)).toBeNull();
+    expect(
+      createKveriaPreloadApi(ipcRenderer).getPathForFile({} as File),
+    ).toBeNull();
+
+    await api.completeOnboarding({
+      locale: "en",
+      theme: "dark",
+      createQuickstart: false,
+      createdAt: "2026-12-17T10:00:00.000Z",
+    });
+    const vaultDir = join(tempDir, "import-vault");
+    await api.createVault({
+      name: "Import Vault",
+      rootPath: vaultDir,
+      initialNoteName: "index",
+      initialNoteContent: "# Index\n",
+      createdAt: "2026-12-17T10:00:00.000Z",
+    });
+
+    const sourceDir = join(tempDir, "incoming");
+    mkdirSync(sourceDir, { recursive: true });
+    const binaryBytes = Buffer.from([
+      0x00, 0xff, 0x10, 0x42, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ]);
+    const binarySource = join(sourceDir, "photo.png");
+    writeFileSync(binarySource, binaryBytes);
+    const noteSource = join(sourceDir, "meeting-notes.md");
+    writeFileSync(noteSource, "# Notes\n\nImported from drop.\n", "utf8");
+    const folderSource = join(sourceDir, "reading-list");
+    mkdirSync(folderSource);
+    writeFileSync(join(folderSource, "book.md"), "# Book\n", "utf8");
+
+    const fakeFile = { name: "meeting-notes.md" } as unknown as File;
+    pathByFile.set(fakeFile, noteSource);
+    expect(api.getPathForFile(fakeFile)).toBe(noteSource);
+
+    // Binary bytes are preserved, target SourceRef is writable, and watcher self-write is recorded.
+    const binaryRes = await api.importVaultDroppedItems({
+      items: [{ path: binarySource, name: "photo.png" }],
+    });
+    expect(binaryRes.errors).toEqual([]);
+    expect(binaryRes.imported).toHaveLength(1);
+    const importedBinary = binaryRes.imported[0]!;
+    expect(readFileSync(importedBinary.filePath).equals(binaryBytes)).toBe(
+      true,
+    );
+    expect(importedBinary.byteSize).toBe(binaryBytes.byteLength);
+    expect(typeof importedBinary.hiddenByGlob).toBe("boolean");
+    expect(
+      host.watcherManager.hasSelfWrite(
+        importedBinary.filePath,
+        importedBinary.sha256,
+      ),
+    ).toBe(true);
+
+    // Same filename collides safely with an auto-incremented filename and never overwrites.
+    const noteRes1 = await api.importVaultDroppedItems({
+      items: [{ path: noteSource }],
+    });
+    const noteRes2 = await api.importVaultDroppedItems({
+      items: [{ path: noteSource }],
+    });
+    expect(noteRes1.imported[0]?.fileName).toBe("meeting-notes.md");
+    expect(noteRes2.imported[0]?.fileName).toBe("meeting-notes 1.md");
+    expect(noteRes2.imported[0]?.collided).toBe(true);
+    expect(readFileSync(noteRes1.imported[0]!.filePath, "utf8")).toContain(
+      "Imported from drop.",
+    );
+    expect(readFileSync(noteRes2.imported[0]!.filePath, "utf8")).toContain(
+      "Imported from drop.",
+    );
+
+    // Dropped folders are attached in place as external SourceRefs with default read-write access.
+    const folderRes = await api.importVaultDroppedItems({
+      items: [{ path: folderSource }],
+    });
+    expect(folderRes.errors).toEqual([]);
+    expect(folderRes.attached).toHaveLength(1);
+    expect(folderRes.attached[0]?.source.label).toBe("reading-list");
+    expect(folderRes.attached[0]?.source.access).toBe("read-write");
+    expect(folderRes.attached[0]?.source.rootUri).toBe(folderSource);
+    expect(
+      folderRes.manifest.sources.some(
+        (src) => src.id === folderRes.attached[0]?.source.id,
+      ),
+    ).toBe(true);
+    expect(existsSync(join(folderSource, "book.md"))).toBe(true);
+    const duplicateFolderRes = await api.importVaultDroppedItems({
+      items: [{ path: folderSource }],
+      folderAccess: "read-only",
+    });
+    expect(duplicateFolderRes.attached[0]?.source.id).not.toBe(
+      folderRes.attached[0]?.source.id,
+    );
+    expect(duplicateFolderRes.attached[0]?.source.access).toBe("read-only");
+
+    // Explicit read-only SourceRef target fails closed.
+    const roDir = join(tempDir, "read-only-folder");
+    mkdirSync(roDir);
+    writeFileSync(join(roDir, "spec.md"), "# Spec\n", "utf8");
+    const roAttached = await api.attachVaultSource({
+      rootUri: roDir,
+      access: "read-only",
+      label: "Read Only",
+    });
+    await expectProtocolError(
+      api.importVaultDroppedItems({
+        items: [{ path: noteSource }],
+        sourceRefId: roAttached.source.id,
+      }),
+      "SOURCE_READ_ONLY",
+    );
+
+    // Invalid payloads, traversal, relative paths, NUL bytes, and batch-count limits fail closed.
+    await expectProtocolError(
+      api.importVaultDroppedItems({ items: [] }),
+      "INVALID_PAYLOAD",
+    );
+    await expectProtocolError(
+      api.importVaultDroppedItems({ items: [{ path: "relative.md" }] }),
+      "INVALID_PAYLOAD",
+    );
+    await expectProtocolError(
+      api.importVaultDroppedItems({
+        items: [{ path: `${tempDir}/../escape.md` }],
+      }),
+      "VAULT_SCOPE_VIOLATION",
+    );
+    await expectProtocolError(
+      api.importVaultDroppedItems({ items: [{ path: `${noteSource}\0` }] }),
+      "INVALID_PAYLOAD",
+    );
+    await expectProtocolError(
+      api.importVaultDroppedItems({
+        items: Array.from({ length: 65 }, (_, index) => ({
+          path: join(sourceDir, `batch-${index}.md`),
+        })),
+      }),
+      "INVALID_PAYLOAD",
+    );
+
+    // Symlinks and special files are rejected per-item without copying.
+    const linkPath = join(sourceDir, "escape-link.md");
+    symlinkSync(noteSource, linkPath);
+    const linkRes = await api.importVaultDroppedItems({
+      items: [{ path: linkPath }],
+    });
+    expect(linkRes.imported).toHaveLength(0);
+    expect(linkRes.errors[0]?.code).toBe("UNSUPPORTED_TYPE");
+    const fifoPath = join(sourceDir, "pipe.fifo");
+    const mkfifo = spawnSync("mkfifo", [fifoPath]);
+    if (mkfifo.status === 0) {
+      const fifoRes = await api.importVaultDroppedItems({
+        items: [{ path: fifoPath }],
+      });
+      expect(fifoRes.imported).toHaveLength(0);
+      expect(fifoRes.errors[0]?.code).toBe("UNSUPPORTED_TYPE");
+    }
+
+    // Per-file and aggregate byte limits are enforced before copying.
+    const hugePath = join(sourceDir, "huge.bin");
+    writeFileSync(hugePath, "");
+    truncateSync(hugePath, MAX_DROPPED_IMPORT_FILE_BYTES + 1);
+    const hugeRes = await api.importVaultDroppedItems({
+      items: [{ path: hugePath }],
+    });
+    expect(hugeRes.imported).toHaveLength(0);
+    expect(hugeRes.errors[0]?.code).toBe("FILE_TOO_LARGE");
+
+    const bulkPaths = [1, 2, 3].map((index) => {
+      const bulkPath = join(sourceDir, `bulk-${index}.bin`);
+      writeFileSync(bulkPath, "");
+      truncateSync(bulkPath, MAX_DROPPED_IMPORT_FILE_BYTES);
+      return bulkPath;
+    });
+    const bulkRes = await api.importVaultDroppedItems({
+      items: bulkPaths.map((path) => ({ path })),
+    });
+    expect(bulkRes.imported).toHaveLength(0);
+    expect(bulkRes.errors).toHaveLength(3);
+    expect(
+      bulkRes.errors.every((entry) => entry.code === "LIMIT_EXCEEDED"),
+    ).toBe(true);
+
+    // Sender-origin policy rejects the same new channel from foreign frames.
+    const evilPair = createInMemoryIpcPair("https://evil.example/");
+    const unregisterGuard = registerIpcHandlers(evilPair.ipcMain, host, {
+      expectedRendererUrl: "app://kveria/index.html",
+    });
+    const evilApi = createKveriaPreloadApi(evilPair.ipcRenderer);
+    await expectProtocolError(
+      evilApi.importVaultDroppedItems({ items: [{ path: noteSource }] }),
+      "CAPABILITY_DENIED",
+    );
+    unregisterGuard();
     host.dispose();
   });
 
