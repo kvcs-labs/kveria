@@ -181,6 +181,175 @@ export interface PluginHostToolContribution {
   readonly method?: string;
 }
 
+/** Manifest trust tiers permitted for plugin-contributed Canvas node renderers. */
+export type PluginHostCanvasNodeTrustTier = "declarative" | "sandboxed";
+
+/** Export formats a host-catalog Canvas node contribution may declare. */
+export type PluginHostCanvasNodeExportFormat =
+  "markdown" | "mermaid" | "svg" | "png" | "html" | "pdf" | "json" | "video";
+
+/** Export payload kind declared by a Canvas node contribution. */
+export type PluginHostCanvasNodeExportKind =
+  "semantic" | "static-frame" | "snapshot" | "stream";
+
+/** Host-mediated capabilities grantable to sandboxed Canvas renderers. */
+export type PluginHostCanvasSandboxCapability =
+  | "node.read"
+  | "node.write"
+  | "vault.read"
+  | "vault.write"
+  | "media.read"
+  | "approval.request"
+  | "export.request";
+
+/** Declarative host-rendered view kind accepted in manifest contributions. */
+export type PluginHostCanvasDeclarativeView =
+  "form" | "table" | "markdown" | "image" | "key-value" | "controls";
+
+/** Allowlisted config field widget type accepted in manifest contributions. */
+export type PluginHostCanvasConfigFieldType =
+  | "text"
+  | "textarea"
+  | "markdown"
+  | "number"
+  | "integer"
+  | "boolean"
+  | "select"
+  | "color";
+
+/** JSON-compatible value stored in contributed Canvas node data. */
+export type PluginHostCanvasJsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly PluginHostCanvasJsonValue[]
+  | { readonly [key: string]: PluginHostCanvasJsonValue };
+
+/** Typed port contribution for Canvas node inputs/outputs. */
+export interface PluginHostCanvasNodePortContribution {
+  readonly id: string;
+  readonly label?: string;
+  readonly labelI18n?: { readonly "zh-CN"?: string };
+  readonly dataType: string;
+  readonly multiple?: boolean;
+  readonly required?: boolean;
+  readonly description?: string;
+}
+
+/** Select option contribution for a declarative config field. */
+export interface PluginHostCanvasConfigOptionContribution {
+  readonly value: string;
+  readonly label: string;
+  readonly labelI18n?: { readonly "zh-CN"?: string };
+}
+
+/** Declarative node configuration field contribution. */
+export interface PluginHostCanvasConfigFieldContribution {
+  readonly key: string;
+  readonly type: PluginHostCanvasConfigFieldType;
+  readonly label: string;
+  readonly labelI18n?: { readonly "zh-CN"?: string };
+  readonly description?: string;
+  readonly required?: boolean;
+  readonly readOnly?: boolean;
+  readonly placeholder?: string;
+  readonly options?: readonly PluginHostCanvasConfigOptionContribution[];
+  readonly min?: number;
+  readonly max?: number;
+  readonly maxLength?: number;
+  readonly defaultValue?: PluginHostCanvasJsonValue;
+}
+
+/** Declarative node configuration schema contribution. */
+export interface PluginHostCanvasNodeConfigSchemaContribution {
+  readonly fields: readonly PluginHostCanvasConfigFieldContribution[];
+}
+
+/** Host-mediated declarative renderer descriptor contribution. */
+export interface PluginHostCanvasDeclarativeRendererContribution {
+  readonly tier: "declarative";
+  readonly view: PluginHostCanvasDeclarativeView;
+  readonly fields?: readonly string[];
+  readonly readOnly?: boolean;
+}
+
+/** Sandboxed iframe renderer descriptor contribution with pinned checksum. */
+export interface PluginHostCanvasSandboxedRendererContribution {
+  readonly tier: "sandboxed";
+  readonly entry: string;
+  readonly sha256: string;
+  readonly capabilities?: readonly PluginHostCanvasSandboxCapability[];
+  readonly timeoutMs?: number;
+  readonly maxPayloadBytes?: number;
+  readonly maxMessagesPerSecond?: number;
+}
+
+/** Renderer descriptor contribution (trusted tier is host-bundled only). */
+export type PluginHostCanvasNodeRendererContribution =
+  | PluginHostCanvasDeclarativeRendererContribution
+  | PluginHostCanvasSandboxedRendererContribution;
+
+/** Declared Canvas node export capability contribution. */
+export interface PluginHostCanvasNodeExportCapabilityContribution {
+  readonly format: PluginHostCanvasNodeExportFormat;
+  readonly kind: PluginHostCanvasNodeExportKind;
+  readonly serializer?: string;
+}
+
+/** Declarative version migration step contribution (no executable code). */
+export interface PluginHostCanvasNodeMigrationContribution {
+  readonly fromVersion: number;
+  readonly toVersion: number;
+  readonly renamedFields?: Readonly<Record<string, string>>;
+  readonly defaultValues?: Readonly<Record<string, PluginHostCanvasJsonValue>>;
+  readonly removedFields?: readonly string[];
+}
+
+/** Safe declarative Canvas node style defaults. */
+export interface PluginHostCanvasNodeStyleDefaultsContribution {
+  readonly fill?: string;
+  readonly stroke?: string;
+  readonly textColor?: string;
+  readonly opacity?: number;
+  readonly strokeWidth?: number;
+  readonly fontSize?: number;
+}
+
+/** Safe declarative Canvas node layout hints. */
+export interface PluginHostCanvasNodeLayoutHintsContribution {
+  readonly defaultWidth?: number;
+  readonly defaultHeight?: number;
+  readonly minWidth?: number;
+  readonly minHeight?: number;
+  readonly resizable?: boolean;
+}
+
+/** Canvas node contribution declared in `PluginHostManifest.contributes.canvasNodes`. */
+export interface PluginHostCanvasNodeContribution {
+  readonly type: string;
+  readonly typeVersion: number;
+  readonly label: string;
+  readonly labelI18n?: { readonly "zh-CN"?: string };
+  readonly description?: string;
+  readonly descriptionI18n?: { readonly "zh-CN"?: string };
+  readonly category: string;
+  readonly icon: string;
+  readonly inputs: readonly PluginHostCanvasNodePortContribution[];
+  readonly outputs: readonly PluginHostCanvasNodePortContribution[];
+  readonly configSchema: PluginHostCanvasNodeConfigSchemaContribution;
+  readonly defaultData: Readonly<Record<string, PluginHostCanvasJsonValue>>;
+  readonly renderer: PluginHostCanvasNodeRendererContribution;
+  readonly exportCapabilities: readonly PluginHostCanvasNodeExportCapabilityContribution[];
+  readonly agentDescription: string;
+  readonly agentReadableFields?: readonly string[];
+  readonly agentWritableFields?: readonly string[];
+  readonly migrations?: readonly PluginHostCanvasNodeMigrationContribution[];
+  readonly styleDefaults?: PluginHostCanvasNodeStyleDefaultsContribution;
+  readonly layoutHints?: PluginHostCanvasNodeLayoutHintsContribution;
+  readonly status?: "stable" | "preview" | "deprecated";
+}
+
 /** Optional v0.1.0 extension point contributions declared by a plugin manifest. */
 export interface PluginHostContributes {
   /** Contributed custom LLM providers (`LlmProvider`). */
@@ -197,6 +366,8 @@ export interface PluginHostContributes {
   >;
   /** Bounded declarative layout hints keyed by node type or semantic role. */
   readonly layoutHints?: Readonly<Record<string, PluginGraphLayoutHint>>;
+  /** Contributed Canvas node type definitions (`CanvasNodeContribution`). */
+  readonly canvasNodes?: readonly PluginHostCanvasNodeContribution[];
 }
 
 /**

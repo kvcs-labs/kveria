@@ -1,7 +1,19 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Handle, NodeResizer, Position, type NodeProps } from "@xyflow/react";
+import type { LocaleId } from "@kveria/core";
 import type { CanvasNode, CanvasResourceRef } from "./types.ts";
 import type { CanvasTranslationCatalog } from "./i18n.ts";
+import { DeclarativeNodeRenderer } from "./declarative-node-renderer.tsx";
+import {
+  SandboxedNodeRenderer,
+  type CanvasSandboxHostOptions,
+} from "./sandbox-node-renderer.tsx";
+import {
+  getDefaultCanvasNodeRegistry,
+  resolveCanvasLocalizedText,
+  type CanvasNodeDefinition,
+  type CanvasNodeRegistry,
+} from "./node-registry.ts";
 
 /** Localized label subset passed to Canvas React Flow node components. */
 export type CanvasNodeLabels = Pick<
@@ -24,6 +36,21 @@ export type CanvasNodeLabels = Pick<
   | "canvasNodeUnknownHint"
   | "canvasNodeStatusMissing"
   | "canvasNodeStatusStale"
+  | "canvasNodeDeclarativeFormLabel"
+  | "canvasNodeDeclarativeTableLabel"
+  | "canvasNodeDeclarativeMarkdownLabel"
+  | "canvasNodeDeclarativeImageLabel"
+  | "canvasNodeDeclarativeEmpty"
+  | "canvasNodeImageUnavailable"
+  | "canvasNodeSandboxTitle"
+  | "canvasNodeSandboxLoading"
+  | "canvasNodeSandboxUnavailable"
+  | "canvasNodeSandboxLimit"
+  | "canvasNodeSandboxError"
+  | "canvasNodeSandboxReload"
+  | "canvasNodeRendererError"
+  | "canvasNodeRendererMissing"
+  | "canvasNodeExportFormatsLabel"
 >;
 
 /** Callbacks and metadata injected into every custom React Flow node. */
@@ -31,6 +58,13 @@ export interface CanvasFlowNodeData extends Record<string, unknown> {
   readonly node: CanvasNode;
   readonly readOnly: boolean;
   readonly labels: CanvasNodeLabels;
+  readonly locale: LocaleId;
+  readonly definition: CanvasNodeDefinition | null;
+  readonly displayData: Readonly<Record<string, unknown>>;
+  readonly simplified: boolean;
+  readonly iframeAllowed: boolean;
+  readonly sandboxHost?: CanvasSandboxHostOptions;
+  readonly resolveMediaUrl?: (value: string, node: CanvasNode) => string | null;
   readonly onUpdateData: (
     nodeId: string,
     patch: Record<string, unknown>,
@@ -302,6 +336,43 @@ function NodeDragGrip({ nodeId }: { readonly nodeId: string }): ReactNode {
   );
 }
 
+function SimplifiedNodeBody({
+  node,
+  label,
+  labels,
+}: {
+  readonly node: CanvasNode;
+  readonly label: string;
+  readonly labels: CanvasNodeLabels;
+}): ReactNode {
+  return (
+    <div
+      data-canvas-lod="simplified"
+      data-testid={`kveria-canvas-node-simplified-${node.id}`}
+      className="flex min-h-0 flex-1 items-center gap-1.5 p-2"
+    >
+      <NodeDragGrip nodeId={node.id} />
+      <span
+        className="rounded px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide"
+        style={{
+          backgroundColor: "var(--md-secondary-container)",
+          color: "var(--md-on-secondary-container)",
+        }}
+      >
+        {label}
+      </span>
+      <span
+        className="truncate text-[10px]"
+        style={{ color: "var(--text-muted)" }}
+      >
+        {node.type}
+        {node.typeVersion > 1 ? `@${node.typeVersion}` : ""}
+      </span>
+      <span className="sr-only">{labels.canvasNodeExportFormatsLabel}</span>
+    </div>
+  );
+}
+
 function CanvasFlowNodeCard({
   id,
   data: rawData,
@@ -309,7 +380,7 @@ function CanvasFlowNodeCard({
 }: NodeProps): ReactNode {
   const data = asData(rawData);
   const node = data.node;
-  const { labels, readOnly } = data;
+  const { labels, readOnly, definition, locale } = data;
   const [draftText, setDraftText] = useState(() =>
     node.type === "note" ? readString(node.data, "text") : "",
   );
@@ -329,15 +400,18 @@ function CanvasFlowNodeCard({
 
   const isGroup = node.type === "group";
   const graphStatus = readGraphStatus(node);
-  const isUnknown = ![
-    "note",
-    "vault-note",
-    "file",
-    "image",
-    "visual-reference",
-    "evidence",
-    "group",
-  ].includes(node.type);
+  const isUnknown = definition === null;
+  const trustTier = definition?.renderer.tier ?? "unknown";
+  const typeLabel =
+    definition !== null
+      ? resolveCanvasLocalizedText(definition.label, locale)
+      : titleForType(node, labels);
+  const rendererComponentId =
+    definition?.renderer.tier === "trusted"
+      ? definition.renderer.componentId
+      : null;
+  const builtinComponent =
+    rendererComponentId !== null && rendererComponentId.startsWith("builtin:");
 
   return (
     <div
@@ -345,6 +419,9 @@ function CanvasFlowNodeCard({
       data-node-type={node.type}
       data-node-kind={isGroup ? "group" : "card"}
       data-graph-status={graphStatus ?? undefined}
+      data-node-trust-tier={trustTier}
+      role="group"
+      aria-label={`${typeLabel}: ${readString(node.data, "title") || node.type}`}
       className={
         isGroup
           ? "kveria-canvas-node kveria-canvas-node-group flex h-full w-full flex-col rounded-xl border-2 border-dashed"
@@ -493,6 +570,85 @@ function CanvasFlowNodeCard({
             {labels.canvasNodeUnknownHint}
           </span>
         </div>
+      ) : definition !== null && definition.renderer.tier === "declarative" ? (
+        data.simplified ? (
+          <SimplifiedNodeBody node={node} label={typeLabel} labels={labels} />
+        ) : (
+          <div className="flex min-h-0 flex-1 flex-col gap-1 p-2">
+            <div className="flex items-center gap-1.5">
+              <NodeDragGrip nodeId={id} />
+              <span
+                className="rounded px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide"
+                style={{
+                  backgroundColor: "var(--md-secondary-container)",
+                  color: "var(--md-on-secondary-container)",
+                }}
+              >
+                {typeLabel}
+              </span>
+              <span
+                className="min-w-0 flex-1 truncate text-[11px] font-semibold"
+                style={{ color: "var(--text-primary)" }}
+              >
+                {readString(data.displayData, "title") || node.type}
+              </span>
+            </div>
+            <DeclarativeNodeRenderer
+              node={node}
+              definition={definition}
+              renderer={definition.renderer}
+              displayData={data.displayData}
+              labels={labels}
+              locale={locale}
+              readOnly={readOnly}
+              {...(data.resolveMediaUrl !== undefined
+                ? { resolveMediaUrl: data.resolveMediaUrl }
+                : {})}
+              onUpdateData={data.onUpdateData}
+            />
+          </div>
+        )
+      ) : definition !== null && definition.renderer.tier === "sandboxed" ? (
+        data.simplified ? (
+          <SimplifiedNodeBody node={node} label={typeLabel} labels={labels} />
+        ) : (
+          <div className="flex min-h-0 flex-1 flex-col p-2">
+            <SandboxedNodeRenderer
+              node={node}
+              definition={definition}
+              renderer={definition.renderer}
+              displayData={data.displayData}
+              labels={labels}
+              locale={locale}
+              readOnly={readOnly}
+              iframeAllowed={data.iframeAllowed}
+              {...(data.sandboxHost !== undefined
+                ? { sandboxHost: data.sandboxHost }
+                : {})}
+              onUpdateData={data.onUpdateData}
+            />
+          </div>
+        )
+      ) : definition !== null &&
+        definition.renderer.tier === "trusted" &&
+        !builtinComponent ? (
+        <div className="flex min-h-0 flex-1 flex-col gap-1 p-2">
+          <div className="flex items-center gap-1.5">
+            <NodeDragGrip nodeId={id} />
+            <span
+              className="rounded px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide"
+              style={{
+                backgroundColor: "var(--status-warning)",
+                color: "var(--surface-canvas)",
+              }}
+            >
+              {typeLabel}
+            </span>
+          </div>
+          <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+            {labels.canvasNodeRendererMissing}
+          </span>
+        </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col p-2">
           <ReferenceBody
@@ -517,11 +673,36 @@ export const CANVAS_FLOW_NODE_TYPES = {
   evidence: CanvasFlowNodeCard,
   group: CanvasFlowNodeCard,
   unknown: CanvasFlowNodeCard,
+  declarative: CanvasFlowNodeCard,
+  sandboxed: CanvasFlowNodeCard,
+  trusted: CanvasFlowNodeCard,
 } as const;
 
-/** Returns the React Flow node type key used for a document node. */
-export function resolveCanvasFlowNodeType(node: CanvasNode): string {
-  return Object.prototype.hasOwnProperty.call(CANVAS_FLOW_NODE_TYPES, node.type)
-    ? node.type
-    : "unknown";
+/**
+ * Returns the React Flow node type key used for a document node by resolving
+ * its registry definition/trust tier.
+ *
+ * @param node Document node.
+ * @param registry Optional node registry (defaults to bundled definitions).
+ * @returns React Flow node type key.
+ */
+export function resolveCanvasFlowNodeType(
+  node: CanvasNode,
+  registry: CanvasNodeRegistry = getDefaultCanvasNodeRegistry(),
+): string {
+  if (Object.prototype.hasOwnProperty.call(CANVAS_FLOW_NODE_TYPES, node.type)) {
+    return node.type;
+  }
+  const resolution = registry.resolveNode(node);
+  const renderer = resolution.definition?.renderer;
+  if (renderer === undefined) {
+    return "unknown";
+  }
+  if (renderer.tier === "declarative") {
+    return "declarative";
+  }
+  if (renderer.tier === "sandboxed") {
+    return "sandboxed";
+  }
+  return "trusted";
 }

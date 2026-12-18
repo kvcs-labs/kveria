@@ -1,4 +1,5 @@
 import { KvpkgError } from "./errors.ts";
+import { parseCanvasNodesField } from "./canvas-nodes-parser.ts";
 import type {
   PluginHostCapabilityName,
   PluginHostContributes,
@@ -734,6 +735,7 @@ export function parsePluginContributesField(
     }
   }
 
+  const canvasNodes = parseCanvasNodesField(raw.canvasNodes, fieldName);
   const parsedGraphDefaults = parseGraphDefaultsField(raw, fieldName);
   const nodeStyleDefaults = parsedGraphDefaults.nodeStyleDefaults;
   const layoutHints = parsedGraphDefaults.layoutHints;
@@ -743,6 +745,7 @@ export function parsePluginContributesField(
     ...(fileViewers !== undefined ? { fileViewers } : {}),
     ...(ingestors !== undefined ? { ingestors } : {}),
     ...(tools !== undefined ? { tools } : {}),
+    ...(canvasNodes !== undefined ? { canvasNodes } : {}),
     ...(nodeStyleDefaults !== undefined ? { nodeStyleDefaults } : {}),
     ...(layoutHints !== undefined ? { layoutHints } : {}),
   };

@@ -14,6 +14,7 @@ import type {
   HostScopedFetchFn,
   PluginCredentialHandle,
   PluginHostDispatcherOptions,
+  PluginHostCanvasNodeContribution,
   PluginHostFileViewerContribution,
   PluginHostIngestorContribution,
   PluginHostLlmProviderContribution,
@@ -421,6 +422,24 @@ export interface ActivePluginToolEntry {
   readonly allowedSourceRefIds?: readonly string[];
 }
 
+/** Active Canvas node type definition contribution bound to a running `"active"` plugin. */
+export interface ActivePluginCanvasNodeEntry {
+  /** Owning reverse-DNS plugin identifier. */
+  readonly pluginId: string;
+  /** Human-readable plugin name. */
+  readonly pluginName: string;
+  /** Active semantic version of the owning plugin. */
+  readonly pluginVersion: string;
+  /** Isolated runtime kind executing the plugin. */
+  readonly runtime: PluginRuntimeKind;
+  /** Contributed Canvas node definition descriptor. */
+  readonly node: PluginHostCanvasNodeContribution;
+  /** Capability names currently granted `"allow"` under the intersected policy. */
+  readonly grantedCapabilities: readonly string[];
+  /** Effective `SourceRef` allowlist confining Vault reads (`undefined` means unrestricted). */
+  readonly allowedSourceRefIds?: readonly string[];
+}
+
 /** Active validated Graph/Canvas style and layout defaults contributed by one plugin. */
 export interface ActivePluginGraphDefaultsEntry {
   /** Owning reverse-DNS plugin identifier. */
@@ -444,6 +463,7 @@ export interface ActivePluginContributionsCatalog {
   readonly ingestors: readonly ActivePluginIngestorEntry[];
   readonly tools: readonly ActivePluginToolEntry[];
   readonly graphDefaults: readonly ActivePluginGraphDefaultsEntry[];
+  readonly canvasNodes: readonly ActivePluginCanvasNodeEntry[];
 }
 
 /** Hint describing an installed but currently unavailable file-viewer plugin for an extension. */

@@ -1,6 +1,7 @@
 import type { IngestedEvidenceSpan } from "./ingestor.ts";
 import type { CapabilityName } from "./capabilities.ts";
 import type { ProviderMessage } from "./provider.ts";
+import type { PluginCanvasNodeContribution } from "./canvas-nodes.ts";
 import type {
   PluginGraphLayoutHint,
   PluginGraphNodeStyleDefault,
@@ -10,6 +11,7 @@ export type {
   PluginGraphLayoutHint,
   PluginGraphNodeStyleDefault,
 } from "@kveria/core";
+export type { PluginCanvasNodeContribution } from "./canvas-nodes.ts";
 
 /** Panel presentation mode advertised by a custom file-viewer plugin. */
 export type PluginFileViewerPanelKind = "file-viewer" | "custom-panel";
@@ -127,6 +129,8 @@ export interface PluginContributes {
   >;
   /** Declarative bounded layout hints keyed by node type or semantic role. */
   readonly layoutHints?: Readonly<Record<string, PluginGraphLayoutHint>>;
+  /** Contributed Canvas node type definitions (`CanvasNodeContribution`). */
+  readonly canvasNodes?: readonly PluginCanvasNodeContribution[];
 }
 
 /** Serializable tool descriptor forwarded to plugin LLM providers. */

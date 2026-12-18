@@ -39,10 +39,14 @@ import {
   CANVAS_LIMITS,
   CANVAS_DEFAULT_LAYER_IDS,
   CANVAS_VAULT_GRAPH_STATUS_EXTENSION_KEY,
+  CANVAS_NODE_REGISTRY_LIMITS,
+  canConnectCanvasNodePorts,
   createCanvasEdge,
   createCanvasLocalId,
   createCanvasNode,
+  getDefaultCanvasNodeRegistry,
   type CanvasCommand,
+  type CanvasNodeRegistry,
 } from "./core.ts";
 import { decodeCanvasSavedGraphViewMetadata } from "./graph-view.ts";
 import {
@@ -61,6 +65,7 @@ import {
   type CanvasFlowNodeData,
   type CanvasNodeLabels,
 } from "./nodes.tsx";
+import type { CanvasSandboxHostOptions } from "./sandbox-node-renderer.tsx";
 import { CanvasRuntime } from "./runtime.ts";
 import { snapshotCanvasDocument } from "./history.ts";
 import {
@@ -149,6 +154,16 @@ export interface CanvasPanelProps {
   ) => void;
   /** Refreshes a linked saved graph view live from the active Vault Graph. */
   readonly onRefreshSavedGraphView?: () => void | Promise<void>;
+  /** Optional typed node registry; defaults to bundled definitions. */
+  readonly nodeRegistry?: CanvasNodeRegistry;
+  /** Host-mediated sandbox renderer resolver and callbacks. */
+  readonly sandboxHost?: CanvasSandboxHostOptions;
+  /** Host-mediated resolver for safe local `kveria-media://` images. */
+  readonly resolveMediaUrl?: (value: string, node: CanvasNode) => string | null;
+  /** Enable React Flow viewport culling (`onlyRenderVisibleElements`). */
+  readonly onlyRenderVisibleElements?: boolean;
+  /** Low-zoom LOD threshold for heavy declarative/sandbox bodies. */
+  readonly lodThreshold?: number;
 }
 
 type FlowNode = Node<CanvasFlowNodeData>;
@@ -239,6 +254,21 @@ function canvasNodeLabels(t: CanvasTranslationCatalog): CanvasNodeLabels {
     canvasNodeUnknownHint: t.canvasNodeUnknownHint,
     canvasNodeStatusMissing: t.canvasNodeStatusMissing,
     canvasNodeStatusStale: t.canvasNodeStatusStale,
+    canvasNodeDeclarativeFormLabel: t.canvasNodeDeclarativeFormLabel,
+    canvasNodeDeclarativeTableLabel: t.canvasNodeDeclarativeTableLabel,
+    canvasNodeDeclarativeMarkdownLabel: t.canvasNodeDeclarativeMarkdownLabel,
+    canvasNodeDeclarativeImageLabel: t.canvasNodeDeclarativeImageLabel,
+    canvasNodeDeclarativeEmpty: t.canvasNodeDeclarativeEmpty,
+    canvasNodeImageUnavailable: t.canvasNodeImageUnavailable,
+    canvasNodeSandboxTitle: t.canvasNodeSandboxTitle,
+    canvasNodeSandboxLoading: t.canvasNodeSandboxLoading,
+    canvasNodeSandboxUnavailable: t.canvasNodeSandboxUnavailable,
+    canvasNodeSandboxLimit: t.canvasNodeSandboxLimit,
+    canvasNodeSandboxError: t.canvasNodeSandboxError,
+    canvasNodeSandboxReload: t.canvasNodeSandboxReload,
+    canvasNodeRendererError: t.canvasNodeRendererError,
+    canvasNodeRendererMissing: t.canvasNodeRendererMissing,
+    canvasNodeExportFormatsLabel: t.canvasNodeExportFormatsLabel,
   };
 }
 
@@ -314,12 +344,24 @@ function collectSavedGraphViewStatusCounts(document: CanvasDocument): {
   return { missing, stale, labels };
 }
 
+interface FlowNodeBuildContext {
+  readonly registry: CanvasNodeRegistry;
+  readonly locale: LocaleId;
+  readonly labels: CanvasNodeLabels;
+  readonly sandboxHost?: CanvasSandboxHostOptions;
+  readonly resolveMediaUrl?: (value: string, node: CanvasNode) => string | null;
+  readonly zoom: number;
+  readonly lodThreshold: number;
+  readonly iframeNodeIds: ReadonlySet<string>;
+}
+
 function buildFlowNodes(
   document: CanvasDocument,
   selectedIds: ReadonlySet<string>,
   readOnly: boolean,
   callbacks: FlowNodeCallbacks,
   labels: CanvasNodeLabels,
+  context: FlowNodeBuildContext,
 ): FlowNode[] {
   const layerById = new Map(
     document.layers.map((layer) => [layer.id, layer] as const),
@@ -329,17 +371,33 @@ function buildFlowNodes(
       node.layerId !== undefined ? layerById.get(node.layerId) : undefined;
     const hidden = layer?.visible === false;
     const effectivelyReadOnly = readOnly || layer?.locked === true;
+    const resolution = context.registry.resolveNode(node);
+    const rendererTier = resolution.definition?.renderer.tier;
+    const simplified =
+      context.zoom < context.lodThreshold &&
+      (rendererTier === "declarative" || rendererTier === "sandboxed");
     const data: CanvasFlowNodeData = {
       node,
       readOnly: effectivelyReadOnly,
       labels,
+      locale: context.locale,
+      definition: resolution.definition,
+      displayData: resolution.migratedData,
+      simplified,
+      iframeAllowed: context.iframeNodeIds.has(node.id),
+      ...(context.sandboxHost !== undefined
+        ? { sandboxHost: context.sandboxHost }
+        : {}),
+      ...(context.resolveMediaUrl !== undefined
+        ? { resolveMediaUrl: context.resolveMediaUrl }
+        : {}),
       onUpdateData: callbacks.onUpdateData,
       onResize: callbacks.onResize,
       onOpenReference: callbacks.onOpenReference,
     };
     return {
       id: node.id,
-      type: resolveCanvasFlowNodeType(node),
+      type: resolveCanvasFlowNodeType(node, context.registry),
       position: { x: node.position.x, y: node.position.y },
       data,
       style: { width: node.size.width, height: node.size.height },
@@ -441,7 +499,13 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     onDismissConflict,
     onOpenResource,
     onRefreshSavedGraphView,
+    nodeRegistry,
+    sandboxHost,
+    resolveMediaUrl,
+    onlyRenderVisibleElements = true,
+    lodThreshold = 0.35,
   } = props;
+  const registry = nodeRegistry ?? getDefaultCanvasNodeRegistry();
 
   const t = getCanvasTranslations(locale);
   const labels = useMemo(() => canvasNodeLabels(t), [t]);
@@ -621,6 +685,22 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     () => collectSavedGraphViewStatusCounts(document),
     [document],
   );
+  const sandboxIframeIds = useMemo(() => {
+    const ids = new Set<string>();
+    let count = 0;
+    for (const node of document.nodes) {
+      const definition = registry.resolveNode(node).definition;
+      if (definition?.renderer.tier !== "sandboxed") {
+        continue;
+      }
+      if (count >= CANVAS_NODE_REGISTRY_LIMITS.maxIframesPerCanvas) {
+        break;
+      }
+      ids.add(node.id);
+      count += 1;
+    }
+    return ids;
+  }, [document, registry]);
   const selectedStrokeIds = runtime.getSelectedStrokeIds();
   const activeLayerId = runtime.getActiveLayerId();
   const selectedStrokeSet = useMemo(
@@ -718,6 +798,16 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
   const edgeStrokeColor = theme.paint.textMuted;
   const edgeSelectedColor = theme.paint.accent;
   const edgeTextColor = theme.paint.text;
+  const makeBuildContext = (zoom: number): FlowNodeBuildContext => ({
+    registry,
+    locale,
+    labels,
+    ...(sandboxHost !== undefined ? { sandboxHost } : {}),
+    ...(resolveMediaUrl !== undefined ? { resolveMediaUrl } : {}),
+    zoom,
+    lodThreshold,
+    iframeNodeIds: sandboxIframeIds,
+  });
 
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState<FlowNode>(
     buildFlowNodes(
@@ -726,6 +816,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       readOnly,
       flowCallbacks,
       labels,
+      makeBuildContext(runtime.viewport.zoom),
     ),
   );
   const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState<FlowEdge>(
@@ -751,6 +842,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
         readOnly,
         flowCallbacks,
         labels,
+        makeBuildContext(runtime.viewport.zoom),
       ),
     );
     setRfEdges(
@@ -765,12 +857,20 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
   }, [
     document,
     uiTick,
+    viewportTick,
     readOnly,
     labels,
     flowCallbacks,
     edgeStrokeColor,
     edgeSelectedColor,
     edgeTextColor,
+    registry,
+    locale,
+    sandboxHost,
+    resolveMediaUrl,
+    lodThreshold,
+    sandboxIframeIds,
+    runtime,
     setRfNodes,
     setRfEdges,
   ]);
@@ -3068,6 +3168,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
             minZoom={DEFAULT_VIEWPORT_MIN_ZOOM}
             maxZoom={DEFAULT_VIEWPORT_MAX_ZOOM}
             fitView={false}
+            onlyRenderVisibleElements={onlyRenderVisibleElements}
             nodesDraggable={nodesDraggable}
             nodesConnectable={nodesConnectable}
             elementsSelectable={elementsSelectable}
@@ -3116,6 +3217,29 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
                 )
                   ? connection.targetHandle
                   : undefined;
+              const sourceResolution = registry.resolveNode(sourceNode);
+              const targetResolution = registry.resolveNode(targetNode);
+              const sourceCheckPort =
+                sourcePort ??
+                sourceNode.ports?.find((port) => port.direction === "output")
+                  ?.id ??
+                sourceResolution.definition?.outputs[0]?.id;
+              const targetCheckPort =
+                targetPort ??
+                targetNode.ports?.find((port) => port.direction === "input")
+                  ?.id ??
+                targetResolution.definition?.inputs[0]?.id;
+              if (
+                !canConnectCanvasNodePorts(
+                  sourceResolution.definition,
+                  sourceCheckPort,
+                  targetResolution.definition,
+                  targetCheckPort,
+                )
+              ) {
+                announce("Incompatible node ports");
+                return;
+              }
               const edge = createCanvasEdge(source, target, {
                 id: createCanvasLocalId("edge"),
                 ...(sourcePort !== undefined ? { sourcePort } : {}),
@@ -3159,6 +3283,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
                     readOnly,
                     flowCallbacks,
                     labels,
+                    makeBuildContext(runtime.viewport.zoom),
                   ),
                 );
                 return;
