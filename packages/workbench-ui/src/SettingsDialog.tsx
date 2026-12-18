@@ -13,8 +13,13 @@ import {
   DEFAULT_WORKSPACE_WM_CONFIG,
   detectKeybindingConflicts,
   normalizeChord,
+  resolveCanvasSurfaceConfig,
+  resolveGraphCanvasConfig,
   resolveKeybindings,
+  type CanvasSurfaceConfigPatch,
   type CornerStyle,
+  type GraphCanvasConfigPatch,
+  type GraphPluginDefaults,
   type EditorDefaultViewMode,
   type FindUnusedVaultAttachmentsResult,
   type InterfaceDensity,
@@ -69,6 +74,7 @@ import {
   IconCpu,
   IconEdit,
   IconKeyboard,
+  IconNetwork,
   IconPalette,
   IconPlug,
   IconPlus,
@@ -76,6 +82,7 @@ import {
   IconSparkles,
   IconTrash,
 } from "./Icons.tsx";
+import { GraphCanvasSettingsSection } from "./GraphCanvasSettingsSection.tsx";
 import { PluginConsentDialog } from "./PluginConsentDialog.tsx";
 import { ThemePicker } from "./ThemePicker.tsx";
 import { getWorkbenchUiBridge } from "./host.ts";
@@ -132,6 +139,16 @@ export interface SettingsDialogProps {
   readonly onUpdateAppearance: (
     patch: Partial<ProfileAppearanceConfig>,
   ) => void;
+  /** Optional plugin-contributed Graph defaults merged into effective preview. */
+  readonly pluginGraphDefaults?: readonly GraphPluginDefaults[];
+  /** Commits a sparse Graph configuration patch. */
+  readonly onUpdateGraphConfig?: (patch: GraphCanvasConfigPatch) => void;
+  /** Resets Graph overrides to defaults. */
+  readonly onResetGraphConfig?: () => void;
+  /** Commits a sparse Canvas/Ink configuration patch. */
+  readonly onUpdateCanvasConfig?: (patch: CanvasSurfaceConfigPatch) => void;
+  /** Resets Canvas/Ink overrides to defaults. */
+  readonly onResetCanvasConfig?: () => void;
   readonly onUpdateAvatar?: (avatar: ProfileAvatarConfig) => void;
   readonly onUpdateEditorBehavior: (
     patch: Partial<ProfileEditorBehaviorConfig>,
@@ -355,6 +372,11 @@ export function SettingsDialog({
   onSelectLocale,
   onSelectTheme,
   onUpdateAppearance,
+  pluginGraphDefaults,
+  onUpdateGraphConfig,
+  onResetGraphConfig,
+  onUpdateCanvasConfig,
+  onResetCanvasConfig,
   onUpdateAvatar,
   onUpdateEditorBehavior,
   onUpdateVaultSettings,
@@ -590,6 +612,21 @@ export function SettingsDialog({
     }
   };
 
+  const resolvedGraphConfig = useMemo(
+    () =>
+      resolveGraphCanvasConfig({
+        user: appearance.graph,
+        ...(pluginGraphDefaults !== undefined
+          ? { pluginDefaults: pluginGraphDefaults }
+          : {}),
+      }),
+    [appearance.graph, pluginGraphDefaults],
+  );
+  const resolvedCanvasConfig = useMemo(
+    () => resolveCanvasSurfaceConfig({ user: appearance.canvas }),
+    [appearance.canvas],
+  );
+
   const accentLabels: Readonly<Record<PresetAccentSeedId, string>> = {
     indigo: t.settingsAccentIndigo,
     blue: t.settingsAccentBlue,
@@ -606,6 +643,7 @@ export function SettingsDialog({
     readonly icon: typeof IconPalette;
   }[] = [
     { id: "appearance", label: t.settingsNavAppearance, icon: IconPalette },
+    { id: "graph", label: t.settingsNavGraph, icon: IconNetwork },
     { id: "editor", label: t.settingsNavEditor, icon: IconEdit },
     { id: "hotkeys", label: t.settingsNavHotkeys, icon: IconKeyboard },
     { id: "privacy", label: t.settingsNavPrivacy, icon: IconShield },
@@ -1539,6 +1577,42 @@ export function SettingsDialog({
                   </div>
                 </div>
               </section>
+            )}
+
+            {activeSection === "graph" && (
+              <GraphCanvasSettingsSection
+                locale={locale}
+                graphConfig={resolvedGraphConfig}
+                canvasConfig={resolvedCanvasConfig}
+                onUpdateGraphConfig={(patch) => {
+                  if (onUpdateGraphConfig !== undefined) {
+                    onUpdateGraphConfig(patch);
+                  } else {
+                    onUpdateAppearance({ graph: patch });
+                  }
+                }}
+                onResetGraphConfig={() => {
+                  if (onResetGraphConfig !== undefined) {
+                    onResetGraphConfig();
+                  } else {
+                    onUpdateAppearance({ graph: {} });
+                  }
+                }}
+                onUpdateCanvasConfig={(patch) => {
+                  if (onUpdateCanvasConfig !== undefined) {
+                    onUpdateCanvasConfig(patch);
+                  } else {
+                    onUpdateAppearance({ canvas: patch });
+                  }
+                }}
+                onResetCanvasConfig={() => {
+                  if (onResetCanvasConfig !== undefined) {
+                    onResetCanvasConfig();
+                  } else {
+                    onUpdateAppearance({ canvas: {} });
+                  }
+                }}
+              />
             )}
 
             {/* Section 2: Editor & Files */}

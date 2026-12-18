@@ -1,13 +1,18 @@
-import type {
-  LocaleId,
-  VaultFileGroup,
-  VaultItemCustomization,
+import {
+  resolveGraphCanvasConfig,
+  resolveGraphNodeRadius,
+  type GraphCanvasConfig,
+  type LocaleId,
+  type ResolvedGraphCanvasConfig,
+  type VaultFileGroup,
+  type VaultItemCustomization,
 } from "@kveria/core";
 import { CanvasViewport, type ViewportBounds } from "@kveria/canvas-surface";
 import {
   DEFAULT_GRAPH_LAYOUT_SEED,
   DEFAULT_GRAPH_LAYOUT_STEP_BUDGET,
   GraphLayoutEngine,
+  resolveGraphPhysicsForceOptions,
   type GraphLayoutEngineOptions,
 } from "./layout.ts";
 import { computeLabelLodTier, projectPositionedGraph } from "./graph-data.ts";
@@ -142,6 +147,8 @@ export interface VaultGraphRuntimeOptions extends VaultGraphRuntimeInputs {
   readonly onDirty?: (reason: string) => void;
   /** Called after interaction mutations that affect semantic projection. */
   readonly onStateChange?: (reason: string) => void;
+  /** Optional resolved or user Graph configuration. */
+  readonly graphConfig?: ResolvedGraphCanvasConfig | GraphCanvasConfig;
 }
 
 interface MutablePositionedNode {
@@ -243,7 +250,7 @@ export class VaultGraphRuntime {
   private readonly layoutEngine: GraphLayoutEngine;
   private readonly onDirty: ((reason: string) => void) | undefined;
   private readonly onStateChange: ((reason: string) => void) | undefined;
-
+  private graphConfig: ResolvedGraphCanvasConfig;
   private built: BuiltVaultKnowledgeGraph;
   private locale: LocaleId;
   private itemCustomizations: Readonly<Record<string, VaultItemCustomization>>;
@@ -289,11 +296,25 @@ export class VaultGraphRuntime {
     this.activeNotePath = options.activeNotePath;
     this.projectionSnapshot = options.projection ?? null;
     this.filters = { ...DEFAULT_GRAPH_FILTERS, ...(options.filters ?? {}) };
+    this.graphConfig =
+      options.graphConfig !== undefined &&
+      "nodeTypeStyles" in options.graphConfig
+        ? options.graphConfig
+        : resolveGraphCanvasConfig({ user: options.graphConfig });
 
     const layoutOptions = options.layout ?? {};
     this.layoutEngine = new GraphLayoutEngine({
+      ...resolveGraphPhysicsForceOptions(
+        this.graphConfig.physics,
+        this.graphConfig.layoutHints,
+      ),
+      maxSimulatedNodes: this.graphConfig.physics.maxSimulatedNodes,
       ...layoutOptions,
-      seed: layoutOptions.seed ?? options.seed ?? DEFAULT_GRAPH_LAYOUT_SEED,
+      seed:
+        layoutOptions.seed ??
+        options.seed ??
+        this.graphConfig.physics.seed ??
+        DEFAULT_GRAPH_LAYOUT_SEED,
       stepBudget:
         layoutOptions.stepBudget ??
         options.stepBudget ??
@@ -333,6 +354,57 @@ export class VaultGraphRuntime {
   /** Current graph filter controls. */
   getFilters(): GraphFilterState {
     return this.filters;
+  }
+
+  /** Current resolved Graph configuration. */
+  getGraphConfig(): ResolvedGraphCanvasConfig {
+    return this.graphConfig;
+  }
+
+  /**
+   * Replaces the resolved Graph configuration live without recreating the
+   * scene. Style changes trigger a redraw; physics changes update ForceLayout
+   * options, preserve positions/pins, and reheat the simulation.
+   *
+   * @param next Next resolved or user Graph configuration.
+   * @returns `true` when the effective resolved configuration changed.
+   */
+  setGraphConfig(next: ResolvedGraphCanvasConfig | GraphCanvasConfig): boolean {
+    if (this.disposed) {
+      return false;
+    }
+    const resolved =
+      "nodeTypeStyles" in next
+        ? next
+        : resolveGraphCanvasConfig({ user: next });
+    if (resolved.configKey === this.graphConfig.configKey) {
+      return false;
+    }
+    const previousPhysicsKey = JSON.stringify({
+      physics: this.graphConfig.physics,
+      hints: this.graphConfig.layoutHints,
+    });
+    const nextPhysicsKey = JSON.stringify({
+      physics: resolved.physics,
+      hints: resolved.layoutHints,
+    });
+    this.graphConfig = resolved;
+    if (previousPhysicsKey !== nextPhysicsKey) {
+      this.layoutEngine.updatePhysics(
+        {
+          physics: resolveGraphPhysicsForceOptions(
+            resolved.physics,
+            resolved.layoutHints,
+          ),
+          maxSimulatedNodes: resolved.physics.maxSimulatedNodes,
+        },
+        0.45,
+      );
+    }
+    this.rebuildProjection();
+    this.refreshLivePositions();
+    this.notifyDirty("graph-config");
+    return true;
   }
 
   /** Current hovered entity identifier. */
@@ -1012,7 +1084,7 @@ export class VaultGraphRuntime {
    * @returns Label LOD tier.
    */
   getLodTier(zoom = this.viewport.zoom): GraphLabelLodTier {
-    return computeLabelLodTier(zoom);
+    return computeLabelLodTier(zoom, this.graphConfig.styles.label);
   }
 
   /**
@@ -1073,6 +1145,9 @@ export class VaultGraphRuntime {
     readonly activeNodeId: string | null;
     readonly layoutActive: boolean;
     readonly pinnedNodeIds: readonly string[];
+    readonly configKey?: string;
+    readonly physicsPreset?: GraphCanvasConfig["physics"]["preset"];
+    readonly backgroundPattern?: string;
     readonly hiddenInvalidatedCount: number;
     readonly allNodeCount: number;
     readonly allEdgeCount: number;
@@ -1121,6 +1196,9 @@ export class VaultGraphRuntime {
       activeNodeId: this.activeNodeId,
       layoutActive: this.layoutEngine.isActive,
       pinnedNodeIds: this.layoutEngine.getPinnedNodeIds(),
+      configKey: this.graphConfig.configKey,
+      physicsPreset: this.graphConfig.physics.preset,
+      backgroundPattern: this.graphConfig.background.pattern,
       hiddenInvalidatedCount: projection.hiddenInvalidatedCount,
       allNodeCount: projection.allNodeCount,
       allEdgeCount: projection.allEdgeCount,
@@ -1231,11 +1309,31 @@ export class VaultGraphRuntime {
         };
       },
       roundCoordinates: true,
+      clusterPadding: this.graphConfig.styles.cluster.padding,
     });
-    this.allNodes = positioned.positionedNodes.map((node) => ({
-      ...node,
-      pinned: this.layoutEngine.isPinned(String(node.entity.id)),
-    }));
+    const degreeById = new Map<string, number>();
+    for (const fact of this.built.graphData.facts) {
+      const source = String(fact.source);
+      const target = String(fact.target);
+      degreeById.set(source, (degreeById.get(source) ?? 0) + 1);
+      degreeById.set(target, (degreeById.get(target) ?? 0) + 1);
+    }
+    this.allNodes = positioned.positionedNodes.map((node) => {
+      const entityId = String(node.entity.id);
+      return {
+        ...node,
+        radius: resolveGraphNodeRadius(
+          {
+            layer: node.layer,
+            degree: degreeById.get(entityId) ?? 0,
+            entityType: node.entity.type,
+            entityId,
+          },
+          this.graphConfig,
+        ),
+        pinned: this.layoutEngine.isPinned(entityId),
+      };
+    });
     this.allEdges = positioned.positionedEdges.map((edge) => ({ ...edge }));
     this.nodeById = new Map(
       this.allNodes.map((node) => [String(node.entity.id), node]),
@@ -1416,7 +1514,7 @@ export class VaultGraphRuntime {
       if (count === 0) {
         continue;
       }
-      const pad = 28;
+      const pad = this.graphConfig.styles.cluster.padding;
       hulls.push({
         clusterId: cluster.clusterId,
         kind: cluster.kind,

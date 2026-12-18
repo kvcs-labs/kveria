@@ -191,6 +191,23 @@ export function CanvasSurface(props: CanvasSurfaceProps): ReactNode {
     }
   }, [reducedMotion]);
 
+  useEffect(() => {
+    const host = hostRef.current;
+    if (host !== null && props.background !== undefined) {
+      if (props.background === false) {
+        host.setBackgroundOptions({
+          showGrid: false,
+          showParticles: false,
+          showAstrolabe: false,
+          animateParticles: false,
+          pointerRepulsion: false,
+        });
+      } else {
+        host.setBackgroundOptions(props.background);
+      }
+    }
+  }, [props.background]);
+
   return (
     <div
       className={className}

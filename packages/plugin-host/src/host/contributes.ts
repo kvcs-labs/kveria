@@ -90,12 +90,22 @@ export function resolvePluginHostContributes(
     ...(legacy?.ingestors ?? []),
   ];
   const tools = [...(primary?.tools ?? []), ...(legacy?.tools ?? [])];
+  const nodeStyleDefaults = {
+    ...(legacy?.nodeStyleDefaults ?? {}),
+    ...(primary?.nodeStyleDefaults ?? {}),
+  };
+  const layoutHints = {
+    ...(legacy?.layoutHints ?? {}),
+    ...(primary?.layoutHints ?? {}),
+  };
 
   return {
     ...(llmProviders.length > 0 ? { llmProviders } : {}),
     ...(fileViewers.length > 0 ? { fileViewers } : {}),
     ...(ingestors.length > 0 ? { ingestors } : {}),
     ...(tools.length > 0 ? { tools } : {}),
+    ...(Object.keys(nodeStyleDefaults).length > 0 ? { nodeStyleDefaults } : {}),
+    ...(Object.keys(layoutHints).length > 0 ? { layoutHints } : {}),
   };
 }
 

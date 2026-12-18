@@ -11,6 +11,7 @@ import {
   type ProviderCompleteResponse,
   type ProviderEmbedRequest,
   type ProviderHealthStatus,
+  resolvePluginContributes,
   resolvePluginRuntime,
   SUPPORTED_PLUGIN_PLATFORMS,
   SUPPORTED_PLUGIN_RUNTIMES,
@@ -366,5 +367,124 @@ describe("@kveria/plugin-sdk capabilities and manifest validation", () => {
     });
     expect(adversarial.getBaseUrl()).toBe(adversarialUrl);
     expect(performance.now() - startMs).toBeLessThan(1000);
+  });
+
+  test("validates declarative Graph style/layout defaults and merges contributes aliases", () => {
+    const valid = makeBaseManifest({
+      contributes: {
+        nodeStyleDefaults: {
+          Evidence: {
+            role: "node.evidence",
+            color: "token:statusSuccess",
+            size: 14,
+            strokeWidth: 2,
+            opacity: 0.9,
+          },
+          "node.tag": { color: "#ffaa00" },
+        },
+        layoutHints: {
+          Note: { repulsion: 120, linkDistance: 60, clusterPadding: 20 },
+        },
+      },
+      extensions: {
+        nodeStyleDefaults: {
+          "node.entity": { color: "rgba(10, 20, 30, 0.8)", size: 12 },
+        },
+        layoutHints: {
+          Evidence: { collisionRadius: 14 },
+        },
+      },
+    });
+    const report = validatePluginManifest(valid);
+    expect(report.valid).toBe(true);
+    const merged = resolvePluginContributes(valid);
+    expect(merged.nodeStyleDefaults?.Evidence?.color).toBe(
+      "token:statusSuccess",
+    );
+    expect(merged.nodeStyleDefaults?.["node.entity"]?.color).toBe(
+      "rgba(10, 20, 30, 0.8)",
+    );
+    expect(merged.layoutHints?.Evidence?.collisionRadius).toBe(14);
+
+    for (const badContributes of [
+      {
+        nodeStyleDefaults: {
+          Evidence: { color: "url(https://evil.example/style.css)" },
+        },
+      },
+      {
+        nodeStyleDefaults: {
+          Evidence: { color: "javascript:alert(1)" },
+        },
+      },
+      {
+        nodeStyleDefaults: {
+          "../escape": { color: "token:accent", size: 12 },
+        },
+      },
+      {
+        nodeStyleDefaults: {
+          Evidence: { size: 999 },
+        },
+      },
+      {
+        nodeStyleDefaults: {
+          Evidence: { role: "node.unknown" as never },
+        },
+      },
+      {
+        nodeStyleDefaults: {
+          Evidence: { color: "var(--text-primary)" },
+        },
+      },
+      {
+        layoutHints: {
+          Note: { linkDistance: -20 },
+        },
+      },
+      {
+        layoutHints: {
+          Note: { repulsion: 999999 },
+        },
+      },
+      {
+        layoutHints: {
+          "bad/path": { repulsion: 100 },
+        },
+      },
+      {
+        nodeStyleDefaults: [] as never,
+      },
+      {
+        layoutHints: "not-an-object" as never,
+      },
+      {
+        nodeStyleDefaults: {
+          "bad key with spaces": { size: 12 },
+        },
+      },
+    ]) {
+      const bad = validatePluginManifest(
+        makeBaseManifest({ contributes: badContributes as never }),
+      );
+      expect(bad.valid).toBe(false);
+    }
+  });
+
+  test("unknown legacy manifests without graph defaults remain valid", () => {
+    const legacy = makeBaseManifest({
+      contributes: {
+        ingestors: [
+          {
+            id: "legacy-ingestor",
+            extensions: [".xyz"],
+            mediaTypes: ["application/x-xyz"],
+          },
+        ],
+      },
+    });
+    expect(validatePluginManifest(legacy).valid).toBe(true);
+    expect(resolvePluginContributes(legacy).nodeStyleDefaults).toBeUndefined();
+    expect(resolvePluginContributes(legacy).layoutHints).toBeUndefined();
   });
 });

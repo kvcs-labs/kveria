@@ -38,6 +38,7 @@ export function createVaultTreeHelpers(
     fileViewers: [],
     ingestors: [],
     tools: [],
+    graphDefaults: [],
   };
 
   async function refreshActivePluginContributions(

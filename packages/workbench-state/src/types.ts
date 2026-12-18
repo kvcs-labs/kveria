@@ -5,6 +5,8 @@ import type {
   FindUnusedVaultAttachmentsResult,
   LlmProviderBinding,
   LocaleId,
+  PluginGraphLayoutHint,
+  PluginGraphNodeStyleDefault,
   ProfileAppearanceConfig,
   ProfileAvatarConfig,
   ProfileConfig,
@@ -920,11 +922,24 @@ export interface ActivePluginToolEntryUi {
 }
 
 /** Aggregated active plugin contributions catalog exposed to the workbench. */
+/** Active Graph/Canvas defaults contributed by one plugin. */
+export interface ActivePluginGraphDefaultsEntryUi {
+  readonly pluginId: string;
+  readonly pluginName: string;
+  readonly pluginVersion: string;
+  readonly nodeStyleDefaults?: Readonly<
+    Record<string, PluginGraphNodeStyleDefault>
+  >;
+  readonly layoutHints?: Readonly<Record<string, PluginGraphLayoutHint>>;
+}
+
+/** Aggregated active plugin contributions catalog exposed to the workbench. */
 export interface ActivePluginContributionsUi {
   readonly llmProviders: readonly ActivePluginLlmProviderEntryUi[];
   readonly fileViewers: readonly ActivePluginFileViewerEntryUi[];
   readonly ingestors: readonly ActivePluginIngestorEntryUi[];
   readonly tools: readonly ActivePluginToolEntryUi[];
+  readonly graphDefaults?: readonly ActivePluginGraphDefaultsEntryUi[];
 }
 
 /** Hint describing an installed but inactive or confined plugin viewer. */
@@ -984,9 +999,10 @@ export interface PluginRenderFileViewerResultUi {
   readonly payload: PluginViewerRenderPayloadUi;
 }
 
-/** Seven navigation sections rendered inside `SettingsDialog`. */
+/** Eight navigation sections rendered inside `SettingsDialog`. */
 export type SettingsSectionId =
   | "appearance"
+  | "graph"
   | "editor"
   | "hotkeys"
   | "privacy"

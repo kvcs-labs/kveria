@@ -3,7 +3,16 @@ import type {
   AgentSessionSummaryItem,
 } from "./types.ts";
 import type { NoteBufferEntry, WorkbenchState } from "./store-types.ts";
-import type { VaultManifest } from "@kveria/core";
+import {
+  resolveCanvasSurfaceConfig,
+  resolveGraphCanvasConfig,
+  type CanvasSurfaceConfig,
+  type CanvasSurfaceConfigPatch,
+  type GraphCanvasConfigPatch,
+  type GraphPluginDefaults,
+  type ResolvedGraphCanvasConfig,
+  type VaultManifest,
+} from "@kveria/core";
 
 /**
  * Selects the active Vault manifest when a Vault is open.
@@ -63,4 +72,58 @@ export function selectAgentSessionSummary(
  */
 export function selectHasDirtyNotes(state: WorkbenchState): boolean {
   return Object.values(state.noteBuffersByPath).some((entry) => entry.dirty);
+}
+
+/**
+ * Selects the sparse global Graph configuration patch stored in the profile.
+ *
+ * @param state Workbench state snapshot.
+ * @returns Sparse Graph configuration patch.
+ */
+export function selectGraphConfigPatch(
+  state: WorkbenchState,
+): GraphCanvasConfigPatch {
+  return state.appearance.graph ?? {};
+}
+
+/**
+ * Selects the sparse global Canvas/Ink configuration patch stored in the profile.
+ *
+ * @param state Workbench state snapshot.
+ * @returns Sparse Canvas/Ink configuration patch.
+ */
+export function selectCanvasConfigPatch(
+  state: WorkbenchState,
+): CanvasSurfaceConfigPatch {
+  return state.appearance.canvas ?? {};
+}
+
+/**
+ * Resolves the effective Graph configuration from the stored user patch and
+ * optional plugin-contributed defaults.
+ *
+ * @param state Workbench state snapshot.
+ * @param pluginDefaults Optional ordered plugin defaults.
+ * @returns Resolved Graph configuration.
+ */
+export function selectResolvedGraphConfig(
+  state: WorkbenchState,
+  pluginDefaults: readonly GraphPluginDefaults[] = [],
+): ResolvedGraphCanvasConfig {
+  return resolveGraphCanvasConfig({
+    user: state.appearance.graph,
+    pluginDefaults,
+  });
+}
+
+/**
+ * Resolves the effective Canvas/Ink configuration from the stored user patch.
+ *
+ * @param state Workbench state snapshot.
+ * @returns Resolved Canvas/Ink configuration.
+ */
+export function selectResolvedCanvasConfig(
+  state: WorkbenchState,
+): CanvasSurfaceConfig {
+  return resolveCanvasSurfaceConfig({ user: state.appearance.canvas });
 }

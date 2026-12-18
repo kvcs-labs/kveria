@@ -3,6 +3,7 @@ import {
   getPosixDirname,
   normalizePosixPath,
   type AccentSeedId,
+  type GraphLabelStyleConfig,
   type LocaleId,
   type VaultFileGroup,
   type VaultItemCustomization,
@@ -72,11 +73,16 @@ export function pickGraphLabel(
  * @param zoom Current zoom factor (`0.25` to `4.0`).
  * @returns `"low"` (`< 0.6`), `"medium"` (`0.6..1.14`), or `"high"` (`>= 1.15`).
  */
-export function computeLabelLodTier(zoom: number): GraphLabelLodTier {
-  if (zoom < GRAPH_LABEL_LOD_LOW_THRESHOLD) {
+export function computeLabelLodTier(
+  zoom: number,
+  thresholds?: Pick<GraphLabelStyleConfig, "lodLowZoom" | "lodHighZoom">,
+): GraphLabelLodTier {
+  const low = thresholds?.lodLowZoom ?? GRAPH_LABEL_LOD_LOW_THRESHOLD;
+  const high = thresholds?.lodHighZoom ?? GRAPH_LABEL_LOD_HIGH_THRESHOLD;
+  if (zoom < low) {
     return "low";
   }
-  if (zoom < GRAPH_LABEL_LOD_HIGH_THRESHOLD) {
+  if (zoom < high) {
     return "medium";
   }
   return "high";
@@ -875,6 +881,8 @@ export interface ProjectPositionedGraphOptions {
   ) => { readonly x: number; readonly y: number } | undefined;
   /** Round coordinates to 0.1 world units. Defaults to `true`. */
   readonly roundCoordinates?: boolean;
+  /** Cluster hull padding in world units. Defaults to `28`. */
+  readonly clusterPadding?: number;
 }
 
 /**
@@ -907,6 +915,7 @@ export function projectPositionedGraph(
     edgeMetaByFactIndex,
     getPosition,
     roundCoordinates = true,
+    clusterPadding = 28,
   } = options;
 
   const groupTintByPath = new Map<string, AccentSeedId>();
@@ -939,14 +948,7 @@ export function projectPositionedGraph(
     const tint: AccentSeedId | "default" =
       customTint !== undefined && customTint !== "default"
         ? customTint
-        : (groupTint ??
-          (entity.type === "Evidence"
-            ? "emerald"
-            : entity.type === "Tag"
-              ? "amber"
-              : layer === "L1"
-                ? "indigo"
-                : "default"));
+        : (groupTint ?? "default");
 
     const radius = layer === "L1" ? 11 : 13;
 
@@ -1039,7 +1041,7 @@ export function projectPositionedGraph(
     if (memberCount === 0) {
       continue;
     }
-    const pad = 28;
+    const pad = clusterPadding;
     const x = roundCoord(minX - pad);
     const y = roundCoord(minY - pad);
     const width = Math.max(56, roundCoord(maxX - minX + pad * 2));

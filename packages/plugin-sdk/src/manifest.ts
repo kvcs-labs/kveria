@@ -1,5 +1,6 @@
 import { ALL_CAPABILITY_NAMES, type CapabilityName } from "./capabilities.ts";
 import type { PluginContributes } from "./extensions.ts";
+import { validatePluginGraphDefaults } from "@kveria/core";
 
 /** Supported plugin runtime roles within Kveria. */
 export type PluginKind =
@@ -145,12 +146,22 @@ export function resolvePluginContributes(
     ...(legacy?.ingestors ?? []),
   ];
   const tools = [...(primary?.tools ?? []), ...(legacy?.tools ?? [])];
+  const nodeStyleDefaults = {
+    ...(legacy?.nodeStyleDefaults ?? {}),
+    ...(primary?.nodeStyleDefaults ?? {}),
+  };
+  const layoutHints = {
+    ...(legacy?.layoutHints ?? {}),
+    ...(primary?.layoutHints ?? {}),
+  };
 
   return {
     ...(llmProviders.length > 0 ? { llmProviders } : {}),
     ...(fileViewers.length > 0 ? { fileViewers } : {}),
     ...(ingestors.length > 0 ? { ingestors } : {}),
     ...(tools.length > 0 ? { tools } : {}),
+    ...(Object.keys(nodeStyleDefaults).length > 0 ? { nodeStyleDefaults } : {}),
+    ...(Object.keys(layoutHints).length > 0 ? { layoutHints } : {}),
   };
 }
 
@@ -713,6 +724,44 @@ function validateContributesSection(
           }
         }
       }
+    }
+  }
+  if (contributes.nodeStyleDefaults !== undefined) {
+    const rawDefaults: unknown = contributes.nodeStyleDefaults;
+    if (
+      typeof rawDefaults !== "object" ||
+      rawDefaults === null ||
+      Array.isArray(rawDefaults)
+    ) {
+      errors.push(`${fieldName}.nodeStyleDefaults must be an object.`);
+    }
+  }
+  if (contributes.layoutHints !== undefined) {
+    const rawHints: unknown = contributes.layoutHints;
+    if (
+      typeof rawHints !== "object" ||
+      rawHints === null ||
+      Array.isArray(rawHints)
+    ) {
+      errors.push(`${fieldName}.layoutHints must be an object.`);
+    }
+  }
+  if (
+    (contributes.nodeStyleDefaults !== undefined &&
+      typeof contributes.nodeStyleDefaults === "object" &&
+      contributes.nodeStyleDefaults !== null &&
+      !Array.isArray(contributes.nodeStyleDefaults)) ||
+    (contributes.layoutHints !== undefined &&
+      typeof contributes.layoutHints === "object" &&
+      contributes.layoutHints !== null &&
+      !Array.isArray(contributes.layoutHints))
+  ) {
+    const graphDefaults = validatePluginGraphDefaults(
+      contributes.nodeStyleDefaults,
+      contributes.layoutHints,
+    );
+    for (const error of graphDefaults.errors) {
+      errors.push(`${fieldName}.${error}`);
     }
   }
 }

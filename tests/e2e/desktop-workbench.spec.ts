@@ -5860,4 +5860,176 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });
+
+  test("14. Graph & Canvas settings update live, validate unsafe CSS, persist across reload, localize zh-CN, and reset", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page, { persistProfile: true });
+    await completeOnboardingToQuickstart(page);
+
+    await page.getByTestId("kveria-ribbon-graph").click();
+    const graphPanel = page.getByTestId("kveria-vault-graph-view");
+    await expect(graphPanel).toBeVisible();
+    const graphCanvas = graphPanel.getByTestId("kveria-vault-graph-canvas");
+    const initialSurfaceId = await getGraphSurfaceId(graphPanel);
+    await waitForGraphSettled(page, initialSurfaceId);
+    const initialConfigKey = await graphCanvas.getAttribute(
+      "data-graph-config-key",
+    );
+    const guideNode = graphPanel.getByTestId(
+      "kveria-graph-node-item:note-quickstart-guide",
+    );
+    await expect(guideNode).toHaveAttribute("data-node-radius", "13");
+
+    await page.getByTestId("kveria-ribbon-settings").click();
+    const dialog = page.getByTestId("kveria-settings-dialog");
+    await expect(dialog).toBeVisible();
+    await dialog.getByTestId("kveria-settings-nav-graph").click();
+    const section = dialog.getByTestId("kveria-settings-section-graph");
+    await expect(section).toBeVisible();
+    await expect(section).toContainText("Graph & Canvas");
+    await expect(section.getByTestId("kveria-graph-preview")).toBeVisible();
+
+    // Preset, node size, color validation, background pattern and Canvas/Ink update live.
+    const presetSelect = section.getByTestId(
+      "kveria-graph-physics-preset-select",
+    );
+    await expect(presetSelect).toHaveValue("balanced");
+    await presetSelect.selectOption("compact");
+    await expect(presetSelect).toHaveValue("compact");
+    await expect(graphCanvas).toHaveAttribute(
+      "data-graph-physics-preset",
+      "compact",
+    );
+
+    const l0SizeInput = section.getByTestId("kveria-graph-node-l0-size");
+    await l0SizeInput.fill("19");
+    await expect(guideNode).toHaveAttribute("data-node-radius", "19");
+
+    const colorInput = section.getByTestId("kveria-graph-color-node-document");
+    await colorInput.fill("url(https://evil.example/style.css)");
+    await expect(
+      section.getByTestId("kveria-graph-color-node-document-error"),
+    ).toBeVisible();
+    await colorInput.fill("#ffaa00");
+    await expect(
+      section.getByTestId("kveria-graph-color-node-document-error"),
+    ).toHaveCount(0);
+    await expect(
+      section.getByTestId("kveria-graph-color-node-document-swatch"),
+    ).toHaveAttribute("style", /background-color/);
+
+    await section
+      .getByTestId("kveria-graph-background-pattern")
+      .selectOption("grid");
+    await expect(graphCanvas).toHaveAttribute(
+      "data-graph-background-pattern",
+      "grid",
+    );
+    await section.getByTestId("kveria-graph-background-opacity").fill("0.6");
+    await section.getByTestId("kveria-canvas-grid-size").fill("32");
+    await section.getByTestId("kveria-ink-pen-size").fill("4");
+
+    const updatedConfigKey = await graphCanvas.getAttribute(
+      "data-graph-config-key",
+    );
+    expect(updatedConfigKey).not.toBe(initialConfigKey);
+    await expect(
+      section.getByTestId("kveria-graph-preview-summary"),
+    ).toContainText("Compact");
+    await expect(
+      section.getByTestId("kveria-graph-preview-summary"),
+    ).toContainText("Grid only");
+
+    const updatedSurfaceId = await getGraphSurfaceId(graphPanel);
+    await waitForGraphSettled(page, updatedSurfaceId);
+    const mockLogBeforeReload = await readMockLog(page);
+    const persistedUpdate = mockLogBeforeReload.profileUpdates.find(
+      (update) =>
+        typeof update.appearance === "object" &&
+        update.appearance !== null &&
+        "graph" in (update.appearance as Record<string, unknown>),
+    );
+    expect(persistedUpdate).toBeDefined();
+
+    await page.keyboard.press("Escape");
+    await expect(dialog).not.toBeVisible();
+
+    // Reload restores persisted profile Graph/Canvas values from the host store.
+    await page.reload();
+    await expect(
+      page.locator('[data-testid="kveria-workbench-shell"]'),
+    ).toBeVisible();
+    const reloadedProfile = await page.evaluate(() => {
+      const raw = localStorage.getItem("__kveriaE2eProfile");
+      return raw === null ? null : (JSON.parse(raw) as Record<string, unknown>);
+    });
+    expect(reloadedProfile).not.toBeNull();
+    const reloadedAppearance = reloadedProfile?.appearance as
+      Record<string, unknown> | undefined;
+    const reloadedGraph = reloadedAppearance?.graph as
+      Record<string, unknown> | undefined;
+    const reloadedCanvas = reloadedAppearance?.canvas as
+      Record<string, unknown> | undefined;
+    expect(reloadedGraph?.physics).toMatchObject({ preset: "compact" });
+    expect(reloadedCanvas?.gridSize).toBe(32);
+
+    await page.getByTestId("kveria-ribbon-settings").click();
+    const reloadedDialog = page.getByTestId("kveria-settings-dialog");
+    await expect(reloadedDialog).toBeVisible();
+    await reloadedDialog.getByTestId("kveria-settings-nav-graph").click();
+    const reloadedSection = reloadedDialog.getByTestId(
+      "kveria-settings-section-graph",
+    );
+    await expect(
+      reloadedSection.getByTestId("kveria-graph-physics-preset-select"),
+    ).toHaveValue("compact");
+    await expect(
+      reloadedSection.getByTestId("kveria-graph-node-l0-size"),
+    ).toHaveValue("19");
+    await expect(
+      reloadedSection.getByTestId("kveria-graph-background-pattern"),
+    ).toHaveValue("grid");
+    await expect(
+      reloadedSection.getByTestId("kveria-canvas-grid-size"),
+    ).toHaveValue("32");
+    await expect(
+      reloadedSection.getByTestId("kveria-ink-pen-size"),
+    ).toHaveValue("4");
+
+    // zh-CN localization for the Graph & Canvas section.
+    await reloadedDialog.getByTestId("kveria-settings-nav-appearance").click();
+    await reloadedDialog.getByLabel("Interface Language").selectOption("zh-CN");
+    await reloadedDialog.getByTestId("kveria-settings-nav-graph").click();
+    await expect(
+      reloadedDialog.getByTestId("kveria-settings-section-graph"),
+    ).toContainText("图谱与画布");
+    await expect(
+      reloadedDialog.getByTestId("kveria-graph-physics-preset-select"),
+    ).toHaveValue("compact");
+
+    // Reset restores built-in defaults for both Graph and Canvas.
+    await reloadedDialog.getByTestId("kveria-graph-reset").click();
+    await expect(
+      reloadedDialog.getByTestId("kveria-graph-physics-preset-select"),
+    ).toHaveValue("balanced");
+    await expect(
+      reloadedDialog.getByTestId("kveria-graph-node-l0-size"),
+    ).toHaveValue("13");
+    await expect(
+      reloadedDialog.getByTestId("kveria-graph-background-pattern"),
+    ).toHaveValue("decorative");
+    await expect(
+      reloadedDialog.getByTestId("kveria-canvas-grid-size"),
+    ).toHaveValue("24");
+    await expect(reloadedDialog.getByTestId("kveria-ink-pen-size")).toHaveValue(
+      "2",
+    );
+
+    await page.keyboard.press("Escape");
+    await expect(reloadedDialog).not.toBeVisible();
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
 });

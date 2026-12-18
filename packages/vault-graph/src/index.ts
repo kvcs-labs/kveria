@@ -3,8 +3,10 @@ export * from "./graph-data.ts";
 export {
   DEFAULT_GRAPH_LAYOUT_SEED,
   DEFAULT_GRAPH_LAYOUT_STEP_BUDGET,
+  DEFAULT_GRAPH_MAX_SIMULATED_NODES,
   GraphLayoutEngine,
   computeDeterministic2dGraphLayout,
+  resolveGraphPhysicsForceOptions,
   type DeterministicGraphLayoutOptions,
   type GraphLayoutEngineOptions,
 } from "./layout.ts";

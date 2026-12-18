@@ -1114,6 +1114,8 @@ export class PluginLifecycleManager {
     const fileViewers: ActivePluginFileViewerEntry[] = [];
     const ingestors: ActivePluginIngestorEntry[] = [];
     const tools: ActivePluginToolEntry[] = [];
+    const graphDefaults: ActivePluginContributionsCatalog["graphDefaults"][number][] =
+      [];
 
     const sortedIds = [...this.activeContributions.keys()].sort();
     for (const pluginId of sortedIds) {
@@ -1177,9 +1179,25 @@ export class PluginLifecycleManager {
           ...(allowedSourceRefIds !== undefined ? { allowedSourceRefIds } : {}),
         });
       }
+      if (
+        entry.contributes.nodeStyleDefaults !== undefined ||
+        entry.contributes.layoutHints !== undefined
+      ) {
+        graphDefaults.push({
+          pluginId: entry.pluginId,
+          pluginName: entry.pluginName,
+          pluginVersion: entry.pluginVersion,
+          ...(entry.contributes.nodeStyleDefaults !== undefined
+            ? { nodeStyleDefaults: entry.contributes.nodeStyleDefaults }
+            : {}),
+          ...(entry.contributes.layoutHints !== undefined
+            ? { layoutHints: entry.contributes.layoutHints }
+            : {}),
+        });
+      }
     }
 
-    return { llmProviders, fileViewers, ingestors, tools };
+    return { llmProviders, fileViewers, ingestors, tools, graphDefaults };
   }
 
   /**

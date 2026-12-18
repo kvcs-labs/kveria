@@ -7,7 +7,11 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { PRESET_ACCENT_HEX_MAP, type AccentSeedId } from "@kveria/core";
+import {
+  PRESET_ACCENT_HEX_MAP,
+  resolveGraphCanvasConfig,
+  type AccentSeedId,
+} from "@kveria/core";
 import {
   CanvasAnnouncer,
   CanvasSemanticProjection,
@@ -47,7 +51,11 @@ import {
   getVaultGraphTestRegistry,
   type VaultGraphNodeScreenPoint,
 } from "./test-hooks.ts";
-import { observeVaultGraphTheme, resolveVaultGraphTheme } from "./theme.ts";
+import {
+  observeVaultGraphTheme,
+  resolveVaultGraphBackgroundOptions,
+  resolveVaultGraphTheme,
+} from "./theme.ts";
 import type {
   GraphCommitSummary,
   GraphCustomizationPickerProps,
@@ -230,6 +238,11 @@ export function VaultGraphView({
   graphQuery,
   onProjectionQueryChange,
   onJumpToProvenance,
+  graphConfig,
+  pluginGraphDefaults,
+  vaultGraphOverrides,
+  documentGraphOverrides,
+  graphNodeOverrides,
   renderCustomizationPicker,
 }: VaultGraphViewProps) {
   const t = getVaultGraphTranslations(locale);
@@ -275,6 +288,31 @@ export function VaultGraphView({
   }, []);
   const [theme, setTheme] = useState(() => resolveVaultGraphTheme());
   const [zoomDisplay, setZoomDisplay] = useState(1);
+  const resolvedGraphConfig = useMemo(
+    () =>
+      resolveGraphCanvasConfig({
+        user: graphConfig,
+        ...(pluginGraphDefaults !== undefined
+          ? { pluginDefaults: pluginGraphDefaults }
+          : {}),
+        ...(vaultGraphOverrides !== undefined
+          ? { vaultOverrides: vaultGraphOverrides }
+          : {}),
+        ...(documentGraphOverrides !== undefined
+          ? { documentOverrides: documentGraphOverrides }
+          : {}),
+        ...(graphNodeOverrides !== undefined
+          ? { nodeOverrides: graphNodeOverrides }
+          : {}),
+      }),
+    [
+      graphConfig,
+      pluginGraphDefaults,
+      vaultGraphOverrides,
+      documentGraphOverrides,
+      graphNodeOverrides,
+    ],
+  );
   const [surfaceId] = useState(() => createCanvasSurfaceId("vault-graph"));
   const hostRef = useRef<CanvasSceneHost | null>(null);
   const wakeRef = useRef<() => void>(() => undefined);
@@ -297,6 +335,7 @@ export function VaultGraphView({
         activeNodeId,
         activeNotePath,
         projection,
+        graphConfig: resolvedGraphConfig,
         filters: {
           layerMode,
           showOrphans,
@@ -321,6 +360,20 @@ export function VaultGraphView({
   );
 
   const layers = useMemo(() => createVaultGraphLayers(runtime), [runtime]);
+  const backgroundOptions = useMemo(
+    () =>
+      resolveVaultGraphBackgroundOptions(resolvedGraphConfig.background, theme),
+    [resolvedGraphConfig.background, theme],
+  );
+
+  useEffect(() => {
+    const changed = runtime.setGraphConfig(resolvedGraphConfig);
+    if (changed) {
+      setStateRevision((value) => value + 1);
+      hostRef.current?.markDirty("graph-config");
+      wakeRef.current();
+    }
+  }, [runtime, resolvedGraphConfig]);
 
   useEffect(() => {
     const stopObserving = observeVaultGraphTheme(() => {
@@ -1003,7 +1056,10 @@ export function VaultGraphView({
     asOfHorizonInput.trim().length > 0;
 
   const hiddenInvalidatedCount = viewProjection.hiddenInvalidatedCount;
-  const lodTier = computeLabelLodTier(zoomDisplay);
+  const lodTier = computeLabelLodTier(
+    zoomDisplay,
+    resolvedGraphConfig.styles.label,
+  );
   const entityCount = viewProjection.nodes.length;
   const factCount = viewProjection.edges.length;
   const statsLabel = t.graphStatsFormat
@@ -1435,6 +1491,13 @@ export function VaultGraphView({
             data-testid="kveria-vault-graph-canvas"
             data-kveria-graph-surface-id={surfaceId}
             data-lod-tier={lodTier}
+            data-graph-config-key={resolvedGraphConfig.configKey}
+            data-graph-physics-preset={resolvedGraphConfig.physics.preset}
+            data-graph-background-pattern={
+              resolvedGraphConfig.background.pattern
+            }
+            data-graph-lod-low={resolvedGraphConfig.styles.label.lodLowZoom}
+            data-graph-lod-high={resolvedGraphConfig.styles.label.lodHighZoom}
             role="application"
             aria-label={t.graphRegionLabel}
             tabIndex={0}
@@ -1456,15 +1519,7 @@ export function VaultGraphView({
               layers={layers}
               announcer={announcer}
               semanticProjection={semanticProjection}
-              background={{
-                showGrid: true,
-                showParticles: true,
-                particleCount: 24,
-                particleSize: 1.4,
-                seed: 11,
-                animateParticles: true,
-                pointerRepulsion: true,
-              }}
+              background={backgroundOptions}
               ariaLabel={t.graphRegionLabel}
               onHostReady={registerHost}
               onHostDispose={disposeHost}
@@ -1528,6 +1583,7 @@ export function VaultGraphView({
                     data-graph-node-id={entityId}
                     data-node-layer={node.layer}
                     data-pinned={node.pinned ? "true" : "false"}
+                    data-node-radius={node.radius}
                     data-kveria-tint={node.tint}
                     aria-label={`${node.entity.type}: ${node.label}`}
                     aria-pressed={isActive}

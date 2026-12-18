@@ -2,6 +2,7 @@ import {
   DEFAULT_PROFILE_APPEARANCE,
   DEFAULT_PROFILE_EDITOR_BEHAVIOR,
   DEFAULT_WORKSPACE_WM_CONFIG,
+  mergeProfileAppearancePatch,
 } from "@kveria/core";
 import type { LocaleId, ProfileConfig } from "@kveria/core";
 import {
@@ -180,7 +181,10 @@ export function createWorkbenchContext(
   const isFirstLaunch = initial.isFirstLaunch ?? true;
   const locale = initial.locale ?? "en";
   const theme = initial.theme ?? "system";
-  const appearance = initial.appearance ?? { ...DEFAULT_PROFILE_APPEARANCE };
+  const appearance = mergeProfileAppearancePatch(
+    DEFAULT_PROFILE_APPEARANCE,
+    initial.appearance ?? {},
+  );
   const editorBehavior = initial.editorBehavior ?? {
     ...DEFAULT_PROFILE_EDITOR_BEHAVIOR,
   };

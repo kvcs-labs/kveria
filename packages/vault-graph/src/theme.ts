@@ -1,9 +1,17 @@
 import {
   resolveCanvasTheme,
+  type CanvasBackgroundOptions,
   type CanvasTheme,
   type CanvasThemeMode,
   type CanvasThemeTokenSource,
 } from "@kveria/canvas-surface";
+import {
+  resolveGraphConfigColor,
+  type GraphBackgroundConfig,
+  type GraphCanvasConfig,
+  type GraphConfigColor,
+  type GraphStyleRole,
+} from "@kveria/core";
 
 const THEME_VARIABLE_NAMES: readonly string[] = [
   "--md-primary",
@@ -160,6 +168,83 @@ export function readVaultGraphThemeSource(
   return {
     mode,
     ...(Object.keys(variables).length > 0 ? { variables } : {}),
+  };
+}
+
+/**
+ * Resolves a safe graph configuration color against the active canvas theme.
+ *
+ * @param value Safe `token:<role>` reference or allowlisted color value.
+ * @param theme Resolved canvas theme snapshot.
+ * @returns Concrete theme paint color or allowlisted color string.
+ */
+export function resolveGraphThemeColor(
+  value: GraphConfigColor,
+  theme: CanvasTheme,
+): string {
+  return resolveGraphConfigColor(value, theme.paint);
+}
+
+/**
+ * Resolves a semantic graph style role through the resolved canvas theme.
+ *
+ * @param role Semantic graph style role.
+ * @param config Graph appearance configuration.
+ * @param theme Resolved canvas theme snapshot.
+ * @returns Concrete paint color string.
+ */
+export function resolveGraphRoleColor(
+  role: GraphStyleRole,
+  config: Pick<GraphCanvasConfig, "styles">,
+  theme: CanvasTheme,
+): string {
+  return resolveGraphThemeColor(config.styles.roles[role], theme);
+}
+
+/** Resolved CanvasSurface background options plus effective reduced-motion state. */
+export interface ResolvedVaultGraphBackgroundOptions extends CanvasBackgroundOptions {
+  /** Whether reduced motion is effective for the background layer. */
+  readonly reducedMotion: boolean;
+}
+
+/**
+ * Maps normalized Graph background configuration onto CanvasSurface background
+ * options, honoring pattern composition and the motion/reduced-motion policy.
+ *
+ * @param config Graph background configuration.
+ * @param theme Active resolved canvas theme.
+ * @returns Concrete CanvasSurface background options.
+ */
+export function resolveVaultGraphBackgroundOptions(
+  config: GraphBackgroundConfig,
+  theme: CanvasTheme,
+): ResolvedVaultGraphBackgroundOptions {
+  const pattern = config.pattern;
+  const reducedMotion =
+    config.motionPolicy === "reduce"
+      ? true
+      : config.motionPolicy === "full"
+        ? false
+        : theme.reducedMotion;
+  const showGrid = pattern !== "none" && config.showGrid;
+  const showParticles = pattern === "decorative" && config.showParticles;
+  const showAstrolabe = pattern === "decorative" && config.showAstrolabe;
+  const motionAllowed = !reducedMotion;
+  return {
+    showGrid,
+    showParticles,
+    showAstrolabe,
+    gridSize: config.gridSize,
+    majorGridEvery: config.majorGridEvery,
+    particleCount: config.particleCount,
+    particleSize: config.particleSize,
+    animateParticles: showParticles && config.animateParticles && motionAllowed,
+    pointerRepulsion: showParticles && config.pointerRepulsion && motionAllowed,
+    gridOpacity: showGrid ? config.opacity : 0,
+    particleOpacity: showParticles ? config.opacity : 0,
+    astrolabeOpacity: showAstrolabe ? config.opacity * 0.22 : 0,
+    seed: 11,
+    reducedMotion,
   };
 }
 

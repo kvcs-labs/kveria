@@ -1,6 +1,7 @@
 export * from "./paths.ts";
 export * from "./i18n/index.ts";
 export * from "./vault/manifest.ts";
+export * from "./config/graph-canvas-config.ts";
 export * from "./vault/provider-endpoint.ts";
 export * from "./vault/path-utils.ts";
 export * from "./vault/attachments.ts";
