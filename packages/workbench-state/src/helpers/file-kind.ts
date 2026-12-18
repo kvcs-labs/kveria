@@ -34,5 +34,8 @@ export function inferExplorerKindFromName(
     return "note";
   }
   const ext = cleanName.slice(dotIdx + 1).toLowerCase();
+  if (ext === "kvcanvas") {
+    return "canvas";
+  }
   return MEDIA_EXTENSIONS.has(ext) ? "media" : "note";
 }

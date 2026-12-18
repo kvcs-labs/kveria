@@ -79,7 +79,7 @@ export type AgentContextSnapshotUi = RedactedContextSnapshot;
 export type AgentContextCompactionLogUi = CompactionLogRecord;
 
 /** Kind of node rendered inside the Vault Explorer tree. */
-export type ExplorerNodeKind = "folder" | "note" | "media";
+export type ExplorerNodeKind = "folder" | "note" | "media" | "canvas";
 
 /** Synchronization health status of a Vault source or node. */
 export type ExplorerSourceStatus =
@@ -1301,6 +1301,60 @@ export interface KveriaRendererBridge {
     readonly diskExists?: boolean;
     readonly reconciled: boolean;
   }>;
+  readonly readCanvas?: (request: {
+    readonly vaultId?: string;
+    readonly filePath: string;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly filePath: string;
+    readonly content: string;
+    readonly byteSize: number;
+    readonly mtimeMs: number;
+    readonly sha256: string;
+    readonly readOnly?: boolean;
+    readonly sourceRefId?: string;
+  }>;
+  readonly saveCanvas?: (request: {
+    readonly vaultId?: string;
+    readonly filePath: string;
+    readonly content: string;
+    readonly expectedSha256?: string;
+    readonly reconcile?: boolean;
+  }) => Promise<{
+    readonly ok?: boolean;
+    readonly conflict?: boolean;
+    readonly code?: "SAVE_CONFLICT";
+    readonly reason?: "hash_mismatch" | "file_missing";
+    readonly vaultId: string;
+    readonly filePath: string;
+    readonly byteSize?: number;
+    readonly sha256?: string;
+    readonly currentSha256?: string | null;
+    readonly diskExists?: boolean;
+    readonly reconciled?: boolean;
+  }>;
+  readonly createCanvas?: (request: {
+    readonly vaultId?: string;
+    readonly parentDir?: string;
+    readonly sourceRefId?: string;
+    readonly activePath?: string;
+    readonly activeSourceRefId?: string;
+    readonly viewKind?: VaultCreationViewKindUi;
+    readonly placement?: VaultNewFilePlacement;
+    readonly fileName: string;
+    readonly content?: string;
+    readonly overwrite?: boolean;
+    readonly autoRenameOnCollision?: boolean;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly filePath: string;
+    readonly sourceRefId: string;
+    readonly relativePath: string;
+    readonly hiddenByGlob?: boolean;
+    readonly globWarning?: string;
+    readonly fellBackToDefault?: boolean;
+    readonly fallbackReason?: VaultTargetFallbackReasonUi;
+  }>;
   readonly createNote?: (request: {
     readonly vaultId?: string;
     readonly parentDir?: string;
@@ -1763,6 +1817,7 @@ export interface KveriaRendererBridge {
       | "evidence"
       | "agents"
       | "inspector"
+      | "canvas"
       | "terminal";
     readonly title: string;
     readonly notePath?: string;
@@ -1783,6 +1838,7 @@ export interface KveriaRendererBridge {
       | "evidence"
       | "agents"
       | "inspector"
+      | "canvas"
       | "terminal";
     readonly title: string;
     readonly notePath?: string;
@@ -2068,6 +2124,7 @@ export interface KveriaRendererBridge {
         | "evidence"
         | "agents"
         | "inspector"
+        | "canvas"
         | "terminal";
       readonly title: string;
       readonly notePath?: string;

@@ -10,7 +10,10 @@
 
 ## Monorepo Layout
 
-- `packages/core` (`@kveria/core`): Runtime-agnostic core services (paths, i18n, Vault/Profile state, keybinding conflict detection, security lattice, Three-Zone compiler, QCCE retrieval).
+- `packages/core` (`@kveria/core`): Runtime-agnostic core services (paths, i18n, Vault/Profile state, keybinding conflict detection, security lattice, Three-Zone compiler, QCCE retrieval, shared Graph/Canvas/Ink configuration).
+- `packages/canvas-surface` (`@kveria/canvas-surface`): Shared VectoJS (`@vectojs/core`) scene host, CanvasViewport, ThemeAdapter, layers, accessibility/test hooks, background/snapshot helpers.
+- `packages/vault-graph` (`@kveria/vault-graph`): Vault Graph Panel on pure VectoJS core and deterministic force layout.
+- `packages/canvas` (`@kveria/canvas`): Browser-safe `.kvcanvas` document core (validation, migrations, Ink outline/history/export hooks) plus the hybrid React Flow + VectoJS Canvas Panel, Ink tools, and Vault persistence helpers.
 - `packages/ebook-parser` (`@kveria/ebook-parser`): Node-oriented EPUB, MOBI, AZW3, and AZW parser preserving bounded DRM/corrupt/oversize error contracts for the Electron host.
 - `packages/host-services` (`@kveria/host-services`): Electron-light host services for XDG profile/Vault persistence, credential vaults, and SSRF-safe scoped provider fetch.
 - `packages/plugin-sdk` (`@kveria/plugin-sdk`): Extension SDK, capability bitmasks, sandboxed Custom Provider contract, and magic-byte format disambiguators.

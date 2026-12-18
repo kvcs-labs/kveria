@@ -1,0 +1,332 @@
+import {
+  Entity,
+  type A11yAttributes,
+  type IRenderer,
+  type Scene,
+} from "@vectojs/core";
+import type {
+  CanvasLayer,
+  CanvasLayerContext,
+  CanvasTheme,
+  CanvasViewport,
+  ViewportBounds,
+} from "@kveria/canvas-surface";
+import { computePersistedStrokeOutline } from "./stroke-outline.ts";
+import type { CanvasRuntime } from "./runtime.ts";
+import type { CanvasBounds, CanvasStroke } from "./types.ts";
+import { computeStrokeBounds } from "./ink-geometry.ts";
+
+/** Stable layer identifiers registered by the Canvas VectoJS surface. */
+export const CANVAS_PANEL_LAYER_IDS = {
+  ink: "canvas-ink",
+  hud: "canvas-ink-hud",
+} as const;
+
+interface CachedOutline {
+  readonly outline: readonly (readonly [number, number])[];
+  readonly bounds: CanvasBounds;
+}
+
+const outlineCache = new WeakMap<CanvasStroke, CachedOutline>();
+
+function outlineForStroke(stroke: CanvasStroke): CachedOutline {
+  const cached = outlineCache.get(stroke);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const computed = computePersistedStrokeOutline(stroke);
+  const entry: CachedOutline = {
+    outline: computed.outline,
+    bounds: computed.bounds,
+  };
+  outlineCache.set(stroke, entry);
+  return entry;
+}
+
+function clampUnit(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 1;
+  }
+  return Math.max(0, Math.min(1, value));
+}
+
+function boundsIntersect(a: CanvasBounds, b: ViewportBounds): boolean {
+  return (
+    a.minX <= b.x + b.width &&
+    a.maxX >= b.x &&
+    a.minY <= b.y + b.height &&
+    a.maxY >= b.y
+  );
+}
+
+function traceOutline(
+  renderer: IRenderer,
+  outline: readonly (readonly [number, number])[],
+): void {
+  const first = outline[0];
+  if (first === undefined) {
+    return;
+  }
+  renderer.beginPath();
+  renderer.moveTo(first[0], first[1]);
+  for (let index = 1; index < outline.length; index += 1) {
+    const point = outline[index];
+    if (point !== undefined) {
+      renderer.lineTo(point[0], point[1]);
+    }
+  }
+  renderer.closePath();
+}
+
+abstract class CanvasInkEntity extends Entity {
+  protected readonly runtime: CanvasRuntime;
+  protected theme: CanvasTheme | null = null;
+  protected viewport: CanvasViewport | null = null;
+
+  constructor(runtime: CanvasRuntime, id: string) {
+    super(id);
+    this.runtime = runtime;
+    this.interactive = false;
+    this.a11yProjection = "never";
+    this.a11yHidden = true;
+  }
+
+  setTheme(theme: CanvasTheme): void {
+    this.theme = theme;
+  }
+
+  setViewport(viewport: CanvasViewport): void {
+    this.viewport = viewport;
+  }
+
+  override getA11yAttributes(): A11yAttributes {
+    return {
+      tag: "div",
+      role: "presentation",
+      pointerEvents: "none",
+    };
+  }
+
+  override getBounds(): null {
+    return null;
+  }
+
+  override isPointInside(): boolean {
+    return false;
+  }
+
+  override render(renderer: IRenderer): void {
+    const theme = this.theme;
+    const viewport = this.viewport ?? this.runtime.viewport;
+    if (theme === null || viewport.width <= 0 || viewport.height <= 0) {
+      return;
+    }
+    const visibleWorld = viewport.getVisibleWorldBounds();
+    const cullBounds: ViewportBounds = {
+      x: visibleWorld.x - 48 / viewport.zoom,
+      y: visibleWorld.y - 48 / viewport.zoom,
+      width: visibleWorld.width + 96 / viewport.zoom,
+      height: visibleWorld.height + 96 / viewport.zoom,
+    };
+    renderer.save();
+    renderer.translate(viewport.panX, viewport.panY);
+    renderer.scale(viewport.zoom, viewport.zoom);
+    this.paint(renderer, theme, viewport, cullBounds);
+    renderer.restore();
+    renderer.flush();
+  }
+
+  protected abstract paint(
+    renderer: IRenderer,
+    theme: CanvasTheme,
+    viewport: CanvasViewport,
+    cullBounds: ViewportBounds,
+  ): void;
+}
+
+class CanvasInkStrokeEntity extends CanvasInkEntity {
+  constructor(runtime: CanvasRuntime) {
+    super(runtime, CANVAS_PANEL_LAYER_IDS.ink);
+  }
+
+  protected override paint(
+    renderer: IRenderer,
+    _theme: CanvasTheme,
+    _viewport: CanvasViewport,
+    cullBounds: ViewportBounds,
+  ): void {
+    const entries = this.runtime.getRenderableStrokes();
+    for (const { stroke, layer } of entries) {
+      const outlined = outlineForStroke(stroke);
+      if (!boundsIntersect(outlined.bounds, cullBounds)) {
+        continue;
+      }
+      const layerOpacity = layer?.opacity ?? 1;
+      const alpha = clampUnit(stroke.opacity * layerOpacity);
+      if (alpha <= 0) {
+        continue;
+      }
+      renderer.save();
+      renderer.setGlobalAlpha(alpha);
+      traceOutline(renderer, outlined.outline);
+      renderer.fill(stroke.color);
+      renderer.restore();
+    }
+    const draft = this.runtime.getDraftStroke();
+    if (draft !== null) {
+      const draftLayer = this.runtime.getLayer(draft.layerId);
+      if (draftLayer?.visible !== false) {
+        const computed = computePersistedStrokeOutline(draft);
+        if (computed.outline.length > 0) {
+          const alpha = clampUnit(draft.opacity * (draftLayer?.opacity ?? 1));
+          if (alpha > 0) {
+            renderer.save();
+            renderer.setGlobalAlpha(alpha);
+            traceOutline(renderer, computed.outline);
+            renderer.fill(draft.color);
+            renderer.restore();
+          }
+        }
+      }
+    }
+  }
+}
+
+class CanvasInkHudEntity extends CanvasInkEntity {
+  constructor(runtime: CanvasRuntime) {
+    super(runtime, CANVAS_PANEL_LAYER_IDS.hud);
+  }
+
+  protected override paint(
+    renderer: IRenderer,
+    theme: CanvasTheme,
+    viewport: CanvasViewport,
+    cullBounds: ViewportBounds,
+  ): void {
+    const selected = this.runtime.getSelectedStrokes();
+    const zoom = Math.max(0.1, viewport.zoom);
+    const selectionColor = theme.paint.focusRing;
+    const accent = theme.paint.accent;
+    for (const stroke of selected) {
+      const bounds = computeStrokeBounds(stroke.points, stroke.width / 2 + 4);
+      if (!boundsIntersect(bounds, cullBounds)) {
+        continue;
+      }
+      renderer.save();
+      renderer.setGlobalAlpha(0.9);
+      renderer.beginPath();
+      renderer.roundRect(
+        bounds.minX,
+        bounds.minY,
+        bounds.width,
+        bounds.height,
+        6 / zoom,
+      );
+      renderer.stroke(selectionColor, 1.5 / zoom);
+      renderer.restore();
+    }
+    const lasso = this.runtime.getDraftLasso();
+    if (lasso.length >= 2) {
+      const first = lasso[0];
+      if (first !== undefined) {
+        renderer.save();
+        renderer.beginPath();
+        renderer.moveTo(first.x, first.y);
+        for (let index = 1; index < lasso.length; index += 1) {
+          const point = lasso[index];
+          if (point !== undefined) {
+            renderer.lineTo(point.x, point.y);
+          }
+        }
+        if (lasso.length >= 3) {
+          renderer.closePath();
+          renderer.setGlobalAlpha(0.12);
+          renderer.fill(accent);
+          renderer.setGlobalAlpha(0.9);
+          renderer.stroke(accent, 1.5 / zoom);
+        } else {
+          renderer.setGlobalAlpha(0.8);
+          renderer.stroke(accent, 1.2 / zoom);
+        }
+        renderer.restore();
+      }
+    }
+  }
+}
+
+abstract class BaseCanvasInkLayer implements CanvasLayer {
+  public readonly id: string;
+  public readonly order: number;
+  public readonly hitTestPriority: number;
+  public readonly interactive = false;
+  public visible = true;
+  public readonly entity: CanvasInkEntity;
+  private mountedScene: Scene | null = null;
+
+  constructor(id: string, order: number, entity: CanvasInkEntity) {
+    this.id = id;
+    this.order = order;
+    this.hitTestPriority = order;
+    this.entity = entity;
+  }
+
+  public mount(scene: Scene, context: CanvasLayerContext): void {
+    this.entity.setViewport(context.viewport);
+    this.entity.setTheme(context.theme);
+    if (this.mountedScene === scene) {
+      return;
+    }
+    if (this.mountedScene !== null) {
+      this.mountedScene.remove(this.entity);
+    }
+    scene.add(this.entity);
+    this.mountedScene = scene;
+  }
+
+  public unmount(scene: Scene): void {
+    if (this.mountedScene === scene) {
+      scene.remove(this.entity);
+      this.mountedScene = null;
+    }
+  }
+
+  public getWorldBounds(): null {
+    return null;
+  }
+
+  public updateTheme(theme: CanvasTheme): void {
+    this.entity.setTheme(theme);
+  }
+
+  public updateViewport(viewport: CanvasViewport): void {
+    this.entity.setViewport(viewport);
+  }
+
+  public dispose(): void {
+    this.entity.destroy();
+    this.mountedScene = null;
+  }
+}
+
+class CanvasInkStrokeLayer extends BaseCanvasInkLayer {
+  constructor(runtime: CanvasRuntime) {
+    super(CANVAS_PANEL_LAYER_IDS.ink, 20, new CanvasInkStrokeEntity(runtime));
+  }
+}
+
+class CanvasInkHudLayer extends BaseCanvasInkLayer {
+  constructor(runtime: CanvasRuntime) {
+    super(CANVAS_PANEL_LAYER_IDS.hud, 30, new CanvasInkHudEntity(runtime));
+  }
+}
+
+/**
+ * Creates the VectoJS canvas layers for Canvas Panel Ink and selection HUD.
+ * Each mounted Canvas Panel owns its own entities/layers (never a global canvas).
+ *
+ * @param runtime Canvas runtime providing document and interaction state.
+ * @returns Ordered Ink + HUD layers ready for `CanvasSurface`.
+ */
+export function createCanvasLayers(runtime: CanvasRuntime): CanvasLayer[] {
+  return [new CanvasInkStrokeLayer(runtime), new CanvasInkHudLayer(runtime)];
+}

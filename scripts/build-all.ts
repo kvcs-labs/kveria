@@ -81,6 +81,28 @@ await bundleEntry(
   ["react", "react-dom", "@vectojs/core", "@vectojs/graph-layout"],
 );
 await bundleEntry(
+  `${ROOT}/packages/canvas/src/core.ts`,
+  `${ROOT}/packages/canvas/dist`,
+  "browser",
+  ["@kveria/core"],
+);
+await bundleEntry(
+  `${ROOT}/packages/canvas/src/index.ts`,
+  `${ROOT}/packages/canvas/dist`,
+  "browser",
+  [
+    "react",
+    "react-dom",
+    "@xyflow/react",
+    "perfect-freehand",
+    "@vectojs/core",
+    "@kveria/canvas-surface",
+    "@kveria/core",
+  ],
+  "esm",
+  "index.js",
+);
+await bundleEntry(
   `${ROOT}/packages/vault-graph/src/index.ts`,
   `${ROOT}/packages/vault-graph/dist`,
   "browser",
@@ -102,6 +124,7 @@ await bundleEntry(
     "react-dom",
     "zustand",
     "@kveria/agent",
+    "@kveria/canvas",
     "@kveria/core",
     "@kveria/editor",
     "@kveria/panel-wm",

@@ -64,6 +64,13 @@ export function createExplorerSlice(ctx: WorkbenchSliceContext): ExplorerSlice {
         });
         return;
       }
+      if (target.kind === "canvas") {
+        void get().openCanvasFile(target.path, {
+          sourceRefId: target.sourceRefId,
+          readOnly: target.access === "read-only",
+        });
+        return;
+      }
       if (target.kind === "media") {
         const anchorId =
           target.readerAnchorId ?? state.readerAnchors[0]?.id ?? null;

@@ -78,6 +78,8 @@ import type {
   VaultAttachSourceResult,
   VaultImportDroppedItemsRequest,
   VaultImportDroppedItemsResult,
+  VaultCreateCanvasRequest,
+  VaultCreateCanvasResult,
   VaultCreateFolderRequest,
   VaultCreateFolderResult,
   VaultCreateNoteRequest,
@@ -106,6 +108,8 @@ import type {
   VaultOpenResult,
   VaultReadAnnotationsRequest,
   VaultReadAnnotationsResult,
+  VaultReadCanvasRequest,
+  VaultReadCanvasResult,
   VaultReadNoteRequest,
   VaultReadNoteResult,
   VaultReadVisualDocumentRequest,
@@ -117,6 +121,8 @@ import type {
   VaultResolveAnchorPreviewRequest,
   VaultSaveAttachmentRequest,
   VaultSaveAttachmentResult,
+  VaultSaveCanvasRequest,
+  VaultSaveCanvasResult,
   VaultSaveNoteRequest,
   VaultSaveNoteResult,
   VaultScanTreeRequest,
@@ -208,6 +214,11 @@ export interface KveriaPreloadApi {
   readNote(request: VaultReadNoteRequest): Promise<VaultReadNoteResult>;
   saveNote(request: VaultSaveNoteRequest): Promise<VaultSaveNoteResult>;
   createNote(request: VaultCreateNoteRequest): Promise<VaultCreateNoteResult>;
+  readCanvas(request: VaultReadCanvasRequest): Promise<VaultReadCanvasResult>;
+  saveCanvas(request: VaultSaveCanvasRequest): Promise<VaultSaveCanvasResult>;
+  createCanvas(
+    request: VaultCreateCanvasRequest,
+  ): Promise<VaultCreateCanvasResult>;
   createFolder(
     request: VaultCreateFolderRequest,
   ): Promise<VaultCreateFolderResult>;
@@ -493,6 +504,21 @@ export function createKveriaPreloadApi(
     createNote: (request) =>
       invokeChannel<VaultCreateNoteResult>(
         IPC_CHANNELS.vaultCreateNote,
+        request,
+      ),
+    readCanvas: (request) =>
+      invokeChannel<VaultReadCanvasResult>(
+        IPC_CHANNELS.vaultReadCanvas,
+        request,
+      ),
+    saveCanvas: (request) =>
+      invokeChannel<VaultSaveCanvasResult>(
+        IPC_CHANNELS.vaultSaveCanvas,
+        request,
+      ),
+    createCanvas: (request) =>
+      invokeChannel<VaultCreateCanvasResult>(
+        IPC_CHANNELS.vaultCreateCanvas,
         request,
       ),
     createFolder: (request) =>

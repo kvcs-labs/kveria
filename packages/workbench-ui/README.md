@@ -6,9 +6,10 @@ desktop, browser harnesses, and SSR tests.
 ## Boundary
 
 - This package owns the reusable workbench surface: Explorer, dialogs,
-  inspector panels, icons, file-type glyphs, theme and avatar pickers, command
-  palette, evidence/QCCE controls, agent chat panel, drop-import UI, and plugin
-  view shells plus their pure presentation helpers.
+  inspector panels, icons, file-type glyphs (including `.kvcanvas` diagram
+  recognition), theme and avatar pickers, command palette, evidence/QCCE
+  controls, agent chat panel, drop-import UI, and plugin view shells plus their
+  pure presentation helpers.
 - It never imports from `apps/desktop`, Electron preload/main modules, or
   Node-only runtime code. Store snapshots arrive through typed props and domain
   contracts from `@kveria/workbench-state` and sibling domain packages.

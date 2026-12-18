@@ -1,0 +1,361 @@
+import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import {
+  createCanvasNode,
+  createEmptyCanvasDocument,
+  parseCanvasDocument,
+  serializeCanvasDocument,
+  snapshotCanvasDocument,
+  validateCanvasDocument,
+  type CanvasDocument,
+} from "@kveria/canvas/core";
+import { createQuickstartVaultManifest } from "@kveria/core";
+import {
+  createWorkbenchStore,
+  type KveriaRendererBridge,
+  type VaultExternalChangeEventUi,
+} from "@kveria/workbench-state";
+import { findLeafByPanelKind } from "@kveria/panel-wm";
+
+interface MockCanvasFile {
+  readonly content: string;
+  readonly readOnly?: boolean;
+  readonly sourceRefId: string;
+}
+
+function sha256(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+function createMockCanvasBridge(
+  files: Map<string, MockCanvasFile>,
+  callLog: string[] = [],
+): KveriaRendererBridge {
+  let createSeq = 0;
+  return {
+    readCanvas: async (request) => {
+      callLog.push(`read:${request.filePath}`);
+      const file = files.get(request.filePath);
+      if (file === undefined) {
+        const error = new Error("Canvas missing") as Error & { code: string };
+        error.code = "FILE_NOT_FOUND";
+        throw error;
+      }
+      return {
+        vaultId: request.vaultId ?? "quickstart-vault",
+        filePath: request.filePath,
+        content: file.content,
+        byteSize: Buffer.byteLength(file.content, "utf8"),
+        mtimeMs: 1_700_000_000_000,
+        sha256: sha256(file.content),
+        readOnly: file.readOnly === true,
+        sourceRefId: file.sourceRefId,
+      };
+    },
+    saveCanvas: async (request) => {
+      callLog.push(`save:${request.filePath}`);
+      const file = files.get(request.filePath);
+      if (file?.readOnly === true) {
+        const error = new Error("Read-only source") as Error & { code: string };
+        error.code = "SOURCE_READ_ONLY";
+        throw error;
+      }
+      if (request.expectedSha256 !== undefined) {
+        if (file === undefined) {
+          return {
+            ok: false,
+            conflict: true,
+            code: "SAVE_CONFLICT",
+            reason: "file_missing",
+            vaultId: request.vaultId ?? "quickstart-vault",
+            filePath: request.filePath,
+            currentSha256: null,
+            diskExists: false,
+            reconciled: false,
+          };
+        }
+        const currentSha = sha256(file.content);
+        if (currentSha !== request.expectedSha256) {
+          return {
+            ok: false,
+            conflict: true,
+            code: "SAVE_CONFLICT",
+            reason: "hash_mismatch",
+            vaultId: request.vaultId ?? "quickstart-vault",
+            filePath: request.filePath,
+            currentSha256: currentSha,
+            diskExists: true,
+            reconciled: false,
+          };
+        }
+      }
+      const nextSha = sha256(request.content);
+      files.set(request.filePath, {
+        content: request.content,
+        sourceRefId: file?.sourceRefId ?? "primary-notes",
+      });
+      return {
+        ok: true,
+        conflict: false,
+        vaultId: request.vaultId ?? "quickstart-vault",
+        filePath: request.filePath,
+        byteSize: Buffer.byteLength(request.content, "utf8"),
+        sha256: nextSha,
+        reconciled: true,
+      };
+    },
+    createCanvas: async (request) => {
+      callLog.push(`create:${request.fileName}`);
+      createSeq += 1;
+      const baseName = request.fileName.endsWith(".kvcanvas")
+        ? request.fileName
+        : `${request.fileName}.kvcanvas`;
+      let finalName = baseName;
+      if (
+        request.autoRenameOnCollision === true &&
+        [...files.keys()].some((path) => path.endsWith(`/${finalName}`))
+      ) {
+        finalName = baseName.replace(/\.kvcanvas$/, ` ${createSeq}.kvcanvas`);
+      }
+      const dir = request.parentDir ?? "/vault";
+      const filePath = `${dir}/${finalName}`;
+      const content =
+        request.content ??
+        serializeCanvasDocument(
+          createEmptyCanvasDocument({
+            title: finalName.replace(/\.kvcanvas$/, ""),
+          }),
+        );
+      files.set(filePath, {
+        content,
+        sourceRefId: request.sourceRefId ?? "primary-notes",
+      });
+      return {
+        vaultId: request.vaultId ?? "quickstart-vault",
+        filePath,
+        sourceRefId: request.sourceRefId ?? "primary-notes",
+        relativePath: finalName,
+      };
+    },
+  };
+}
+
+function makeStoreWithBridge(
+  files: Map<string, MockCanvasFile>,
+  callLog: string[] = [],
+) {
+  const manifest = createQuickstartVaultManifest("Quickstart Vault", "/vault");
+  const bridge = createMockCanvasBridge(files, callLog);
+  const store = createWorkbenchStore(
+    {
+      isFirstLaunch: false,
+      locale: "en",
+    },
+    { getBridge: () => bridge },
+  );
+  store.setState({
+    activeVault: manifest,
+    hydrated: true,
+    explorerSources: [
+      {
+        id: "node:primary-notes:root",
+        parentId: null,
+        name: "Quickstart Vault",
+        path: "/vault",
+        kind: "folder",
+        status: "synced",
+        sourceRefId: "primary-notes",
+        access: "read-write",
+        expanded: true,
+        children: [],
+      },
+    ],
+  });
+  return { store, bridge, manifest };
+}
+
+function makeDoc(text: string): CanvasDocument {
+  const base = createEmptyCanvasDocument({ id: "state-doc", title: "Board" });
+  return validateCanvasDocument({
+    ...base,
+    nodes: [createCanvasNode("note", { id: "note-1", text })],
+  }).document!;
+}
+
+describe("Canvas workbench state persistence", () => {
+  test("creates, opens, edits, saves, and restores .kvcanvas documents across store restarts", async () => {
+    const files = new Map<string, MockCanvasFile>();
+    const callLog: string[] = [];
+    const { store } = makeStoreWithBridge(files, callLog);
+    const created = await store
+      .getState()
+      .createNewCanvas("Board", undefined, undefined);
+    expect(created).toBe(true);
+    const stateAfterCreate = store.getState();
+    const paths = Object.keys(stateAfterCreate.canvasDocumentsByPath);
+    expect(paths).toHaveLength(1);
+    const filePath = paths[0]!;
+    expect(filePath).toBe("/vault/Board.kvcanvas");
+    expect(files.has(filePath)).toBe(true);
+    const entry = stateAfterCreate.canvasDocumentsByPath[filePath]!;
+    expect(entry.status).toBe("ready");
+    expect(entry.document.format).toBe("kveria.canvas");
+    expect(entry.readOnly).toBe(false);
+    expect(entry.dirty).toBe(false);
+    expect(entry.lastSavedSnapshot).toBe(
+      snapshotCanvasDocument(entry.document),
+    );
+    expect(
+      findLeafByPanelKind(store.getState().workspaceLayout.root, "canvas"),
+    ).not.toBeNull();
+    const tabLeaf = findLeafByPanelKind(
+      store.getState().workspaceLayout.root,
+      "canvas",
+    );
+    expect(
+      tabLeaf?.tabs.some(
+        (tab) =>
+          tab.kind === "canvas" &&
+          tab.notePath === filePath &&
+          tab.key === `canvas:${filePath}`,
+      ),
+    ).toBe(true);
+
+    // Edit in panel -> dirty, then save with optimistic hash.
+    const nextDoc = makeDoc("Edited via panel");
+    store.getState().setCanvasDocument(filePath, nextDoc);
+    expect(store.getState().canvasDocumentsByPath[filePath]?.dirty).toBe(true);
+    const saved = await store.getState().saveCanvasFile(filePath, nextDoc);
+    expect(saved).toBe(true);
+    const savedEntry = store.getState().canvasDocumentsByPath[filePath]!;
+    expect(savedEntry.dirty).toBe(false);
+    expect(savedEntry.lastSavedSha256).toBe(
+      sha256(serializeCanvasDocument(nextDoc)),
+    );
+    expect(savedEntry.conflict).toBeUndefined();
+    const persisted = files.get(filePath)!.content;
+    expect(parseCanvasDocument(persisted).valid).toBe(true);
+    expect(persisted).not.toContain("viewport");
+    expect(persisted).toContain("Edited via panel");
+
+    // Restart: new store/host opens the same file from storage.
+    const restarted = makeStoreWithBridge(files, callLog);
+    const opened = await restarted.store.getState().openCanvasFile(filePath);
+    expect(opened).toBe(true);
+    const reopened =
+      restarted.store.getState().canvasDocumentsByPath[filePath]!;
+    expect(reopened.document.nodes[0]?.data.text).toBe("Edited via panel");
+    expect(reopened.dirty).toBe(false);
+    expect(reopened.lastSavedSha256).toBe(savedEntry.lastSavedSha256);
+  });
+
+  test("detects save conflicts, supports overwrite/reload, and surfaces unsupported documents read-only", async () => {
+    const files = new Map<string, MockCanvasFile>();
+    const { store } = makeStoreWithBridge(files);
+    await store.getState().createNewCanvas("Conflict", undefined, undefined);
+    const filePath = "/vault/Conflict.kvcanvas";
+    const initialDoc = makeDoc("Initial");
+    await store.getState().saveCanvasFile(filePath, initialDoc);
+
+    // External edit changes disk; local save with stale expected hash conflicts.
+    const externalDoc = makeDoc("External edit");
+    files.set(filePath, {
+      content: serializeCanvasDocument(externalDoc),
+      sourceRefId: "primary-notes",
+    });
+    const localDoc = makeDoc("Local edit");
+    store.getState().setCanvasDocument(filePath, localDoc);
+    const conflicted = await store
+      .getState()
+      .saveCanvasFile(filePath, localDoc);
+    expect(conflicted).toBe(false);
+    const conflictEntry = store.getState().canvasDocumentsByPath[filePath]!;
+    expect(conflictEntry.conflict?.source).toBe("save-conflict");
+    expect(conflictEntry.conflict?.diskExists).toBe(true);
+    expect(conflictEntry.dirty).toBe(true);
+    expect(files.get(filePath)!.content).toContain("External edit");
+
+    // Overwrite disk with local document clears conflict.
+    const overwritten = await store
+      .getState()
+      .resolveCanvasConflictOverwriteDisk(filePath);
+    expect(overwritten).toBe(true);
+    const cleared = store.getState().canvasDocumentsByPath[filePath]!;
+    expect(cleared.conflict).toBeUndefined();
+    expect(cleared.dirty).toBe(false);
+    expect(files.get(filePath)!.content).toContain("Local edit");
+
+    // External edit while clean gets reconciled through external-change handler.
+    files.set(filePath, {
+      content: serializeCanvasDocument(makeDoc("Reloaded from disk")),
+      sourceRefId: "primary-notes",
+    });
+    const event = {
+      vaultId: "quickstart-vault",
+      events: [
+        {
+          action: "modified",
+          sourceRefId: "primary-notes",
+          canonicalPath: filePath,
+          relativePath: "Conflict.kvcanvas",
+          timestampMs: Date.now(),
+          osFileId: null,
+        },
+      ],
+      affectedSourceRefIds: ["primary-notes"],
+      timestamp: new Date().toISOString(),
+    } as unknown as VaultExternalChangeEventUi;
+    await store.getState().handleVaultExternalChange(event);
+    const reloaded = store.getState().canvasDocumentsByPath[filePath]!;
+    expect(reloaded.document.nodes[0]?.data.text).toBe("Reloaded from disk");
+    expect(reloaded.dirty).toBe(false);
+    expect(reloaded.conflict).toBeUndefined();
+
+    // Dirty local edits + external edit produces external-change conflict banner state.
+    store.getState().setCanvasDocument(filePath, makeDoc("Dirty local"));
+    files.set(filePath, {
+      content: serializeCanvasDocument(makeDoc("Another external")),
+      sourceRefId: "primary-notes",
+    });
+    await store.getState().handleVaultExternalChange(event);
+    const dirtyConflict = store.getState().canvasDocumentsByPath[filePath]!;
+    expect(dirtyConflict.conflict?.source).toBe("external-change");
+    expect(dirtyConflict.document.nodes[0]?.data.text).toBe("Dirty local");
+
+    // Conflict reload from disk replaces local content.
+    const reloadedConflict = await store
+      .getState()
+      .resolveCanvasConflictReloadFromDisk(filePath);
+    expect(reloadedConflict).toBe(true);
+    expect(
+      store.getState().canvasDocumentsByPath[filePath]?.document.nodes[0]?.data
+        .text,
+    ).toBe("Another external");
+
+    // Unsupported/invalid disk content opens read-only fallback status.
+    const brokenPath = "/vault/Broken.kvcanvas";
+    files.set(brokenPath, {
+      content: JSON.stringify({ format: "wrong", schemaVersion: 99 }),
+      sourceRefId: "primary-notes",
+    });
+    await store.getState().openCanvasFile(brokenPath);
+    const broken = store.getState().canvasDocumentsByPath[brokenPath]!;
+    expect(broken.status).toBe("unsupported");
+    expect(broken.readOnly).toBe(true);
+    expect(broken.error).toContain("unsupported");
+
+    // Read-only canvas rejects save but remains readable.
+    const roPath = "/vault/ReadOnly.kvcanvas";
+    files.set(roPath, {
+      content: serializeCanvasDocument(makeDoc("Read only")),
+      readOnly: true,
+      sourceRefId: "ro",
+    });
+    await store.getState().openCanvasFile(roPath, { readOnly: true });
+    const roEntry = store.getState().canvasDocumentsByPath[roPath]!;
+    expect(roEntry.readOnly).toBe(true);
+    expect(
+      await store.getState().saveCanvasFile(roPath, roEntry.document),
+    ).toBe(false);
+  });
+});

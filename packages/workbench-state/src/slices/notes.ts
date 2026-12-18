@@ -849,6 +849,16 @@ export function createNotesSlice(ctx: WorkbenchSliceContext): NotesSlice {
             return;
           }
 
+          // 3b. Reconcile open .kvcanvas documents through the Canvas slice.
+          try {
+            await get().handleCanvasExternalChange(event);
+          } catch {
+            // Keep canvas sync failures isolated from note reconciliation.
+          }
+          if (get().activeVault?.id !== vaultId) {
+            return;
+          }
+
           // 4. Refresh Vault Explorer tree without clobbering open/dirty/deleted buffers.
           if (bridge?.scanVaultTree !== undefined) {
             try {

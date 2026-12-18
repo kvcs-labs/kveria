@@ -1,0 +1,3187 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
+import {
+  MiniMap,
+  ReactFlow,
+  useEdgesState,
+  useNodesState,
+  type Connection,
+  type Edge,
+  type Node,
+  type Viewport,
+} from "@xyflow/react";
+import {
+  DEFAULT_VIEWPORT_MAX_ZOOM,
+  DEFAULT_VIEWPORT_MIN_ZOOM,
+  CanvasAnnouncer,
+  CanvasSemanticProjection,
+  CanvasSurface,
+  createCanvasSurfaceId,
+  type CanvasSceneHost,
+  type CanvasTheme,
+} from "@kveria/canvas-surface";
+import {
+  resolveCanvasSurfaceConfig,
+  resolveGraphCanvasConfig,
+  type CanvasSurfaceConfig,
+  type CanvasSurfaceConfigPatch,
+  type GraphCanvasConfigPatch,
+  type LocaleId,
+} from "@kveria/core";
+import {
+  CANVAS_LIMITS,
+  CANVAS_DEFAULT_LAYER_IDS,
+  createCanvasEdge,
+  createCanvasLocalId,
+  createCanvasNode,
+  type CanvasCommand,
+} from "./core.ts";
+import {
+  getCanvasTranslations,
+  type CanvasTranslationCatalog,
+} from "./i18n.ts";
+import {
+  hitTestInkAtPoint,
+  sortLayersInDrawOrder,
+  strokesInLasso,
+} from "./ink-geometry.ts";
+import { createCanvasLayers } from "./layers.ts";
+import {
+  CANVAS_FLOW_NODE_TYPES,
+  resolveCanvasFlowNodeType,
+  type CanvasFlowNodeData,
+  type CanvasNodeLabels,
+} from "./nodes.tsx";
+import { CanvasRuntime } from "./runtime.ts";
+import { snapshotCanvasDocument } from "./history.ts";
+import {
+  computeCanvasNodeScreenRect,
+  computeCanvasStrokeScreenRect,
+  getCanvasPanelTestRegistry,
+} from "./test-hooks.ts";
+import {
+  observeCanvasPanelTheme,
+  resolveCanvasBackgroundOptions,
+  resolveCanvasColor,
+  resolveCanvasPanelTheme,
+} from "./theme.ts";
+import type {
+  CanvasDocument,
+  CanvasEdge,
+  CanvasNode,
+  CanvasNodeType,
+  CanvasResourceRef,
+  CanvasStroke,
+  CanvasStrokePoint,
+  CanvasToolMode,
+} from "./types.ts";
+import { isSafeRelativeVaultPath } from "./validation.ts";
+
+/** External conflict snapshot displayed by the Canvas conflict banner. */
+export interface CanvasPanelConflictState {
+  readonly detectedAt?: string;
+  readonly source?: "external-change" | "save-conflict";
+  readonly diskExists?: boolean;
+  readonly diskSha256?: string | null;
+  readonly diskText?: string | null;
+}
+
+/** Status of the canvas document backing a Canvas Panel instance. */
+export type CanvasPanelStatus = "loading" | "ready" | "error" | "unsupported";
+
+/** Props accepted by the portable hybrid Canvas Panel component. */
+export interface CanvasPanelProps {
+  /** Optional stable surface id for test hooks (generated when omitted). */
+  readonly surfaceId?: string;
+  /** Active Vault file path (used for labels/test attributes). */
+  readonly filePath?: string | null;
+  /** Optional tab title. */
+  readonly title?: string;
+  /** Current validated `.kvcanvas` document. */
+  readonly document: CanvasDocument;
+  /** Active UI locale. */
+  readonly locale: LocaleId;
+  /** Profile Canvas/Ink config patch or resolved surface config. */
+  readonly canvasConfig?: CanvasSurfaceConfigPatch | CanvasSurfaceConfig;
+  /** Profile Graph config patch used for background grid defaults. */
+  readonly graphConfig?: GraphCanvasConfigPatch;
+  /** Loading/error/unsupported status for fallback rendering. */
+  readonly status?: CanvasPanelStatus;
+  /** Optional fallback reason shown in loading/error/unsupported states. */
+  readonly statusMessage?: string | null;
+  /** Disable all document mutations while keeping navigation/selection available. */
+  readonly readOnly?: boolean;
+  /** Whether the document has unsaved changes. */
+  readonly dirty?: boolean;
+  /** Whether a save operation is currently running. */
+  readonly saving?: boolean;
+  /** External-change / save conflict metadata. */
+  readonly conflict?: CanvasPanelConflictState | null;
+  /** Set when the backing file was removed from disk. */
+  readonly deletedOnDisk?: boolean;
+  /** Localized or sanitized save error banner text. */
+  readonly saveError?: string | null;
+  /** Optional default resource ref used when adding Vault reference nodes. */
+  readonly defaultReference?: CanvasResourceRef;
+  /** Called after every committed document mutation in the panel. */
+  readonly onChange: (document: CanvasDocument) => void;
+  /** Requests saving the current document (Ctrl/Cmd+S or toolbar). */
+  readonly onRequestSave?: (document: CanvasDocument) => void | Promise<void>;
+  /** Conflict/deleted banner actions. */
+  readonly onReloadFromDisk?: () => void;
+  readonly onOverwriteDisk?: () => void | Promise<void>;
+  readonly onSaveAsCopy?: () => void | Promise<void>;
+  readonly onSaveDeletedBack?: () => void | Promise<void>;
+  readonly onDismissConflict?: () => void;
+  /** Called when a node reference button is activated. */
+  readonly onOpenResource?: (
+    reference: CanvasResourceRef,
+    node: CanvasNode,
+  ) => void;
+}
+
+type FlowNode = Node<CanvasFlowNodeData>;
+type FlowEdge = Edge;
+
+interface FlowNodeCallbacks {
+  readonly onUpdateData: (
+    nodeId: string,
+    patch: Record<string, unknown>,
+  ) => void;
+  readonly onResize: (nodeId: string, width: number, height: number) => void;
+  readonly onOpenReference: (
+    reference: CanvasResourceRef,
+    node: CanvasNode,
+  ) => void;
+}
+
+interface StrokeGesture {
+  readonly kind: "stroke";
+  readonly pointerId: number;
+  readonly tool: "pen" | "highlighter";
+  readonly stroke: CanvasStroke;
+  readonly points: CanvasStrokePoint[];
+}
+
+interface EraseGesture {
+  readonly kind: "erase";
+  readonly pointerId: number;
+  readonly erased: Set<string>;
+}
+
+interface LassoGesture {
+  readonly kind: "lasso";
+  readonly pointerId: number;
+  readonly points: Array<{ readonly x: number; readonly y: number }>;
+}
+
+interface MoveInkGesture {
+  readonly kind: "move";
+  readonly pointerId: number;
+  readonly start: { readonly x: number; readonly y: number };
+  readonly ids: string[];
+}
+
+type InkGesture = StrokeGesture | EraseGesture | LassoGesture | MoveInkGesture;
+
+const ROUND_FACTOR = 1000;
+
+function roundCoord(value: number): number {
+  return Math.round(value * ROUND_FACTOR) / ROUND_FACTOR;
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (typeof target !== "object" || target === null) {
+    return false;
+  }
+  const element = target as {
+    readonly tagName?: string;
+    readonly isContentEditable?: boolean;
+  };
+  if (element.isContentEditable === true) {
+    return true;
+  }
+  return (
+    element.tagName === "INPUT" ||
+    element.tagName === "TEXTAREA" ||
+    element.tagName === "SELECT"
+  );
+}
+
+function canvasNodeLabels(t: CanvasTranslationCatalog): CanvasNodeLabels {
+  return {
+    canvasNodeNoteTitle: t.canvasNodeNoteTitle,
+    canvasNodeVaultNoteTitle: t.canvasNodeVaultNoteTitle,
+    canvasNodeFileTitle: t.canvasNodeFileTitle,
+    canvasNodeImageTitle: t.canvasNodeImageTitle,
+    canvasNodeVisualTitle: t.canvasNodeVisualTitle,
+    canvasNodeEvidenceTitle: t.canvasNodeEvidenceTitle,
+    canvasNodeGroupTitle: t.canvasNodeGroupTitle,
+    canvasNodeOpenReference: t.canvasNodeOpenReference,
+    canvasNodePathLabel: t.canvasNodePathLabel,
+    canvasNodeTextPlaceholder: t.canvasNodeTextPlaceholder,
+    canvasNodeTitlePlaceholder: t.canvasNodeTitlePlaceholder,
+    canvasNodeGroupTitlePlaceholder: t.canvasNodeGroupTitlePlaceholder,
+    canvasNodeReferenceMissing: t.canvasNodeReferenceMissing,
+    canvasNodeReferenceUnsupported: t.canvasNodeReferenceUnsupported,
+    canvasNodeUnknownType: t.canvasNodeUnknownType,
+    canvasNodeUnknownHint: t.canvasNodeUnknownHint,
+  };
+}
+
+function buildFlowNodes(
+  document: CanvasDocument,
+  selectedIds: ReadonlySet<string>,
+  readOnly: boolean,
+  callbacks: FlowNodeCallbacks,
+  labels: CanvasNodeLabels,
+): FlowNode[] {
+  const layerById = new Map(
+    document.layers.map((layer) => [layer.id, layer] as const),
+  );
+  return document.nodes.map((node) => {
+    const layer =
+      node.layerId !== undefined ? layerById.get(node.layerId) : undefined;
+    const hidden = layer?.visible === false;
+    const effectivelyReadOnly = readOnly || layer?.locked === true;
+    const data: CanvasFlowNodeData = {
+      node,
+      readOnly: effectivelyReadOnly,
+      labels,
+      onUpdateData: callbacks.onUpdateData,
+      onResize: callbacks.onResize,
+      onOpenReference: callbacks.onOpenReference,
+    };
+    return {
+      id: node.id,
+      type: resolveCanvasFlowNodeType(node),
+      position: { x: node.position.x, y: node.position.y },
+      data,
+      style: { width: node.size.width, height: node.size.height },
+      selected: selectedIds.has(node.id),
+      ...(node.zIndex !== undefined ? { zIndex: node.zIndex } : {}),
+      hidden,
+      draggable: !effectivelyReadOnly,
+      selectable: !hidden,
+      connectable: !effectivelyReadOnly && !hidden,
+    };
+  });
+}
+
+function buildFlowEdges(
+  document: CanvasDocument,
+  selectedIds: ReadonlySet<string>,
+  edgeStrokeColor: string,
+  selectedStrokeColor: string,
+  edgeTextColor: string,
+): FlowEdge[] {
+  const layerById = new Map(
+    document.layers.map((layer) => [layer.id, layer] as const),
+  );
+  return document.edges.map((edge) => {
+    const layer =
+      edge.layerId !== undefined ? layerById.get(edge.layerId) : undefined;
+    const hidden = layer?.visible === false;
+    const type = [
+      "default",
+      "straight",
+      "step",
+      "smoothstep",
+      "bezier",
+    ].includes(edge.type)
+      ? edge.type
+      : "default";
+    return {
+      id: edge.id,
+      source: edge.source,
+      target: edge.target,
+      ...(edge.sourcePort !== undefined
+        ? { sourceHandle: edge.sourcePort }
+        : {}),
+      ...(edge.targetPort !== undefined
+        ? { targetHandle: edge.targetPort }
+        : {}),
+      type,
+      label:
+        edge.label !== undefined && edge.label.length > 0
+          ? edge.label
+          : undefined,
+      selected: selectedIds.has(edge.id),
+      hidden,
+      data: { documentEdge: edge },
+      labelStyle: { fill: edgeTextColor, fontSize: 10 },
+      labelBgStyle: { fill: "transparent" },
+      style: {
+        stroke: selectedIds.has(edge.id)
+          ? selectedStrokeColor
+          : edgeStrokeColor,
+        strokeWidth: selectedIds.has(edge.id) ? 2.2 : 1.4,
+      },
+    };
+  });
+}
+
+/**
+ * Hybrid Canvas Panel combining a VectoJS CanvasSurface layer (theme
+ * background + Ink + HUD) with React Flow DOM nodes and SVG edges, synchronized
+ * through one shared CanvasViewport transform, theme, commands and selection.
+ *
+ * @param props Document snapshot, locale/config, persistence callbacks and host hooks.
+ * @returns Interactive hybrid Canvas panel.
+ */
+export function CanvasPanel(props: CanvasPanelProps): ReactNode {
+  const {
+    surfaceId: providedSurfaceId,
+    filePath = null,
+    title,
+    document: documentProp,
+    locale,
+    canvasConfig,
+    graphConfig,
+    status = "ready",
+    statusMessage = null,
+    readOnly = false,
+    dirty = false,
+    saving = false,
+    conflict = null,
+    deletedOnDisk = false,
+    saveError = null,
+    defaultReference,
+    onChange,
+    onRequestSave,
+    onReloadFromDisk,
+    onOverwriteDisk,
+    onSaveAsCopy,
+    onSaveDeletedBack,
+    onDismissConflict,
+    onOpenResource,
+  } = props;
+
+  const t = getCanvasTranslations(locale);
+  const labels = useMemo(() => canvasNodeLabels(t), [t]);
+  const generatedSurfaceId = useMemo(
+    () => createCanvasSurfaceId("canvas-panel"),
+    [],
+  );
+  const surfaceId = providedSurfaceId ?? generatedSurfaceId;
+
+  const [uiTick, setUiTick] = useState(0);
+  const [viewportTick, setViewportTick] = useState(0);
+  const [theme, setTheme] = useState<CanvasTheme>(() =>
+    resolveCanvasPanelTheme(),
+  );
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
+  const [toolMode, setToolModeState] = useState<CanvasToolMode>("select");
+  const [selectedNodeIds, setSelectedNodeIdsState] = useState<Set<string>>(
+    () => new Set<string>(),
+  );
+  const selectedNodeIdsRef = useRef(selectedNodeIds);
+  const setSelectedNodeIds = useCallback((next: Set<string>): void => {
+    selectedNodeIdsRef.current = next;
+    setSelectedNodeIdsState(next);
+  }, []);
+  const [selectedEdgeIds, setSelectedEdgeIdsState] = useState<Set<string>>(
+    () => new Set<string>(),
+  );
+  const selectedEdgeIdsRef = useRef(selectedEdgeIds);
+  const setSelectedEdgeIds = useCallback((next: Set<string>): void => {
+    selectedEdgeIdsRef.current = next;
+    setSelectedEdgeIdsState(next);
+  }, []);
+
+  const [announcement, setAnnouncement] = useState("");
+  const [announcer] = useState(() => new CanvasAnnouncer());
+  const [semanticProjection] = useState(
+    () => new CanvasSemanticProjection({ announcer }),
+  );
+
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const onOpenResourceRef = useRef(onOpenResource);
+  onOpenResourceRef.current = onOpenResource;
+  const hostRef = useRef<CanvasSceneHost | null>(null);
+  const canvasHostRef = useRef<HTMLDivElement | null>(null);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+  const testCleanupRef = useRef<(() => void) | null>(null);
+  const gestureRef = useRef<InkGesture | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const draggingNodeRef = useRef(false);
+  const dragStartPositionsRef = useRef<
+    Map<string, { readonly x: number; readonly y: number }>
+  >(new Map());
+  const rfNodesRef = useRef<FlowNode[]>([]);
+  const rfEdgesRef = useRef<FlowEdge[]>([]);
+  const clipboardRef = useRef<{
+    readonly nodes: readonly CanvasNode[];
+    readonly edges: readonly CanvasEdge[];
+  } | null>(null);
+  const pasteOffsetRef = useRef(0);
+
+  const announce = useCallback(
+    (message: string): void => {
+      const emitted = announcer.announce(message);
+      if (emitted !== null) {
+        setAnnouncement(emitted.message);
+      }
+    },
+    [announcer],
+  );
+
+  const [runtime] = useState(
+    () =>
+      new CanvasRuntime({
+        document: documentProp,
+        onDocumentChange: (next) => {
+          onChangeRef.current(next);
+          setUiTick((value) => value + 1);
+        },
+        onDirty: (reason) => {
+          hostRef.current?.markDirty(reason);
+        },
+      }),
+  );
+
+  useEffect(() => {
+    runtime.setOnDocumentChange((next) => {
+      onChangeRef.current(next);
+      setUiTick((value) => value + 1);
+    });
+    runtime.setOnDirty((reason) => {
+      hostRef.current?.markDirty(reason);
+    });
+  }, [runtime]);
+
+  // Sync external document reloads into the runtime while avoiding loops with
+  // store echoes produced by our own mutations.
+  useEffect(() => {
+    const current = runtime.getDocument();
+    if (documentProp === current) {
+      return;
+    }
+    if (
+      snapshotCanvasDocument(documentProp) === snapshotCanvasDocument(current)
+    ) {
+      return;
+    }
+    // replaceDocument resets history and clears transient draft state.
+    // Avoid notifying back to the store because the store already supplied it.
+    runtime.replaceDocument(documentProp, false);
+    setUiTick((value) => value + 1);
+  }, [documentProp, runtime]);
+
+  useEffect(() => {
+    const unsubscribe = runtime.viewport.subscribe(() => {
+      setViewportTick((value) => value + 1);
+    });
+    return unsubscribe;
+  }, [runtime]);
+
+  useEffect(() => {
+    const stop = observeCanvasPanelTheme(() => {
+      setTheme((previous) => {
+        const next = resolveCanvasPanelTheme();
+        return next.tokenKey === previous.tokenKey ? previous : next;
+      });
+    });
+    return stop;
+  }, []);
+
+  useEffect(() => {
+    if (dirty === false && saving === false) {
+      runtime.markClean();
+    }
+  }, [dirty, saving, runtime]);
+
+  useEffect(
+    () => () => {
+      if (
+        rafRef.current !== null &&
+        typeof cancelAnimationFrame !== "undefined"
+      ) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      runtime.dispose();
+    },
+    [runtime],
+  );
+
+  const resolvedConfig = useMemo(
+    () => resolveCanvasSurfaceConfig({ user: canvasConfig }),
+    [canvasConfig],
+  );
+  const resolvedGraphConfig = useMemo(
+    () => resolveGraphCanvasConfig({ user: graphConfig }),
+    [graphConfig],
+  );
+  const backgroundOptions = useMemo(
+    () =>
+      resolveCanvasBackgroundOptions(
+        resolvedConfig,
+        resolvedGraphConfig.background,
+        theme,
+      ),
+    [resolvedConfig, resolvedGraphConfig.background, theme],
+  );
+  const layers = useMemo(() => createCanvasLayers(runtime), [runtime]);
+
+  const document = runtime.getDocument();
+  const selectedStrokeIds = runtime.getSelectedStrokeIds();
+  const activeLayerId = runtime.getActiveLayerId();
+  const selectedStrokeSet = useMemo(
+    () => new Set(selectedStrokeIds),
+    [selectedStrokeIds.join("|")],
+  );
+  const selectedEdgeList = useMemo(
+    () => document.edges.filter((edge) => selectedEdgeIds.has(edge.id)),
+    [document.edges, selectedEdgeIds],
+  );
+  const selectedNodeCount = selectedNodeIds.size;
+  const selectedEdgeCount = selectedEdgeIds.size;
+
+  const updateNodeData = useCallback(
+    (nodeId: string, patch: Record<string, unknown>): void => {
+      if (readOnly) {
+        return;
+      }
+      try {
+        runtime.execute(
+          { type: "node/update", id: nodeId, patch: { data: patch } },
+          "Edit node",
+        );
+      } catch (error: unknown) {
+        announce(
+          error instanceof Error ? error.message : "Invalid node update",
+        );
+      }
+    },
+    [announce, readOnly, runtime],
+  );
+  const resizeNode = useCallback(
+    (nodeId: string, width: number, height: number): void => {
+      if (readOnly) {
+        return;
+      }
+      try {
+        runtime.execute(
+          {
+            type: "node/resize",
+            id: nodeId,
+            width: Math.max(1, roundCoord(width)),
+            height: Math.max(1, roundCoord(height)),
+          },
+          "Resize node",
+        );
+      } catch (error: unknown) {
+        announce(
+          error instanceof Error ? error.message : "Invalid node resize",
+        );
+      }
+    },
+    [announce, readOnly, runtime],
+  );
+  const openReference = useCallback(
+    (reference: CanvasResourceRef, node: CanvasNode): void => {
+      onOpenResourceRef.current?.(reference, node);
+    },
+    [],
+  );
+  const flowCallbacks = useMemo<FlowNodeCallbacks>(
+    () => ({
+      onUpdateData: updateNodeData,
+      onResize: resizeNode,
+      onOpenReference: openReference,
+    }),
+    [openReference, resizeNode, updateNodeData],
+  );
+
+  const handleFlowSelectionChange = useCallback(
+    (params: {
+      readonly nodes: readonly { readonly id: string }[];
+      readonly edges: readonly { readonly id: string }[];
+    }): void => {
+      const nextNodeIds = new Set(params.nodes.map((node) => node.id));
+      const currentNodeIds = selectedNodeIdsRef.current;
+      if (
+        nextNodeIds.size !== currentNodeIds.size ||
+        [...nextNodeIds].some((id) => !currentNodeIds.has(id))
+      ) {
+        setSelectedNodeIds(nextNodeIds);
+      }
+      const nextEdgeIds = new Set(params.edges.map((edge) => edge.id));
+      const currentEdgeIds = selectedEdgeIdsRef.current;
+      if (
+        nextEdgeIds.size !== currentEdgeIds.size ||
+        [...nextEdgeIds].some((id) => !currentEdgeIds.has(id))
+      ) {
+        setSelectedEdgeIds(nextEdgeIds);
+      }
+    },
+    [setSelectedEdgeIds, setSelectedNodeIds],
+  );
+
+  const edgeStrokeColor = theme.paint.textMuted;
+  const edgeSelectedColor = theme.paint.accent;
+  const edgeTextColor = theme.paint.text;
+
+  const [rfNodes, setRfNodes, onNodesChange] = useNodesState<FlowNode>(
+    buildFlowNodes(
+      document,
+      selectedNodeIdsRef.current,
+      readOnly,
+      flowCallbacks,
+      labels,
+    ),
+  );
+  const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState<FlowEdge>(
+    buildFlowEdges(
+      document,
+      selectedEdgeIdsRef.current,
+      edgeStrokeColor,
+      edgeSelectedColor,
+      edgeTextColor,
+    ),
+  );
+  rfNodesRef.current = rfNodes;
+  rfEdgesRef.current = rfEdges;
+
+  useEffect(() => {
+    if (draggingNodeRef.current) {
+      return;
+    }
+    setRfNodes(
+      buildFlowNodes(
+        document,
+        selectedNodeIdsRef.current,
+        readOnly,
+        flowCallbacks,
+        labels,
+      ),
+    );
+    setRfEdges(
+      buildFlowEdges(
+        document,
+        selectedEdgeIdsRef.current,
+        edgeStrokeColor,
+        edgeSelectedColor,
+        edgeTextColor,
+      ),
+    );
+  }, [
+    document,
+    uiTick,
+    readOnly,
+    labels,
+    flowCallbacks,
+    edgeStrokeColor,
+    edgeSelectedColor,
+    edgeTextColor,
+    setRfNodes,
+    setRfEdges,
+  ]);
+
+  // Prune stale selections after undo/redo/delete.
+  useEffect(() => {
+    const nodeIds = new Set(document.nodes.map((node) => node.id));
+    const nextNodes = new Set(
+      [...selectedNodeIdsRef.current].filter((id) => nodeIds.has(id)),
+    );
+    if (nextNodes.size !== selectedNodeIdsRef.current.size) {
+      setSelectedNodeIds(nextNodes);
+    }
+    const edgeIds = new Set(document.edges.map((edge) => edge.id));
+    const nextEdges = new Set(
+      [...selectedEdgeIdsRef.current].filter((id) => edgeIds.has(id)),
+    );
+    if (nextEdges.size !== selectedEdgeIdsRef.current.size) {
+      setSelectedEdgeIds(nextEdges);
+    }
+  }, [document, setSelectedEdgeIds, setSelectedNodeIds]);
+
+  // Semantic accessibility projection for nodes and Ink strokes.
+  useEffect(() => {
+    semanticProjection.setNodes([
+      ...document.nodes.map((node) => ({
+        id: `canvas-node:${node.id}`,
+        role: "button",
+        label: `${node.type}: ${titleForAccessibleNode(node)}`,
+        description: "Canvas node",
+        selected: selectedNodeIds.has(node.id),
+      })),
+      ...document.strokes.map((stroke) => ({
+        id: `canvas-ink:${stroke.id}`,
+        role: "button",
+        label: `${stroke.tool} ink stroke`,
+        description: `Layer ${stroke.layerId}`,
+        selected: selectedStrokeSet.has(stroke.id),
+      })),
+    ]);
+  }, [document, selectedNodeIds, selectedStrokeSet, semanticProjection]);
+
+  const viewportValue = useMemo<Viewport>(
+    () => ({
+      x: runtime.viewport.panX,
+      y: runtime.viewport.panY,
+      zoom: runtime.viewport.zoom,
+    }),
+    [runtime, viewportTick],
+  );
+
+  const setToolMode = useCallback(
+    (mode: CanvasToolMode): void => {
+      setToolModeState(mode);
+      runtime.setToolMode(mode);
+      if (gestureRef.current?.kind === "stroke") {
+        runtime.clearDraftStroke();
+      }
+      if (gestureRef.current?.kind === "lasso") {
+        runtime.clearDraftLasso();
+      }
+      runtime.clearErasedPreviewIds();
+      gestureRef.current = null;
+      if (mode !== "select") {
+        setSelectedNodeIds(new Set());
+        setSelectedEdgeIds(new Set());
+      }
+      setUiTick((value) => value + 1);
+      announce(
+        t.canvasInkToolActive.replace("{tool}", toolTranslation(mode, t)),
+      );
+    },
+    [announce, runtime, setSelectedEdgeIds, setSelectedNodeIds, t],
+  );
+
+  const fitView = useCallback((): void => {
+    const bounds = runtime.getFitWorldBounds();
+    runtime.viewport.fitBounds(bounds, { padding: 48, maxZoom: 1.25 });
+    setViewportTick((value) => value + 1);
+  }, [runtime]);
+
+  const zoomBy = useCallback(
+    (factor: number): void => {
+      const center = {
+        x: runtime.viewport.width > 0 ? runtime.viewport.width / 2 : 400,
+        y: runtime.viewport.height > 0 ? runtime.viewport.height / 2 : 300,
+      };
+      runtime.viewport.zoomAt(factor, center);
+      setViewportTick((value) => value + 1);
+    },
+    [runtime],
+  );
+
+  const handleUndo = useCallback((): void => {
+    if (readOnly) {
+      return;
+    }
+    const next = runtime.undo();
+    if (next !== null) {
+      announce("Undo");
+    }
+  }, [announce, readOnly, runtime]);
+
+  const handleRedo = useCallback((): void => {
+    if (readOnly) {
+      return;
+    }
+    const next = runtime.redo();
+    if (next !== null) {
+      announce("Redo");
+    }
+  }, [announce, readOnly, runtime]);
+
+  const handleSave = useCallback((): void => {
+    if (onRequestSave === undefined) {
+      return;
+    }
+    void onRequestSave(runtime.getDocument());
+    announce(t.canvasActionSave);
+  }, [announce, onRequestSave, runtime, t.canvasActionSave]);
+
+  const addCanvasNode = useCallback(
+    (type: CanvasNodeType): void => {
+      if (readOnly) {
+        return;
+      }
+      try {
+        const vp = runtime.viewport;
+        const center = vp.screenToWorld(
+          vp.width > 0 ? vp.width / 2 : 480,
+          vp.height > 0 ? vp.height / 2 : 320,
+        );
+        const count = runtime.getDocument().nodes.length;
+        const position = {
+          x: roundCoord(center.x + (count % 5) * 28),
+          y: roundCoord(center.y + (count % 4) * 26),
+        };
+        const maxZ = runtime
+          .getDocument()
+          .nodes.reduce((max, node) => Math.max(max, node.zIndex ?? 0), 0);
+        const zIndex = maxZ + 1;
+        let node: CanvasNode;
+        if (type === "note") {
+          node = createCanvasNode("note", {
+            id: createCanvasLocalId("note"),
+            position,
+            zIndex,
+            text: "",
+          });
+        } else if (type === "group") {
+          node = createCanvasNode("group", {
+            id: createCanvasLocalId("group"),
+            position: {
+              x: roundCoord(position.x - 90),
+              y: roundCoord(position.y - 70),
+            },
+            zIndex,
+            title: labels.canvasNodeGroupTitle,
+          });
+        } else if (type === "evidence") {
+          node = createCanvasNode("evidence", {
+            id: createCanvasLocalId("evidence"),
+            position,
+            zIndex,
+            text: "",
+            ...(defaultReference !== undefined
+              ? { reference: defaultReference }
+              : {}),
+          });
+        } else {
+          const fallbackPath =
+            type === "vault-note"
+              ? "untitled.md"
+              : type === "image"
+                ? "untitled.png"
+                : type === "file"
+                  ? "untitled.txt"
+                  : "untitled.pdf";
+          const reference: CanvasResourceRef =
+            defaultReference !== undefined &&
+            isSafeRelativeVaultPath(defaultReference.path)
+              ? defaultReference
+              : { sourceRefId: "notes", path: fallbackPath };
+          node = createCanvasNode(type, {
+            id: createCanvasLocalId(type),
+            position,
+            zIndex,
+            reference,
+            title:
+              labels[
+                type === "vault-note"
+                  ? "canvasNodeVaultNoteTitle"
+                  : type === "image"
+                    ? "canvasNodeImageTitle"
+                    : type === "file"
+                      ? "canvasNodeFileTitle"
+                      : "canvasNodeVisualTitle"
+              ],
+          });
+        }
+        runtime.execute({ type: "node/add", node }, "Add node");
+        setSelectedNodeIds(new Set([node.id]));
+        setSelectedEdgeIds(new Set());
+        setUiTick((value) => value + 1);
+        announce(`${type} added`);
+      } catch (error: unknown) {
+        announce(error instanceof Error ? error.message : "Unable to add node");
+      }
+    },
+    [
+      announce,
+      defaultReference,
+      labels,
+      readOnly,
+      runtime,
+      setSelectedEdgeIds,
+      setSelectedNodeIds,
+    ],
+  );
+
+  const copySelection = useCallback((): void => {
+    const doc = runtime.getDocument();
+    const nodeIds = selectedNodeIdsRef.current;
+    const edgeIds = selectedEdgeIdsRef.current;
+    if (nodeIds.size === 0 && edgeIds.size === 0) {
+      return;
+    }
+    const nodes = doc.nodes.filter((node) => nodeIds.has(node.id));
+    const edges = doc.edges.filter(
+      (edge) =>
+        (nodeIds.has(edge.source) && nodeIds.has(edge.target)) ||
+        edgeIds.has(edge.id),
+    );
+    clipboardRef.current = { nodes, edges };
+    pasteOffsetRef.current = 0;
+    announce("Copied");
+  }, [announce, runtime]);
+
+  const duplicateSelection = useCallback(
+    (offset = 24): void => {
+      if (readOnly) {
+        return;
+      }
+      const doc = runtime.getDocument();
+      const nodeIds = selectedNodeIdsRef.current;
+      const edgeIds = selectedEdgeIdsRef.current;
+      if (nodeIds.size === 0 && edgeIds.size === 0) {
+        return;
+      }
+      const sourceNodes = doc.nodes.filter((node) => nodeIds.has(node.id));
+      const sourceEdges = doc.edges.filter(
+        (edge) =>
+          (nodeIds.has(edge.source) && nodeIds.has(edge.target)) ||
+          edgeIds.has(edge.id),
+      );
+      const idMap = new Map<string, string>();
+      const commands: CanvasCommand[] = [];
+      const newSelectedNodes = new Set<string>();
+      for (const node of sourceNodes) {
+        const nextId = createCanvasLocalId(node.type);
+        idMap.set(node.id, nextId);
+        newSelectedNodes.add(nextId);
+        commands.push({
+          type: "node/add",
+          node: {
+            ...node,
+            id: nextId,
+            position: {
+              x: roundCoord(node.position.x + offset),
+              y: roundCoord(node.position.y + offset),
+            },
+            ...(node.parentId !== undefined
+              ? { parentId: idMap.get(node.parentId) ?? node.parentId }
+              : {}),
+            data: cloneJsonObject(node.data),
+          },
+        });
+      }
+      for (const edge of sourceEdges) {
+        const sourceId = idMap.get(edge.source);
+        const targetId = idMap.get(edge.target);
+        if (sourceId === undefined && targetId === undefined) {
+          continue;
+        }
+        if (
+          nodeIds.size > 0 &&
+          (sourceId === undefined || targetId === undefined) &&
+          !edgeIds.has(edge.id)
+        ) {
+          continue;
+        }
+        const nextSource = sourceId ?? edge.source;
+        const nextTarget = targetId ?? edge.target;
+        if (
+          !doc.nodes.some((node) => node.id === nextSource) &&
+          sourceId === undefined
+        ) {
+          continue;
+        }
+        if (
+          !doc.nodes.some((node) => node.id === nextTarget) &&
+          targetId === undefined
+        ) {
+          continue;
+        }
+        // Only duplicate edges fully contained within duplicated nodes.
+        if (sourceId === undefined || targetId === undefined) {
+          continue;
+        }
+        commands.push({
+          type: "edge/add",
+          edge: {
+            ...edge,
+            id: createCanvasLocalId("edge"),
+            source: sourceId,
+            target: targetId,
+          },
+        });
+      }
+      if (commands.length === 0) {
+        return;
+      }
+      try {
+        runtime.execute(
+          commands.length === 1
+            ? commands[0]!
+            : { type: "batch", label: "Duplicate", commands },
+          "Duplicate",
+        );
+        setSelectedNodeIds(newSelectedNodes);
+        setSelectedEdgeIds(new Set());
+        setUiTick((value) => value + 1);
+      } catch (error: unknown) {
+        announce(
+          error instanceof Error ? error.message : "Unable to duplicate",
+        );
+      }
+    },
+    [announce, readOnly, runtime, setSelectedEdgeIds, setSelectedNodeIds],
+  );
+
+  const pasteClipboard = useCallback((): void => {
+    if (readOnly) {
+      return;
+    }
+    const clipboard = clipboardRef.current;
+    if (clipboard === null || clipboard.nodes.length === 0) {
+      return;
+    }
+    pasteOffsetRef.current += 32;
+    const offset = pasteOffsetRef.current;
+    const idMap = new Map<string, string>();
+    const commands: CanvasCommand[] = [];
+    const nextSelected = new Set<string>();
+    for (const node of clipboard.nodes) {
+      const nextId = createCanvasLocalId(node.type);
+      idMap.set(node.id, nextId);
+      nextSelected.add(nextId);
+      commands.push({
+        type: "node/add",
+        node: {
+          ...node,
+          id: nextId,
+          position: {
+            x: roundCoord(node.position.x + offset),
+            y: roundCoord(node.position.y + offset),
+          },
+          data: cloneJsonObject(node.data),
+        },
+      });
+    }
+    for (const edge of clipboard.edges) {
+      const source = idMap.get(edge.source);
+      const target = idMap.get(edge.target);
+      if (source === undefined || target === undefined) {
+        continue;
+      }
+      commands.push({
+        type: "edge/add",
+        edge: {
+          ...edge,
+          id: createCanvasLocalId("edge"),
+          source,
+          target,
+        },
+      });
+    }
+    try {
+      runtime.execute(
+        commands.length === 1
+          ? commands[0]!
+          : { type: "batch", label: "Paste", commands },
+        "Paste",
+      );
+      setSelectedNodeIds(nextSelected);
+      setSelectedEdgeIds(new Set());
+      setUiTick((value) => value + 1);
+    } catch (error: unknown) {
+      announce(error instanceof Error ? error.message : "Unable to paste");
+    }
+  }, [announce, readOnly, runtime, setSelectedEdgeIds, setSelectedNodeIds]);
+
+  const deleteSelection = useCallback((): void => {
+    if (readOnly) {
+      return;
+    }
+    const doc = runtime.getDocument();
+    const nodeIds = [...selectedNodeIdsRef.current].filter((id) =>
+      doc.nodes.some((node) => node.id === id),
+    );
+    const edgeIds = [...selectedEdgeIdsRef.current].filter((id) =>
+      doc.edges.some((edge) => edge.id === id),
+    );
+    const strokeIds = runtime
+      .getSelectedStrokeIds()
+      .filter((id) => doc.strokes.some((stroke) => stroke.id === id));
+    if (
+      nodeIds.length === 0 &&
+      edgeIds.length === 0 &&
+      strokeIds.length === 0
+    ) {
+      return;
+    }
+    const commands: CanvasCommand[] = [];
+    if (nodeIds.length > 0) {
+      commands.push({ type: "node/delete", ids: nodeIds });
+    }
+    const remainingEdges = edgeIds.filter((id) => {
+      const edge = doc.edges.find((item) => item.id === id);
+      return (
+        edge !== undefined &&
+        !nodeIds.includes(edge.source) &&
+        !nodeIds.includes(edge.target)
+      );
+    });
+    if (remainingEdges.length > 0) {
+      commands.push({ type: "edge/delete", ids: remainingEdges });
+    }
+    if (strokeIds.length > 0) {
+      commands.push({ type: "ink/delete", ids: strokeIds });
+    }
+    try {
+      runtime.execute(
+        commands.length === 1
+          ? commands[0]!
+          : { type: "batch", label: "Delete", commands },
+        "Delete",
+      );
+      setSelectedNodeIds(new Set());
+      setSelectedEdgeIds(new Set());
+      runtime.setSelectedStrokeIds([]);
+      setUiTick((value) => value + 1);
+    } catch (error: unknown) {
+      announce(error instanceof Error ? error.message : "Unable to delete");
+    }
+  }, [announce, readOnly, runtime, setSelectedEdgeIds, setSelectedNodeIds]);
+
+  const bringSelectionToFront = useCallback((): void => {
+    if (readOnly) {
+      return;
+    }
+    const doc = runtime.getDocument();
+    const ids = [...selectedNodeIdsRef.current];
+    if (ids.length === 0) {
+      return;
+    }
+    const maxZ = doc.nodes.reduce(
+      (max, node) => Math.max(max, node.zIndex ?? 0),
+      0,
+    );
+    runtime.execute(
+      {
+        type: "node/zorder",
+        updates: ids.map((id, index) => ({ id, zIndex: maxZ + index + 1 })),
+      },
+      "Bring to front",
+    );
+  }, [readOnly, runtime]);
+
+  const sendSelectionToBack = useCallback((): void => {
+    if (readOnly) {
+      return;
+    }
+    const doc = runtime.getDocument();
+    const ids = [...selectedNodeIdsRef.current];
+    if (ids.length === 0) {
+      return;
+    }
+    const minZ = doc.nodes.reduce(
+      (min, node) => Math.min(min, node.zIndex ?? 0),
+      0,
+    );
+    runtime.execute(
+      {
+        type: "node/zorder",
+        updates: ids.map((id, index) => ({ id, zIndex: minZ - index - 1 })),
+      },
+      "Send to back",
+    );
+  }, [readOnly, runtime]);
+
+  const groupSelection = useCallback((): void => {
+    if (readOnly) {
+      return;
+    }
+    const doc = runtime.getDocument();
+    const ids = [...selectedNodeIdsRef.current].filter((id) =>
+      doc.nodes.some((node) => node.id === id && node.type !== "group"),
+    );
+    if (ids.length === 0) {
+      return;
+    }
+    const selectedNodes = doc.nodes.filter(
+      (node) => node.id !== undefined && ids.includes(node.id),
+    );
+    let minX = Number.POSITIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    let minZ = 0;
+    for (const node of selectedNodes) {
+      minX = Math.min(minX, node.position.x);
+      minY = Math.min(minY, node.position.y);
+      maxX = Math.max(maxX, node.position.x + node.size.width);
+      maxY = Math.max(maxY, node.position.y + node.size.height);
+      minZ = Math.min(minZ, node.zIndex ?? 0);
+    }
+    const group = createCanvasNode("group", {
+      id: createCanvasLocalId("group"),
+      position: {
+        x: roundCoord(minX - 28),
+        y: roundCoord(minY - 44),
+      },
+      width: roundCoord(maxX - minX + 56),
+      height: roundCoord(maxY - minY + 72),
+      zIndex: minZ - 1,
+      title: labels.canvasNodeGroupTitle,
+    });
+    try {
+      runtime.execute(
+        {
+          type: "batch",
+          label: "Group selection",
+          commands: [
+            { type: "node/add", node: group },
+            { type: "node/parent", ids, parentId: group.id },
+          ],
+        },
+        "Group selection",
+      );
+      setSelectedNodeIds(new Set([group.id]));
+      setUiTick((value) => value + 1);
+    } catch (error: unknown) {
+      announce(error instanceof Error ? error.message : "Unable to group");
+    }
+  }, [
+    announce,
+    labels.canvasNodeGroupTitle,
+    readOnly,
+    runtime,
+    setSelectedNodeIds,
+  ]);
+
+  const moveSelectedInkToActiveLayer = useCallback((): void => {
+    if (readOnly) {
+      return;
+    }
+    const ids = runtime.getSelectedStrokeIds();
+    const layer = runtime.getLayer(activeLayerId);
+    if (
+      ids.length === 0 ||
+      layer === undefined ||
+      layer.locked ||
+      !layer.visible
+    ) {
+      return;
+    }
+    runtime.execute(
+      { type: "ink/style", ids, patch: { layerId: activeLayerId } },
+      "Move Ink to layer",
+    );
+  }, [activeLayerId, readOnly, runtime]);
+
+  const deleteSelectedInk = useCallback((): void => {
+    if (readOnly) {
+      return;
+    }
+    const ids = runtime.getSelectedStrokeIds();
+    if (ids.length === 0) {
+      return;
+    }
+    runtime.execute({ type: "ink/delete", ids }, "Delete Ink");
+    runtime.setSelectedStrokeIds([]);
+    setUiTick((value) => value + 1);
+  }, [readOnly, runtime]);
+
+  const nudgeSelection = useCallback(
+    (dx: number, dy: number): boolean => {
+      if (readOnly) {
+        return false;
+      }
+      const doc = runtime.getDocument();
+      const strokeIds = runtime.getSelectedStrokeIds();
+      const nodeIds = [...selectedNodeIdsRef.current].filter((id) =>
+        doc.nodes.some((node) => node.id === id),
+      );
+      if (strokeIds.length === 0 && nodeIds.length === 0) {
+        return false;
+      }
+      const commands: CanvasCommand[] = [];
+      if (strokeIds.length > 0) {
+        commands.push({ type: "ink/move", ids: strokeIds, dx, dy });
+      }
+      if (nodeIds.length > 0) {
+        commands.push({
+          type: "node/move",
+          moves: nodeIds.map((id) => {
+            const node = doc.nodes.find((item) => item.id === id);
+            return {
+              id,
+              x: roundCoord((node?.position.x ?? 0) + dx),
+              y: roundCoord((node?.position.y ?? 0) + dy),
+            };
+          }),
+        });
+      }
+      runtime.execute(
+        commands.length === 1
+          ? commands[0]!
+          : { type: "batch", label: "Nudge", commands },
+        "Nudge",
+      );
+      return true;
+    },
+    [readOnly, runtime],
+  );
+
+  const clearInk = useCallback((): void => {
+    if (readOnly) {
+      return;
+    }
+    const doc = runtime.getDocument();
+    const unlockedLayers = new Set(
+      doc.layers.filter((layer) => !layer.locked).map((layer) => layer.id),
+    );
+    const ids = doc.strokes
+      .filter((stroke) => unlockedLayers.has(stroke.layerId))
+      .map((stroke) => stroke.id);
+    if (ids.length === 0) {
+      return;
+    }
+    runtime.execute({ type: "ink/delete", ids }, "Clear Ink");
+    runtime.setSelectedStrokeIds([]);
+    setUiTick((value) => value + 1);
+    announce(t.canvasToolClear);
+  }, [announce, readOnly, runtime, t.canvasToolClear]);
+
+  // Keyboard shortcuts, undo/redo, duplicate/copy/paste, Escape and nudges.
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      const editable = isEditableTarget(event.target);
+      const mod = event.ctrlKey || event.metaKey;
+      const key = event.key.toLowerCase();
+      if (mod && key === "s") {
+        event.preventDefault();
+        handleSave();
+        return;
+      }
+      if (editable) {
+        return;
+      }
+      if (mod && key === "z") {
+        event.preventDefault();
+        if (event.shiftKey) {
+          handleRedo();
+        } else {
+          handleUndo();
+        }
+        return;
+      }
+      if (mod && key === "y") {
+        event.preventDefault();
+        handleRedo();
+        return;
+      }
+      if (mod && key === "c") {
+        event.preventDefault();
+        copySelection();
+        return;
+      }
+      if (mod && key === "v") {
+        event.preventDefault();
+        pasteClipboard();
+        return;
+      }
+      if (mod && key === "d") {
+        event.preventDefault();
+        duplicateSelection();
+        return;
+      }
+      if (mod && key === "a") {
+        event.preventDefault();
+        const doc = runtime.getDocument();
+        setSelectedNodeIds(new Set(doc.nodes.map((node) => node.id)));
+        setSelectedEdgeIds(new Set(doc.edges.map((edge) => edge.id)));
+        return;
+      }
+      if (mod || event.altKey) {
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        gestureRef.current = null;
+        runtime.clearDraftStroke();
+        runtime.clearDraftLasso();
+        runtime.clearErasedPreviewIds();
+        if (toolMode !== "select") {
+          setToolMode("select");
+        } else {
+          runtime.setSelectedStrokeIds([]);
+          setSelectedNodeIds(new Set());
+          setSelectedEdgeIds(new Set());
+          setUiTick((value) => value + 1);
+        }
+        return;
+      }
+      if (event.key === "Delete" || event.key === "Backspace") {
+        event.preventDefault();
+        deleteSelection();
+        return;
+      }
+      if (
+        event.key === "ArrowLeft" ||
+        event.key === "ArrowRight" ||
+        event.key === "ArrowUp" ||
+        event.key === "ArrowDown"
+      ) {
+        const step = event.shiftKey ? 32 : 8;
+        const dx =
+          event.key === "ArrowLeft"
+            ? -step
+            : event.key === "ArrowRight"
+              ? step
+              : 0;
+        const dy =
+          event.key === "ArrowUp"
+            ? -step
+            : event.key === "ArrowDown"
+              ? step
+              : 0;
+        if (nudgeSelection(dx, dy)) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        return;
+      }
+      if (key === "v") {
+        setToolMode("select");
+      } else if (key === "h") {
+        setToolMode("pan");
+      } else if (key === "p") {
+        setToolMode("pen");
+      } else if (key === "y") {
+        setToolMode("highlighter");
+      } else if (key === "e") {
+        setToolMode("eraser");
+      } else if (key === "l") {
+        setToolMode("lasso");
+      } else if (key === "f") {
+        fitView();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    copySelection,
+    deleteSelection,
+    duplicateSelection,
+    fitView,
+    handleRedo,
+    handleSave,
+    handleUndo,
+    nudgeSelection,
+    pasteClipboard,
+    runtime,
+    setSelectedEdgeIds,
+    setSelectedNodeIds,
+    setToolMode,
+    toolMode,
+  ]);
+
+  const registerHost = useCallback(
+    (host: CanvasSceneHost): void => {
+      hostRef.current = host;
+      const registry = getCanvasPanelTestRegistry();
+      const unregister = registry.register(surfaceId, {
+        getSnapshot: () => ({
+          surfaceId,
+          disposed: host.disposed || runtime.isDisposed,
+          canvas: host.getTestSnapshot(),
+          runtime: runtime.getTestSnapshot(),
+          themeMode: host.theme.mode,
+          themeKey: host.theme.tokenKey,
+          reducedMotion: host.theme.reducedMotion,
+        }),
+        getNodeScreenRect: (nodeId: string) =>
+          computeCanvasNodeScreenRect(runtime, nodeId),
+        getStrokeScreenRect: (strokeId: string) =>
+          computeCanvasStrokeScreenRect(runtime, strokeId),
+        markDirty: (reason) => host.markDirty(reason ?? "test"),
+        flush: () => host.renderNow(),
+      });
+      testCleanupRef.current = unregister;
+    },
+    [runtime, surfaceId],
+  );
+  const disposeHost = useCallback((host: CanvasSceneHost): void => {
+    void host;
+    testCleanupRef.current?.();
+    testCleanupRef.current = null;
+    hostRef.current = null;
+  }, []);
+
+  const releasePointerCapture = useCallback(
+    (element: Element | null, pointerId: number): void => {
+      try {
+        if (
+          element !== null &&
+          "hasPointerCapture" in element &&
+          typeof (element as HTMLElement).hasPointerCapture === "function" &&
+          (element as HTMLElement).hasPointerCapture(pointerId)
+        ) {
+          (element as HTMLElement).releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Synthetic pointers may not support capture release.
+      }
+    },
+    [],
+  );
+
+  const scheduleInkPreview = useCallback((): void => {
+    if (typeof requestAnimationFrame === "undefined") {
+      const gesture = gestureRef.current;
+      if (gesture?.kind === "stroke") {
+        runtime.setDraftStroke({
+          ...gesture.stroke,
+          points: [...gesture.points],
+        });
+        runtime.requestRedraw("canvas-ink-draft");
+      } else if (gesture?.kind === "lasso") {
+        runtime.setDraftLasso(gesture.points);
+      }
+      return;
+    }
+    if (rafRef.current !== null) {
+      return;
+    }
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      const gesture = gestureRef.current;
+      if (gesture?.kind === "stroke") {
+        runtime.setDraftStroke({
+          ...gesture.stroke,
+          points: [...gesture.points],
+        });
+        runtime.requestRedraw("canvas-ink-draft");
+      } else if (gesture?.kind === "lasso") {
+        runtime.setDraftLasso(gesture.points);
+      }
+    });
+  }, [runtime]);
+
+  const hostLocalWorld = useCallback(
+    (
+      clientX: number,
+      clientY: number,
+    ): { readonly x: number; readonly y: number } => {
+      const host = canvasHostRef.current;
+      if (host === null) {
+        return { x: 0, y: 0 };
+      }
+      const box = host.getBoundingClientRect();
+      return runtime.viewport.screenToWorld(
+        clientX - box.left,
+        clientY - box.top,
+      );
+    },
+    [runtime],
+  );
+
+  const strokePointFromPointer = useCallback(
+    (event: {
+      readonly clientX: number;
+      readonly clientY: number;
+      readonly pointerType?: string;
+      readonly pressure?: number;
+    }): CanvasStrokePoint => {
+      const world = hostLocalWorld(event.clientX, event.clientY);
+      const x = roundCoord(world.x);
+      const y = roundCoord(world.y);
+      if (
+        event.pointerType === "pen" &&
+        typeof event.pressure === "number" &&
+        Number.isFinite(event.pressure)
+      ) {
+        return [x, y, roundCoord(Math.max(0, Math.min(1, event.pressure)))];
+      }
+      return [x, y];
+    },
+    [hostLocalWorld],
+  );
+
+  const coalescedPointerEvents = (
+    event: ReactPointerEvent<HTMLDivElement>,
+  ): readonly PointerEvent[] => {
+    const native = event.nativeEvent as PointerEvent & {
+      readonly getCoalescedEvents?: () => readonly PointerEvent[];
+    };
+    if (typeof native.getCoalescedEvents === "function") {
+      try {
+        const list = native.getCoalescedEvents();
+        if (list !== undefined && list.length > 0) {
+          return list;
+        }
+      } catch {
+        // Fall back to the primary pointer event.
+      }
+    }
+    return [native];
+  };
+
+  const eraseAtWorld = useCallback(
+    (
+      world: { readonly x: number; readonly y: number },
+      gesture: EraseGesture,
+    ): void => {
+      const zoom = Math.max(0.1, runtime.viewport.zoom);
+      const eraserBrush = resolvedConfig.ink.brushes.eraser;
+      const tolerance = Math.max(4, eraserBrush.sizePx / 2) / zoom;
+      const strokes = runtime.getEditableStrokesTopmostFirst();
+      let hit = hitTestInkAtPoint(strokes, world, tolerance, {
+        skipIds: gesture.erased,
+      });
+      let changed = false;
+      while (hit !== null) {
+        gesture.erased.add(hit.id);
+        changed = true;
+        hit = hitTestInkAtPoint(strokes, world, tolerance, {
+          skipIds: gesture.erased,
+        });
+      }
+      if (changed) {
+        runtime.setErasedPreviewIds([...gesture.erased]);
+      }
+    },
+    [resolvedConfig.ink.brushes.eraser.sizePx, runtime],
+  );
+
+  const handleInkPointerDown = (
+    event: ReactPointerEvent<HTMLDivElement>,
+  ): void => {
+    if (event.button !== 0 || readOnly) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // Synthetic pointers may not support capture.
+    }
+    const rect = event.currentTarget.getBoundingClientRect();
+    void rect;
+    if (toolMode === "pen" || toolMode === "highlighter") {
+      const layerId = runtime.getActiveLayerId();
+      const activeLayer = runtime.getLayer(layerId);
+      if (
+        activeLayer === undefined ||
+        !activeLayer.visible ||
+        activeLayer.locked
+      ) {
+        announce("Active Ink layer is locked or hidden");
+        return;
+      }
+      const brush =
+        toolMode === "highlighter"
+          ? resolvedConfig.ink.brushes.highlighter
+          : resolvedConfig.ink.brushes.pen;
+      const color = resolveCanvasColor(brush.color, themeRef.current);
+      const point = strokePointFromPointer(event);
+      const points: CanvasStrokePoint[] = [point];
+      const stroke: CanvasStroke = {
+        id: createCanvasLocalId("ink"),
+        layerId,
+        tool: toolMode,
+        points: [point],
+        color,
+        width: brush.sizePx,
+        opacity: brush.opacity,
+        extensions: {
+          "kveria.brush": {
+            simulatedPressure: event.pointerType !== "pen",
+          },
+        },
+      };
+      gestureRef.current = {
+        kind: "stroke",
+        pointerId: event.pointerId,
+        tool: toolMode,
+        stroke,
+        points,
+      };
+      runtime.setDraftStroke({ ...stroke, points: [...points] });
+      runtime.requestRedraw("canvas-ink-start");
+      return;
+    }
+    if (toolMode === "eraser") {
+      const gesture: EraseGesture = {
+        kind: "erase",
+        pointerId: event.pointerId,
+        erased: new Set(),
+      };
+      gestureRef.current = gesture;
+      eraseAtWorld(hostLocalWorld(event.clientX, event.clientY), gesture);
+      return;
+    }
+    if (toolMode === "lasso") {
+      const point = hostLocalWorld(event.clientX, event.clientY);
+      const gesture: LassoGesture = {
+        kind: "lasso",
+        pointerId: event.pointerId,
+        points: [{ x: point.x, y: point.y }],
+      };
+      gestureRef.current = gesture;
+      runtime.setDraftLasso(gesture.points);
+    }
+  };
+
+  const handleInkPointerMove = (
+    event: ReactPointerEvent<HTMLDivElement>,
+  ): void => {
+    const gesture = gestureRef.current;
+    if (
+      gesture === null ||
+      gesture.kind === "move" ||
+      gesture.pointerId !== event.pointerId
+    ) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (gesture.kind === "stroke") {
+      for (const pointerEvent of coalescedPointerEvents(event)) {
+        if (gesture.points.length >= CANVAS_LIMITS.maxPointsPerStroke) {
+          break;
+        }
+        const next = strokePointFromPointer(pointerEvent);
+        const previous = gesture.points[gesture.points.length - 1];
+        if (
+          previous !== undefined &&
+          Math.abs(previous[0] - next[0]) < 0.01 &&
+          Math.abs(previous[1] - next[1]) < 0.01
+        ) {
+          continue;
+        }
+        gesture.points.push(next);
+      }
+      scheduleInkPreview();
+      return;
+    }
+    if (gesture.kind === "erase") {
+      for (const pointerEvent of coalescedPointerEvents(event)) {
+        eraseAtWorld(
+          hostLocalWorld(pointerEvent.clientX, pointerEvent.clientY),
+          gesture,
+        );
+      }
+      return;
+    }
+    if (gesture.kind === "lasso") {
+      for (const pointerEvent of coalescedPointerEvents(event)) {
+        const point = hostLocalWorld(
+          pointerEvent.clientX,
+          pointerEvent.clientY,
+        );
+        const previous = gesture.points[gesture.points.length - 1];
+        if (
+          previous === undefined ||
+          Math.hypot(point.x - previous.x, point.y - previous.y) >= 0.5
+        ) {
+          gesture.points.push({ x: point.x, y: point.y });
+        }
+      }
+      scheduleInkPreview();
+    }
+  };
+
+  const finishInkPointer = (
+    event: ReactPointerEvent<HTMLDivElement>,
+    commit: boolean,
+  ): void => {
+    const gesture = gestureRef.current;
+    if (
+      gesture === null ||
+      gesture.kind === "move" ||
+      gesture.pointerId !== event.pointerId
+    ) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    releasePointerCapture(event.currentTarget, event.pointerId);
+    gestureRef.current = null;
+    if (
+      rafRef.current !== null &&
+      typeof cancelAnimationFrame !== "undefined"
+    ) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (gesture.kind === "stroke") {
+      runtime.clearDraftStroke();
+      if (!commit) {
+        runtime.requestRedraw("canvas-ink-cancel");
+        return;
+      }
+      const stroke: CanvasStroke = {
+        ...gesture.stroke,
+        points: [...gesture.points],
+      };
+      try {
+        runtime.execute({ type: "ink/add", stroke }, "Draw Ink");
+        announce(`${gesture.tool} stroke added`);
+      } catch (error: unknown) {
+        announce(error instanceof Error ? error.message : "Invalid Ink stroke");
+      }
+      return;
+    }
+    if (gesture.kind === "erase") {
+      if (commit) {
+        eraseAtWorld(hostLocalWorld(event.clientX, event.clientY), gesture);
+      }
+      const ids = [...gesture.erased];
+      runtime.clearErasedPreviewIds();
+      if (commit && ids.length > 0) {
+        runtime.execute({ type: "ink/delete", ids }, "Erase Ink");
+        announce("Ink erased");
+      } else {
+        runtime.requestRedraw("canvas-erase-cancel");
+      }
+      return;
+    }
+    if (gesture.kind === "lasso") {
+      runtime.clearDraftLasso();
+      if (!commit || gesture.points.length < 3) {
+        runtime.requestRedraw("canvas-lasso-cancel");
+        return;
+      }
+      const hits = strokesInLasso(
+        runtime.getEditableStrokesTopmostFirst(),
+        gesture.points,
+      );
+      const ids = hits.map((stroke) => stroke.id);
+      runtime.setSelectedStrokeIds(ids);
+      setUiTick((value) => value + 1);
+      if (ids.length > 0) {
+        setToolModeState("select");
+        runtime.setToolMode("select");
+        announce(
+          t.canvasInkSelectedFormat.replace("{count}", String(ids.length)),
+        );
+      }
+      runtime.requestRedraw("canvas-lasso-complete");
+    }
+  };
+
+  const clearInkGestureCancel = useCallback((): void => {
+    const gesture = gestureRef.current;
+    if (gesture === null) {
+      return;
+    }
+    gestureRef.current = null;
+    runtime.clearDraftStroke();
+    runtime.clearDraftLasso();
+    runtime.clearErasedPreviewIds();
+    runtime.requestRedraw("canvas-gesture-cancel");
+  }, [runtime]);
+
+  const handleHostPointerDownCapture = (
+    event: ReactPointerEvent<HTMLDivElement>,
+  ): void => {
+    if (
+      toolMode !== "select" ||
+      readOnly ||
+      event.button !== 0 ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey
+    ) {
+      return;
+    }
+    const target = event.target as Element | null;
+    if (
+      target === null ||
+      typeof target.closest !== "function" ||
+      target.closest(
+        ".react-flow__node, .react-flow__edge, .react-flow__controls, .react-flow__minimap, .react-flow__panel, .react-flow__attribution, button, input, textarea, select, a",
+      ) !== null
+    ) {
+      return;
+    }
+    if (
+      target.closest(".react-flow__pane") === null &&
+      target !== event.currentTarget
+    ) {
+      return;
+    }
+    const world = hostLocalWorld(event.clientX, event.clientY);
+    const tolerance = 4 / Math.max(0.1, runtime.viewport.zoom);
+    const hit = hitTestInkAtPoint(
+      runtime.getEditableStrokesTopmostFirst(),
+      world,
+      tolerance,
+    );
+    if (hit === null) {
+      if (runtime.getSelectedStrokeIds().length > 0) {
+        runtime.setSelectedStrokeIds([]);
+        setUiTick((value) => value + 1);
+      }
+      return;
+    }
+    const current = runtime.getSelectedStrokeIds();
+    if (!current.includes(hit.id)) {
+      runtime.setSelectedStrokeIds([hit.id]);
+      setUiTick((value) => value + 1);
+    }
+    const ids = runtime.getSelectedStrokeIds();
+    gestureRef.current = {
+      kind: "move",
+      pointerId: event.pointerId,
+      start: world,
+      ids,
+    };
+    event.preventDefault();
+    event.stopPropagation();
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // Synthetic pointers may not support capture.
+    }
+  };
+
+  const handleHostPointerMove = (
+    event: ReactPointerEvent<HTMLDivElement>,
+  ): void => {
+    const gesture = gestureRef.current;
+    if (
+      gesture === null ||
+      gesture.kind !== "move" ||
+      gesture.pointerId !== event.pointerId
+    ) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+  };
+
+  const handleHostPointerUp = (
+    event: ReactPointerEvent<HTMLDivElement>,
+  ): void => {
+    const gesture = gestureRef.current;
+    if (
+      gesture === null ||
+      gesture.kind !== "move" ||
+      gesture.pointerId !== event.pointerId
+    ) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    releasePointerCapture(event.currentTarget, event.pointerId);
+    gestureRef.current = null;
+    const end = hostLocalWorld(event.clientX, event.clientY);
+    const dx = roundCoord(end.x - gesture.start.x);
+    const dy = roundCoord(end.y - gesture.start.y);
+    if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+      try {
+        runtime.execute(
+          { type: "ink/move", ids: gesture.ids, dx, dy },
+          "Move Ink",
+        );
+      } catch (error: unknown) {
+        announce(error instanceof Error ? error.message : "Unable to move Ink");
+      }
+    }
+  };
+
+  const handleHostPointerCancel = (
+    event: ReactPointerEvent<HTMLDivElement>,
+  ): void => {
+    const gesture = gestureRef.current;
+    if (gesture === null || gesture.pointerId !== event.pointerId) {
+      return;
+    }
+    releasePointerCapture(event.currentTarget, event.pointerId);
+    gestureRef.current = null;
+    if (gesture.kind === "move") {
+      runtime.requestRedraw("canvas-ink-move-cancel");
+    }
+  };
+
+  const inkCaptureActive =
+    toolMode === "pen" ||
+    toolMode === "highlighter" ||
+    toolMode === "eraser" ||
+    toolMode === "lasso";
+  const nodesDraggable = !readOnly && toolMode === "select";
+  const elementsSelectable = toolMode === "select";
+  const nodesConnectable = !readOnly && toolMode === "select";
+  const panOnDrag = !inkCaptureActive;
+
+  const selectedEdge =
+    selectedEdgeList.length === 1 ? selectedEdgeList[0] : undefined;
+  const sortedLayers = useMemo(
+    () => sortLayersInDrawOrder(document.layers),
+    [document.layers],
+  );
+
+  const handleLayerPatch = useCallback(
+    (
+      layerId: string,
+      patch: Partial<{
+        visible: boolean;
+        locked: boolean;
+        opacity: number;
+      }>,
+    ): void => {
+      if (readOnly) {
+        return;
+      }
+      runtime.execute(
+        { type: "layer/update", id: layerId, patch },
+        "Update layer",
+      );
+    },
+    [readOnly, runtime],
+  );
+
+  const handleEdgePatch = useCallback(
+    (
+      edgeId: string,
+      patch: Partial<{ label: string | null; type: string }>,
+    ): void => {
+      if (readOnly) {
+        return;
+      }
+      runtime.execute({ type: "edge/update", id: edgeId, patch }, "Edit edge");
+    },
+    [readOnly, runtime],
+  );
+
+  const renderStatusFallback = (): ReactNode => {
+    if (status === "loading") {
+      return (
+        <div
+          data-testid="kveria-canvas-panel"
+          data-canvas-status="loading"
+          className="flex h-full min-h-64 flex-1 flex-col overflow-hidden text-xs"
+        >
+          <div
+            data-testid="kveria-canvas-loading"
+            className="flex flex-1 items-center justify-center p-6"
+            style={{ color: "var(--text-muted)" }}
+          >
+            {statusMessage ?? t.canvasLoading}
+          </div>
+        </div>
+      );
+    }
+    if (status === "error" || status === "unsupported") {
+      return (
+        <div
+          data-testid="kveria-canvas-panel"
+          data-canvas-status={status}
+          className="flex h-full min-h-64 flex-1 flex-col overflow-hidden text-xs"
+        >
+          <div
+            data-testid="kveria-canvas-unsupported-fallback"
+            role="alert"
+            className="m-3 rounded-lg border p-4"
+            style={{
+              borderColor: "var(--border-subtle)",
+              backgroundColor: "var(--surface-panel)",
+              color: "var(--text-primary)",
+            }}
+          >
+            <strong className="block text-sm">{t.canvasUnknownRenderer}</strong>
+            {statusMessage !== null && (
+              <p className="mt-1" style={{ color: "var(--text-muted)" }}>
+                {statusMessage}
+              </p>
+            )}
+          </div>
+        </div>
+      );
+    }
+    return null;
+  };
+
+  if (status !== "ready") {
+    return renderStatusFallback();
+  }
+
+  return (
+    <div
+      data-testid="kveria-canvas-panel"
+      data-canvas-status="ready"
+      data-canvas-surface-id={surfaceId}
+      data-canvas-file-path={filePath ?? ""}
+      data-canvas-tool-mode={toolMode}
+      data-canvas-active-layer={activeLayerId}
+      data-canvas-dirty={dirty ? "true" : "false"}
+      data-canvas-readonly={readOnly ? "true" : "false"}
+      data-canvas-zoom={String(viewportValue.zoom)}
+      aria-label={title ?? t.canvasPanelLabel}
+      className="flex h-full min-h-64 flex-1 flex-col overflow-hidden text-xs"
+    >
+      {readOnly && (
+        <div
+          data-testid="kveria-canvas-readonly-banner"
+          role="status"
+          className="border-b px-3 py-1 text-[11px]"
+          style={{
+            backgroundColor: "var(--md-secondary-container)",
+            borderColor: "var(--border-subtle)",
+            color: "var(--md-on-secondary-container)",
+          }}
+        >
+          {t.canvasReadOnlyBanner}
+        </div>
+      )}
+      {conflict !== null && !readOnly && (
+        <div
+          data-testid="kveria-canvas-conflict-banner"
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 text-[11px]"
+          style={{
+            backgroundColor: "var(--md-secondary-container)",
+            borderColor: "var(--border-subtle)",
+            color: "var(--md-on-secondary-container)",
+          }}
+        >
+          <div className="min-w-52 flex-1">
+            <strong className="block">{t.canvasConflictTitle}</strong>
+            <span>{t.canvasConflictBody}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              data-testid="kveria-canvas-conflict-reload"
+              onClick={() => onReloadFromDisk?.()}
+              className="kveria-btn px-2 py-1 text-[11px]"
+            >
+              {t.canvasConflictReload}
+            </button>
+            <button
+              type="button"
+              data-testid="kveria-canvas-conflict-overwrite"
+              onClick={() => {
+                void onOverwriteDisk?.();
+              }}
+              className="kveria-btn kveria-btn-primary px-2 py-1 text-[11px]"
+            >
+              {t.canvasConflictOverwrite}
+            </button>
+            <button
+              type="button"
+              data-testid="kveria-canvas-conflict-save-copy"
+              onClick={() => {
+                void onSaveAsCopy?.();
+              }}
+              className="kveria-btn px-2 py-1 text-[11px]"
+            >
+              {t.canvasConflictSaveCopy}
+            </button>
+            <button
+              type="button"
+              data-testid="kveria-canvas-conflict-dismiss"
+              onClick={() => onDismissConflict?.()}
+              className="kveria-btn px-2 py-1 text-[11px]"
+            >
+              {t.canvasConflictClose}
+            </button>
+          </div>
+        </div>
+      )}
+      {deletedOnDisk && !readOnly && (
+        <div
+          data-testid="kveria-canvas-deleted-banner"
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 text-[11px]"
+          style={{
+            backgroundColor: "var(--md-secondary-container)",
+            borderColor: "var(--border-subtle)",
+            color: "var(--md-on-secondary-container)",
+          }}
+        >
+          <div className="min-w-52 flex-1">
+            <strong className="block">{t.canvasDeletedTitle}</strong>
+            <span>{t.canvasDeletedBody}</span>
+          </div>
+          <button
+            type="button"
+            data-testid="kveria-canvas-deleted-save-back"
+            onClick={() => {
+              void onSaveDeletedBack?.();
+            }}
+            className="kveria-btn kveria-btn-primary px-2 py-1 text-[11px]"
+          >
+            {t.canvasDeletedSaveBack}
+          </button>
+        </div>
+      )}
+      {saveError !== null && saveError.length > 0 && (
+        <div
+          data-testid="kveria-canvas-save-error"
+          role="alert"
+          className="border-b px-3 py-1.5 text-[11px]"
+          style={{
+            backgroundColor: "var(--surface-panel)",
+            borderColor: "var(--border-subtle)",
+            color: "var(--status-danger)",
+          }}
+        >
+          {saveError}
+        </div>
+      )}
+
+      {/* Toolbar */}
+      <div
+        role="toolbar"
+        aria-label={t.canvasToolbarLabel}
+        className="flex flex-wrap items-center gap-1.5 border-b px-2 py-1.5"
+        style={{
+          backgroundColor: "var(--surface-panel)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        <div
+          role="group"
+          aria-label={t.canvasToolbarLabel}
+          className="flex flex-wrap items-center gap-1"
+        >
+          {(
+            [
+              ["select", "V", t.canvasToolSelect],
+              ["pan", "H", t.canvasToolPan],
+              ["pen", "P", t.canvasToolPen],
+              ["highlighter", "Y", t.canvasToolHighlighter],
+              ["eraser", "E", t.canvasToolEraser],
+              ["lasso", "L", t.canvasToolLasso],
+            ] as const
+          ).map(([mode, shortcut, label]) => (
+            <button
+              key={mode}
+              type="button"
+              data-testid={`kveria-canvas-tool-${mode}`}
+              aria-pressed={toolMode === mode}
+              aria-label={`${label} (${shortcut})`}
+              title={`${label} (${shortcut})`}
+              onClick={() => setToolMode(mode)}
+              className="kveria-pill-chip px-2 py-0.5 text-[11px] font-medium"
+              data-active={toolMode === mode ? "true" : "false"}
+            >
+              {label}
+            </button>
+          ))}
+          <button
+            type="button"
+            data-testid="kveria-canvas-clear-ink"
+            disabled={readOnly || document.strokes.length === 0}
+            onClick={clearInk}
+            className="kveria-btn px-2 py-0.5 text-[11px]"
+          >
+            {t.canvasToolClear}
+          </button>
+        </div>
+
+        <div
+          className="mx-1 h-4 w-px"
+          style={{ backgroundColor: "var(--border-subtle)" }}
+        />
+
+        <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            data-testid="kveria-canvas-add-note"
+            disabled={readOnly}
+            onClick={() => addCanvasNode("note")}
+            className="kveria-btn px-2 py-0.5 text-[11px]"
+          >
+            {t.canvasActionAddNote}
+          </button>
+          <button
+            type="button"
+            data-testid="kveria-canvas-add-vault-note"
+            disabled={readOnly}
+            onClick={() => addCanvasNode("vault-note")}
+            className="kveria-btn px-2 py-0.5 text-[11px]"
+          >
+            {t.canvasActionAddVaultNote}
+          </button>
+          <button
+            type="button"
+            data-testid="kveria-canvas-add-file"
+            disabled={readOnly}
+            onClick={() => addCanvasNode("file")}
+            className="kveria-btn px-2 py-0.5 text-[11px]"
+          >
+            {t.canvasActionAddFile}
+          </button>
+          <button
+            type="button"
+            data-testid="kveria-canvas-add-image"
+            disabled={readOnly}
+            onClick={() => addCanvasNode("image")}
+            className="kveria-btn px-2 py-0.5 text-[11px]"
+          >
+            {t.canvasActionAddImage}
+          </button>
+          <button
+            type="button"
+            data-testid="kveria-canvas-add-visual-reference"
+            disabled={readOnly}
+            onClick={() => addCanvasNode("visual-reference")}
+            className="kveria-btn px-2 py-0.5 text-[11px]"
+          >
+            {t.canvasActionAddVisual}
+          </button>
+          <button
+            type="button"
+            data-testid="kveria-canvas-add-evidence"
+            disabled={readOnly}
+            onClick={() => addCanvasNode("evidence")}
+            className="kveria-btn px-2 py-0.5 text-[11px]"
+          >
+            {t.canvasActionAddEvidence}
+          </button>
+          <button
+            type="button"
+            data-testid="kveria-canvas-add-group"
+            disabled={readOnly}
+            onClick={() => addCanvasNode("group")}
+            className="kveria-btn px-2 py-0.5 text-[11px]"
+          >
+            {t.canvasActionAddGroup}
+          </button>
+        </div>
+
+        <div
+          className="mx-1 h-4 w-px"
+          style={{ backgroundColor: "var(--border-subtle)" }}
+        />
+
+        <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            data-testid="kveria-canvas-undo"
+            aria-label={t.canvasActionUndo}
+            title={t.canvasActionUndo}
+            disabled={readOnly || !runtime.canUndo()}
+            onClick={handleUndo}
+            className="kveria-btn px-2 py-0.5 text-[11px]"
+          >
+            {t.canvasActionUndo}
+          </button>
+          <button
+            type="button"
+            data-testid="kveria-canvas-redo"
+            aria-label={t.canvasActionRedo}
+            title={t.canvasActionRedo}
+            disabled={readOnly || !runtime.canRedo()}
+            onClick={handleRedo}
+            className="kveria-btn px-2 py-0.5 text-[11px]"
+          >
+            {t.canvasActionRedo}
+          </button>
+          <button
+            type="button"
+            data-testid="kveria-canvas-copy"
+            disabled={
+              readOnly || (selectedNodeCount === 0 && selectedEdgeCount === 0)
+            }
+            onClick={copySelection}
+            className="kveria-btn px-2 py-0.5 text-[11px]"
+          >
+            {t.canvasActionCopy}
+          </button>
+          <button
+            type="button"
+            data-testid="kveria-canvas-paste"
+            disabled={readOnly || clipboardRef.current === null}
+            onClick={pasteClipboard}
+            className="kveria-btn px-2 py-0.5 text-[11px]"
+          >
+            {t.canvasActionPaste}
+          </button>
+          <button
+            type="button"
+            data-testid="kveria-canvas-duplicate"
+            disabled={
+              readOnly ||
+              (selectedNodeCount === 0 &&
+                selectedEdgeCount === 0 &&
+                selectedStrokeIds.length === 0)
+            }
+            onClick={() => {
+              if (
+                selectedStrokeIds.length > 0 &&
+                selectedNodeCount === 0 &&
+                selectedEdgeCount === 0
+              ) {
+                const doc = runtime.getDocument();
+                const selected = doc.strokes.filter((stroke) =>
+                  selectedStrokeSet.has(stroke.id),
+                );
+                commandsForDuplicateStrokes(selected, runtime);
+              } else {
+                duplicateSelection();
+              }
+            }}
+            className="kveria-btn px-2 py-0.5 text-[11px]"
+          >
+            {t.canvasActionDuplicate}
+          </button>
+          <button
+            type="button"
+            data-testid="kveria-canvas-delete"
+            disabled={
+              readOnly ||
+              (selectedNodeCount === 0 &&
+                selectedEdgeCount === 0 &&
+                selectedStrokeIds.length === 0)
+            }
+            onClick={deleteSelection}
+            className="kveria-btn px-2 py-0.5 text-[11px]"
+          >
+            {t.canvasActionDelete}
+          </button>
+          <button
+            type="button"
+            data-testid="kveria-canvas-front"
+            disabled={readOnly || selectedNodeCount === 0}
+            onClick={bringSelectionToFront}
+            className="kveria-btn px-2 py-0.5 text-[11px]"
+          >
+            {t.canvasActionFront}
+          </button>
+          <button
+            type="button"
+            data-testid="kveria-canvas-back"
+            disabled={readOnly || selectedNodeCount === 0}
+            onClick={sendSelectionToBack}
+            className="kveria-btn px-2 py-0.5 text-[11px]"
+          >
+            {t.canvasActionBack}
+          </button>
+          <button
+            type="button"
+            data-testid="kveria-canvas-group-selection"
+            disabled={readOnly || selectedNodeCount === 0}
+            onClick={groupSelection}
+            className="kveria-btn px-2 py-0.5 text-[11px]"
+          >
+            {t.canvasActionGroupSelection}
+          </button>
+          <button
+            type="button"
+            data-testid="kveria-canvas-save"
+            disabled={readOnly || saving}
+            onClick={handleSave}
+            className="kveria-btn kveria-btn-primary px-2 py-0.5 text-[11px] font-semibold"
+          >
+            {saving ? "…" : t.canvasActionSave}
+          </button>
+        </div>
+
+        <div
+          className="mx-1 h-4 w-px"
+          style={{ backgroundColor: "var(--border-subtle)" }}
+        />
+
+        <div
+          className="flex items-center gap-1"
+          role="group"
+          aria-label={t.canvasToolbarLabel}
+        >
+          <button
+            type="button"
+            data-testid="kveria-canvas-zoom-out"
+            aria-label={t.canvasActionZoomOut}
+            title={t.canvasActionZoomOut}
+            onClick={() => zoomBy(1 / 1.2)}
+            className="kveria-btn px-2 py-0.5 text-[11px]"
+          >
+            −
+          </button>
+          <span
+            data-testid="kveria-canvas-zoom-indicator"
+            aria-live="polite"
+            className="min-w-12 text-center text-[11px] tabular-nums"
+            style={{ color: "var(--text-muted)" }}
+          >
+            {Math.round(viewportValue.zoom * 100)}%
+          </span>
+          <button
+            type="button"
+            data-testid="kveria-canvas-zoom-in"
+            aria-label={t.canvasActionZoomIn}
+            title={t.canvasActionZoomIn}
+            onClick={() => zoomBy(1.2)}
+            className="kveria-btn px-2 py-0.5 text-[11px]"
+          >
+            +
+          </button>
+          <button
+            type="button"
+            data-testid="kveria-canvas-fit-view"
+            aria-label={t.canvasActionFitView}
+            title={t.canvasActionFitView}
+            onClick={fitView}
+            className="kveria-btn px-2 py-0.5 text-[11px]"
+          >
+            ⤢
+          </button>
+        </div>
+      </div>
+
+      {/* Edge editor + selection summary */}
+      {(selectedEdge !== undefined || selectedStrokeIds.length > 0) && (
+        <div
+          data-testid="kveria-canvas-selection-bar"
+          className="flex flex-wrap items-center gap-2 border-b px-2 py-1 text-[11px]"
+          style={{
+            backgroundColor: "var(--surface-panel)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          {selectedEdge !== undefined && (
+            <>
+              <label className="inline-flex items-center gap-1">
+                <span style={{ color: "var(--text-muted)" }}>
+                  {t.canvasEdgeLabel}
+                </span>
+                <input
+                  type="text"
+                  data-testid="kveria-canvas-edge-label-input"
+                  aria-label={t.canvasEdgeLabel}
+                  defaultValue={selectedEdge.label ?? ""}
+                  key={`${selectedEdge.id}:${selectedEdge.label ?? ""}`}
+                  disabled={readOnly}
+                  onBlur={(event) => {
+                    const next = event.target.value.trim();
+                    if (next !== (selectedEdge.label ?? "")) {
+                      handleEdgePatch(selectedEdge.id, {
+                        label: next.length > 0 ? next : null,
+                      });
+                    }
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.currentTarget.blur();
+                    }
+                  }}
+                  className="min-h-6 w-32 rounded border px-1.5 py-0.5 text-[11px]"
+                  style={{
+                    backgroundColor: "var(--surface-canvas)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-primary)",
+                  }}
+                />
+              </label>
+              <label className="inline-flex items-center gap-1">
+                <span style={{ color: "var(--text-muted)" }}>
+                  {t.canvasEdgeType}
+                </span>
+                <select
+                  data-testid="kveria-canvas-edge-type-select"
+                  aria-label={t.canvasEdgeType}
+                  value={
+                    [
+                      "default",
+                      "straight",
+                      "step",
+                      "smoothstep",
+                      "bezier",
+                    ].includes(selectedEdge.type)
+                      ? selectedEdge.type
+                      : "default"
+                  }
+                  disabled={readOnly}
+                  onChange={(event) =>
+                    handleEdgePatch(selectedEdge.id, {
+                      type: event.target.value,
+                    })
+                  }
+                  className="min-h-6 rounded border px-1 py-0.5 text-[11px]"
+                  style={{
+                    backgroundColor: "var(--surface-canvas)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-primary)",
+                  }}
+                >
+                  <option value="default">{t.canvasEdgeTypeDefault}</option>
+                  <option value="straight">{t.canvasEdgeTypeStraight}</option>
+                  <option value="step">{t.canvasEdgeTypeStep}</option>
+                  <option value="smoothstep">
+                    {t.canvasEdgeTypeSmoothstep}
+                  </option>
+                  <option value="bezier">{t.canvasEdgeTypeBezier}</option>
+                </select>
+              </label>
+            </>
+          )}
+          {selectedStrokeIds.length > 0 && (
+            <div
+              data-testid="kveria-canvas-ink-selection"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              <span data-testid="kveria-canvas-ink-selection-count">
+                {t.canvasInkSelectedFormat.replace(
+                  "{count}",
+                  String(selectedStrokeIds.length),
+                )}
+              </span>
+              <span style={{ color: "var(--text-muted)" }}>
+                {t.canvasInkSelectionHint}
+              </span>
+              {(["left", "right", "up", "down"] as const).map((direction) => (
+                <button
+                  key={direction}
+                  type="button"
+                  data-testid={`kveria-canvas-ink-nudge-${direction}`}
+                  disabled={readOnly}
+                  onClick={() => {
+                    const step = 8;
+                    nudgeSelection(
+                      direction === "left"
+                        ? -step
+                        : direction === "right"
+                          ? step
+                          : 0,
+                      direction === "up"
+                        ? -step
+                        : direction === "down"
+                          ? step
+                          : 0,
+                    );
+                  }}
+                  className="kveria-btn px-1.5 py-0.5 text-[10px]"
+                >
+                  {direction === "left"
+                    ? "←"
+                    : direction === "right"
+                      ? "→"
+                      : direction === "up"
+                        ? "↑"
+                        : "↓"}
+                </button>
+              ))}
+              <button
+                type="button"
+                data-testid="kveria-canvas-ink-move-layer"
+                disabled={readOnly}
+                onClick={moveSelectedInkToActiveLayer}
+                className="kveria-btn px-2 py-0.5 text-[10px]"
+              >
+                {t.canvasActionMoveInkLayer}
+              </button>
+              <button
+                type="button"
+                data-testid="kveria-canvas-ink-delete"
+                disabled={readOnly}
+                onClick={deleteSelectedInk}
+                className="kveria-btn px-2 py-0.5 text-[10px]"
+              >
+                {t.canvasActionDeleteInk}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Layers panel */}
+      <div
+        role="group"
+        aria-label={t.canvasLayersLabel}
+        data-testid="kveria-canvas-layers-panel"
+        className="flex flex-wrap items-center gap-2 border-b px-2 py-1 text-[11px]"
+        style={{
+          backgroundColor: "var(--surface-panel)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        <span className="font-semibold" style={{ color: "var(--text-muted)" }}>
+          {t.canvasLayersLabel}
+        </span>
+        {sortedLayers.map((layer) => {
+          const layerLabel =
+            layer.id === CANVAS_DEFAULT_LAYER_IDS.background
+              ? t.canvasLayerBackground
+              : layer.id === CANVAS_DEFAULT_LAYER_IDS.default
+                ? t.canvasLayerDefault
+                : layer.id === CANVAS_DEFAULT_LAYER_IDS.foreground
+                  ? t.canvasLayerForeground
+                  : layer.name;
+          const active = layer.id === activeLayerId;
+          return (
+            <div
+              key={layer.id}
+              data-testid={`kveria-canvas-layer-${layer.id}`}
+              className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5"
+              style={{
+                borderColor: active
+                  ? "var(--accent-primary)"
+                  : "var(--border-subtle)",
+                backgroundColor: "var(--surface-elevated)",
+              }}
+            >
+              <button
+                type="button"
+                data-testid={`kveria-canvas-layer-active-${layer.id}`}
+                aria-pressed={active}
+                aria-label={`${t.canvasLayerActive}: ${layerLabel}`}
+                title={t.canvasLayerActive}
+                onClick={() => {
+                  runtime.setActiveLayerId(layer.id);
+                  setUiTick((value) => value + 1);
+                }}
+                className="kveria-pill-chip px-1 text-[10px] font-medium"
+                data-active={active ? "true" : "false"}
+              >
+                {layerLabel}
+              </button>
+              <label className="inline-flex items-center gap-0.5">
+                <input
+                  type="checkbox"
+                  data-testid={`kveria-canvas-layer-visible-${layer.id}`}
+                  aria-label={`${t.canvasLayerVisible}: ${layerLabel}`}
+                  checked={layer.visible}
+                  disabled={readOnly}
+                  onChange={(event) =>
+                    handleLayerPatch(layer.id, {
+                      visible: event.target.checked,
+                    })
+                  }
+                />
+                <span className="sr-only">{layerLabel}</span>
+              </label>
+              <label className="inline-flex items-center gap-0.5">
+                <input
+                  type="checkbox"
+                  data-testid={`kveria-canvas-layer-locked-${layer.id}`}
+                  aria-label={`${t.canvasLayerLocked}: ${layerLabel}`}
+                  checked={layer.locked}
+                  disabled={readOnly}
+                  onChange={(event) =>
+                    handleLayerPatch(layer.id, {
+                      locked: event.target.checked,
+                    })
+                  }
+                />
+                <span className="sr-only">{layerLabel}</span>
+              </label>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                data-testid={`kveria-canvas-layer-opacity-${layer.id}`}
+                aria-label={`${t.canvasLayerOpacity}: ${layerLabel}`}
+                value={Math.round(layer.opacity * 100)}
+                disabled={readOnly}
+                onChange={(event) =>
+                  handleLayerPatch(layer.id, {
+                    opacity: Number(event.target.value) / 100,
+                  })
+                }
+                className="h-3 w-16"
+              />
+            </div>
+          );
+        })}
+        <span
+          data-testid="kveria-canvas-stats"
+          className="ml-auto"
+          style={{ color: "var(--text-muted)" }}
+        >
+          {t.canvasStatsFormat
+            .replace("{nodes}", String(document.nodes.length))
+            .replace("{edges}", String(document.edges.length))
+            .replace("{strokes}", String(document.strokes.length))}
+        </span>
+        {dirty && (
+          <span
+            data-testid="kveria-canvas-dirty-badge"
+            aria-label="Unsaved changes"
+            className="h-1.5 w-1.5 rounded-full"
+            style={{ backgroundColor: "var(--accent-primary)" }}
+          />
+        )}
+      </div>
+
+      {/* Hybrid surface host */}
+      <div
+        ref={canvasHostRef}
+        data-testid="kveria-canvas-surface-host"
+        className="kveria-canvas-host relative min-h-64 flex-1 select-none overflow-hidden"
+        style={{ backgroundColor: "var(--surface-canvas)" }}
+        tabIndex={0}
+        role="application"
+        aria-label={t.canvasFocusRegionLabel}
+        onPointerDownCapture={handleHostPointerDownCapture}
+        onPointerMove={handleHostPointerMove}
+        onPointerUp={handleHostPointerUp}
+        onPointerCancel={handleHostPointerCancel}
+      >
+        <div className="pointer-events-none absolute inset-0 z-0">
+          <CanvasSurface
+            id={surfaceId}
+            testId="kveria-canvas-vecto-surface"
+            className="pointer-events-none h-full w-full"
+            style={{
+              position: "absolute",
+              inset: 0,
+              width: "100%",
+              height: "100%",
+              pointerEvents: "none",
+            }}
+            viewport={runtime.viewport}
+            theme={theme}
+            layers={layers}
+            announcer={announcer}
+            semanticProjection={semanticProjection}
+            background={backgroundOptions}
+            ariaLabel={t.canvasPanelLabel}
+            onHostReady={registerHost}
+            onHostDispose={disposeHost}
+          />
+        </div>
+        <div
+          data-testid="kveria-canvas-flow"
+          className="absolute inset-0 z-10"
+          style={{ width: "100%", height: "100%" }}
+        >
+          <ReactFlow
+            nodes={rfNodes}
+            edges={rfEdges}
+            nodeTypes={CANVAS_FLOW_NODE_TYPES}
+            onNodesChange={onNodesChange}
+            onEdgesChange={onEdgesChange}
+            viewport={viewportValue}
+            onViewportChange={(next: Viewport) => {
+              if (
+                !Number.isFinite(next.x) ||
+                !Number.isFinite(next.y) ||
+                !Number.isFinite(next.zoom)
+              ) {
+                return;
+              }
+              const vp = runtime.viewport;
+              if (
+                Math.abs(vp.panX - next.x) > 0.001 ||
+                Math.abs(vp.panY - next.y) > 0.001 ||
+                Math.abs(vp.zoom - next.zoom) > 0.001
+              ) {
+                vp.setTranslation({ x: next.x, y: next.y, zoom: next.zoom });
+              }
+            }}
+            minZoom={DEFAULT_VIEWPORT_MIN_ZOOM}
+            maxZoom={DEFAULT_VIEWPORT_MAX_ZOOM}
+            fitView={false}
+            nodesDraggable={nodesDraggable}
+            nodesConnectable={nodesConnectable}
+            elementsSelectable={elementsSelectable}
+            panOnDrag={panOnDrag}
+            selectionKeyCode="Shift"
+            deleteKeyCode={null}
+            zoomOnDoubleClick={false}
+            translateExtent={[
+              [-CANVAS_LIMITS.maxCoordinate, -CANVAS_LIMITS.maxCoordinate],
+              [CANVAS_LIMITS.maxCoordinate, CANVAS_LIMITS.maxCoordinate],
+            ]}
+            nodeExtent={[
+              [-CANVAS_LIMITS.maxCoordinate, -CANVAS_LIMITS.maxCoordinate],
+              [CANVAS_LIMITS.maxCoordinate, CANVAS_LIMITS.maxCoordinate],
+            ]}
+            connectionLineStyle={{
+              stroke: theme.paint.accent,
+              strokeWidth: 1.5,
+            }}
+            onConnect={(connection: Connection) => {
+              if (readOnly) {
+                return;
+              }
+              const source = connection.source;
+              const target = connection.target;
+              if (source === null || target === null) {
+                return;
+              }
+              const doc = runtime.getDocument();
+              const sourceNode = doc.nodes.find((node) => node.id === source);
+              const targetNode = doc.nodes.find((node) => node.id === target);
+              if (sourceNode === undefined || targetNode === undefined) {
+                return;
+              }
+              const sourcePort =
+                connection.sourceHandle !== null &&
+                sourceNode.ports?.some(
+                  (port) => port.id === connection.sourceHandle,
+                )
+                  ? connection.sourceHandle
+                  : undefined;
+              const targetPort =
+                connection.targetHandle !== null &&
+                targetNode.ports?.some(
+                  (port) => port.id === connection.targetHandle,
+                )
+                  ? connection.targetHandle
+                  : undefined;
+              const edge = createCanvasEdge(source, target, {
+                id: createCanvasLocalId("edge"),
+                ...(sourcePort !== undefined ? { sourcePort } : {}),
+                ...(targetPort !== undefined ? { targetPort } : {}),
+                type: "default",
+                ...(sourceNode.ports?.find((port) => port.id === sourcePort)
+                  ?.dataType !== undefined
+                  ? {
+                      dataType: sourceNode.ports.find(
+                        (port) => port.id === sourcePort,
+                      )?.dataType,
+                    }
+                  : {}),
+              });
+              try {
+                runtime.execute({ type: "edge/add", edge }, "Add edge");
+                announce("Edge added");
+              } catch (error: unknown) {
+                announce(
+                  error instanceof Error ? error.message : "Unable to add edge",
+                );
+              }
+            }}
+            onSelectionChange={handleFlowSelectionChange}
+            onNodeDragStart={() => {
+              draggingNodeRef.current = true;
+              dragStartPositionsRef.current = new Map(
+                rfNodesRef.current.map((node) => [
+                  node.id,
+                  { x: node.position.x, y: node.position.y },
+                ]),
+              );
+            }}
+            onNodeDragStop={() => {
+              draggingNodeRef.current = false;
+              if (readOnly) {
+                setRfNodes(
+                  buildFlowNodes(
+                    runtime.getDocument(),
+                    selectedNodeIdsRef.current,
+                    readOnly,
+                    flowCallbacks,
+                    labels,
+                  ),
+                );
+                return;
+              }
+              const starts = dragStartPositionsRef.current;
+              dragStartPositionsRef.current = new Map();
+              const moves: Array<{ id: string; x: number; y: number }> = [];
+              const doc = runtime.getDocument();
+              for (const node of rfNodesRef.current) {
+                if (!doc.nodes.some((item) => item.id === node.id)) {
+                  continue;
+                }
+                const start = starts.get(node.id);
+                if (start === undefined) {
+                  continue;
+                }
+                const nextX = roundCoord(node.position.x);
+                const nextY = roundCoord(node.position.y);
+                if (
+                  Math.abs(nextX - start.x) > 0.01 ||
+                  Math.abs(nextY - start.y) > 0.01
+                ) {
+                  moves.push({ id: node.id, x: nextX, y: nextY });
+                }
+              }
+              if (moves.length > 0) {
+                try {
+                  runtime.execute({ type: "node/move", moves }, "Move nodes");
+                } catch (error: unknown) {
+                  announce(
+                    error instanceof Error ? error.message : "Unable to move",
+                  );
+                }
+              }
+            }}
+            onPaneClick={() => {
+              if (runtime.getSelectedStrokeIds().length > 0) {
+                runtime.setSelectedStrokeIds([]);
+                setUiTick((value) => value + 1);
+              }
+            }}
+            proOptions={{ hideAttribution: false }}
+          >
+            <MiniMap
+              className="kveria-canvas-minimap"
+              ariaLabel={t.canvasMinimapLabel}
+              pannable
+              zoomable
+              nodeColor={theme.paint.surfaceOverlay}
+              nodeStrokeColor={theme.paint.border}
+              maskColor={theme.paint.surfaceOverlay}
+            />
+          </ReactFlow>
+        </div>
+        {inkCaptureActive && (
+          <div
+            ref={overlayRef}
+            data-testid="kveria-canvas-ink-capture"
+            data-ink-tool={toolMode}
+            className="absolute inset-0 z-20 touch-none select-none"
+            style={{
+              cursor: toolMode === "eraser" ? "cell" : "crosshair",
+            }}
+            onPointerDown={handleInkPointerDown}
+            onPointerMove={handleInkPointerMove}
+            onPointerUp={(event) => finishInkPointer(event, true)}
+            onPointerCancel={(event) => finishInkPointer(event, false)}
+            onLostPointerCapture={() => clearInkGestureCancel()}
+            onContextMenu={(event) => event.preventDefault()}
+          />
+        )}
+        <div
+          className="pointer-events-none absolute bottom-2 left-2 z-30 rounded border px-2 py-0.5 text-[10px]"
+          style={{
+            backgroundColor: "var(--surface-panel)",
+            borderColor: "var(--border-subtle)",
+            color: "var(--text-muted)",
+          }}
+        >
+          {t.canvasShortcutLegend}
+        </div>
+        {document.nodes.length === 0 && document.strokes.length === 0 && (
+          <div
+            data-testid="kveria-canvas-empty-hint"
+            className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center p-4 text-center"
+          >
+            <p
+              className="rounded-lg border px-3 py-2 text-xs"
+              style={{
+                backgroundColor: "var(--surface-panel)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-muted)",
+              }}
+            >
+              {t.canvasEmptyHint}
+            </p>
+          </div>
+        )}
+      </div>
+
+      <div
+        data-testid="kveria-canvas-announcer"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        className="sr-only"
+      >
+        {announcement}
+      </div>
+      <div
+        data-testid="kveria-canvas-semantic-projection"
+        role="group"
+        aria-label={t.canvasInkSemanticLabel}
+        className="sr-only"
+      >
+        {document.strokes.map((stroke) => (
+          <div
+            key={stroke.id}
+            data-testid={`kveria-canvas-ink-${stroke.id}`}
+            data-layer-id={stroke.layerId}
+            data-tool={stroke.tool}
+            data-selected={selectedStrokeSet.has(stroke.id) ? "true" : "false"}
+          >
+            {stroke.tool} {stroke.id}
+          </div>
+        ))}
+      </div>
+      <div className="sr-only" data-testid="kveria-canvas-document-summary">
+        {titleForDocument(document, title ?? t.canvasPanelLabel)}
+      </div>
+      <div className="sr-only" data-testid="kveria-canvas-live-hint">
+        {t.canvasShortcutLegend}
+      </div>
+      <div className="sr-only" data-testid="kveria-canvas-ink-hint">
+        {t.canvasInkBrushesLabel}: pen {resolvedConfig.ink.brushes.pen.sizePx},
+        highlighter {resolvedConfig.ink.brushes.highlighter.sizePx}
+      </div>
+    </div>
+  );
+}
+
+function cloneJsonObject(
+  value: Readonly<Record<string, unknown>> | undefined,
+): Record<string, unknown> {
+  if (value === undefined) {
+    return {};
+  }
+  try {
+    return JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
+  } catch {
+    return { ...value };
+  }
+}
+
+function titleForDocument(document: CanvasDocument, fallback: string): string {
+  const title = document.title;
+  return typeof title === "string" && title.length > 0 ? title : fallback;
+}
+
+function titleForAccessibleNode(node: CanvasNode): string {
+  const title = node.data.title;
+  if (typeof title === "string" && title.trim().length > 0) {
+    return title;
+  }
+  if (node.type === "note") {
+    const text = node.data.text;
+    if (typeof text === "string") {
+      return text.slice(0, 48) || node.id;
+    }
+  }
+  return node.id;
+}
+
+function toolTranslation(
+  mode: CanvasToolMode,
+  t: CanvasTranslationCatalog,
+): string {
+  switch (mode) {
+    case "select":
+      return t.canvasToolSelect;
+    case "pan":
+      return t.canvasToolPan;
+    case "pen":
+      return t.canvasToolPen;
+    case "highlighter":
+      return t.canvasToolHighlighter;
+    case "eraser":
+      return t.canvasToolEraser;
+    case "lasso":
+      return t.canvasToolLasso;
+  }
+}
+
+function commandsForDuplicateStrokes(
+  strokes: readonly CanvasStroke[],
+  runtime: CanvasRuntime,
+): void {
+  if (strokes.length === 0) {
+    return;
+  }
+  const commands: CanvasCommand[] = strokes.map((stroke) => ({
+    type: "ink/add",
+    stroke: {
+      ...stroke,
+      id: createCanvasLocalId("ink"),
+      points: stroke.points.map((point) =>
+        point.length >= 3
+          ? [point[0] + 24, point[1] + 24, point[2]]
+          : [point[0] + 24, point[1] + 24],
+      ),
+    },
+  }));
+  runtime.execute(
+    commands.length === 1
+      ? commands[0]!
+      : { type: "batch", label: "Duplicate Ink", commands },
+    "Duplicate Ink",
+  );
+  runtime.setSelectedStrokeIds(
+    commands.map((command) =>
+      command.type === "ink/add" ? command.stroke.id : "",
+    ),
+  );
+}

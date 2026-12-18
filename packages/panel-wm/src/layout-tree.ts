@@ -31,6 +31,7 @@ const DEFAULT_PANEL_TITLES: Readonly<Record<PanelKind, string>> = {
   explorer: "Vault Explorer",
   notes: "Knowledge View",
   graph: "2D Knowledge Graph",
+  canvas: "Canvas",
   reader: "Reader",
   evidence: "QCCE Evidence",
   agents: "Agent Multiplexer",

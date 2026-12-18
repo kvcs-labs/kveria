@@ -476,6 +476,22 @@ export function createProfileWorkspaceSlice(
       if (node === null || node.kind === "folder") {
         return;
       }
+      if (node.kind === "canvas") {
+        const canvasTab: PanelTabItem = {
+          key: `canvas:${node.path}`,
+          kind: "canvas",
+          title: node.name,
+          notePath: node.path,
+          closable: true,
+        };
+        set({ activeExplorerNodeId: nodeId });
+        get().dockTabIntoWorkspaceLeaf(targetLeafId, canvasTab, zone);
+        void get().openCanvasFile(node.path, {
+          sourceRefId: node.sourceRefId,
+          readOnly: node.access === "read-only",
+        });
+        return;
+      }
       if (node.kind === "media") {
         const anchorId =
           node.readerAnchorId ?? state.readerAnchors[0]?.id ?? null;
@@ -569,7 +585,12 @@ export function createProfileWorkspaceSlice(
       if (node === null || node.kind === "folder") {
         return;
       }
-      const kind: PanelKind = node.kind === "media" ? "reader" : "notes";
+      const kind: PanelKind =
+        node.kind === "media"
+          ? "reader"
+          : node.kind === "canvas"
+            ? "canvas"
+            : "notes";
       const bridge = getBridge();
       let windowId: string | undefined;
       let nativeWindowed = false;
@@ -590,7 +611,12 @@ export function createProfileWorkspaceSlice(
       }
       const floatId = windowId ?? `float-${state.workspaceLayout.nextNodeSeq}`;
       const tab: PanelTabItem = {
-        key: kind === "reader" ? `explorer:${node.path}` : `note:${node.path}`,
+        key:
+          kind === "reader"
+            ? `explorer:${node.path}`
+            : kind === "canvas"
+              ? `canvas:${node.path}`
+              : `note:${node.path}`,
         kind,
         title: node.name,
         notePath: node.path,

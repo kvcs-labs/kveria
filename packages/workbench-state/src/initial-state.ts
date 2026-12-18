@@ -65,6 +65,7 @@ export function createInitialWorkbenchState(
     lastSavedDocumentText: activeDocumentText,
     activeNotePath: null,
     noteBuffersByPath: {},
+    canvasDocumentsByPath: initial.canvasDocumentsByPath ?? {},
     noteDirty: false,
     savingNote: false,
     noteSaveNotice: null,

@@ -1,0 +1,654 @@
+import {
+  CanvasViewport,
+  type CanvasViewportSnapshot,
+  type ViewportBounds,
+} from "@kveria/canvas-surface";
+import { CANVAS_DEFAULT_LAYER_IDS } from "./limits.ts";
+import {
+  computeStrokeBounds,
+  sortLayersInDrawOrder,
+  translateStrokePoints,
+} from "./ink-geometry.ts";
+import { CanvasCommandHistory } from "./history.ts";
+import type { CanvasCommand } from "./history.ts";
+import type {
+  CanvasDocument,
+  CanvasLayer,
+  CanvasStroke,
+  CanvasStrokePoint,
+  CanvasToolMode,
+} from "./types.ts";
+import { CanvasDocumentError } from "./types.ts";
+import { assertValidCanvasDocument } from "./validation.ts";
+
+/** Options accepted by {@link CanvasRuntime}. */
+export interface CanvasRuntimeOptions {
+  /** Initial validated document. */
+  readonly document: CanvasDocument;
+  /** Optional shared viewport (a runtime-owned viewport is created otherwise). */
+  readonly viewport?: CanvasViewport;
+  /** Called after every committed document mutation (command/undo/redo). */
+  readonly onDocumentChange?: (
+    document: CanvasDocument,
+    reason: string,
+  ) => void;
+  /** Called when layers should redraw (preview, selection, tool changes). */
+  readonly onDirty?: (reason: string) => void;
+}
+
+/** JSON-safe runtime snapshot exposed to semantic projection and tests. */
+export interface CanvasRuntimeSnapshot {
+  readonly viewport: CanvasViewportSnapshot;
+  readonly documentId: string;
+  readonly nodeCount: number;
+  readonly edgeCount: number;
+  readonly resourceCount: number;
+  readonly strokeCount: number;
+  readonly dirty: boolean;
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
+  readonly historyPastCount: number;
+  readonly historyFutureCount: number;
+  readonly toolMode: CanvasToolMode;
+  readonly activeLayerId: string;
+  readonly selectedStrokeIds: readonly string[];
+  readonly draftStrokePointCount: number;
+  readonly draftLassoPointCount: number;
+  readonly erasedPreviewIds: readonly string[];
+  readonly layers: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly order: number;
+    readonly visible: boolean;
+    readonly locked: boolean;
+    readonly opacity: number;
+    readonly kind?: CanvasLayer["kind"];
+  }[];
+  readonly document: CanvasDocument;
+}
+
+/**
+ * Headless runtime coordinating Canvas document history, shared viewport,
+ * Ink tool/selection state and VectoJS layer data.
+ */
+export class CanvasRuntime {
+  /** Shared viewport synchronized with React Flow and CanvasSurface. */
+  public readonly viewport: CanvasViewport;
+  private readonly ownsViewport: boolean;
+  private readonly history: CanvasCommandHistory;
+  private documentValue: CanvasDocument;
+  private savedSnapshot: string;
+  private onDocumentChange: CanvasRuntimeOptions["onDocumentChange"];
+  private onDirty: CanvasRuntimeOptions["onDirty"];
+  private toolMode: CanvasToolMode = "select";
+  private activeLayerIdValue: string;
+  private selectedStrokeIds = new Set<string>();
+  private draftStroke: CanvasStroke | null = null;
+  private draftLasso: CanvasWorldPolygon = [];
+  private erasedPreviewIds = new Set<string>();
+  private disposed = false;
+
+  /**
+   * Creates a runtime anchored at a validated document.
+   *
+   * @param options Initial document, viewport and callbacks.
+   */
+  constructor(options: CanvasRuntimeOptions) {
+    this.documentValue = assertValidCanvasDocument(options.document);
+    this.history = new CanvasCommandHistory(this.documentValue);
+    this.savedSnapshot = this.history.getSnapshot();
+    this.ownsViewport = options.viewport === undefined;
+    this.viewport = options.viewport ?? new CanvasViewport();
+    this.onDocumentChange = options.onDocumentChange;
+    this.onDirty = options.onDirty;
+    this.activeLayerIdValue = this.resolveDefaultActiveLayerId(
+      this.documentValue,
+    );
+  }
+
+  /** Returns whether the runtime has been disposed. */
+  get isDisposed(): boolean {
+    return this.disposed;
+  }
+
+  /** Replaces document change callback reference. */
+  setOnDocumentChange(
+    callback: CanvasRuntimeOptions["onDocumentChange"],
+  ): void {
+    this.onDocumentChange = callback;
+  }
+
+  /** Replaces redraw callback reference. */
+  setOnDirty(callback: CanvasRuntimeOptions["onDirty"]): void {
+    this.onDirty = callback;
+  }
+
+  /** Returns the current immutable document snapshot. */
+  getDocument(): CanvasDocument {
+    return this.documentValue;
+  }
+
+  /** Marks a document snapshot as clean after successful persistence. */
+  markClean(): void {
+    this.savedSnapshot = this.history.getSnapshot();
+  }
+
+  /** Returns whether the current document snapshot differs from the last save marker. */
+  isDirty(): boolean {
+    return this.history.getSnapshot() !== this.savedSnapshot;
+  }
+
+  /**
+   * Executes one undoable command and notifies listeners.
+   *
+   * @param command Deterministic Canvas command.
+   * @param label Optional history label.
+   * @returns Next document snapshot.
+   */
+  execute(command: CanvasCommand, label?: string): CanvasDocument {
+    if (this.disposed) {
+      return this.documentValue;
+    }
+    const next = this.history.execute(
+      command,
+      label !== undefined ? { label } : {},
+    );
+    if (next !== this.documentValue) {
+      this.documentValue = next;
+      this.pruneSelection(next);
+      this.onDocumentChange?.(next, `command:${command.type}`);
+      this.requestRedraw(`canvas-${command.type}`);
+    }
+    return next;
+  }
+
+  /** Undoes the most recent command, returning the new document or `null`. */
+  undo(): CanvasDocument | null {
+    if (this.disposed) {
+      return null;
+    }
+    const next = this.history.undo();
+    if (next === null) {
+      return null;
+    }
+    this.documentValue = next;
+    this.pruneSelection(next);
+    this.onDocumentChange?.(next, "undo");
+    this.requestRedraw("canvas-undo");
+    return next;
+  }
+
+  /** Re-applies the next undone command, returning the new document or `null`. */
+  redo(): CanvasDocument | null {
+    if (this.disposed) {
+      return null;
+    }
+    const next = this.history.redo();
+    if (next === null) {
+      return null;
+    }
+    this.documentValue = next;
+    this.pruneSelection(next);
+    this.onDocumentChange?.(next, "redo");
+    this.requestRedraw("canvas-redo");
+    return next;
+  }
+
+  /** Whether undo history is available. */
+  canUndo(): boolean {
+    return !this.disposed && this.history.canUndo();
+  }
+
+  /** Whether redo history is available. */
+  canRedo(): boolean {
+    return !this.disposed && this.history.canRedo();
+  }
+
+  /**
+   * Replaces the document after external reload/conflict resolution and resets
+   * the undo timeline cleanly.
+   */
+  replaceDocument(document: CanvasDocument, notify = true): void {
+    if (this.disposed) {
+      return;
+    }
+    const validated = assertValidCanvasDocument(document);
+    this.documentValue = validated;
+    this.history.replaceDocument(validated);
+    this.savedSnapshot = this.history.getSnapshot();
+    this.pruneSelection(validated);
+    this.draftStroke = null;
+    this.draftLasso = [];
+    this.erasedPreviewIds.clear();
+    if (
+      !validated.layers.some((layer) => layer.id === this.activeLayerIdValue)
+    ) {
+      this.activeLayerIdValue = this.resolveDefaultActiveLayerId(validated);
+    }
+    if (notify) {
+      this.onDocumentChange?.(validated, "replace");
+    }
+    this.requestRedraw("canvas-replace-document");
+  }
+
+  /** Returns current selected Ink tool mode. */
+  getToolMode(): CanvasToolMode {
+    return this.toolMode;
+  }
+
+  /** Sets the active Ink tool mode and requests redraw. */
+  setToolMode(mode: CanvasToolMode): void {
+    if (this.disposed || this.toolMode === mode) {
+      return;
+    }
+    this.toolMode = mode;
+    if (mode !== "lasso") {
+      this.draftLasso = [];
+    }
+    if (mode === "select" || mode === "pan") {
+      this.draftStroke = null;
+    }
+    this.requestRedraw(`canvas-tool:${mode}`);
+  }
+
+  /** Returns the active Ink layer id. */
+  getActiveLayerId(): string {
+    return this.activeLayerIdValue;
+  }
+
+  /** Sets the active Ink layer id when it exists in the document. */
+  setActiveLayerId(layerId: string): void {
+    if (
+      this.disposed ||
+      !this.documentValue.layers.some((layer) => layer.id === layerId)
+    ) {
+      return;
+    }
+    if (this.activeLayerIdValue === layerId) {
+      return;
+    }
+    this.activeLayerIdValue = layerId;
+    this.requestRedraw("canvas-active-layer");
+  }
+
+  /** Returns the active layer record, or the first layer fallback. */
+  getActiveLayer(): CanvasLayer | undefined {
+    return (
+      this.documentValue.layers.find(
+        (layer) => layer.id === this.activeLayerIdValue,
+      ) ?? this.documentValue.layers[0]
+    );
+  }
+
+  /** Returns whether the active layer accepts new Ink strokes. */
+  canDrawOnActiveLayer(): boolean {
+    const layer = this.getActiveLayer();
+    return layer !== undefined && layer.visible && !layer.locked;
+  }
+
+  /** Returns layer by id. */
+  getLayer(layerId: string): CanvasLayer | undefined {
+    return this.documentValue.layers.find((layer) => layer.id === layerId);
+  }
+
+  /** Returns selected Ink stroke ids. */
+  getSelectedStrokeIds(): string[] {
+    return [...this.selectedStrokeIds];
+  }
+
+  /** Replaces selected Ink stroke ids, pruning unknown ids. */
+  setSelectedStrokeIds(ids: readonly string[]): void {
+    if (this.disposed) {
+      return;
+    }
+    const existing = new Set(
+      this.documentValue.strokes.map((stroke) => stroke.id),
+    );
+    const next = new Set(ids.filter((id) => existing.has(id)));
+    if (
+      next.size === this.selectedStrokeIds.size &&
+      [...next].every((id) => this.selectedStrokeIds.has(id))
+    ) {
+      return;
+    }
+    this.selectedStrokeIds = next;
+    this.requestRedraw("canvas-ink-selection");
+  }
+
+  /** Returns selected strokes in document order. */
+  getSelectedStrokes(): readonly CanvasStroke[] {
+    return this.documentValue.strokes.filter((stroke) =>
+      this.selectedStrokeIds.has(stroke.id),
+    );
+  }
+
+  /** Returns strokes in draw order that should render (visible layers, not preview-erased). */
+  getRenderableStrokes(): readonly {
+    readonly stroke: CanvasStroke;
+    readonly layer: CanvasLayer | undefined;
+  }[] {
+    const layerOrder = new Map(
+      sortLayersInDrawOrder(this.documentValue.layers).map((layer, index) => [
+        layer.id,
+        index,
+      ]),
+    );
+    const layerById = new Map(
+      this.documentValue.layers.map((layer) => [layer.id, layer] as const),
+    );
+    const ordered = this.documentValue.strokes
+      .map((stroke, index) => ({ stroke, index }))
+      .sort((left, right) => {
+        const leftOrder = layerOrder.get(left.stroke.layerId) ?? -1;
+        const rightOrder = layerOrder.get(right.stroke.layerId) ?? -1;
+        if (leftOrder !== rightOrder) {
+          return leftOrder - rightOrder;
+        }
+        return left.index - right.index;
+      });
+    const out: {
+      readonly stroke: CanvasStroke;
+      readonly layer: CanvasLayer | undefined;
+    }[] = [];
+    for (const { stroke } of ordered) {
+      if (this.erasedPreviewIds.has(stroke.id)) {
+        continue;
+      }
+      const layer = layerById.get(stroke.layerId);
+      if (layer !== undefined && !layer.visible) {
+        continue;
+      }
+      out.push({ stroke, layer });
+    }
+    return out;
+  }
+
+  /** Returns editable strokes in topmost-first paint order for hit testing. */
+  getEditableStrokesTopmostFirst(): readonly CanvasStroke[] {
+    const layerById = new Map(
+      this.documentValue.layers.map((layer) => [layer.id, layer] as const),
+    );
+    return this.getRenderableStrokes()
+      .filter(
+        ({ layer }) => layer === undefined || (!layer.locked && layer.visible),
+      )
+      .map(({ stroke }) => stroke)
+      .reverse();
+  }
+
+  /** Sets the in-progress Ink stroke preview. */
+  setDraftStroke(stroke: CanvasStroke | null): void {
+    if (this.disposed) {
+      return;
+    }
+    this.draftStroke = stroke;
+  }
+
+  /** Returns the in-progress Ink stroke preview. */
+  getDraftStroke(): CanvasStroke | null {
+    return this.draftStroke;
+  }
+
+  /** Clears draft stroke preview. */
+  clearDraftStroke(): void {
+    this.draftStroke = null;
+  }
+
+  /** Sets the in-progress lasso polygon preview. */
+  setDraftLasso(polygon: readonly CanvasWorldPolygonPoint[]): void {
+    if (this.disposed) {
+      return;
+    }
+    this.draftLasso = polygon.map((point) => ({ x: point.x, y: point.y }));
+    this.requestRedraw("canvas-lasso-preview");
+  }
+
+  /** Returns the in-progress lasso polygon. */
+  getDraftLasso(): readonly CanvasWorldPolygonPoint[] {
+    return this.draftLasso;
+  }
+
+  /** Clears the lasso polygon preview. */
+  clearDraftLasso(): void {
+    this.draftLasso = [];
+  }
+
+  /** Sets ids hidden during an in-progress object-erase gesture. */
+  setErasedPreviewIds(ids: readonly string[]): void {
+    if (this.disposed) {
+      return;
+    }
+    this.erasedPreviewIds = new Set(ids);
+    this.requestRedraw("canvas-erase-preview");
+  }
+
+  /** Returns preview-erased stroke ids. */
+  getErasedPreviewIds(): string[] {
+    return [...this.erasedPreviewIds];
+  }
+
+  /** Clears preview-erased stroke ids. */
+  clearErasedPreviewIds(): void {
+    this.erasedPreviewIds.clear();
+  }
+
+  /** Computes world bounds of all document strokes or an empty bounds. */
+  getInkWorldBounds(): ViewportBounds | null {
+    if (this.documentValue.strokes.length === 0) {
+      return null;
+    }
+    let minX = Number.POSITIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (const stroke of this.documentValue.strokes) {
+      const bounds = computeStrokeBounds(stroke.points, stroke.width);
+      minX = Math.min(minX, bounds.minX);
+      minY = Math.min(minY, bounds.minY);
+      maxX = Math.max(maxX, bounds.maxX);
+      maxY = Math.max(maxY, bounds.maxY);
+    }
+    if (!Number.isFinite(minX) || !Number.isFinite(minY)) {
+      return null;
+    }
+    return {
+      x: minX,
+      y: minY,
+      width: Math.max(1, maxX - minX),
+      height: Math.max(1, maxY - minY),
+    };
+  }
+
+  /** Returns world bounds of all nodes (or empty when no nodes). */
+  getNodeWorldBounds(): ViewportBounds | null {
+    if (this.documentValue.nodes.length === 0) {
+      return null;
+    }
+    let minX = Number.POSITIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (const node of this.documentValue.nodes) {
+      minX = Math.min(minX, node.position.x);
+      minY = Math.min(minY, node.position.y);
+      maxX = Math.max(maxX, node.position.x + node.size.width);
+      maxY = Math.max(maxY, node.position.y + node.size.height);
+    }
+    return {
+      x: minX,
+      y: minY,
+      width: Math.max(1, maxX - minX),
+      height: Math.max(1, maxY - minY),
+    };
+  }
+
+  /** Computes combined bounds for fit-view over nodes, Ink and groups. */
+  getFitWorldBounds(): ViewportBounds {
+    const candidates: ViewportBounds[] = [];
+    const nodeBounds = this.getNodeWorldBounds();
+    if (nodeBounds !== null) {
+      candidates.push({
+        x: nodeBounds.x,
+        y: nodeBounds.y,
+        width: nodeBounds.width,
+        height: nodeBounds.height,
+      });
+    }
+    const inkBounds = this.getInkWorldBounds();
+    if (inkBounds !== null) {
+      candidates.push({
+        x: inkBounds.x,
+        y: inkBounds.y,
+        width: inkBounds.width,
+        height: inkBounds.height,
+      });
+    }
+    if (candidates.length === 0) {
+      return { x: -200, y: -150, width: 400, height: 300 };
+    }
+    let minX = Number.POSITIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (const bounds of candidates) {
+      minX = Math.min(minX, bounds.x);
+      minY = Math.min(minY, bounds.y);
+      maxX = Math.max(maxX, bounds.x + bounds.width);
+      maxY = Math.max(maxY, bounds.y + bounds.height);
+    }
+    return {
+      x: minX,
+      y: minY,
+      width: Math.max(1, maxX - minX),
+      height: Math.max(1, maxY - minY),
+    };
+  }
+
+  /** Translates selected strokes by a delta as one undoable command. */
+  moveSelectedStrokes(dx: number, dy: number): CanvasDocument | null {
+    const ids = [...this.selectedStrokeIds];
+    if (ids.length === 0 || (dx === 0 && dy === 0)) {
+      return null;
+    }
+    return this.execute({ type: "ink/move", ids, dx, dy }, "Move Ink");
+  }
+
+  /** Translates raw points helper re-exported for gesture completion logic. */
+  translatePoints(
+    points: readonly CanvasStrokePoint[],
+    dx: number,
+    dy: number,
+  ): CanvasStrokePoint[] {
+    return translateStrokePoints(points, dx, dy);
+  }
+
+  /** Requests an on-demand surface redraw. */
+  requestRedraw(reason = "canvas-redraw"): void {
+    if (!this.disposed) {
+      this.onDirty?.(reason);
+    }
+  }
+
+  /** Builds a JSON-safe test snapshot for automation hooks. */
+  getTestSnapshot(): CanvasRuntimeSnapshot {
+    return {
+      viewport: this.viewport.getSnapshot(),
+      documentId: this.documentValue.id,
+      nodeCount: this.documentValue.nodes.length,
+      edgeCount: this.documentValue.edges.length,
+      resourceCount: this.documentValue.resources.length,
+      strokeCount: this.documentValue.strokes.length,
+      dirty: this.isDirty(),
+      canUndo: this.canUndo(),
+      canRedo: this.canRedo(),
+      historyPastCount: this.history.getPastEntries().length,
+      historyFutureCount: this.history.getFutureEntries().length,
+      toolMode: this.toolMode,
+      activeLayerId: this.activeLayerIdValue,
+      selectedStrokeIds: [...this.selectedStrokeIds],
+      draftStrokePointCount: this.draftStroke?.points.length ?? 0,
+      draftLassoPointCount: this.draftLasso.length,
+      erasedPreviewIds: [...this.erasedPreviewIds],
+      layers: this.documentValue.layers.map((layer) => ({
+        id: layer.id,
+        name: layer.name,
+        order: layer.order,
+        visible: layer.visible,
+        locked: layer.locked,
+        opacity: layer.opacity,
+        ...(layer.kind !== undefined ? { kind: layer.kind } : {}),
+      })),
+      document: this.documentValue,
+    };
+  }
+
+  /** Releases runtime resources. Idempotent. */
+  dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    this.draftStroke = null;
+    this.draftLasso = [];
+    this.erasedPreviewIds.clear();
+    if (this.ownsViewport) {
+      this.viewport.dispose();
+    }
+  }
+
+  private pruneSelection(document: CanvasDocument): void {
+    const ids = new Set(document.strokes.map((stroke) => stroke.id));
+    const next = new Set<string>();
+    for (const id of this.selectedStrokeIds) {
+      if (ids.has(id)) {
+        next.add(id);
+      }
+    }
+    this.selectedStrokeIds = next;
+    if (
+      !document.layers.some((layer) => layer.id === this.activeLayerIdValue)
+    ) {
+      this.activeLayerIdValue = this.resolveDefaultActiveLayerId(document);
+    }
+  }
+
+  private resolveDefaultActiveLayerId(document: CanvasDocument): string {
+    return (
+      document.layers.find(
+        (layer) =>
+          layer.id === CANVAS_DEFAULT_LAYER_IDS.default && !layer.locked,
+      )?.id ??
+      document.layers.find((layer) => layer.kind === "default")?.id ??
+      document.layers.find((layer) => !layer.locked)?.id ??
+      document.layers[0]?.id ??
+      CANVAS_DEFAULT_LAYER_IDS.default
+    );
+  }
+}
+
+/** Simple world point alias used for lasso polygons. */
+export interface CanvasWorldPolygonPoint {
+  readonly x: number;
+  readonly y: number;
+}
+
+type CanvasWorldPolygon = CanvasWorldPolygonPoint[];
+
+/**
+ * Ensures a document is valid or throws a structured Canvas error.
+ *
+ * @param document Candidate document.
+ * @returns Validated document.
+ */
+export function requireCanvasDocument(
+  document: CanvasDocument,
+): CanvasDocument {
+  const validated = assertValidCanvasDocument(document);
+  if (validated.id.length === 0) {
+    throw new CanvasDocumentError(
+      "INVALID_DOCUMENT",
+      "Canvas document id missing.",
+    );
+  }
+  return validated;
+}
