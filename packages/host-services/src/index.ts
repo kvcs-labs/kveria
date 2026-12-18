@@ -12,6 +12,19 @@ export {
   type SafeStorageAdapter,
 } from "./credential-vault.ts";
 export {
+  createXdgPersistenceStore,
+  parseJsoncContent,
+  writeFileAtomicallyWithBackup,
+  writeFileAtomicallyClean,
+  type CompleteOnboardingDiskInput,
+  type CompleteOnboardingDiskResult,
+  type OpenedVaultManifestResult,
+  type ProfileKeybindingsDocument,
+  type ProfilePermissionsDocument,
+  type RelocateVaultSourceResult,
+  type XdgPersistenceStore,
+} from "./xdg-store.ts";
+export {
   classifyOutboundHostname,
   createHostScopedFetch,
   createK10SafeLogger,

@@ -12,7 +12,7 @@ import {
 import { IPC_CHANNELS } from "./ipc-channels.ts";
 import { IpcProtocolError } from "./ipc-protocol.ts";
 import type { PtySessionManager } from "./pty/types.ts";
-import type { XdgPersistenceStore } from "./xdg-store.ts";
+import type { XdgPersistenceStore } from "@kveria/host-services";
 
 export {
   redactAgentRunnerStreamEvent,

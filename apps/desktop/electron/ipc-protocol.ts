@@ -134,17 +134,15 @@ import {
   type IpcEventChannelName,
 } from "./ipc-channels.ts";
 import type { GpuStatusSummary } from "./gpu-config.ts";
-import type {
-  CredentialAuthScheme,
-  CredentialMetadata,
-} from "./security/credential-vault.ts";
-import { classifyOutboundHostname } from "./security/scoped-fetch.ts";
-import type {
-  CompleteOnboardingDiskInput,
-  CompleteOnboardingDiskResult,
-  ProfileKeybindingsDocument,
-  RelocateVaultSourceResult,
-} from "./xdg-store.ts";
+import {
+  classifyOutboundHostname,
+  type CompleteOnboardingDiskInput,
+  type CompleteOnboardingDiskResult,
+  type CredentialAuthScheme,
+  type CredentialMetadata,
+  type ProfileKeybindingsDocument,
+  type RelocateVaultSourceResult,
+} from "@kveria/host-services";
 
 export {
   IPC_CHANNELS,

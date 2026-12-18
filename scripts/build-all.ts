@@ -115,6 +115,18 @@ await bundleEntry(
   ["react", "react-dom", "@kveria/core"],
 );
 await bundleEntry(
+  `${ROOT}/packages/ebook-parser/src/index.ts`,
+  `${ROOT}/packages/ebook-parser/dist`,
+  "bun",
+  ["@kveria/reader", "@xmldom/xmldom", "rebook"],
+);
+await bundleEntry(
+  `${ROOT}/packages/host-services/src/index.ts`,
+  `${ROOT}/packages/host-services/dist`,
+  "bun",
+  ["@kveria/agent", "@kveria/core", "@kveria/plugin-host"],
+);
+await bundleEntry(
   `${ROOT}/packages/terminal/src/index.ts`,
   `${ROOT}/packages/terminal/dist`,
   "browser",

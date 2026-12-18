@@ -42,7 +42,7 @@ import {
   validateVaultSaveAttachmentRequest,
 } from "../../apps/desktop/electron/ipc-protocol.ts";
 import { createMediaProtocolHandler } from "../../apps/desktop/electron/protocols/media-protocol.ts";
-import { createXdgPersistenceStore } from "../../apps/desktop/electron/xdg-store.ts";
+import { createXdgPersistenceStore } from "@kveria/host-services";
 import { createWorkbenchStore } from "../../apps/desktop/src/store.ts";
 import { WORKBENCH_I18N_DICTIONARY } from "../../apps/desktop/src/workbench/i18n.ts";
 import { SettingsDialog } from "../../apps/desktop/src/workbench/SettingsDialog.tsx";

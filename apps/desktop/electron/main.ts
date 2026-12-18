@@ -72,7 +72,7 @@ import {
 import {
   getEbookFormatFromFileName,
   parseEbookDocument,
-} from "./ebook-parser.ts";
+} from "@kveria/ebook-parser";
 import {
   createPluginLifecycleManager,
   describeCapabilityPlainLanguage,
@@ -342,18 +342,16 @@ import {
   createCredentialVault,
   createHostScopedFetch,
   createScopedStandardFetch,
+  createXdgPersistenceStore,
   CredentialVaultError,
+  writeFileAtomicallyClean,
   type CredentialVault,
   type DnsLookupFn,
+  type ProfileKeybindingsDocument,
   type SafeStorageAdapter,
   type ScopedFetchTransport,
-} from "./security/index.ts";
-import {
-  createXdgPersistenceStore,
-  writeFileAtomicallyClean,
-  type ProfileKeybindingsDocument,
   type XdgPersistenceStore,
-} from "./xdg-store.ts";
+} from "@kveria/host-services";
 
 async function loadNodePdfJs(): Promise<PdfJsModuleLike> {
   const mod = await import("pdfjs-dist/legacy/build/pdf.mjs");
