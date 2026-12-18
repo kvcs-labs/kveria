@@ -23,6 +23,7 @@
         "@kveria/storage": "workspace:*",
         "@kveria/terminal": "workspace:*",
         "@kveria/vault-graph": "workspace:*",
+        "@kveria/workbench-state": "workspace:*",
         "@playwright/test": "1.65.2",
         "@tailwindcss/cli": "4.3.5",
         "@types/bun": "1.4.5",
@@ -53,6 +54,7 @@
         "@kveria/storage": "workspace:*",
         "@kveria/terminal": "workspace:*",
         "@kveria/vault-graph": "workspace:*",
+        "@kveria/workbench-state": "workspace:*",
         "dockview-core": "8.11.1",
         "lucide-react": "1.89.0",
         "node-pty": "1.1.0",
@@ -229,6 +231,23 @@
         "react": "19.3.1",
       },
     },
+    "packages/workbench-state": {
+      "name": "@kveria/workbench-state",
+      "version": "0.0.1",
+      "dependencies": {
+        "@kveria/agent": "workspace:*",
+        "@kveria/core": "workspace:*",
+        "@kveria/editor": "workspace:*",
+        "@kveria/panel-wm": "workspace:*",
+        "@kveria/reader": "workspace:*",
+        "@kveria/retrieval": "workspace:*",
+        "@kveria/storage": "workspace:*",
+        "@kveria/terminal": "workspace:*",
+        "@kveria/vault-graph": "workspace:*",
+        "react": "19.3.1",
+        "zustand": "5.1.0",
+      },
+    },
   },
   "trustedDependencies": [
     "node-pty",
@@ -343,6 +362,8 @@
     "@kveria/terminal": ["@kveria/terminal@workspace:packages/terminal"],
 
     "@kveria/vault-graph": ["@kveria/vault-graph@workspace:packages/vault-graph"],
+
+    "@kveria/workbench-state": ["@kveria/workbench-state@workspace:packages/workbench-state"],
 
     "@lezer/common": ["@lezer/common@1.5.7", "", {}, "sha512-3+3PN+M/3xSjrlQz8/wBPOl+JYGJ+G37ZszHfnhphFwj41qPUPxsz4WEic3ZyVpL23rX1qefaGqz0lA7jGUqwg=="],
 

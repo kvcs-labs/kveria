@@ -94,6 +94,25 @@ await bundleEntry(
   ],
 );
 await bundleEntry(
+  `${ROOT}/packages/workbench-state/src/index.ts`,
+  `${ROOT}/packages/workbench-state/dist`,
+  "browser",
+  [
+    "react",
+    "react-dom",
+    "zustand",
+    "@kveria/agent",
+    "@kveria/core",
+    "@kveria/editor",
+    "@kveria/panel-wm",
+    "@kveria/reader",
+    "@kveria/retrieval",
+    "@kveria/storage",
+    "@kveria/terminal",
+    "@kveria/vault-graph",
+  ],
+);
+await bundleEntry(
   `${ROOT}/packages/plugin-sdk/src/index.ts`,
   `${ROOT}/packages/plugin-sdk/dist`,
   "bun",

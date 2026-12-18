@@ -1,0 +1,37 @@
+# `@kveria/workbench-state`
+
+Portable Zustand workbench state for Kveria desktop UI and tests.
+
+## Boundary
+
+- This package owns `WorkbenchState`, store composition, domain slices,
+  selectors, and pure workbench helpers used while mutating state.
+- It never imports from `apps/desktop`, Electron, or Node-only runtime modules.
+- Host capabilities are injected through `WorkbenchHost` / `KveriaBridge`
+  supplied by the desktop composition wrapper (`apps/desktop/src/store.ts`).
+  State slices read host bridge calls through `host.getBridge` and optional
+  side effects (`persistProfilePatch`, `writeClipboardText`) without touching
+  `window.kveria` directly.
+- Rendering-only UI components stay in `apps/desktop/src/workbench` and consume
+  package types and state actions.
+
+## Slices
+
+- `hydrate` — profile, vault, plugin, credential, and graph hydration from host.
+- `profile-workspace` — profile appearance, workspace layout, splits, floating
+  panels, scratchpad, and graph panel actions.
+- `onboarding` — first-launch onboarding, keymap overrides, hardware acceleration.
+- `notes` — editor buffers, serialized note save queue, conflict recovery, attachments.
+- `vault` — vault open/create/rename/trash/move/copy, link updates, and source mounts.
+- `ui` — explorer UI toggles, vim preview, command palette, and vault grep.
+- `query` — QCCE search, synthesis handoff, and L1 extraction consent/plan.
+- `terminal` — Agent Terminal drawer and PTY session actions.
+- `reader` — reader navigation, visual annotations, OCR, bookmarks, anchors.
+- `explorer` — explorer selection and dropped file import status.
+- `profile` — avatar, explorer view mode, item customizations, file groups.
+- `evidence` — evidence filter and card navigation.
+- `recovery` — recovery actions and vault mount status/dialogs.
+- `settings` — settings, privacy/cost, credential refs, provider bindings.
+- `plugins` — plugin lifecycle, consent, enablement, bridge refresh.
+- `agent-sessions` — session selection, fork, rewind, compaction, history.
+- `agent-runtime` — context inspection, streaming events, prompts, approvals.
