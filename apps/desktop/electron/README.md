@@ -11,6 +11,10 @@ and future hosts can consume it without Electron:
 - `@kveria/host-services` (`packages/host-services`): XDG profile/Vault
   persistence (`createXdgPersistenceStore`, atomic writes, JSONC parsing),
   encrypted credential vault, and SSRF-safe enterprise scoped-fetch transport.
+- `@kveria/desktop-ipc` (`packages/desktop-ipc`): canonical IPC channel
+  constants (`@kveria/desktop-ipc/channels` for the lightweight preload
+  subpath), request/response contracts, and payload validators shared with
+  `@kveria/host-services` types and outbound-host classification.
 
 ## Remains Electron- or IPC-bound
 
@@ -18,9 +22,8 @@ and future hosts can consume it without Electron:
   bootstrap, `protocol.registerSchemesAsPrivileged`, preload bridge, and exports.
 - `main.ts`: `BrowserWindow` lifecycle, Electron `app`/`dialog`/`safeStorage`/
   `session` adapters, IPC handler registration, and native `node-pty` staging.
-- `ipc-protocol.ts`, `ipc-channels.ts`, `agent-session-runner.ts`: IPC channel
-  constants, request/response schema validation, and channel-bound error mapping.
-  Moving IPC protocol/channels is tracked separately, so these stay in desktop.
+- `agent-session-runner.ts`: Electron host wiring for channel-bound agent
+  session execution and K-10 stream redaction.
 - `protocols/media-protocol.ts`, `protocols/kvpkg-association.ts`: Electron
   custom scheme handlers, `IpcProtocolError` mapping, `will-navigate`/open-file
   association callbacks; extraction is deferred until IPC and Electron protocol

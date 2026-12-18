@@ -20,7 +20,7 @@ import {
   type ScopedFetchTransport,
   type ScopedFetchTransportInit,
 } from "../../apps/desktop/electron/index.ts";
-import { validateAgentStartRunRequest } from "../../apps/desktop/electron/ipc-protocol.ts";
+import { validateAgentStartRunRequest } from "@kveria/desktop-ipc";
 import { createWorkbenchStore } from "../../apps/desktop/src/store.ts";
 import { AgentChatPanel } from "../../apps/desktop/src/workbench/AgentChatPanel.tsx";
 import {

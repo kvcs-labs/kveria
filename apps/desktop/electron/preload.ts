@@ -1,4 +1,4 @@
-import { IPC_CHANNELS, IPC_EVENT_CHANNELS } from "./ipc-channels.ts";
+import { IPC_CHANNELS, IPC_EVENT_CHANNELS } from "@kveria/desktop-ipc/channels";
 import type {
   AgentCancelRunRequest,
   AgentCancelRunResult,
@@ -140,7 +140,7 @@ import type {
   WindowPopoutPanelResult,
   WindowSetFullscreenRequest,
   WindowStateResult,
-} from "./ipc-protocol.ts";
+} from "@kveria/desktop-ipc";
 
 /** Listener signature accepted by `IpcRendererLike.on` and `removeListener`. */
 export type IpcRendererEventListener = (

@@ -321,7 +321,7 @@ import {
   type WindowPanelDockedBackEvent,
   type WindowPopoutPanelResult,
   type WindowStateResult,
-} from "./ipc-protocol.ts";
+} from "@kveria/desktop-ipc";
 import {
   registerMediaProtocol,
   resolveMediaRegion,

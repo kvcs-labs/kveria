@@ -11,7 +11,7 @@ import type {
   PtyOpenResult,
   PtyResizeRequest,
   PtyWriteRequest,
-} from "../ipc-protocol.ts";
+} from "@kveria/desktop-ipc";
 
 /** Cleanup handle returned by `node-pty` event subscriptions. */
 export interface PtyDisposableLike {

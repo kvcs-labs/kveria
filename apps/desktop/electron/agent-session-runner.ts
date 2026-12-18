@@ -9,8 +9,7 @@ import {
   type AgentSessionRunner,
   type AgentSessionRunnerOptions as CoreAgentSessionRunnerOptions,
 } from "@kveria/agent";
-import { IPC_CHANNELS } from "./ipc-channels.ts";
-import { IpcProtocolError } from "./ipc-protocol.ts";
+import { IPC_CHANNELS, IpcProtocolError } from "@kveria/desktop-ipc";
 import type { PtySessionManager } from "./pty/types.ts";
 import type { XdgPersistenceStore } from "@kveria/host-services";
 
