@@ -133,16 +133,16 @@ import {
   type IpcChannelName,
   type IpcEventChannelName,
 } from "./ipc-channels.ts";
-import type { GpuStatusSummary } from "./gpu-config.ts";
-import {
-  classifyOutboundHostname,
-  type CompleteOnboardingDiskInput,
-  type CompleteOnboardingDiskResult,
-  type CredentialAuthScheme,
-  type CredentialMetadata,
-  type ProfileKeybindingsDocument,
-  type RelocateVaultSourceResult,
-} from "@kveria/host-services";
+import type {
+  CompleteOnboardingDiskInput,
+  CompleteOnboardingDiskResult,
+  CredentialAuthScheme,
+  CredentialMetadata,
+  GpuStatusSummary,
+  ProfileKeybindingsDocument,
+  RelocateVaultSourceResult,
+} from "./desktop-types.ts";
+import { classifyOutboundHostname } from "./outbound-host.ts";
 
 export {
   IPC_CHANNELS,

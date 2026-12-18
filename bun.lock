@@ -9,6 +9,7 @@
         "@kveria/agent": "workspace:*",
         "@kveria/cli": "workspace:*",
         "@kveria/core": "workspace:*",
+        "@kveria/desktop-ipc": "workspace:*",
         "@kveria/ebook-parser": "workspace:*",
         "@kveria/editor": "workspace:*",
         "@kveria/host-services": "workspace:*",
@@ -38,6 +39,7 @@
       "dependencies": {
         "@kveria/agent": "workspace:*",
         "@kveria/core": "workspace:*",
+        "@kveria/desktop-ipc": "workspace:*",
         "@kveria/ebook-parser": "workspace:*",
         "@kveria/editor": "workspace:*",
         "@kveria/host-services": "workspace:*",
@@ -96,6 +98,19 @@
       "version": "0.0.1",
       "dependencies": {
         "fzf": "0.5.2",
+      },
+    },
+    "packages/desktop-ipc": {
+      "name": "@kveria/desktop-ipc",
+      "version": "0.0.1",
+      "dependencies": {
+        "@kveria/agent": "workspace:*",
+        "@kveria/core": "workspace:*",
+        "@kveria/host-services": "workspace:*",
+        "@kveria/plugin-host": "workspace:*",
+        "@kveria/reader": "workspace:*",
+        "@kveria/retrieval": "workspace:*",
+        "@kveria/storage": "workspace:*",
       },
     },
     "packages/ebook-parser": {
@@ -287,6 +302,8 @@
     "@kveria/core": ["@kveria/core@workspace:packages/core"],
 
     "@kveria/desktop": ["@kveria/desktop@workspace:apps/desktop"],
+
+    "@kveria/desktop-ipc": ["@kveria/desktop-ipc@workspace:packages/desktop-ipc"],
 
     "@kveria/ebook-parser": ["@kveria/ebook-parser@workspace:packages/ebook-parser"],
 

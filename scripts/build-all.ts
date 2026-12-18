@@ -55,6 +55,26 @@ await bundleEntry(
   [],
 );
 await bundleEntry(
+  `${ROOT}/packages/desktop-ipc/src/index.ts`,
+  `${ROOT}/packages/desktop-ipc/dist`,
+  "bun",
+  [
+    "@kveria/agent",
+    "@kveria/core",
+    "@kveria/host-services",
+    "@kveria/plugin-host",
+    "@kveria/reader",
+    "@kveria/retrieval",
+    "@kveria/storage",
+  ],
+);
+await bundleEntry(
+  `${ROOT}/packages/desktop-ipc/src/ipc-channels.ts`,
+  `${ROOT}/packages/desktop-ipc/dist`,
+  "bun",
+  [],
+);
+await bundleEntry(
   `${ROOT}/packages/plugin-sdk/src/index.ts`,
   `${ROOT}/packages/plugin-sdk/dist`,
   "bun",

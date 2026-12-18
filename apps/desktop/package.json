@@ -8,6 +8,7 @@
   "dependencies": {
     "@kveria/agent": "workspace:*",
     "@kveria/core": "workspace:*",
+    "@kveria/desktop-ipc": "workspace:*",
     "@kveria/ebook-parser": "workspace:*",
     "@kveria/editor": "workspace:*",
     "@kveria/host-services": "workspace:*",

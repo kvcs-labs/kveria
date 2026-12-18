@@ -18,7 +18,7 @@ import {
   type PtyOpenResult,
   type PtyResizeRequest,
   type PtyWriteRequest,
-} from "../ipc-protocol.ts";
+} from "@kveria/desktop-ipc";
 import type {
   NodePtyModuleLike,
   NodePtyProcessLike,

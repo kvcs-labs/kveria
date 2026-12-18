@@ -1,4 +1,7 @@
 import type { EnvMap } from "@kveria/core";
+import type { GpuStatusSummary } from "@kveria/desktop-ipc";
+
+export type { GpuStatusSummary };
 
 /** Options controlling Electron GPU hardware acceleration resolution. */
 export interface GpuAccelerationOptions {
@@ -20,17 +23,6 @@ export interface GpuAccelerationConfig {
   readonly platform: NodeJS.Platform;
   readonly waylandDetected: boolean;
   readonly switches: readonly ChromiumSwitchEntry[];
-}
-
-/** Runtime GPU feature status summary returned by `kveria:app:getGpuStatus`. */
-export interface GpuStatusSummary {
-  readonly hardwareAccelerationEnabled: boolean;
-  readonly compositing: string;
-  readonly webgl: string;
-  readonly videoDecode: string;
-  readonly vulkan: string;
-  readonly platform: NodeJS.Platform;
-  readonly switchesApplied: readonly string[];
 }
 
 /** Minimal Electron `app` subset required for GPU switch injection and querying. */

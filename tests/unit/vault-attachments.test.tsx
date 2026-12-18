@@ -40,7 +40,7 @@ import {
   IpcProtocolError,
   validateVaultFindUnusedAttachmentsRequest,
   validateVaultSaveAttachmentRequest,
-} from "../../apps/desktop/electron/ipc-protocol.ts";
+} from "@kveria/desktop-ipc";
 import { createMediaProtocolHandler } from "../../apps/desktop/electron/protocols/media-protocol.ts";
 import { createXdgPersistenceStore } from "@kveria/host-services";
 import { createWorkbenchStore } from "../../apps/desktop/src/store.ts";

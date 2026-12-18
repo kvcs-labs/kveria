@@ -29,7 +29,7 @@ import {
   type SourceRef,
   type VaultManifest,
 } from "@kveria/core";
-import { IpcProtocolError } from "../ipc-protocol.ts";
+import { IpcProtocolError } from "@kveria/desktop-ipc";
 import type { IpcMainInvokeHandler } from "../main.ts";
 
 export { sanitizeSvgBytes, sanitizeSvgContent };
