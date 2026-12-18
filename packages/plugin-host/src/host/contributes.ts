@@ -90,6 +90,10 @@ export function resolvePluginHostContributes(
     ...(legacy?.ingestors ?? []),
   ];
   const tools = [...(primary?.tools ?? []), ...(legacy?.tools ?? [])];
+  const canvasNodes = [
+    ...(primary?.canvasNodes ?? []),
+    ...(legacy?.canvasNodes ?? []),
+  ];
   const nodeStyleDefaults = {
     ...(legacy?.nodeStyleDefaults ?? {}),
     ...(primary?.nodeStyleDefaults ?? {}),
@@ -104,6 +108,7 @@ export function resolvePluginHostContributes(
     ...(fileViewers.length > 0 ? { fileViewers } : {}),
     ...(ingestors.length > 0 ? { ingestors } : {}),
     ...(tools.length > 0 ? { tools } : {}),
+    ...(canvasNodes.length > 0 ? { canvasNodes } : {}),
     ...(Object.keys(nodeStyleDefaults).length > 0 ? { nodeStyleDefaults } : {}),
     ...(Object.keys(layoutHints).length > 0 ? { layoutHints } : {}),
   };

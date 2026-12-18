@@ -327,6 +327,31 @@ function buildFullExtensionManifest(
           method: "ingestor.extract",
         },
       ],
+      canvasNodes: [
+        {
+          type: "org.kveria.ext.board",
+          typeVersion: 1,
+          label: "Extension Board",
+          category: "plugins",
+          icon: "board",
+          inputs: [{ id: "in", dataType: "any" }],
+          outputs: [{ id: "out", dataType: "any" }],
+          configSchema: {
+            fields: [
+              {
+                key: "title",
+                type: "text",
+                label: "Title",
+                defaultValue: "Board",
+              },
+            ],
+          },
+          defaultData: { title: "Board" },
+          renderer: { tier: "declarative", view: "form" },
+          exportCapabilities: [{ format: "markdown", kind: "semantic" }],
+          agentDescription: "Declarative extension board node.",
+        },
+      ],
       tools: [
         {
           name: "plugin_diagram_export",
@@ -359,6 +384,7 @@ describe("KVR-0052 v0.1.0 Plugin Extension Points", () => {
     expect(contributes.fileViewers?.length).toBe(2);
     expect(contributes.ingestors?.length).toBe(1);
     expect(contributes.tools?.length).toBe(1);
+    expect(contributes.canvasNodes?.length).toBe(1);
 
     const legacyManifest = buildFullExtensionManifest("org.kveria.legacy-ext", {
       contributes: undefined,
@@ -476,6 +502,7 @@ describe("KVR-0052 v0.1.0 Plugin Extension Points", () => {
     expect(catalog.fileViewers.length).toBe(2);
     expect(catalog.ingestors.length).toBe(1);
     expect(catalog.tools.length).toBe(1);
+    expect(catalog.canvasNodes.length).toBe(1);
 
     // Hot disable tears down all 4 contribution indexes immediately.
     await mgr.disablePlugin("org.kveria.hot", "profile");
@@ -484,6 +511,7 @@ describe("KVR-0052 v0.1.0 Plugin Extension Points", () => {
     expect(catalog.fileViewers.length).toBe(0);
     expect(catalog.ingestors.length).toBe(0);
     expect(catalog.tools.length).toBe(0);
+    expect(catalog.canvasNodes.length).toBe(0);
     const rejectedCall = await expectRejectsWithError(
       mgr.invokeLlmProvider("org.kveria.hot", "local-mlx-bridge", {
         modelId: "qwen3-plugin-4b",
@@ -495,6 +523,7 @@ describe("KVR-0052 v0.1.0 Plugin Extension Points", () => {
     // Re-enable, then hot Vault switch to unauthorized vault-b unregisters contributions.
     await mgr.enablePlugin("org.kveria.hot", "profile");
     expect(mgr.getActiveContributions().tools.length).toBe(1);
+    expect(mgr.getActiveContributions().canvasNodes.length).toBe(1);
     await mgr.switchVault({
       vaultId: "vault-b",
       availableSourceRefIds: ["notes"],

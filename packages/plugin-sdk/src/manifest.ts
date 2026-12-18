@@ -1,6 +1,7 @@
 import { ALL_CAPABILITY_NAMES, type CapabilityName } from "./capabilities.ts";
 import type { PluginContributes } from "./extensions.ts";
 import { validatePluginGraphDefaults } from "@kveria/core";
+import { validatePluginCanvasNodesContribution } from "./canvas-nodes.ts";
 
 /** Supported plugin runtime roles within Kveria. */
 export type PluginKind =
@@ -146,6 +147,10 @@ export function resolvePluginContributes(
     ...(legacy?.ingestors ?? []),
   ];
   const tools = [...(primary?.tools ?? []), ...(legacy?.tools ?? [])];
+  const canvasNodes = [
+    ...(primary?.canvasNodes ?? []),
+    ...(legacy?.canvasNodes ?? []),
+  ];
   const nodeStyleDefaults = {
     ...(legacy?.nodeStyleDefaults ?? {}),
     ...(primary?.nodeStyleDefaults ?? {}),
@@ -160,6 +165,7 @@ export function resolvePluginContributes(
     ...(fileViewers.length > 0 ? { fileViewers } : {}),
     ...(ingestors.length > 0 ? { ingestors } : {}),
     ...(tools.length > 0 ? { tools } : {}),
+    ...(canvasNodes.length > 0 ? { canvasNodes } : {}),
     ...(Object.keys(nodeStyleDefaults).length > 0 ? { nodeStyleDefaults } : {}),
     ...(Object.keys(layoutHints).length > 0 ? { layoutHints } : {}),
   };
@@ -726,6 +732,16 @@ function validateContributesSection(
       }
     }
   }
+  if (contributes.canvasNodes !== undefined) {
+    const canvasNodesReport = validatePluginCanvasNodesContribution(
+      contributes.canvasNodes,
+      fieldName,
+      declaredCapabilities,
+    );
+    for (const error of canvasNodesReport.errors) {
+      errors.push(error);
+    }
+  }
   if (contributes.nodeStyleDefaults !== undefined) {
     const rawDefaults: unknown = contributes.nodeStyleDefaults;
     if (
@@ -902,6 +918,18 @@ export function validatePluginManifest(
           );
         }
         seenTools.add(tool.name);
+      }
+    }
+    if (merged.canvasNodes !== undefined) {
+      const seenNodes = new Set<string>();
+      for (const node of merged.canvasNodes) {
+        const key = `${node.type}@${node.typeVersion}`;
+        if (seenNodes.has(key)) {
+          errors.push(
+            `Duplicate canvasNodes definition "${key}" across contributes and extensions.`,
+          );
+        }
+        seenNodes.add(key);
       }
     }
   }

@@ -39,6 +39,7 @@ export function createVaultTreeHelpers(
     ingestors: [],
     tools: [],
     graphDefaults: [],
+    canvasNodes: [],
   };
 
   async function refreshActivePluginContributions(

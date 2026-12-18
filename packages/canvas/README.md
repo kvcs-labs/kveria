@@ -1,6 +1,7 @@
 # `@kveria/canvas`
 
-Browser-safe `.kvcanvas` document core and hybrid Canvas Panel for Kveria.
+Browser-safe `.kvcanvas` document core, typed Canvas node extension registry,
+three-tier renderer contract, and hybrid Canvas Panel for Kveria.
 
 ## Boundaries
 
@@ -9,11 +10,14 @@ Browser-safe `.kvcanvas` document core and hybrid Canvas Panel for Kveria.
   forward-compatible preservation of unknown node types/fields/extensions,
   deterministic command/history snapshots, Ink outline generation
   (`perfect-freehand` wrapper), hit-testing/lasso geometry, vector export hooks,
-  and structured Agent annotation contracts.
+  structured Agent annotation contracts, typed node definitions/registry,
+  deterministic node data migrations, export capability checks, and the pure
+  sandboxed-renderer postMessage bridge state machine.
 - `@kveria/canvas` (main entry) adds the hybrid React Canvas Panel: React Flow
   (`@xyflow/react`) DOM nodes/SVG edges + a per-panel VectoJS `CanvasSurface`
   layer (`@kveria/canvas-surface`) for theme background, Ink rendering, and
-  selection HUD, synchronized through one shared `CanvasViewport`.
+  selection HUD, synchronized through one shared `CanvasViewport`, plus the
+  host-provided declarative and sandboxed renderer components.
 - Runtime state (viewport transient transform, active tool, drag, lasso draft)
   never persists into `.kvcanvas`; persisted documents remain deterministic.
 - Ink strokes store raw world-space points only. Derived outlines are
@@ -27,6 +31,151 @@ sizes, colors, safe Vault-relative resource paths, and extension JSON shapes.
 Prototype-pollution keys, control characters, arbitrary HTML/scripts,
 `javascript:` URLs, absolute host paths, traversal, and symlink escapes fail
 closed.
+
+## Node Extension SDK
+
+### Typed definition contract
+
+`CanvasNodeDefinition` (exported from `@kveria/canvas/core`) declares:
+
+- `type` + `typeVersion`, localized `label`/`description` (`en` + optional
+  `zh-CN`), `category`, `icon`, `status`
+- typed `inputs`/`outputs` ports (`id`, `dataType`, `multiple`, `required`) with
+  `validateCanvasNodePorts` and `canConnectCanvasNodePorts`
+- `configSchema.fields` (`text`, `textarea`, `markdown`, `number`, `integer`,
+  `boolean`, `select`, `color`) + `defaultData` + optional runtime
+  `validateData` hook
+- `renderer` descriptor + trust tier
+- `exportCapabilities` (`markdown`, `mermaid`, `svg`, `png`, `html`, `pdf`,
+  `json`, `video`) with semantic/static/snapshot/stream kind and optional
+  serializer id
+- `agentDescription`, `agentReadableFields`, `agentWritableFields`
+- `migrations` (declarative field renames/defaults/removals plus optional bundled
+  transform hooks), `styleDefaults`, and `layoutHints`
+
+`CanvasNodeRegistry` is deterministic and offline:
+
+- `register`/`registerMany` validate every definition and reject invalid,
+  unsafe, duplicate, or over-limit registrations.
+- `resolve(type, typeVersion)` resolves exact versions; `resolveNode(node)`
+  migrates older persisted versions when a complete migration chain exists and
+  otherwise preserves unknown types/newer versions as safe localized
+  placeholders.
+- `list()` is sorted deterministically; `getAgentCatalog()` exposes
+  Agent-readable fields without renderer internals; `resolveExportCapabilities`
+  and `assertExportSupported` emit explicit warnings/errors.
+- Built-in nodes (`note`, `vault-note`, `file`, `image`, `visual-reference`,
+  `evidence`, `group`) register through the same contract as trusted bundled
+  renderers in `getDefaultCanvasNodeRegistry()`.
+
+### Three trust tiers
+
+1. **Declarative / allowlisted (default for community plugins)**:
+   `renderer.tier = "declarative"` selects a host-provided safe React view
+   (`form`, `table`, `markdown`, `image`, `key-value`, `controls`). No plugin
+   JavaScript, raw HTML, or `dangerouslySetInnerHTML` is injected. Inputs update
+   data only through host document commands. Markdown is rendered as React text
+   nodes; images only allow host-resolved `kveria-media://` URLs.
+2. **Trusted bundled React nodes**: `renderer.tier = "trusted"` with
+   `bundled: true` is reserved for host-compiled core/official components
+   referenced by allowlisted `componentId`. Plugin manifests cannot declare
+   this tier. Bundled nodes use the host callback context (never raw IPC or
+   Electron) and run under strict CSP.
+3. **Sandboxed UI renderers**: `renderer.tier = "sandboxed"` pins a safe
+   relative `.html` entry plus a 64-character SHA-256 checksum and optional
+   capability grants. The host mounts an isolated
+   `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer">` without
+   `allow-same-origin`, `allow-forms`, `allow-top-navigation`, or remote assets.
+   The renderer gets an opaque origin and communicates only via the scoped
+   postMessage/JSON-RPC channel `kveria.canvas.bridge.v1` implemented by
+   `CanvasSandboxBridge`:
+   - validates origin (`null` opaque origin), source window identity, channel,
+     opaque session id, request id, method allowlist, safe JSON params, depth
+     and UTF-8 payload byte caps, message rate limit, and forbidden prototype
+     keys
+   - enforces per-method capability grants (`node.read`, `node.write`,
+     `vault.read`, `vault.write`, `media.read`, `approval.request`,
+     `export.request`); denied requests never reach host callbacks
+   - host-mediated `node.get`, `node.update`, `vault.read` (safe Vault-relative
+     paths only; host callback decides scope), `media.resolve` (must return a
+     scoped `kveria-media://` URL), `approval.request`, and `export.request`
+   - per-request timeout, handler error sanitization, renderer error/ready
+     events, reload fallback, and disposal/lifecycle teardown
+   - cannot access parent DOM, `window.kveria`, `ipcRenderer`, Node/Electron
+     globals, localStorage, or other nodes/credentials/arbitrary paths.
+
+### Plugin manifest contributions
+
+`@kveria/plugin-sdk` and `@kveria/plugin-host` validate
+`contributes.canvasNodes` (and the `extensions.canvasNodes` alias) with full
+parity: safe node type reservation (bundled types cannot be overridden),
+localized labels, typed ports, declarative config schema, safe JSON defaults,
+declarative or sandboxed renderer only (no inline HTML/script/code/src/url,
+relative `.html` entry, pinned SHA-256, bounded timeout/payload/rate),
+export/Agent/migration metadata, and manifest capability alignment
+(`ui:panel` required; `vault.read`/`vault.write`/`media.read` require matching
+manifest capabilities). Active definitions appear in
+`getActiveContributions().canvasNodes` and are removed immediately on hot
+disable, revocation, Vault switch, or uninstall.
+
+### Authoring guide & examples
+
+- Declarative node pack: declare `contributes.canvasNodes` with
+  `configSchema.fields`, `defaultData`, `renderer: { tier: "declarative", view:
+"form", fields: [...] }`, `exportCapabilities`, and `agentDescription`. Do
+  not include any HTML/JS strings.
+- Trusted bundled node: implement a host React component in the app bundle and
+  register a definition with `renderer: { tier: "trusted", componentId:
+"...", bundled: true }` in the host registry. Third-party manifests cannot
+  request this tier.
+- Sandboxed renderer: ship `ui/board.html` + JS/CSS assets inside the plugin
+  package, declare `renderer: { tier: "sandboxed", entry: "ui/board.html",
+sha256: "<64 hex>", capabilities: ["node.read", "node.write", ...],
+timeoutMs, maxPayloadBytes, maxMessagesPerSecond }`, and communicate only
+  with:
+
+```ts
+window.parent.postMessage(
+  {
+    channel: "kveria.canvas.bridge.v1",
+    kind: "request",
+    session, // from host "init" event
+    id: "req-1",
+    method: "node.update",
+    params: { patch: { title: "Roadmap" } },
+  },
+  "*",
+);
+```
+
+Listen for `{ kind: "response", id, ok, result | error }` and host
+`{ kind: "event", event: "init" | "node.updated" }` messages. Never rely on
+`window.parent.document`, `window.kveria`, `ipcRenderer`, or `fetch`.
+
+### Interaction, performance, accessibility & export contract
+
+- All interactive DOM/iframe controls carry `nodrag nowheel nopan` classes and
+  stop keyboard events as needed so React Flow pan/drag/zoom/selection do not
+  conflict. Layout changes map to undoable document commands; renderers never
+  mutate local-only document state. Test IDs and drag grips stay stable.
+- Performance: React Flow uses `onlyRenderVisibleElements` culling by default,
+  heavy declarative/sandboxed bodies simplify at low zoom (`lodThreshold`,
+  default `0.35`), sandboxed iframes are capped per canvas
+  (`maxIframesPerCanvas = 8`), and the registry bounds definitions, ports,
+  config fields, migrations, and payload sizes.
+- Accessibility/i18n: semantic ARIA roles/labels on cards, forms, tables,
+  iframes, fallbacks and reload buttons; keyboard-focusable controls without
+  traps; `en` and `zh-CN` strings live in `packages/canvas/src/i18n.ts`.
+- Security: strict CSP compatibility, no inline scripts, no
+  `dangerouslySetInnerHTML`, plain-text Markdown rendering, allowlisted colors
+  and media URIs, zero remote assets by default, and no secrets/paths sent to
+  sandboxed renderers unless host policy grants a mediated callback.
+- Export: renderers never own semantic export. Node definitions declare
+  `exportCapabilities`; host serializers (follow-up #196) call
+  `registry.resolveExportCapabilities(document, format)` or
+  `assertExportSupported` and receive explicit warnings/errors for unsupported
+  or unknown nodes. DOM/iframe static snapshots are only produced where the
+  node declares a supported static/snapshot capability.
 
 ## Persistence
 

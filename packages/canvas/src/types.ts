@@ -270,7 +270,12 @@ export type CanvasErrorCode =
   | "INVALID_STROKE"
   | "INVALID_COMMAND"
   | "FILE_TOO_LARGE"
-  | "INVALID_JSON";
+  | "INVALID_JSON"
+  | "INVALID_NODE_DEFINITION"
+  | "NODE_DEFINITION_CONFLICT"
+  | "UNKNOWN_NODE_TYPE"
+  | "UNSUPPORTED_NODE_VERSION"
+  | "EXPORT_CAPABILITY_UNSUPPORTED";
 
 /** Error thrown for invalid Canvas documents, commands and resources. */
 export class CanvasDocumentError extends Error {
@@ -315,96 +320,6 @@ export interface CanvasNodeTypeDefinition {
   readonly acceptsInput: boolean;
   readonly acceptsOutput: boolean;
 }
-
-/** Deterministic node/port definitions exposed to renderers and Agents. */
-export const CANVAS_NODE_DEFINITIONS: Readonly<
-  Record<CanvasNodeType, CanvasNodeTypeDefinition>
-> = {
-  note: {
-    type: "note",
-    typeVersion: 1,
-    defaultWidth: 260,
-    defaultHeight: 168,
-    defaultPorts: [
-      { id: "in", direction: "input", dataType: "any" },
-      { id: "out", direction: "output", dataType: "any" },
-    ],
-    acceptsInput: true,
-    acceptsOutput: true,
-  },
-  "vault-note": {
-    type: "vault-note",
-    typeVersion: 1,
-    defaultWidth: 280,
-    defaultHeight: 152,
-    defaultPorts: [
-      { id: "in", direction: "input", dataType: "note" },
-      { id: "out", direction: "output", dataType: "note" },
-    ],
-    acceptsInput: true,
-    acceptsOutput: true,
-  },
-  file: {
-    type: "file",
-    typeVersion: 1,
-    defaultWidth: 240,
-    defaultHeight: 128,
-    defaultPorts: [
-      { id: "in", direction: "input", dataType: "file" },
-      { id: "out", direction: "output", dataType: "file" },
-    ],
-    acceptsInput: true,
-    acceptsOutput: true,
-  },
-  image: {
-    type: "image",
-    typeVersion: 1,
-    defaultWidth: 280,
-    defaultHeight: 220,
-    defaultPorts: [
-      { id: "in", direction: "input", dataType: "image" },
-      { id: "out", direction: "output", dataType: "image" },
-    ],
-    acceptsInput: true,
-    acceptsOutput: true,
-  },
-  "visual-reference": {
-    type: "visual-reference",
-    typeVersion: 1,
-    defaultWidth: 280,
-    defaultHeight: 160,
-    defaultPorts: [
-      { id: "in", direction: "input", dataType: "visual" },
-      { id: "out", direction: "output", dataType: "visual" },
-    ],
-    acceptsInput: true,
-    acceptsOutput: true,
-  },
-  evidence: {
-    type: "evidence",
-    typeVersion: 1,
-    defaultWidth: 280,
-    defaultHeight: 148,
-    defaultPorts: [
-      { id: "in", direction: "input", dataType: "evidence" },
-      { id: "out", direction: "output", dataType: "evidence" },
-    ],
-    acceptsInput: true,
-    acceptsOutput: true,
-  },
-  group: {
-    type: "group",
-    typeVersion: 1,
-    defaultWidth: 420,
-    defaultHeight: 280,
-    defaultPorts: [
-      { id: "in", direction: "input", dataType: "group" },
-      { id: "out", direction: "output", dataType: "group" },
-    ],
-    acceptsInput: true,
-    acceptsOutput: true,
-  },
-};
 
 /** Vector outline point in world coordinates. */
 export type CanvasOutlinePoint = readonly [number, number];

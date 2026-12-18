@@ -965,6 +965,8 @@ export interface ActivePluginContributionsUi {
   readonly ingestors: readonly ActivePluginIngestorEntryUi[];
   readonly tools: readonly ActivePluginToolEntryUi[];
   readonly graphDefaults?: readonly ActivePluginGraphDefaultsEntryUi[];
+  /** Active plugin Canvas node type definitions when provided by the host. */
+  readonly canvasNodes?: readonly unknown[];
 }
 
 /** Hint describing an installed but inactive or confined plugin viewer. */

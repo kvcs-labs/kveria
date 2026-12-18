@@ -9,7 +9,7 @@ import type {
   CanvasStrokePoint,
   CanvasStrokeTarget,
 } from "./types.ts";
-import { CANVAS_NODE_DEFINITIONS } from "./types.ts";
+import { CANVAS_NODE_DEFINITIONS } from "./builtin-node-definitions.ts";
 
 let fallbackIdCounter = 0;
 

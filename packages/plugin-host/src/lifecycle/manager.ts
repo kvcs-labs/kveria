@@ -1116,6 +1116,8 @@ export class PluginLifecycleManager {
     const tools: ActivePluginToolEntry[] = [];
     const graphDefaults: ActivePluginContributionsCatalog["graphDefaults"][number][] =
       [];
+    const canvasNodes: ActivePluginContributionsCatalog["canvasNodes"][number][] =
+      [];
 
     const sortedIds = [...this.activeContributions.keys()].sort();
     for (const pluginId of sortedIds) {
@@ -1179,6 +1181,17 @@ export class PluginLifecycleManager {
           ...(allowedSourceRefIds !== undefined ? { allowedSourceRefIds } : {}),
         });
       }
+      for (const node of entry.contributes.canvasNodes ?? []) {
+        canvasNodes.push({
+          pluginId: entry.pluginId,
+          pluginName: entry.pluginName,
+          pluginVersion: entry.pluginVersion,
+          runtime: entry.runtime,
+          node,
+          grantedCapabilities,
+          ...(allowedSourceRefIds !== undefined ? { allowedSourceRefIds } : {}),
+        });
+      }
       if (
         entry.contributes.nodeStyleDefaults !== undefined ||
         entry.contributes.layoutHints !== undefined
@@ -1197,7 +1210,14 @@ export class PluginLifecycleManager {
       }
     }
 
-    return { llmProviders, fileViewers, ingestors, tools, graphDefaults };
+    return {
+      llmProviders,
+      fileViewers,
+      ingestors,
+      tools,
+      graphDefaults,
+      canvasNodes,
+    };
   }
 
   /**

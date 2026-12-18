@@ -116,6 +116,20 @@ export function buildStrictE2eCsp(
   return directives.join("; ");
 }
 
+function buildSandboxRendererCsp(origin: string): string {
+  return [
+    "default-src 'none'",
+    `script-src ${origin}`,
+    "style-src 'none'",
+    "img-src data:",
+    "connect-src 'none'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "frame-ancestors 'self'",
+    "form-action 'none'",
+  ].join("; ");
+}
+
 function rewriteMetaCsp(html: string, metaCsp: string): string {
   const metaPattern =
     /<meta\b[^>]*http-equiv=["']Content-Security-Policy["'][^>]*>/i;
@@ -223,6 +237,33 @@ export async function startDesktopE2eServer(
       throw new Error(`Desktop E2E theme-init build failed:\n${messages}`);
     }
 
+    const fixtureEntry = join(
+      REPO_ROOT,
+      "tests/e2e/fixtures/canvas-sdk-entry.tsx",
+    );
+    const fixtureBuild = await Bun.build({
+      entrypoints: [fixtureEntry],
+      outdir: tempDir,
+      target: "browser",
+      format: "esm",
+      minify: false,
+      naming: "canvas-sdk-fixture.[ext]",
+    });
+    if (!fixtureBuild.success) {
+      const messages = fixtureBuild.logs.map((log) => log.message).join("\n");
+      throw new Error(`Canvas SDK fixture build failed:\n${messages}`);
+    }
+    for (const fixtureFile of [
+      "canvas-sdk-fixture.html",
+      "sandbox-renderer.html",
+      "sandbox-renderer.js",
+    ]) {
+      copyFileSync(
+        join(REPO_ROOT, "tests/e2e/fixtures", fixtureFile),
+        join(tempDir, fixtureFile),
+      );
+    }
+
     ensureDesktopStylesheet(join(distDir, "styles.css"));
 
     const sourceHtmlPath = join(REPO_ROOT, "apps/desktop/src/index.html");
@@ -290,12 +331,16 @@ export async function startDesktopE2eServer(
         const ext = extname(candidatePath).toLowerCase();
         const contentType = MIME_TYPES[ext] ?? "application/octet-stream";
         const body = readFileSync(candidatePath);
+        const responseCsp =
+          relPath === "sandbox-renderer.html"
+            ? buildSandboxRendererCsp(new URL(request.url).origin)
+            : httpCsp;
 
         return new Response(request.method === "HEAD" ? null : body, {
           status: 200,
           headers: {
             "Content-Type": contentType,
-            "Content-Security-Policy": httpCsp,
+            "Content-Security-Policy": responseCsp,
             "X-Content-Type-Options": "nosniff",
             "Cache-Control": "no-store",
           },

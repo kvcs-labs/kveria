@@ -71,6 +71,21 @@ export interface CanvasTranslationCatalog {
   readonly canvasNodeReferenceMissing: string;
   readonly canvasNodeReferenceUnsupported: string;
   readonly canvasNodeUnknownHint: string;
+  readonly canvasNodeDeclarativeFormLabel: string;
+  readonly canvasNodeDeclarativeTableLabel: string;
+  readonly canvasNodeDeclarativeMarkdownLabel: string;
+  readonly canvasNodeDeclarativeImageLabel: string;
+  readonly canvasNodeDeclarativeEmpty: string;
+  readonly canvasNodeImageUnavailable: string;
+  readonly canvasNodeSandboxTitle: string;
+  readonly canvasNodeSandboxLoading: string;
+  readonly canvasNodeSandboxUnavailable: string;
+  readonly canvasNodeSandboxLimit: string;
+  readonly canvasNodeSandboxError: string;
+  readonly canvasNodeSandboxReload: string;
+  readonly canvasNodeRendererError: string;
+  readonly canvasNodeRendererMissing: string;
+  readonly canvasNodeExportFormatsLabel: string;
   readonly canvasInkBrushesLabel: string;
   readonly canvasInkSelectedFormat: string;
   readonly canvasInkSelectionHint: string;
@@ -189,6 +204,21 @@ const EN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasNodeReferenceMissing: "No Vault reference",
   canvasNodeReferenceUnsupported: "Reference unavailable",
   canvasNodeUnknownHint: "Preserved unknown node type and fields.",
+  canvasNodeDeclarativeFormLabel: "Node configuration",
+  canvasNodeDeclarativeTableLabel: "Node table",
+  canvasNodeDeclarativeMarkdownLabel: "Node Markdown",
+  canvasNodeDeclarativeImageLabel: "Node image",
+  canvasNodeDeclarativeEmpty: "No fields configured.",
+  canvasNodeImageUnavailable: "Image unavailable",
+  canvasNodeSandboxTitle: "Sandboxed renderer",
+  canvasNodeSandboxLoading: "Loading sandboxed renderer…",
+  canvasNodeSandboxUnavailable: "Sandboxed renderer unavailable in this host.",
+  canvasNodeSandboxLimit: "Sandboxed renderer limit reached for this canvas.",
+  canvasNodeSandboxError: "Sandboxed renderer stopped unexpectedly.",
+  canvasNodeSandboxReload: "Reload renderer",
+  canvasNodeRendererError: "Node renderer failed.",
+  canvasNodeRendererMissing: "Trusted node renderer is not bundled.",
+  canvasNodeExportFormatsLabel: "Export formats",
   canvasInkBrushesLabel: "Ink brushes",
   canvasInkSelectedFormat: "{count} Ink stroke(s) selected",
   canvasInkSelectionHint:
@@ -303,6 +333,21 @@ const ZH_CN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasNodeReferenceMissing: "无 Vault 引用",
   canvasNodeReferenceUnsupported: "引用不可用",
   canvasNodeUnknownHint: "已保留未知节点类型与字段。",
+  canvasNodeDeclarativeFormLabel: "节点配置",
+  canvasNodeDeclarativeTableLabel: "节点表格",
+  canvasNodeDeclarativeMarkdownLabel: "节点 Markdown",
+  canvasNodeDeclarativeImageLabel: "节点图片",
+  canvasNodeDeclarativeEmpty: "未配置字段。",
+  canvasNodeImageUnavailable: "图片不可用",
+  canvasNodeSandboxTitle: "沙箱渲染器",
+  canvasNodeSandboxLoading: "正在加载沙箱渲染器…",
+  canvasNodeSandboxUnavailable: "当前宿主无法使用沙箱渲染器。",
+  canvasNodeSandboxLimit: "此画布已达到沙箱渲染器数量上限。",
+  canvasNodeSandboxError: "沙箱渲染器意外停止。",
+  canvasNodeSandboxReload: "重新加载渲染器",
+  canvasNodeRendererError: "节点渲染器失败。",
+  canvasNodeRendererMissing: "未内置受信任的节点渲染器。",
+  canvasNodeExportFormatsLabel: "导出格式",
   canvasInkBrushesLabel: "墨迹画笔",
   canvasInkSelectedFormat: "已选择 {count} 条墨迹",
   canvasInkSelectionHint:
