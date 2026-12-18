@@ -1,11 +1,11 @@
 import { useEffect, useId, useRef } from "react";
 import type { LocaleId } from "@kveria/core";
-import { getWorkbenchTranslations } from "./i18n.ts";
+import {
+  getWorkbenchTranslations,
+  type ResolvedVaultSourceMountUi,
+  type VaultMountStatusReportUi,
+} from "@kveria/workbench-state";
 import { IconFolder, IconFolderOpen } from "./Icons.tsx";
-import type {
-  ResolvedVaultSourceMountUi,
-  VaultMountStatusReportUi,
-} from "./types.ts";
 
 /** Props accepted by `MapFoldersDialog`. */
 export interface MapFoldersDialogProps {

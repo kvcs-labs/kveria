@@ -11,7 +11,7 @@ import {
 } from "@kveria/core";
 import { KveriaApp } from "../../apps/desktop/src/app.tsx";
 import { createWorkbenchStore } from "../../apps/desktop/src/store.ts";
-import { AgentChatPanel } from "../../apps/desktop/src/workbench/AgentChatPanel.tsx";
+import { AgentChatPanel } from "../../apps/desktop/src/workbench/index.ts";
 import { resolveAgentProviderPresets } from "../../apps/desktop/src/workbench/agent-chat-helpers.ts";
 import {
   getProviderPresetHint,

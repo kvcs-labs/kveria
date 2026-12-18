@@ -1,7 +1,9 @@
 import { useMemo } from "react";
 import type { LocaleId } from "@kveria/core";
-import type { NoteConflictState } from "../store.ts";
-import { getWorkbenchTranslations } from "./i18n.ts";
+import {
+  getWorkbenchTranslations,
+  type NoteConflictState,
+} from "@kveria/workbench-state";
 
 /** Line classification inside a non-destructive conflict diff comparison. */
 export type ConflictDiffLineKind = "same" | "local" | "disk";

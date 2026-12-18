@@ -6,14 +6,14 @@ import {
   type DragEvent,
 } from "react";
 import type { LocaleId, SourceRefAccessMode } from "@kveria/core";
-import { IconUpload } from "./Icons.tsx";
-import { inferExplorerKindFromName } from "./file-kind.ts";
-import { getWorkbenchTranslations } from "./i18n.ts";
 import {
-  getKveriaBridge,
+  getWorkbenchTranslations,
+  inferExplorerKindFromName,
   type DroppedFileEntry,
   type KveriaRendererBridge,
-} from "./types.ts";
+} from "@kveria/workbench-state";
+import { getWorkbenchUiBridge } from "./host.ts";
+import { IconUpload } from "./Icons.tsx";
 
 /** MIME type carrying internal Kveria panel/explorer drag-to-dock descriptors. */
 export const KVERIA_PANEL_DRAG_MIME = "application/x-kveria-panel-tab";
@@ -163,12 +163,12 @@ export function extractDroppedFiles(
  * bridge or path API is unavailable (legacy demo/browser fallback mode).
  *
  * @param files Dropped browser `File` objects.
- * @param bridge Optional preload bridge override (defaults to `window.kveria`).
+ * @param bridge Optional preload bridge override (defaults to the active workbench UI host bridge).
  * @returns Resolved entries or `null` when path resolution is unavailable.
  */
 export function resolveDroppedFileEntries(
   files: readonly File[],
-  bridge: KveriaRendererBridge | undefined = getKveriaBridge(),
+  bridge: KveriaRendererBridge | undefined = getWorkbenchUiBridge(),
 ): readonly DroppedFileEntry[] | null {
   const getPath = bridge?.getPathForFile;
   if (getPath === undefined) {
@@ -255,13 +255,13 @@ export interface DropImportStoreActions {
  *
  * @param actions Store import and legacy ingest callbacks.
  * @param files Dropped browser `File` objects.
- * @param bridge Optional preload bridge override.
+ * @param bridge Optional preload bridge override (defaults to the active workbench UI host bridge).
  * @returns Whether the persistent import completed without errors.
  */
 export async function dispatchDroppedFiles(
   actions: DropImportStoreActions,
   files: readonly File[],
-  bridge: KveriaRendererBridge | undefined = getKveriaBridge(),
+  bridge: KveriaRendererBridge | undefined = getWorkbenchUiBridge(),
 ): Promise<boolean> {
   if (files.length === 0) {
     return false;

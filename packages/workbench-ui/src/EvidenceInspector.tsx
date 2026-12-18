@@ -1,15 +1,15 @@
 import type { LocaleId, ProfileConfig, VaultCoverageTier } from "@kveria/core";
-import { getWorkbenchTranslations } from "./i18n.ts";
+import {
+  DEFAULT_QCCE_MAX_CARDS,
+  getWorkbenchTranslations,
+  type EvidenceCard,
+  type EvidenceFilter,
+  type RecoveryActionId,
+} from "@kveria/workbench-state";
 import {
   QcceEvidenceControls,
   getEvidenceStatusLabel,
 } from "./QcceEvidenceControls.tsx";
-import { DEFAULT_QCCE_MAX_CARDS } from "./qcce-helpers.ts";
-import type {
-  EvidenceCard,
-  EvidenceFilter,
-  RecoveryActionId,
-} from "./types.ts";
 
 /** Props accepted by `EvidenceCardListItem`. */
 export interface EvidenceCardListItemProps {

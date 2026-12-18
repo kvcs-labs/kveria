@@ -1,7 +1,12 @@
 @import "tailwindcss";
-@source "../../../packages/editor/src";
-@source "../../../packages/reader/src";
-@source "../../../packages/terminal/src";
+@source "..";
+@source "../../../../packages/canvas-surface/src";
+@source "../../../../packages/editor/src";
+@source "../../../../packages/reader/src";
+@source "../../../../packages/terminal/src";
+@source "../../../../packages/vault-graph/src";
+@source "../../../../packages/workbench-state/src";
+@source "../../../../packages/workbench-ui/src";
 
 :root {
   color-scheme: light dark;

@@ -1,5 +1,5 @@
 import type { LocaleId } from "@kveria/core";
-import { getWorkbenchTranslations } from "./i18n.ts";
+import { getWorkbenchTranslations } from "@kveria/workbench-state";
 import { IconClose, IconSparkles } from "./Icons.tsx";
 
 /** Props accepted by `InlineL1ExtractionPrompt`. */

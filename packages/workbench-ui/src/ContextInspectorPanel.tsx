@@ -1,8 +1,14 @@
 import { useEffect, useId, useMemo } from "react";
 import type { CitedNoteSpan, CompactionAction } from "@kveria/storage";
 import type { LocaleId } from "@kveria/core";
-import type { WorkbenchState } from "../store.ts";
-import { getWorkbenchTranslations } from "./i18n.ts";
+import {
+  getWorkbenchTranslations,
+  type AgentChatCitationItem,
+  type AgentContextInspectUiState,
+  type AgentContextSnapshotUi,
+  type ContextInspectPromptRevisionItem,
+  type WorkbenchState,
+} from "@kveria/workbench-state";
 import {
   IconCheck,
   IconClose,
@@ -10,12 +16,6 @@ import {
   IconRefresh,
   IconShield,
 } from "./Icons.tsx";
-import type {
-  AgentChatCitationItem,
-  AgentContextInspectUiState,
-  AgentContextSnapshotUi,
-  ContextInspectPromptRevisionItem,
-} from "./types.ts";
 
 /** Props accepted by `ContextInspectorPanel`. */
 export interface ContextInspectorPanelProps {

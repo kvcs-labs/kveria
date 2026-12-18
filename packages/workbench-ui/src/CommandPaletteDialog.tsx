@@ -7,9 +7,11 @@ import {
   type KeyboardEvent,
 } from "react";
 import { fuzzyMatchItems, type LocaleId } from "@kveria/core";
-import type { CommandPaletteMode } from "../store.ts";
+import {
+  getWorkbenchTranslations,
+  type CommandPaletteMode,
+} from "@kveria/workbench-state";
 import { renderHighlightedPositions } from "./fuzzy-highlight.tsx";
-import { getWorkbenchTranslations } from "./i18n.ts";
 import { IconCommand, IconSearch } from "./Icons.tsx";
 
 /** Executable entry listed inside `CommandPaletteDialog`. */

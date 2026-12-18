@@ -12,8 +12,8 @@ Portable Zustand workbench state for Kveria desktop UI and tests.
   State slices read host bridge calls through `host.getBridge` and optional
   side effects (`persistProfilePatch`, `writeClipboardText`) without touching
   `window.kveria` directly.
-- Rendering-only UI components stay in `apps/desktop/src/workbench` and consume
-  package types and state actions.
+- Rendering-only UI components live in `@kveria/workbench-ui` and consume
+  package types and state actions through typed props.
 
 ## Slices
 

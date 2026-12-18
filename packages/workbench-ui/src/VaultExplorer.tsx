@@ -21,9 +21,9 @@ import {
   type VaultItemCustomization,
   type VaultNewFilePlacement,
 } from "@kveria/core";
+import { getWorkbenchTranslations } from "@kveria/workbench-state";
 import { ACCENT_SEED_LIST, EmojiAvatarPicker } from "./EmojiAvatarPicker.tsx";
 import { FileTypeIcon } from "./FileTypeIcon.tsx";
-import { getWorkbenchTranslations } from "./i18n.ts";
 import {
   KVERIA_EXPLORER_ITEM_DRAG_MIME,
   KVERIA_PANEL_DRAG_MIME,
@@ -95,7 +95,6 @@ function runScopedViewTransition(
 }
 
 import {
-  getKveriaBridge,
   type CreateVaultFolderOptions,
   type CreateVaultNoteOptions,
   type CreationWarningBanner,
@@ -105,7 +104,8 @@ import {
   type ExplorerSourceStatus,
   type PendingCrossSourceMovePrompt,
   type VaultExplorerNode,
-} from "./types.ts";
+} from "@kveria/workbench-state";
+import { getWorkbenchUiBridge } from "./host.ts";
 
 /**
  * Filters a hierarchical `VaultExplorerNode` tree by case-insensitive substring
@@ -166,7 +166,7 @@ function flattenLeafAndFolderNodes(
   return out;
 }
 
-export { inferExplorerKindFromName } from "./file-kind.ts";
+export { inferExplorerKindFromName } from "@kveria/workbench-state";
 export {
   KVERIA_EXPLORER_ITEM_DRAG_MIME,
   KVERIA_PANEL_DRAG_MIME,
@@ -807,7 +807,7 @@ export function VaultExplorer({
   };
 
   const handleBrowseFolderAttach = async (): Promise<void> => {
-    const bridge = getKveriaBridge();
+    const bridge = getWorkbenchUiBridge();
     if (bridge?.openDialogPath === undefined) {
       return;
     }
@@ -845,7 +845,7 @@ export function VaultExplorer({
   const handlePickerLabelClick = (
     event: MouseEvent<HTMLLabelElement>,
   ): void => {
-    const bridge = getKveriaBridge();
+    const bridge = getWorkbenchUiBridge();
     if (bridge?.openDialogPath === undefined) {
       return;
     }
@@ -2197,7 +2197,7 @@ export function VaultExplorer({
             >
               {t.explorerManualSubmit}
             </button>
-            {getKveriaBridge()?.openDialogPath !== undefined && (
+            {getWorkbenchUiBridge()?.openDialogPath !== undefined && (
               <button
                 type="button"
                 data-testid="kveria-attach-browse-folder"

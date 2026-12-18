@@ -3,12 +3,10 @@ import type { LocaleId } from "@kveria/core";
 import {
   describePluginCapabilityPlainLanguage,
   getWorkbenchTranslations,
-} from "./i18n.ts";
+  type InstalledPluginEntry,
+  type PluginConsentSummaryItemUi,
+} from "@kveria/workbench-state";
 import { IconPlug, IconShield } from "./Icons.tsx";
-import type {
-  InstalledPluginEntry,
-  PluginConsentSummaryItemUi,
-} from "./types.ts";
 
 /** Props accepted by `PluginConsentDialog`. */
 export interface PluginConsentDialogProps {

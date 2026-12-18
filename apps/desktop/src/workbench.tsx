@@ -44,7 +44,9 @@ import {
   CommandPaletteDialog,
   ContextInspectorPanel,
   DocumentInspectorPanel,
+  DropImportStatusBanner,
   EvidenceInspector,
+  ExternalDropOverlay,
   EmojiAvatarPicker,
   IconBookOpen,
   IconClose,
@@ -83,21 +85,17 @@ import {
   VaultGraphView,
   VaultGrepDialog,
   computeNoteStatistics,
+  dispatchDroppedFiles,
   getKveriaBridge,
   getWorkbenchTranslations,
   openExternalUrlSafely,
   resolveActiveExtractionProvider,
   resolvePluginViewerTarget,
+  useExternalFileDrop,
   type CommandPaletteActionItem,
   type DroppedFileEntry,
   type VaultExplorerNode,
 } from "./workbench/index.ts";
-import {
-  DropImportStatusBanner,
-  ExternalDropOverlay,
-  dispatchDroppedFiles,
-  useExternalFileDrop,
-} from "./workbench/drop-import.tsx";
 
 /** Props accepted by `WorkbenchShell`. */
 export interface WorkbenchShellProps {

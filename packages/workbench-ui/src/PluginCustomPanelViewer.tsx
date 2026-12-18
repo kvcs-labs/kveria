@@ -13,7 +13,13 @@ import {
   type ThemeMode,
 } from "@kveria/core";
 import { StreamdownMathView } from "@kveria/editor";
-import { getWorkbenchTranslations } from "./i18n.ts";
+import {
+  getWorkbenchTranslations,
+  sanitizeUserErrorMessage,
+  type PluginRenderFileViewerResultUi,
+  type PluginStructuredTreeNodeUi,
+  type PluginViewerRenderPayloadUi,
+} from "@kveria/workbench-state";
 import {
   IconFileText,
   IconListTree,
@@ -21,15 +27,8 @@ import {
   IconRefresh,
   IconShield,
 } from "./Icons.tsx";
+import { getWorkbenchUiBridge, openWorkbenchUiExternalUrl } from "./host.ts";
 import type { PluginViewerResolution } from "./plugin-viewer-helpers.ts";
-import { sanitizeUserErrorMessage } from "./error-sanitizer.ts";
-import {
-  getKveriaBridge,
-  openExternalUrlSafely,
-  type PluginRenderFileViewerResultUi,
-  type PluginStructuredTreeNodeUi,
-  type PluginViewerRenderPayloadUi,
-} from "./types.ts";
 
 /** Props accepted by `PluginCustomPanelViewer`. */
 export interface PluginCustomPanelViewerProps {
@@ -261,7 +260,7 @@ function SanitizedPluginPayloadView({
           theme={theme}
           noteTitle={payload.title ?? fileName}
           showInlineTitle={false}
-          onOpenExternalUrl={openExternalUrlSafely}
+          onOpenExternalUrl={openWorkbenchUiExternalUrl}
         />
       </div>
     );
@@ -332,7 +331,8 @@ export function PluginCustomPanelViewer({
       return;
     }
 
-    const invoker = renderViewer ?? getKveriaBridge()?.renderPluginFileViewer;
+    const invoker =
+      renderViewer ?? getWorkbenchUiBridge()?.renderPluginFileViewer;
     if (invoker === undefined) {
       setResult(null);
       setErrorMessage("Plugin file-viewer bridge is unavailable.");

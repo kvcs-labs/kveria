@@ -21,13 +21,12 @@
     "@kveria/terminal": "workspace:*",
     "@kveria/vault-graph": "workspace:*",
     "@kveria/workbench-state": "workspace:*",
+    "@kveria/workbench-ui": "workspace:*",
     "dockview-core": "8.11.1",
-    "lucide-react": "1.89.0",
     "node-pty": "1.1.0",
     "pdfjs-dist": "6.5.438",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "unicode-emoji-json": "0.9.0",
     "zustand": "5.1.0"
   }
 }

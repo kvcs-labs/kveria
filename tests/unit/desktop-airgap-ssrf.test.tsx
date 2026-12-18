@@ -22,13 +22,15 @@ import {
 } from "../../apps/desktop/electron/index.ts";
 import { validateAgentStartRunRequest } from "@kveria/desktop-ipc";
 import { createWorkbenchStore } from "../../apps/desktop/src/store.ts";
-import { AgentChatPanel } from "../../apps/desktop/src/workbench/AgentChatPanel.tsx";
+import {
+  AgentChatPanel,
+  L1ExtractionConsentDialog,
+} from "../../apps/desktop/src/workbench/index.ts";
 import {
   buildAgentProviderConfigFromPreset,
   isAgentProviderPresetBlockedByAirGap,
   resolveAgentProviderPresets,
 } from "../../apps/desktop/src/workbench/agent-chat-helpers.ts";
-import { L1ExtractionConsentDialog } from "../../apps/desktop/src/workbench/L1ExtractionConsentDialog.tsx";
 
 const originalWindow = (globalThis as { window?: unknown }).window;
 const tempDirs: string[] = [];

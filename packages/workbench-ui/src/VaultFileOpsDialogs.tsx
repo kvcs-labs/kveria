@@ -1,14 +1,14 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { LocaleId } from "@kveria/core";
-import { getWorkbenchTranslations } from "./i18n.ts";
+import {
+  getWorkbenchTranslations,
+  type PendingCrossSourceMovePrompt,
+  type PendingDetachSourceConfirmation,
+  type PendingLinkUpdatePrompt,
+  type PendingTrashConfirmation,
+  type VaultLinkUpdateToast,
+} from "@kveria/workbench-state";
 import { IconCheck, IconClose, IconFolder, IconTrash } from "./Icons.tsx";
-import type {
-  PendingCrossSourceMovePrompt,
-  PendingDetachSourceConfirmation,
-  PendingLinkUpdatePrompt,
-  PendingTrashConfirmation,
-  VaultLinkUpdateToast,
-} from "./types.ts";
 
 function useNativeModalDialog(
   dialogRef: { readonly current: HTMLDialogElement | null },

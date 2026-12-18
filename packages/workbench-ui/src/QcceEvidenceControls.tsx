@@ -7,17 +7,18 @@ import {
   type RefObject,
 } from "react";
 import type { LocaleId, ProfileConfig, VaultCoverageTier } from "@kveria/core";
-import { getWorkbenchTranslations } from "./i18n.ts";
-import { InlineL1ExtractionPrompt } from "./InlineL1ExtractionPrompt.tsx";
-import { IconSearch, IconShield, IconSparkles } from "./Icons.tsx";
 import {
   DEFAULT_QCCE_MAX_CARDS,
   MAX_QCCE_MAX_CARDS,
   MIN_QCCE_MAX_CARDS,
   clampQcceMaxCards,
   estimateEvidenceSynthesis,
-} from "./qcce-helpers.ts";
-import type { EvidenceCard, EvidenceStatus } from "./types.ts";
+  getWorkbenchTranslations,
+  type EvidenceCard,
+  type EvidenceStatus,
+} from "@kveria/workbench-state";
+import { InlineL1ExtractionPrompt } from "./InlineL1ExtractionPrompt.tsx";
+import { IconSearch, IconShield, IconSparkles } from "./Icons.tsx";
 
 /** Props accepted by `QcceEvidenceControls`. */
 export interface QcceEvidenceControlsProps {

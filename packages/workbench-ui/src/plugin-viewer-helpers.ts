@@ -2,7 +2,7 @@ import type {
   ActivePluginContributionsUi,
   ActivePluginFileViewerEntryUi,
   PluginViewerAvailabilityHintUi,
-} from "./types.ts";
+} from "@kveria/workbench-state";
 
 /** File extensions handled natively by Kveria's core Markdown/text editor. */
 export const CORE_WORKBENCH_TEXT_EXTENSIONS: ReadonlySet<string> = new Set([
