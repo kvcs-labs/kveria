@@ -37,5 +37,8 @@ export function inferExplorerKindFromName(
   if (ext === "kvcanvas") {
     return "canvas";
   }
+  if (ext === "kvflow") {
+    return "workflow";
+  }
   return MEDIA_EXTENSIONS.has(ext) ? "media" : "note";
 }

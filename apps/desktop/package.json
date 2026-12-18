@@ -23,6 +23,7 @@
     "@kveria/vault-graph": "workspace:*",
     "@kveria/workbench-state": "workspace:*",
     "@kveria/workbench-ui": "workspace:*",
+    "@kveria/workflow": "workspace:*",
     "dockview-core": "8.11.1",
     "node-pty": "1.1.0",
     "pdfjs-dist": "6.5.438",

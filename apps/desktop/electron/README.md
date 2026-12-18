@@ -14,7 +14,11 @@ and future hosts can consume it without Electron:
 - `@kveria/desktop-ipc` (`packages/desktop-ipc`): canonical IPC channel
   constants (`@kveria/desktop-ipc/channels` for the lightweight preload
   subpath), request/response contracts, and payload validators shared with
-  `@kveria/host-services` types and outbound-host classification.
+  `@kveria/host-services` types and outbound-host classification, including
+  validated `.kvflow` Vault persistence and workflow runtime channels/events.
+- `@kveria/workflow` (`packages/workflow`): `.kvflow` validation/migration core
+  and durable headless runtime orchestrated from Electron main with validated
+  streamed events over IPC.
 
 ## Remains Electron- or IPC-bound
 

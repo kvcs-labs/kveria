@@ -24,6 +24,7 @@
     "@kveria/plugin-host": "workspace:*",
     "@kveria/reader": "workspace:*",
     "@kveria/retrieval": "workspace:*",
-    "@kveria/storage": "workspace:*"
+    "@kveria/storage": "workspace:*",
+    "@kveria/workflow": "workspace:*"
   }
 }

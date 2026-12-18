@@ -28,7 +28,7 @@ Portable Zustand workbench state for Kveria desktop UI and tests.
 - `query` — QCCE search, synthesis handoff, and L1 extraction consent/plan.
 - `terminal` — Agent Terminal drawer and PTY session actions.
 - `reader` — reader navigation, visual annotations, OCR, bookmarks, anchors.
-- `explorer` — explorer selection and dropped file import status.
+- `explorer` — explorer selection (including `.kvflow` workflow file kind recognition) and dropped file import status.
 - `profile` — avatar, explorer view mode, item customizations, file groups.
 - `evidence` — evidence filter and card navigation.
 - `recovery` — recovery actions and vault mount status/dialogs.

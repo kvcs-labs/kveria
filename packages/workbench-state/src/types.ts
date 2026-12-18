@@ -80,7 +80,8 @@ export type AgentContextSnapshotUi = RedactedContextSnapshot;
 export type AgentContextCompactionLogUi = CompactionLogRecord;
 
 /** Kind of node rendered inside the Vault Explorer tree. */
-export type ExplorerNodeKind = "folder" | "note" | "media" | "canvas";
+export type ExplorerNodeKind =
+  "folder" | "note" | "media" | "canvas" | "workflow";
 
 /** Synchronization health status of a Vault source or node. */
 export type ExplorerSourceStatus =

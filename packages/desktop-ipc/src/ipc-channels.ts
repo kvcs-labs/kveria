@@ -23,6 +23,9 @@ export const IPC_CHANNELS = {
   vaultReadCanvas: "kveria:vault:readCanvas",
   vaultSaveCanvas: "kveria:vault:saveCanvas",
   vaultCreateCanvas: "kveria:vault:createCanvas",
+  vaultReadWorkflow: "kveria:vault:readWorkflow",
+  vaultSaveWorkflow: "kveria:vault:saveWorkflow",
+  vaultCreateWorkflow: "kveria:vault:createWorkflow",
   vaultCreateFolder: "kveria:vault:createFolder",
   vaultSaveAttachment: "kveria:vault:saveAttachment",
   vaultFindUnusedAttachments: "kveria:vault:findUnusedAttachments",
@@ -78,6 +81,13 @@ export const IPC_CHANNELS = {
   contextInspectSession: "kveria:context:inspectSession",
   contextInspectSnapshot: "kveria:context:inspectSnapshot",
   contextRollbackRevision: "kveria:context:rollbackRevision",
+  workflowValidate: "kveria:workflow:validate",
+  workflowCreate: "kveria:workflow:create",
+  workflowRun: "kveria:workflow:run",
+  workflowCancelRun: "kveria:workflow:cancelRun",
+  workflowPauseRun: "kveria:workflow:pauseRun",
+  workflowResumeRun: "kveria:workflow:resumeRun",
+  workflowGetRun: "kveria:workflow:getRun",
 } as const;
 
 /** Union of all valid Kveria IPC channel strings. */
@@ -92,6 +102,7 @@ export const IPC_EVENT_CHANNELS = {
   vaultExternalChange: "kveria:vault:externalChange",
   vaultWatcherStatus: "kveria:vault:watcherStatus",
   agentEvent: "kveria:agent:event",
+  workflowEvent: "kveria:workflow:event",
 } as const;
 
 /** Union of all valid Kveria IPC push event channel strings. */

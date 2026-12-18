@@ -174,6 +174,7 @@ import {
   MAX_NOTE_CONTENT_BYTES,
   MAX_PLUGIN_VIEWER_FILE_BYTES,
   MAX_CANVAS_CONTENT_BYTES,
+  MAX_WORKFLOW_CONTENT_BYTES,
   validateAgentCancelRunRequest,
   validateAgentGetSessionHistoryRequest,
   validateAgentListSessionsRequest,
@@ -248,6 +249,16 @@ import {
   validateWindowPopoutPanelRequest,
   validateWindowSetFullscreenRequest,
   validateEmptyWindowControlPayload,
+  validateWorkflowValidateRequest,
+  validateWorkflowCreateRequest,
+  validateWorkflowRunRequest,
+  validateWorkflowCancelRunRequest,
+  validateWorkflowPauseRunRequest,
+  validateWorkflowResumeRunRequest,
+  validateWorkflowGetRunRequest,
+  validateVaultReadWorkflowRequest,
+  validateVaultSaveWorkflowRequest,
+  validateVaultCreateWorkflowRequest,
   type AgentCancelRunResult,
   type AgentGetSessionHistoryResult,
   type AgentListSessionsResult,
@@ -294,9 +305,12 @@ import {
   type VaultAttachedFolderItem,
   type VaultCreateFolderResult,
   type VaultCreateCanvasResult,
+  type VaultCreateWorkflowResult,
   type VaultCreateNoteResult,
   type VaultReadCanvasResult,
+  type VaultReadWorkflowResult,
   type VaultSaveCanvasResult,
+  type VaultSaveWorkflowResult,
   type VaultCreateResult,
   type VaultDetachSourceResult,
   type VaultExportCompanionNoteResult,
@@ -334,7 +348,22 @@ import {
   type WindowPanelDockedBackEvent,
   type WindowPopoutPanelResult,
   type WindowStateResult,
+  type WorkflowCancelRunResult,
+  type WorkflowCreateResult,
+  type WorkflowGetRunResult,
+  type WorkflowPauseRunResult,
+  type WorkflowResumeRunResult,
+  type WorkflowStartRunResult,
+  type WorkflowValidateResult,
 } from "@kveria/desktop-ipc";
+import {
+  createEmptyWorkflowDocument,
+  createWorkflowRuntime,
+  parseWorkflowDocument,
+  serializeWorkflowDocument,
+  WorkflowError,
+  type WorkflowRuntime,
+} from "@kveria/workflow";
 import {
   registerMediaProtocol,
   resolveMediaRegion,
@@ -758,6 +787,8 @@ export interface KveriaMainHostOptions {
   readonly dnsLookup?: DnsLookupFn;
   /** Optional outbound transport override for deterministic provider transport tests. */
   readonly scopedFetchTransport?: ScopedFetchTransport;
+  /** Optional pre-created workflow runtime override for host tests. */
+  readonly workflowRuntime?: WorkflowRuntime;
 }
 
 /** Resolver returning the sender `BrowserWindow` for window control IPC handlers. */
@@ -1556,6 +1587,21 @@ function mapVaultTargetErrorToIpc(
   return new IpcProtocolError("INTERNAL_ERROR", msg, channel);
 }
 
+function mapWorkflowErrorToIpc(
+  error: unknown,
+  channel: string,
+): IpcProtocolError {
+  if (error instanceof IpcProtocolError) {
+    return error;
+  }
+  if (error instanceof WorkflowError) {
+    return new IpcProtocolError(error.code, error.message, channel);
+  }
+  const message =
+    error instanceof Error ? error.message : "Workflow operation failed.";
+  return new IpcProtocolError("INTERNAL_ERROR", message, channel);
+}
+
 function slugifyVaultName(name: string): string {
   return name
     .trim()
@@ -1639,9 +1685,11 @@ function scanDirectoryTree(
       const kind =
         ext === ".kvcanvas"
           ? "canvas"
-          : MEDIA_EXTENSIONS.has(ext)
-            ? "media"
-            : "note";
+          : ext === ".kvflow"
+            ? "workflow"
+            : MEDIA_EXTENSIONS.has(ext)
+              ? "media"
+              : "note";
       files.push({
         id: nodeId,
         parentId,
@@ -1777,6 +1825,9 @@ export function createKveriaMainHost(
   let activeVaultPath: string | null = null;
   let attachedWebContents: ElectronWebContentsLike | null = null;
   let hostDisposed = false;
+  let workflowRuntime: WorkflowRuntime | null = options.workflowRuntime ?? null;
+  let workflowRuntimePromise: Promise<WorkflowRuntime> | null = null;
+  let unsubscribeWorkflowEvents: (() => void) | undefined;
   const watcherEnabled = options.watcherOptions?.enabled !== false;
 
   const readSafeProfileForPlugins = (
@@ -2445,6 +2496,50 @@ export function createKveriaMainHost(
     pushToWebContents(IPC_EVENT_CHANNELS.agentEvent, event);
   });
 
+  const ensureWorkflowRuntime = async (): Promise<WorkflowRuntime> => {
+    if (hostDisposed) {
+      throw new IpcProtocolError(
+        "INVALID_STATE",
+        "Workflow runtime is unavailable after host disposal.",
+      );
+    }
+    const attachWorkflowSubscription = (
+      runtime: WorkflowRuntime,
+    ): WorkflowRuntime => {
+      if (unsubscribeWorkflowEvents === undefined) {
+        unsubscribeWorkflowEvents = runtime.subscribe((event) => {
+          pushToWebContents(IPC_EVENT_CHANNELS.workflowEvent, event);
+        });
+      }
+      return runtime;
+    };
+    if (workflowRuntime !== null) {
+      return attachWorkflowSubscription(workflowRuntime);
+    }
+    if (workflowRuntimePromise === null) {
+      workflowRuntimePromise = createWorkflowRuntime({
+        env,
+        ...(nowIso !== undefined ? { nowIso } : {}),
+      })
+        .then((runtime) => {
+          if (hostDisposed) {
+            runtime.dispose();
+            throw new IpcProtocolError(
+              "INVALID_STATE",
+              "Workflow runtime was disposed during host shutdown.",
+            );
+          }
+          workflowRuntime = runtime;
+          return attachWorkflowSubscription(runtime);
+        })
+        .catch((error: unknown) => {
+          workflowRuntimePromise = null;
+          throw error;
+        });
+    }
+    return await workflowRuntimePromise;
+  };
+
   const attachWebContents = (
     webContents: ElectronWebContentsLike | null,
   ): void => {
@@ -2489,6 +2584,23 @@ export function createKveriaMainHost(
     void agentRunner.disposeAll().catch(() => {});
     unsubscribePty();
     ptyManager.disposeAll();
+    unsubscribeWorkflowEvents?.();
+    unsubscribeWorkflowEvents = undefined;
+    if (workflowRuntime !== null) {
+      workflowRuntime.dispose();
+      workflowRuntime = null;
+    }
+    const pendingRuntime = workflowRuntimePromise;
+    workflowRuntimePromise = null;
+    if (pendingRuntime !== null) {
+      void pendingRuntime
+        .then((runtime) => {
+          if (runtime !== workflowRuntime) {
+            runtime.dispose();
+          }
+        })
+        .catch(() => undefined);
+    }
     void pluginManager.dispose();
   };
 
@@ -4238,6 +4350,250 @@ export function createKveriaMainHost(
       throw new IpcProtocolError(
         "INVALID_PAYLOAD",
         `Invalid .kvcanvas document: ${parsed.errors[0] ?? "validation failed"}`,
+        channel,
+      );
+    }
+    const visibility = checkCreatedPathGlobVisibility(root.sourceRef, relPosix);
+    const createdSha256 = createHash("sha256")
+      .update(content, "utf8")
+      .digest("hex");
+    watcherManager.recordSelfWrite(canonicalPath, createdSha256);
+    writeFileAtomicallyClean(canonicalPath, content);
+    await reconcileActiveVault(manifest);
+    return {
+      vaultId: manifest.id,
+      filePath: canonicalPath,
+      sourceRefId: root.sourceRef.id,
+      relativePath: relPosix,
+      hiddenByGlob: visibility.hiddenByGlob,
+      ...(visibility.warningMessage !== undefined
+        ? { globWarning: visibility.warningMessage }
+        : {}),
+      ...(target.fellBackToDefault
+        ? { fellBackToDefault: true, fallbackReason: target.reason }
+        : {}),
+    };
+  };
+
+  const handleVaultReadWorkflow = (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): VaultReadWorkflowResult => {
+    const channel = IPC_CHANNELS.vaultReadWorkflow;
+    const req = validateVaultReadWorkflowRequest(payload);
+    const { manifest, roots } = resolveActiveVaultAndRoots(
+      req.vaultId,
+      channel,
+    );
+    const { canonicalPath, root } = assertExistingNoteInsideVault(
+      req.filePath,
+      roots,
+      channel,
+    );
+    const file = readBoundedFileSync(
+      canonicalPath,
+      MAX_WORKFLOW_CONTENT_BYTES,
+      channel,
+      "Workflow content",
+    );
+    const content = file.bytes.toString("utf8");
+    const parsed = parseWorkflowDocument(content);
+    if (!parsed.valid || parsed.document === null) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Invalid .kvflow document: ${parsed.errors[0] ?? "validation failed"}`,
+        channel,
+      );
+    }
+    const sha256 = createHash("sha256").update(file.bytes).digest("hex");
+    return {
+      vaultId: manifest.id,
+      filePath: canonicalPath,
+      content,
+      byteSize: file.byteSize,
+      mtimeMs: file.mtimeMs,
+      sha256,
+      readOnly: getSourceRefAccess(root.sourceRef) === "read-only",
+      sourceRefId: root.sourceRef.id,
+    };
+  };
+
+  const handleVaultSaveWorkflow = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<VaultSaveWorkflowResult> => {
+    const channel = IPC_CHANNELS.vaultSaveWorkflow;
+    const req = validateVaultSaveWorkflowRequest(payload);
+    const { manifest, roots } = resolveActiveVaultAndRoots(
+      req.vaultId,
+      channel,
+    );
+    const parsed = parseWorkflowDocument(req.content);
+    if (!parsed.valid || parsed.document === null) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Invalid .kvflow document: ${parsed.errors[0] ?? "validation failed"}`,
+        channel,
+      );
+    }
+    const { canonicalPath, root } = resolveWritablePathInsideVault(
+      req.filePath,
+      roots,
+      channel,
+      false,
+    );
+    try {
+      assertSourceRefWritable(root.sourceRef, "save workflow");
+    } catch (error: unknown) {
+      throw mapVaultTargetErrorToIpc(error, channel);
+    }
+    if (req.expectedSha256 !== undefined) {
+      const diskState = readDiskFileSha256OrMissing(canonicalPath, channel);
+      if (!diskState.exists) {
+        return {
+          ok: false,
+          conflict: true,
+          code: "SAVE_CONFLICT",
+          reason: "file_missing",
+          vaultId: manifest.id,
+          filePath: canonicalPath,
+          currentSha256: null,
+          diskExists: false,
+          reconciled: false,
+        };
+      }
+      if (diskState.sha256 !== req.expectedSha256) {
+        return {
+          ok: false,
+          conflict: true,
+          code: "SAVE_CONFLICT",
+          reason: "hash_mismatch",
+          vaultId: manifest.id,
+          filePath: canonicalPath,
+          currentSha256: diskState.sha256,
+          diskExists: true,
+          reconciled: false,
+        };
+      }
+    }
+    const byteSize = Buffer.byteLength(req.content, "utf8");
+    const sha256 = createHash("sha256")
+      .update(req.content, "utf8")
+      .digest("hex");
+    watcherManager.recordSelfWrite(canonicalPath, sha256);
+    writeFileAtomicallyClean(canonicalPath, req.content);
+    let reconciled = false;
+    if (req.reconcile !== false) {
+      await reconcileActiveVault(manifest);
+      reconciled = true;
+    }
+    return {
+      ok: true,
+      conflict: false,
+      vaultId: manifest.id,
+      filePath: canonicalPath,
+      byteSize,
+      sha256,
+      reconciled,
+    };
+  };
+
+  const handleVaultCreateWorkflow = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<VaultCreateWorkflowResult> => {
+    const channel = IPC_CHANNELS.vaultCreateWorkflow;
+    const req = validateVaultCreateWorkflowRequest(payload);
+    const { manifest, roots } = resolveActiveVaultAndRoots(
+      req.vaultId,
+      channel,
+    );
+    const vaultBaseDir = resolveManifestBaseDir(manifest);
+    let target;
+    let baseFileName: string;
+    try {
+      target = resolveVaultCreationTarget({
+        manifest,
+        vaultBaseDir,
+        env,
+        parentDir: req.parentDir,
+        sourceRefId: req.sourceRefId,
+        activePath: req.activePath,
+        activeSourceRefId: req.activeSourceRefId,
+        viewKind: req.viewKind,
+        placement: req.placement,
+      });
+      baseFileName = validateSafeVaultSegmentName(req.fileName, "fileName");
+    } catch (error: unknown) {
+      throw mapVaultTargetErrorToIpc(error, channel);
+    }
+    let finalFileName = baseFileName;
+    if (req.autoRenameOnCollision === true && req.overwrite !== true) {
+      try {
+        finalFileName = allocateNonCollidingFileName({
+          targetDir: target.dirPath,
+          desiredName: baseFileName,
+          relativeDir: target.relativeDir,
+          sourceRefId: target.sourceRefId,
+        }).fileName;
+      } catch (error: unknown) {
+        throw mapVaultTargetErrorToIpc(error, channel);
+      }
+    }
+    const targetFile = join(target.dirPath, finalFileName);
+    const { canonicalPath, root } = resolveWritablePathInsideVault(
+      targetFile,
+      roots,
+      channel,
+      false,
+    );
+    try {
+      assertSourceRefWritable(root.sourceRef, "create workflow");
+    } catch (error: unknown) {
+      throw mapVaultTargetErrorToIpc(error, channel);
+    }
+    const relPosix = relative(root.canonicalRoot, canonicalPath)
+      .replace(/\\/g, "/")
+      .normalize("NFC");
+    if (existsSync(canonicalPath)) {
+      if (req.overwrite !== true) {
+        throw new IpcProtocolError(
+          "FILE_EXISTS",
+          `Workflow already exists: ${canonicalPath}`,
+          channel,
+        );
+      }
+    } else if (existsSync(target.dirPath)) {
+      const siblingEntries = readdirSync(target.dirPath).map((entry) =>
+        target.relativeDir.length === 0
+          ? entry
+          : `${target.relativeDir}/${entry}`,
+      );
+      const caseCollision = checkCaseOnlyPathCollision(
+        relPosix,
+        siblingEntries,
+        root.sourceRef.id,
+      );
+      if (caseCollision !== undefined) {
+        throw new IpcProtocolError(
+          "FILE_EXISTS",
+          `Case-only filename collision in "${root.sourceRef.id}": ${caseCollision.collidingPaths.join(" vs ")}`,
+          channel,
+        );
+      }
+    }
+    const content =
+      req.content ??
+      serializeWorkflowDocument(
+        createEmptyWorkflowDocument({
+          name: finalFileName.replace(/\.kvflow$/i, ""),
+        }),
+      );
+    const parsed = parseWorkflowDocument(content);
+    if (!parsed.valid || parsed.document === null) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Invalid .kvflow document: ${parsed.errors[0] ?? "validation failed"}`,
         channel,
       );
     }
@@ -8210,6 +8566,116 @@ export function createKveriaMainHost(
     return await agentRunner.rollbackPromptRevision(req);
   };
 
+  const handleWorkflowValidate = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<WorkflowValidateResult> => {
+    const channel = IPC_CHANNELS.workflowValidate;
+    const req = validateWorkflowValidateRequest(payload);
+    try {
+      const runtime = await ensureWorkflowRuntime();
+      return runtime.validate(req);
+    } catch (error: unknown) {
+      throw mapWorkflowErrorToIpc(error, channel);
+    }
+  };
+
+  const handleWorkflowCreate = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<WorkflowCreateResult> => {
+    const channel = IPC_CHANNELS.workflowCreate;
+    const req = validateWorkflowCreateRequest(payload);
+    try {
+      const runtime = await ensureWorkflowRuntime();
+      return { document: runtime.create(req.document) };
+    } catch (error: unknown) {
+      throw mapWorkflowErrorToIpc(error, channel);
+    }
+  };
+
+  const handleWorkflowRun = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<WorkflowStartRunResult> => {
+    const channel = IPC_CHANNELS.workflowRun;
+    const req = validateWorkflowRunRequest(payload);
+    try {
+      const runtime = await ensureWorkflowRuntime();
+      return await runtime.run(req);
+    } catch (error: unknown) {
+      throw mapWorkflowErrorToIpc(error, channel);
+    }
+  };
+
+  const handleWorkflowCancelRun = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<WorkflowCancelRunResult> => {
+    const channel = IPC_CHANNELS.workflowCancelRun;
+    const req = validateWorkflowCancelRunRequest(payload);
+    try {
+      const runtime = await ensureWorkflowRuntime();
+      return await runtime.cancel(req.runId);
+    } catch (error: unknown) {
+      throw mapWorkflowErrorToIpc(error, channel);
+    }
+  };
+
+  const handleWorkflowPauseRun = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<WorkflowPauseRunResult> => {
+    const channel = IPC_CHANNELS.workflowPauseRun;
+    const req = validateWorkflowPauseRunRequest(payload);
+    try {
+      const runtime = await ensureWorkflowRuntime();
+      return await runtime.pause(req.runId);
+    } catch (error: unknown) {
+      throw mapWorkflowErrorToIpc(error, channel);
+    }
+  };
+
+  const handleWorkflowResumeRun = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<WorkflowResumeRunResult> => {
+    const channel = IPC_CHANNELS.workflowResumeRun;
+    const req = validateWorkflowResumeRunRequest(payload);
+    try {
+      const runtime = await ensureWorkflowRuntime();
+      return await runtime.resume(req.runId, {
+        ...(req.fromFailedNode !== undefined
+          ? { fromFailedNode: req.fromFailedNode }
+          : {}),
+        ...(req.invalidateNodeIds !== undefined
+          ? { invalidateNodeIds: req.invalidateNodeIds }
+          : {}),
+        ...(req.document !== undefined ? { document: req.document } : {}),
+      });
+    } catch (error: unknown) {
+      throw mapWorkflowErrorToIpc(error, channel);
+    }
+  };
+
+  const handleWorkflowGetRun = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<WorkflowGetRunResult> => {
+    const channel = IPC_CHANNELS.workflowGetRun;
+    const req = validateWorkflowGetRunRequest(payload);
+    try {
+      const runtime = await ensureWorkflowRuntime();
+      const run = runtime.getRun(req.runId, {
+        ...(req.logLimit !== undefined ? { logLimit: req.logLimit } : {}),
+        ...(req.traceLimit !== undefined ? { traceLimit: req.traceLimit } : {}),
+      });
+      return { run };
+    } catch (error: unknown) {
+      throw mapWorkflowErrorToIpc(error, channel);
+    }
+  };
+
   const handlers: Readonly<Record<IpcChannelName, IpcMainInvokeHandler>> = {
     [IPC_CHANNELS.pathsResolve]: handlePathsResolve,
     [IPC_CHANNELS.onboardingComplete]: handleOnboardingComplete,
@@ -8234,6 +8700,9 @@ export function createKveriaMainHost(
     [IPC_CHANNELS.vaultReadCanvas]: handleVaultReadCanvas,
     [IPC_CHANNELS.vaultSaveCanvas]: handleVaultSaveCanvas,
     [IPC_CHANNELS.vaultCreateCanvas]: handleVaultCreateCanvas,
+    [IPC_CHANNELS.vaultReadWorkflow]: handleVaultReadWorkflow,
+    [IPC_CHANNELS.vaultSaveWorkflow]: handleVaultSaveWorkflow,
+    [IPC_CHANNELS.vaultCreateWorkflow]: handleVaultCreateWorkflow,
     [IPC_CHANNELS.vaultCreateFolder]: handleVaultCreateFolder,
     [IPC_CHANNELS.vaultSaveAttachment]: handleVaultSaveAttachment,
     [IPC_CHANNELS.vaultFindUnusedAttachments]: handleVaultFindUnusedAttachments,
@@ -8291,6 +8760,13 @@ export function createKveriaMainHost(
     [IPC_CHANNELS.contextInspectSession]: handleContextInspectSession,
     [IPC_CHANNELS.contextInspectSnapshot]: handleContextInspectSnapshot,
     [IPC_CHANNELS.contextRollbackRevision]: handleContextRollbackRevision,
+    [IPC_CHANNELS.workflowValidate]: handleWorkflowValidate,
+    [IPC_CHANNELS.workflowCreate]: handleWorkflowCreate,
+    [IPC_CHANNELS.workflowRun]: handleWorkflowRun,
+    [IPC_CHANNELS.workflowCancelRun]: handleWorkflowCancelRun,
+    [IPC_CHANNELS.workflowPauseRun]: handleWorkflowPauseRun,
+    [IPC_CHANNELS.workflowResumeRun]: handleWorkflowResumeRun,
+    [IPC_CHANNELS.workflowGetRun]: handleWorkflowGetRun,
   };
 
   return {

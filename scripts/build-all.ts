@@ -66,6 +66,7 @@ await bundleEntry(
     "@kveria/reader",
     "@kveria/retrieval",
     "@kveria/storage",
+    "@kveria/workflow/core",
   ],
 );
 await bundleEntry(
@@ -101,6 +102,18 @@ await bundleEntry(
   ],
   "esm",
   "index.js",
+);
+await bundleEntry(
+  `${ROOT}/packages/workflow/src/core.ts`,
+  `${ROOT}/packages/workflow/dist`,
+  "browser",
+  [],
+);
+await bundleEntry(
+  `${ROOT}/packages/workflow/src/index.ts`,
+  `${ROOT}/packages/workflow/dist`,
+  "bun",
+  ["@kveria/core", "@kveria/storage", "bun:sqlite", "node:sqlite"],
 );
 await bundleEntry(
   `${ROOT}/packages/vault-graph/src/index.ts`,

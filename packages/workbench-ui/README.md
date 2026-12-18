@@ -7,7 +7,7 @@ desktop, browser harnesses, and SSR tests.
 
 - This package owns the reusable workbench surface: Explorer, dialogs,
   inspector panels, icons, file-type glyphs (including `.kvcanvas` diagram
-  recognition), theme and avatar pickers, command palette, evidence/QCCE
+  and `.kvflow` workflow recognition), theme and avatar pickers, command palette, evidence/QCCE
   controls, agent chat panel, drop-import UI, and plugin view shells plus their
   pure presentation helpers.
 - It never imports from `apps/desktop`, Electron preload/main modules, or

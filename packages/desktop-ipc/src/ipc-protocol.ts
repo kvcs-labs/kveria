@@ -147,6 +147,27 @@ import type {
   RelocateVaultSourceResult,
 } from "./desktop-types.ts";
 import { classifyOutboundHostname } from "./outbound-host.ts";
+import {
+  KVFLOW_EXTENSION,
+  WORKFLOW_LIMITS,
+  type WorkflowCancelRunRequest,
+  type WorkflowCancelRunResult,
+  type WorkflowDocument,
+  type WorkflowGetRunRequest,
+  type WorkflowGetRunResult,
+  type WorkflowPauseRunRequest,
+  type WorkflowPauseRunResult,
+  type WorkflowResumeRunRequest,
+  type WorkflowResumeRunResult,
+  type WorkflowRunRecord,
+  type WorkflowRunRequest,
+  type WorkflowRuntimeEvent,
+  type WorkflowStartRunResult,
+  type WorkflowValidateRequest,
+  type WorkflowValidateResult,
+  type WorkflowValidationIssue,
+  type WorkflowValidationResult,
+} from "@kveria/workflow/core";
 
 export {
   IPC_CHANNELS,
@@ -196,6 +217,41 @@ export type IpcErrorCode =
   | "COST_CONFIRMATION_DECLINED"
   | "SAFE_STORAGE_UNAVAILABLE"
   | "CREDENTIAL_NOT_FOUND"
+  | "INVALID_DOCUMENT"
+  | "INVALID_JSON"
+  | "UNSUPPORTED_SCHEMA_VERSION"
+  | "UNSUPPORTED_ENGINE_VERSION"
+  | "INVALID_ID"
+  | "INVALID_NAME"
+  | "INVALID_VARIABLE"
+  | "INVALID_RUN_POLICY"
+  | "INVALID_POSITION"
+  | "INVALID_CONFIG"
+  | "INVALID_EDGE"
+  | "DUPLICATE_ID"
+  | "DUPLICATE_EDGE"
+  | "MISSING_REFERENCE"
+  | "INVALID_PORT"
+  | "INVALID_PORT_TYPE"
+  | "CYCLE_DETECTED"
+  | "PROTOTYPE_POLLUTION"
+  | "UNSAFE_CONTENT"
+  | "LIMIT_EXCEEDED"
+  | "UNSUPPORTED_NODE"
+  | "UNSUPPORTED_NODE_VERSION"
+  | "VALIDATION_ERROR"
+  | "NODE_FAILED"
+  | "CANCELLED"
+  | "TIMEOUT"
+  | "BUDGET_EXCEEDED"
+  | "INVALID_INPUT"
+  | "INVALID_OUTPUT"
+  | "INVALID_REGISTRY"
+  | "INVALID_CHECKPOINT"
+  | "CHECKPOINT_NOT_FOUND"
+  | "RUN_NOT_FOUND"
+  | "INVALID_STATE"
+  | "UNSUPPORTED_OPERATION"
   | "INTERNAL_ERROR";
 
 /** Typed error thrown when IPC payload validation or host execution fails. */
@@ -411,7 +467,7 @@ export interface VaultScannedExplorerNode {
   readonly parentId: string | null;
   readonly name: string;
   readonly path: string;
-  readonly kind: "folder" | "note" | "media" | "canvas";
+  readonly kind: "folder" | "note" | "media" | "canvas" | "workflow";
   readonly status: "synced" | "relocated" | "missing" | "stale" | "offline";
   readonly sourceRefId: string;
   readonly access?: SourceRefAccessMode;
@@ -567,6 +623,98 @@ export interface VaultCreateCanvasResult {
   readonly globWarning?: string;
   readonly fellBackToDefault?: boolean;
   readonly fallbackReason?: VaultTargetFallbackReason;
+}
+
+/** Request payload accepted by `kveria:vault:readWorkflow`. */
+export interface VaultReadWorkflowRequest {
+  readonly vaultId?: string;
+  readonly filePath: string;
+}
+
+/** Response returned by `kveria:vault:readWorkflow`. */
+export interface VaultReadWorkflowResult {
+  readonly vaultId: string;
+  readonly filePath: string;
+  readonly content: string;
+  readonly byteSize: number;
+  readonly mtimeMs: number;
+  readonly sha256: string;
+  readonly readOnly: boolean;
+  readonly sourceRefId: string;
+}
+
+/** Request payload accepted by `kveria:vault:saveWorkflow`. */
+export interface VaultSaveWorkflowRequest {
+  readonly vaultId?: string;
+  readonly filePath: string;
+  readonly content: string;
+  readonly expectedSha256?: string;
+  readonly reconcile?: boolean;
+}
+
+/** Successful disk write response returned by `kveria:vault:saveWorkflow`. */
+export interface VaultSaveWorkflowSuccessResult {
+  readonly ok: true;
+  readonly conflict: false;
+  readonly vaultId: string;
+  readonly filePath: string;
+  readonly byteSize: number;
+  readonly sha256: string;
+  readonly reconciled: boolean;
+}
+
+/** Structured optimistic-concurrency conflict response returned by `kveria:vault:saveWorkflow`. */
+export interface VaultSaveWorkflowConflictResult {
+  readonly ok: false;
+  readonly conflict: true;
+  readonly code: "SAVE_CONFLICT";
+  readonly reason: VaultSaveNoteConflictReason;
+  readonly vaultId: string;
+  readonly filePath: string;
+  readonly currentSha256: string | null;
+  readonly diskExists: boolean;
+  readonly reconciled: false;
+}
+
+/** Response returned by `kveria:vault:saveWorkflow`. */
+export type VaultSaveWorkflowResult =
+  VaultSaveWorkflowSuccessResult | VaultSaveWorkflowConflictResult;
+
+/** Request payload accepted by `kveria:vault:createWorkflow`. */
+export interface VaultCreateWorkflowRequest {
+  readonly vaultId?: string;
+  readonly parentDir?: string;
+  readonly sourceRefId?: string;
+  readonly activePath?: string;
+  readonly activeSourceRefId?: string;
+  readonly viewKind?: VaultCreationViewKind;
+  readonly placement?: VaultNewFilePlacement;
+  readonly fileName: string;
+  readonly content?: string;
+  readonly overwrite?: boolean;
+  readonly autoRenameOnCollision?: boolean;
+}
+
+/** Response returned by `kveria:vault:createWorkflow`. */
+export interface VaultCreateWorkflowResult {
+  readonly vaultId: string;
+  readonly filePath: string;
+  readonly sourceRefId: string;
+  readonly relativePath: string;
+  readonly hiddenByGlob?: boolean;
+  readonly globWarning?: string;
+  readonly fellBackToDefault?: boolean;
+  readonly fallbackReason?: VaultTargetFallbackReason;
+}
+
+/** Request payload accepted by `kveria:workflow:create` to validate/normalize a document. */
+export interface WorkflowCreateRequest {
+  readonly document: unknown;
+}
+
+/** Response returned by `kveria:workflow:create`. */
+export interface WorkflowCreateResult {
+  readonly document: WorkflowDocument;
 }
 
 /** Push event emitted on `kveria:vault:externalChange` after coalesced watcher reconciliation. */
@@ -1515,6 +1663,27 @@ export type {
   VaultSourceMountOverride,
 };
 
+/** Re-exported workflow IPC request/response/event types. */
+export type {
+  WorkflowCancelRunRequest,
+  WorkflowCancelRunResult,
+  WorkflowDocument,
+  WorkflowGetRunRequest,
+  WorkflowGetRunResult,
+  WorkflowPauseRunRequest,
+  WorkflowPauseRunResult,
+  WorkflowResumeRunRequest,
+  WorkflowResumeRunResult,
+  WorkflowRunRecord,
+  WorkflowRunRequest,
+  WorkflowRuntimeEvent,
+  WorkflowStartRunResult,
+  WorkflowValidateRequest,
+  WorkflowValidateResult,
+  WorkflowValidationIssue,
+  WorkflowValidationResult,
+};
+
 const VAULT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const PLUGIN_ID_RE = /^[a-z0-9]+(\.[a-z0-9-]+){1,5}$/;
 const SOURCE_REF_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
@@ -1594,6 +1763,13 @@ export const MAX_NOTE_CONTENT_BYTES = 16 * 1024 * 1024;
 
 /** Maximum UTF-8 byte size accepted when saving or reading a `.kvcanvas` file (16 MiB). */
 export const MAX_CANVAS_CONTENT_BYTES = 16 * 1024 * 1024;
+
+/** Maximum UTF-8 byte size accepted when saving or reading a `.kvflow` file (4 MiB). */
+export const MAX_WORKFLOW_CONTENT_BYTES = WORKFLOW_LIMITS.maxFileBytes;
+
+/** Maximum serialized byte size accepted for workflow run inputs. */
+export const MAX_WORKFLOW_INPUTS_BYTES = 1024 * 1024;
+const WORKFLOW_RUN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
 /** Maximum raw byte size handed to a plugin file viewer before UTF-8/base64 encoding (16 MiB). */
 export const MAX_PLUGIN_VIEWER_FILE_BYTES = 16 * 1024 * 1024;
@@ -7666,5 +7842,549 @@ export function validateVaultReadVisualDocumentRequest(
     ...(vaultId !== undefined ? { vaultId } : {}),
     ...(docId !== undefined ? { docId } : {}),
     ...(filePath !== undefined ? { filePath } : {}),
+  };
+}
+
+function validateWorkflowDocumentPayload(
+  value: unknown,
+  field: string,
+  channel: string,
+): unknown {
+  if (typeof value === "string") {
+    const bytes = Buffer.byteLength(value, "utf8");
+    if (bytes > MAX_WORKFLOW_CONTENT_BYTES) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${field} exceeds ${MAX_WORKFLOW_CONTENT_BYTES} bytes.`,
+        channel,
+      );
+    }
+    return value;
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${field} must be a plain object or serialized JSON string.`,
+      channel,
+    );
+  }
+  assertPlainObject(value, channel);
+  let bytes: number;
+  try {
+    bytes = Buffer.byteLength(JSON.stringify(value), "utf8");
+  } catch {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${field} must be JSON-serializable.`,
+      channel,
+    );
+  }
+  if (bytes > MAX_WORKFLOW_CONTENT_BYTES) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${field} exceeds ${MAX_WORKFLOW_CONTENT_BYTES} bytes.`,
+      channel,
+    );
+  }
+  return value;
+}
+
+function validateWorkflowRunIdField(
+  record: Record<string, unknown>,
+  channel: string,
+): string {
+  const runId = requireNonEmptyString(record, "runId", channel);
+  if (!WORKFLOW_RUN_ID_RE.test(runId)) {
+    throw new IpcProtocolError(
+      "INVALID_IDENTIFIER",
+      "runId must be a valid bounded workflow run identifier.",
+      channel,
+    );
+  }
+  return runId;
+}
+
+function validateWorkflowInvalidateNodeIdsField(
+  record: Record<string, unknown>,
+  channel: string,
+): readonly string[] | undefined {
+  if (record.invalidateNodeIds === undefined) {
+    return undefined;
+  }
+  const raw = record.invalidateNodeIds;
+  if (!Array.isArray(raw) || raw.length > WORKFLOW_LIMITS.maxNestedNodes) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `invalidateNodeIds must be an array of at most ${WORKFLOW_LIMITS.maxNestedNodes} identifiers.`,
+      channel,
+    );
+  }
+  const out: string[] = [];
+  for (const item of raw) {
+    if (
+      typeof item !== "string" ||
+      item.length === 0 ||
+      item.length > 256 ||
+      /[\u0000-\u001f\u007f]/.test(item)
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_IDENTIFIER",
+        "invalidateNodeIds entries must be bounded non-empty strings.",
+        channel,
+      );
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+/**
+ * Validates payload for `kveria:workflow:validate`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated workflow validation request.
+ * @throws {IpcProtocolError} On malformed document payload or bounds overflow.
+ */
+export function validateWorkflowValidateRequest(
+  payload: unknown,
+): WorkflowValidateRequest {
+  const channel = IPC_CHANNELS.workflowValidate;
+  const record = assertPlainObject(payload, channel);
+  if (!Object.prototype.hasOwnProperty.call(record, "document")) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "document is required.",
+      channel,
+    );
+  }
+  const document = validateWorkflowDocumentPayload(
+    record.document,
+    "document",
+    channel,
+  );
+  const requireRegisteredNodeTypes = optionalBoolean(
+    record,
+    "requireRegisteredNodeTypes",
+    channel,
+  );
+  return {
+    document,
+    ...(requireRegisteredNodeTypes !== undefined
+      ? { requireRegisteredNodeTypes }
+      : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:workflow:create`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated document create request.
+ * @throws {IpcProtocolError} On malformed document payload.
+ */
+export function validateWorkflowCreateRequest(
+  payload: unknown,
+): WorkflowCreateRequest {
+  const channel = IPC_CHANNELS.workflowCreate;
+  const record = assertPlainObject(payload, channel);
+  if (!Object.prototype.hasOwnProperty.call(record, "document")) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "document is required.",
+      channel,
+    );
+  }
+  return {
+    document: validateWorkflowDocumentPayload(
+      record.document,
+      "document",
+      channel,
+    ),
+  };
+}
+
+/**
+ * Validates payload for `kveria:workflow:run`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated workflow run request with bounded document and inputs.
+ * @throws {IpcProtocolError} On malformed document, inputs, seed, or bounds.
+ */
+export function validateWorkflowRunRequest(
+  payload: unknown,
+): WorkflowRunRequest {
+  const channel = IPC_CHANNELS.workflowRun;
+  const record = assertPlainObject(payload, channel);
+  if (!Object.prototype.hasOwnProperty.call(record, "document")) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "document is required.",
+      channel,
+    );
+  }
+  const document = validateWorkflowDocumentPayload(
+    record.document,
+    "document",
+    channel,
+  );
+  let inputs: WorkflowRunRequest["inputs"];
+  if (record.inputs !== undefined) {
+    if (
+      typeof record.inputs !== "object" ||
+      record.inputs === null ||
+      Array.isArray(record.inputs)
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "inputs must be a plain object.",
+        channel,
+      );
+    }
+    const inputsRecord = assertPlainObject(record.inputs, channel);
+    let bytes: number;
+    try {
+      bytes = Buffer.byteLength(JSON.stringify(inputsRecord), "utf8");
+    } catch {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "inputs must be JSON-serializable.",
+        channel,
+      );
+    }
+    if (bytes > MAX_WORKFLOW_INPUTS_BYTES) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `inputs exceeds ${MAX_WORKFLOW_INPUTS_BYTES} bytes.`,
+        channel,
+      );
+    }
+    inputs = inputsRecord as WorkflowRunRequest["inputs"];
+  }
+  let seed: number | undefined;
+  if (record.seed !== undefined) {
+    if (
+      typeof record.seed !== "number" ||
+      !Number.isFinite(record.seed) ||
+      !Number.isInteger(record.seed)
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "seed must be a finite integer.",
+        channel,
+      );
+    }
+    seed = record.seed;
+  }
+  const invalidateNodeIds = validateWorkflowInvalidateNodeIdsField(
+    record,
+    channel,
+  );
+  const useCache = optionalBoolean(record, "useCache", channel);
+  return {
+    document,
+    ...(inputs !== undefined ? { inputs } : {}),
+    ...(seed !== undefined ? { seed } : {}),
+    ...(invalidateNodeIds !== undefined ? { invalidateNodeIds } : {}),
+    ...(useCache !== undefined ? { useCache } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:workflow:cancelRun`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated cancel request.
+ * @throws {IpcProtocolError} On invalid runId or malformed payload.
+ */
+export function validateWorkflowCancelRunRequest(
+  payload: unknown,
+): WorkflowCancelRunRequest {
+  const channel = IPC_CHANNELS.workflowCancelRun;
+  const record = assertPlainObject(payload, channel);
+  return { runId: validateWorkflowRunIdField(record, channel) };
+}
+
+/**
+ * Validates payload for `kveria:workflow:pauseRun`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated pause request.
+ * @throws {IpcProtocolError} On invalid runId or malformed payload.
+ */
+export function validateWorkflowPauseRunRequest(
+  payload: unknown,
+): WorkflowPauseRunRequest {
+  const channel = IPC_CHANNELS.workflowPauseRun;
+  const record = assertPlainObject(payload, channel);
+  return { runId: validateWorkflowRunIdField(record, channel) };
+}
+
+/**
+ * Validates payload for `kveria:workflow:resumeRun`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated resume request with optional from-failed flag/document.
+ * @throws {IpcProtocolError} On invalid runId, flags, document, or ids.
+ */
+export function validateWorkflowResumeRunRequest(
+  payload: unknown,
+): WorkflowResumeRunRequest {
+  const channel = IPC_CHANNELS.workflowResumeRun;
+  const record = assertPlainObject(payload, channel);
+  const runId = validateWorkflowRunIdField(record, channel);
+  const fromFailedNode = optionalBoolean(record, "fromFailedNode", channel);
+  const invalidateNodeIds = validateWorkflowInvalidateNodeIdsField(
+    record,
+    channel,
+  );
+  let document: unknown;
+  if (record.document !== undefined) {
+    document = validateWorkflowDocumentPayload(
+      record.document,
+      "document",
+      channel,
+    );
+  }
+  return {
+    runId,
+    ...(fromFailedNode !== undefined ? { fromFailedNode } : {}),
+    ...(invalidateNodeIds !== undefined ? { invalidateNodeIds } : {}),
+    ...(document !== undefined ? { document } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:workflow:getRun`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated get-run request with optional bounded trace/log limits.
+ * @throws {IpcProtocolError} On invalid runId or limit values.
+ */
+export function validateWorkflowGetRunRequest(
+  payload: unknown,
+): WorkflowGetRunRequest {
+  const channel = IPC_CHANNELS.workflowGetRun;
+  const record = assertPlainObject(payload, channel);
+  const runId = validateWorkflowRunIdField(record, channel);
+  const validateLimit = (
+    field: "logLimit" | "traceLimit",
+    max: number,
+  ): number | undefined => {
+    const value = record[field];
+    if (value === undefined) {
+      return undefined;
+    }
+    if (
+      typeof value !== "number" ||
+      !Number.isInteger(value) ||
+      value <= 0 ||
+      value > max
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${field} must be a positive integer <= ${max}.`,
+        channel,
+      );
+    }
+    return value;
+  };
+  const logLimit = validateLimit(
+    "logLimit",
+    WORKFLOW_LIMITS.maxStoredLogsPerRun,
+  );
+  const traceLimit = validateLimit(
+    "traceLimit",
+    WORKFLOW_LIMITS.maxStoredTracesPerRun,
+  );
+  return {
+    runId,
+    ...(logLimit !== undefined ? { logLimit } : {}),
+    ...(traceLimit !== undefined ? { traceLimit } : {}),
+  };
+}
+
+/**
+ * Validates a `.kvflow` path: absolute, no '..' traversal, `.kvflow` suffix.
+ *
+ * @param filePath Candidate absolute path.
+ * @param channel Originating IPC channel for error attribution.
+ */
+function assertWorkflowFilePath(filePath: string, channel: string): void {
+  if (!isAbsolute(filePath) || hasParentTraversalSegment(filePath)) {
+    throw new IpcProtocolError(
+      "VAULT_SCOPE_VIOLATION",
+      `Workflow path must be an absolute path without '..' traversal: "${filePath}".`,
+      channel,
+    );
+  }
+  if (!filePath.toLowerCase().endsWith(KVFLOW_EXTENSION)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Workflow path must end with "${KVFLOW_EXTENSION}": "${filePath}".`,
+      channel,
+    );
+  }
+}
+
+/**
+ * Validates payload for `kveria:vault:readWorkflow`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultReadWorkflowRequest`.
+ */
+export function validateVaultReadWorkflowRequest(
+  payload: unknown,
+): VaultReadWorkflowRequest {
+  const channel = IPC_CHANNELS.vaultReadWorkflow;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const filePath = requireNonEmptyString(record, "filePath", channel);
+  assertWorkflowFilePath(filePath, channel);
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    filePath,
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:saveWorkflow`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultSaveWorkflowRequest`.
+ */
+export function validateVaultSaveWorkflowRequest(
+  payload: unknown,
+): VaultSaveWorkflowRequest {
+  const channel = IPC_CHANNELS.vaultSaveWorkflow;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const filePath = requireNonEmptyString(record, "filePath", channel);
+  assertWorkflowFilePath(filePath, channel);
+  const content = record.content;
+  if (typeof content !== "string") {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "content must be a string.",
+      channel,
+    );
+  }
+  assertNoControlOrNul(content, "content", channel, "multiline");
+  if (Buffer.byteLength(content, "utf8") > MAX_WORKFLOW_CONTENT_BYTES) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Workflow content exceeds ${MAX_WORKFLOW_CONTENT_BYTES} bytes.`,
+      channel,
+    );
+  }
+  let expectedSha256: string | undefined;
+  if (record.expectedSha256 !== undefined) {
+    const rawHash = requireNonEmptyString(record, "expectedSha256", channel);
+    if (!SHA256_HEX_RE.test(rawHash)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "expectedSha256 must be a 64-character hexadecimal SHA-256 digest.",
+        channel,
+      );
+    }
+    expectedSha256 = rawHash.toLowerCase();
+  }
+  const reconcile = optionalBoolean(record, "reconcile", channel);
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    filePath,
+    content,
+    ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
+    ...(reconcile !== undefined ? { reconcile } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:createWorkflow`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultCreateWorkflowRequest`.
+ */
+export function validateVaultCreateWorkflowRequest(
+  payload: unknown,
+): VaultCreateWorkflowRequest {
+  const channel = IPC_CHANNELS.vaultCreateWorkflow;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const parentDir = optionalConfinedAbsolutePath(record, "parentDir", channel);
+  const sourceRefId =
+    record.sourceRefId !== undefined
+      ? requireSourceRefId(record, "sourceRefId", channel)
+      : undefined;
+  const activePath = optionalConfinedAbsolutePath(
+    record,
+    "activePath",
+    channel,
+  );
+  const activeSourceRefId =
+    record.activeSourceRefId !== undefined
+      ? requireSourceRefId(record, "activeSourceRefId", channel)
+      : undefined;
+  const viewKind = optionalCreationViewKind(record, channel);
+  const placement = optionalVaultPlacement(record, "placement", channel);
+  let fileName = requireNonEmptyString(record, "fileName", channel);
+  if (!fileName.toLowerCase().endsWith(KVFLOW_EXTENSION)) {
+    fileName = `${fileName}${KVFLOW_EXTENSION}`;
+  }
+  fileName = validateSafeSingleSegmentName(fileName, "fileName", channel);
+  if (fileName.length > 200) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "fileName must not exceed 200 characters.",
+      channel,
+    );
+  }
+  let content: string | undefined;
+  if (record.content !== undefined) {
+    if (typeof record.content !== "string") {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "content must be a string.",
+        channel,
+      );
+    }
+    assertNoControlOrNul(record.content, "content", channel, "multiline");
+    if (
+      Buffer.byteLength(record.content, "utf8") > MAX_WORKFLOW_CONTENT_BYTES
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Workflow content exceeds ${MAX_WORKFLOW_CONTENT_BYTES} bytes.`,
+        channel,
+      );
+    }
+    content = record.content;
+  }
+  const overwrite = optionalBoolean(record, "overwrite", channel);
+  const autoRenameOnCollision = optionalBoolean(
+    record,
+    "autoRenameOnCollision",
+    channel,
+  );
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    ...(parentDir !== undefined ? { parentDir } : {}),
+    ...(sourceRefId !== undefined ? { sourceRefId } : {}),
+    ...(activePath !== undefined ? { activePath } : {}),
+    ...(activeSourceRefId !== undefined ? { activeSourceRefId } : {}),
+    ...(viewKind !== undefined ? { viewKind } : {}),
+    ...(placement !== undefined ? { placement } : {}),
+    fileName,
+    ...(content !== undefined ? { content } : {}),
+    ...(overwrite !== undefined ? { overwrite } : {}),
+    ...(autoRenameOnCollision !== undefined ? { autoRenameOnCollision } : {}),
   };
 }

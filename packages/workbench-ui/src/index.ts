@@ -111,6 +111,7 @@ export {
   IconUndo,
   IconUpload,
   IconWindowMaximize,
+  IconWorkflow,
   IconWindowMinimize,
   IconWindowRestore,
   IconZoomIn,

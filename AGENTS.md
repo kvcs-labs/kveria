@@ -17,6 +17,7 @@
 - `packages/canvas-surface` (`@kveria/canvas-surface`): Shared VectoJS scene host, viewport, theme, layers and test hooks for canvas surfaces.
 - `packages/vault-graph` (`@kveria/vault-graph`): Pure VectoJS Vault Graph Panel and force layout.
 - `packages/canvas` (`@kveria/canvas`): Browser-safe `.kvcanvas` document core, typed Canvas node registry/migrations/export contracts, and hybrid React Flow + VectoJS Canvas Panel with trusted/declarative/sandboxed node renderers, Ink tools, and persistence hooks.
+- `packages/workflow` (`@kveria/workflow`): Browser-safe `.kvflow` document schema/migrations/registry and headless execution engine plus durable XDG-state SQLite run history, checkpoints, cache, redaction, and content-addressed artifact runtime.
 - `packages/host-services` (`@kveria/host-services`): Electron-light host services (XDG persistence, credential vault, scoped fetch) decoupled from `apps/desktop/electron`.
 - `packages/plugin-sdk` (`@kveria/plugin-sdk`): Plugin manifest contracts (including validated `contributes.canvasNodes`), capability bitmasks, sandboxed Custom Provider template (`ctx.fetch` proxy, `AbortSignal`, normalized usage), and format/magic-byte ingestor interfaces.
 - `packages/cli` (`@kveria/cli` / `kveria`): Lightweight headless CLI for reads, diagnostics, permission explanation, keybinding conflict detection, and agent automation (no desktop GUI or daemon baggage).
