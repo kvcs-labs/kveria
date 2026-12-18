@@ -75,6 +75,12 @@ await bundleEntry(
   [],
 );
 await bundleEntry(
+  `${ROOT}/packages/canvas-surface/src/index.ts`,
+  `${ROOT}/packages/canvas-surface/dist`,
+  "browser",
+  ["react", "react-dom", "@vectojs/core", "@vectojs/graph-layout"],
+);
+await bundleEntry(
   `${ROOT}/packages/plugin-sdk/src/index.ts`,
   `${ROOT}/packages/plugin-sdk/dist`,
   "bun",
