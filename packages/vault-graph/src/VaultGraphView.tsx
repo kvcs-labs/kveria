@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -36,6 +37,7 @@ import {
   IconPin,
   IconPlus,
   IconRefresh,
+  IconSave,
   IconSearch,
   IconSparkles,
   IconSplitHorizontal,
@@ -46,6 +48,7 @@ import {
 } from "./icons.tsx";
 import { createVaultGraphLayers } from "./layers.ts";
 import { VaultGraphRuntime } from "./runtime.ts";
+import { createSavedGraphViewDocument, graphCanvasId } from "./saved-view.ts";
 import {
   buildGraphSemanticNodes,
   getVaultGraphTestRegistry,
@@ -67,6 +70,8 @@ import type {
   PositionedGraphCluster,
   PositionedGraphEdge,
   PositionedGraphNode,
+  SaveGraphViewRequest,
+  SaveGraphViewResult,
   VaultGraphViewProps,
 } from "./types.ts";
 
@@ -204,6 +209,307 @@ function FallbackCustomizationPicker({
   );
 }
 
+interface GraphSaveViewDialogProps {
+  readonly open: boolean;
+  readonly locale: VaultGraphViewProps["locale"];
+  readonly defaultName: string;
+  readonly summary: {
+    readonly nodes: number;
+    readonly edges: number;
+    readonly clusters: number;
+  };
+  readonly onClose: () => void;
+  readonly onSave: (
+    mode: "snapshot" | "linked",
+    fileName: string,
+  ) => Promise<SaveGraphViewResult>;
+}
+
+function GraphSaveViewDialog({
+  open,
+  locale,
+  defaultName,
+  summary,
+  onClose,
+  onSave,
+}: GraphSaveViewDialogProps): React.ReactNode {
+  const t = getVaultGraphTranslations(locale);
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const titleId = useId();
+  const nameInputId = useId();
+  const [mode, setMode] = useState<"snapshot" | "linked">("snapshot");
+  const [fileName, setFileName] = useState(defaultName);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const el = dialogRef.current;
+    if (el === null || typeof window === "undefined") {
+      return;
+    }
+    if (open) {
+      setMode("snapshot");
+      setFileName(defaultName);
+      setError(null);
+      setBusy(false);
+      if (
+        el.open &&
+        typeof el.matches === "function" &&
+        !el.matches(":modal")
+      ) {
+        el.close();
+      }
+      if (!el.open) {
+        if (typeof el.showModal === "function") {
+          el.showModal();
+        } else {
+          el.setAttribute("open", "");
+        }
+      }
+    } else if (el.open) {
+      if (typeof el.close === "function") {
+        el.close();
+      } else {
+        el.removeAttribute("open");
+      }
+    }
+  }, [open, defaultName]);
+
+  const ssrOpenProp =
+    typeof window === "undefined" && open ? { open: true } : {};
+  const summaryLabel = t.graphSaveSummaryFormat
+    .replace("{nodes}", String(summary.nodes))
+    .replace("{edges}", String(summary.edges))
+    .replace("{clusters}", String(summary.clusters));
+
+  return (
+    <dialog
+      ref={dialogRef}
+      {...ssrOpenProp}
+      {...({ closedby: "any" } as Record<string, string>)}
+      id="kveria-graph-save-dialog"
+      aria-labelledby={titleId}
+      data-testid="kveria-graph-save-dialog"
+      data-save-graph-mode={mode}
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!busy) {
+          onClose();
+        }
+      }}
+      onClose={() => {
+        if (open && !busy) {
+          onClose();
+        }
+      }}
+      className="kveria-palette-dialog mx-auto mt-16 max-h-[80vh] w-full max-w-lg overflow-hidden border p-0"
+      style={{
+        backgroundColor: "var(--surface-elevated)",
+        borderColor: "var(--border-subtle)",
+        color: "var(--text-primary)",
+      }}
+    >
+      <form
+        noValidate
+        onSubmit={(event) => {
+          event.preventDefault();
+          const trimmed = fileName.trim();
+          if (trimmed.length === 0) {
+            setError(t.graphSaveNameRequired);
+            return;
+          }
+          setBusy(true);
+          setError(null);
+          void (async () => {
+            try {
+              const result = await onSave(mode, trimmed);
+              if (!result.ok) {
+                setError(result.error ?? t.graphSaveErrorFallback);
+              }
+            } catch (saveError: unknown) {
+              setError(
+                saveError instanceof Error
+                  ? saveError.message
+                  : t.graphSaveErrorFallback,
+              );
+            } finally {
+              setBusy(false);
+            }
+          })();
+        }}
+        className="flex max-h-[80vh] flex-col"
+      >
+        <header
+          className="border-b px-4 py-3"
+          style={{ borderColor: "var(--border-subtle)" }}
+        >
+          <h2 id={titleId} className="text-sm font-semibold">
+            {t.graphSaveDialogTitle}
+          </h2>
+          <p
+            className="mt-1 text-[11px]"
+            style={{ color: "var(--text-muted)" }}
+          >
+            {t.graphSaveDialogDescription}
+          </p>
+        </header>
+
+        <div className="min-h-0 flex-1 space-y-3 overflow-auto px-4 py-3">
+          <fieldset>
+            <legend className="mb-1.5 text-[11px] font-semibold">
+              {t.graphSaveModeLegend}
+            </legend>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <label
+                data-testid="kveria-graph-save-mode-snapshot-label"
+                className="flex cursor-pointer items-start gap-2 rounded-lg border p-2 text-[11px]"
+                style={{
+                  backgroundColor:
+                    mode === "snapshot"
+                      ? "var(--md-secondary-container)"
+                      : "var(--surface-panel)",
+                  borderColor:
+                    mode === "snapshot"
+                      ? "var(--accent-primary)"
+                      : "var(--border-subtle)",
+                }}
+              >
+                <input
+                  type="radio"
+                  name="kveria-graph-save-mode"
+                  value="snapshot"
+                  data-testid="kveria-graph-save-mode-snapshot"
+                  checked={mode === "snapshot"}
+                  disabled={busy}
+                  onChange={() => setMode("snapshot")}
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="block">{t.graphSaveModeSnapshot}</strong>
+                  <span style={{ color: "var(--text-muted)" }}>
+                    {t.graphSaveModeSnapshotDescription}
+                  </span>
+                </span>
+              </label>
+              <label
+                data-testid="kveria-graph-save-mode-linked-label"
+                className="flex cursor-pointer items-start gap-2 rounded-lg border p-2 text-[11px]"
+                style={{
+                  backgroundColor:
+                    mode === "linked"
+                      ? "var(--md-secondary-container)"
+                      : "var(--surface-panel)",
+                  borderColor:
+                    mode === "linked"
+                      ? "var(--accent-primary)"
+                      : "var(--border-subtle)",
+                }}
+              >
+                <input
+                  type="radio"
+                  name="kveria-graph-save-mode"
+                  value="linked"
+                  data-testid="kveria-graph-save-mode-linked"
+                  checked={mode === "linked"}
+                  disabled={busy}
+                  onChange={() => setMode("linked")}
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="block">{t.graphSaveModeLinked}</strong>
+                  <span style={{ color: "var(--text-muted)" }}>
+                    {t.graphSaveModeLinkedDescription}
+                  </span>
+                </span>
+              </label>
+            </div>
+          </fieldset>
+
+          <label className="block text-[11px]" htmlFor={nameInputId}>
+            <span className="mb-1 block font-semibold">
+              {t.graphSaveNameLabel}
+            </span>
+            <input
+              id={nameInputId}
+              type="text"
+              data-testid="kveria-graph-save-name"
+              value={fileName}
+              disabled={busy}
+              placeholder={t.graphSaveNamePlaceholder}
+              onChange={(event) => {
+                setFileName(event.target.value);
+                if (error !== null) {
+                  setError(null);
+                }
+              }}
+              className="min-h-8 w-full rounded-lg border px-2 py-1 text-xs"
+              style={{
+                backgroundColor: "var(--surface-canvas)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-primary)",
+              }}
+            />
+          </label>
+
+          <p
+            data-testid="kveria-graph-save-summary"
+            className="text-[11px] font-medium"
+          >
+            {summaryLabel}
+          </p>
+          <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+            {t.graphSaveTargetNote}
+          </p>
+          <p
+            data-testid="kveria-graph-save-theme-note"
+            className="text-[11px]"
+            style={{ color: "var(--text-muted)" }}
+          >
+            {t.graphSaveThemeNote}
+          </p>
+          {error !== null && (
+            <div
+              role="alert"
+              data-testid="kveria-graph-save-error"
+              className="rounded-lg border px-2.5 py-2 text-[11px]"
+              style={{
+                borderColor: "var(--status-danger)",
+                color: "var(--status-danger)",
+                backgroundColor: "var(--surface-panel)",
+              }}
+            >
+              {error}
+            </div>
+          )}
+        </div>
+
+        <footer
+          className="flex items-center justify-end gap-2 border-t px-4 py-2.5"
+          style={{ borderColor: "var(--border-subtle)" }}
+        >
+          <button
+            type="button"
+            data-testid="kveria-graph-save-cancel"
+            disabled={busy}
+            onClick={onClose}
+            className="kveria-btn px-3 py-1 text-[11px]"
+          >
+            {t.graphSaveCancel}
+          </button>
+          <button
+            type="submit"
+            data-testid="kveria-graph-save-confirm"
+            disabled={busy}
+            className="kveria-btn kveria-btn-primary px-3 py-1 text-[11px] font-semibold"
+          >
+            {busy ? t.graphSaveSaving : t.graphSaveConfirm}
+          </button>
+        </footer>
+      </form>
+    </dialog>
+  );
+}
+
 /**
  * Full-page and split-capable 2D Vault Knowledge Graph Panel.
  *
@@ -244,8 +550,29 @@ export function VaultGraphView({
   documentGraphOverrides,
   graphNodeOverrides,
   renderCustomizationPicker,
+  saveDialogOpen,
+  onSaveDialogOpenChange,
+  onSaveGraphView,
 }: VaultGraphViewProps) {
   const t = getVaultGraphTranslations(locale);
+
+  const [internalSaveDialogOpen, setInternalSaveDialogOpen] = useState(false);
+  const saveDialogVisible = saveDialogOpen ?? internalSaveDialogOpen;
+  const setSaveDialogVisible = useCallback(
+    (open: boolean): void => {
+      if (onSaveDialogOpenChange !== undefined) {
+        onSaveDialogOpenChange(open);
+      } else {
+        setInternalSaveDialogOpen(open);
+      }
+    },
+    [onSaveDialogOpenChange],
+  );
+  const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const defaultSaveFileName =
+    locale === "zh-CN"
+      ? "Vault 图谱视图.kvcanvas"
+      : "Vault Graph View.kvcanvas";
 
   const [filterText, setFilterText] = useState("");
   const [showOrphans, setShowOrphans] = useState(true);
@@ -1067,6 +1394,79 @@ export function VaultGraphView({
     .replace("{edges}", String(factCount));
   const coverageLabel = resolveCoverageLabel(projection, t);
 
+  const handleSaveGraphView = async (
+    mode: "snapshot" | "linked",
+    fileNameInput: string,
+  ): Promise<SaveGraphViewResult> => {
+    const normalizedRaw = fileNameInput.trim();
+    if (normalizedRaw.length === 0) {
+      return { ok: false, error: t.graphSaveNameRequired };
+    }
+    const baseName = normalizedRaw.split(/[\\/]/).pop()?.trim() ?? "";
+    if (baseName.length === 0 || baseName === "." || baseName === "..") {
+      return { ok: false, error: t.graphSaveNameRequired };
+    }
+    const fileName = baseName.toLowerCase().endsWith(".kvcanvas")
+      ? baseName
+      : `${baseName}.kvcanvas`;
+    const title =
+      fileName.replace(/\.kvcanvas$/i, "").trim() || t.graphSaveDialogTitle;
+    if (onSaveGraphView === undefined) {
+      return { ok: false, error: t.graphSaveErrorFallback };
+    }
+    try {
+      const visibleProjection = runtime.getProjection();
+      const saved = createSavedGraphViewDocument({
+        mode,
+        title,
+        documentId: graphCanvasId("gv", `${title}:${fileName}`),
+        context: {
+          locale,
+          explorerNodes: nodes,
+          fileGroups,
+          itemCustomizations,
+          evidenceCards,
+          activeNotePath,
+          activeDocumentText,
+          activeNodeId,
+          projection,
+        },
+        capture: {
+          nodes: visibleProjection.nodes,
+          edges: visibleProjection.edges,
+          clusters: visibleProjection.clusters,
+        },
+        filters: runtime.getFilters(),
+        ...(graphQuery !== undefined ? { graphQuery } : {}),
+        layoutSeed: runtime.getLayoutSeed(),
+      });
+      const request: SaveGraphViewRequest = {
+        mode,
+        fileName,
+        title,
+        document: saved.document,
+      };
+      const result = await onSaveGraphView(request);
+      if (result.ok) {
+        setSaveDialogVisible(false);
+        setSaveNotice(
+          result.renamed === true && result.filePath !== undefined
+            ? t.graphSaveRenamedFormat.replace("{path}", result.filePath)
+            : t.graphSaveSuccess,
+        );
+      }
+      return result;
+    } catch (saveError: unknown) {
+      return {
+        ok: false,
+        error:
+          saveError instanceof Error
+            ? saveError.message
+            : t.graphSaveErrorFallback,
+      };
+    }
+  };
+
   const renderPicker = (props: GraphCustomizationPickerProps) => {
     if (renderCustomizationPicker !== undefined) {
       return renderCustomizationPicker(props);
@@ -1267,6 +1667,18 @@ export function VaultGraphView({
             </span>
           </span>
 
+          <span
+            data-testid="kveria-graph-live-badge"
+            className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide"
+            style={{
+              backgroundColor: "var(--surface-elevated)",
+              borderColor: "var(--accent-primary)",
+              color: "var(--accent-primary)",
+            }}
+          >
+            {t.graphLiveBadge}
+          </span>
+
           {focusedEntityId !== null && (
             <button
               type="button"
@@ -1286,6 +1698,17 @@ export function VaultGraphView({
         </div>
 
         <div className="flex items-center gap-1">
+          <button
+            type="button"
+            data-testid="kveria-graph-save-view"
+            aria-label={t.graphSaveAction}
+            title={t.graphSaveAction}
+            onClick={() => setSaveDialogVisible(true)}
+            className="kveria-btn min-h-7 px-2 py-1 text-[11px] font-medium"
+          >
+            <IconSave size={13} />
+            <span className="hidden sm:inline">{t.graphSaveAction}</span>
+          </button>
           <button
             type="button"
             data-testid="kveria-graph-zoom-out"
@@ -1476,6 +1899,29 @@ export function VaultGraphView({
           }}
         >
           {projectionError}
+        </div>
+      )}
+
+      {saveNotice !== null && (
+        <div
+          role="status"
+          data-testid="kveria-graph-save-notice"
+          className="flex items-center justify-between gap-2 border-b px-3 py-1.5 text-[11px]"
+          style={{
+            backgroundColor: "var(--surface-elevated)",
+            borderColor: "var(--border-subtle)",
+            color: "var(--status-success)",
+          }}
+        >
+          <span>{saveNotice}</span>
+          <button
+            type="button"
+            aria-label={t.settingsCloseButton}
+            onClick={() => setSaveNotice(null)}
+            className="kveria-btn min-h-6 min-w-6 px-1"
+          >
+            <IconClose size={11} />
+          </button>
         </div>
       )}
 
@@ -2002,6 +2448,20 @@ export function VaultGraphView({
               <button
                 type="button"
                 role="menuitem"
+                data-testid="kveria-graph-menu-save-view"
+                onClick={() => {
+                  setSaveDialogVisible(true);
+                  setContextMenu(null);
+                }}
+                className="kveria-graph-menu-item"
+              >
+                <IconSave size={13} />
+                <span>{t.graphMenuSaveView}</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
                 data-testid="kveria-graph-menu-pin"
                 onClick={() => {
                   const id = String(contextNode.entity.id);
@@ -2104,6 +2564,19 @@ export function VaultGraphView({
           )}
         </div>
       )}
+
+      <GraphSaveViewDialog
+        open={saveDialogVisible}
+        locale={locale}
+        defaultName={defaultSaveFileName}
+        summary={{
+          nodes: viewProjection.nodes.length,
+          edges: viewProjection.edges.length,
+          clusters: viewProjection.clusters.length,
+        }}
+        onClose={() => setSaveDialogVisible(false)}
+        onSave={handleSaveGraphView}
+      />
     </div>
   );
 }

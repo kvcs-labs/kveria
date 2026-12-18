@@ -116,6 +116,50 @@ export interface VaultGraphTranslationCatalog {
   readonly explorerNoGroupsYet: string;
   /** Close dialog/popover accessible label. */
   readonly settingsCloseButton: string;
+  /** Live (unsaved projection) Vault Graph distinction badge. */
+  readonly graphLiveBadge: string;
+  /** Toolbar save-as-canvas action label. */
+  readonly graphSaveAction: string;
+  /** Context menu save graph view action label. */
+  readonly graphMenuSaveView: string;
+  /** Save graph view dialog title. */
+  readonly graphSaveDialogTitle: string;
+  /** Save graph view dialog description. */
+  readonly graphSaveDialogDescription: string;
+  /** View mode radio group legend. */
+  readonly graphSaveModeLegend: string;
+  /** Snapshot mode label. */
+  readonly graphSaveModeSnapshot: string;
+  /** Snapshot mode description. */
+  readonly graphSaveModeSnapshotDescription: string;
+  /** Linked view mode label. */
+  readonly graphSaveModeLinked: string;
+  /** Linked view mode description. */
+  readonly graphSaveModeLinkedDescription: string;
+  /** Canvas file name input label. */
+  readonly graphSaveNameLabel: string;
+  /** Canvas file name input placeholder. */
+  readonly graphSaveNamePlaceholder: string;
+  /** Target path/overwrite note. */
+  readonly graphSaveTargetNote: string;
+  /** Saved view summary format. */
+  readonly graphSaveSummaryFormat: string;
+  /** Note that global theme/style config is not saved. */
+  readonly graphSaveThemeNote: string;
+  /** Dialog confirm action. */
+  readonly graphSaveConfirm: string;
+  /** Dialog saving state. */
+  readonly graphSaveSaving: string;
+  /** Dialog cancel action. */
+  readonly graphSaveCancel: string;
+  /** Fallback save error. */
+  readonly graphSaveErrorFallback: string;
+  /** Saved view success notice. */
+  readonly graphSaveSuccess: string;
+  /** Renamed-on-collision success notice format. */
+  readonly graphSaveRenamedFormat: string;
+  /** Required name validation error. */
+  readonly graphSaveNameRequired: string;
 }
 
 const EN_GRAPH_TRANSLATIONS: VaultGraphTranslationCatalog = {
@@ -178,6 +222,33 @@ const EN_GRAPH_TRANSLATIONS: VaultGraphTranslationCatalog = {
   graphMenuJumpProvenance: "Jump to Provenance",
   explorerNoGroupsYet: "No virtual groups yet. Create one in Clusters mode.",
   settingsCloseButton: "Close",
+  graphLiveBadge: "Live Vault Graph",
+  graphSaveAction: "Save Graph View as Canvas",
+  graphMenuSaveView: "Save Graph View as Canvas…",
+  graphSaveDialogTitle: "Save Graph View as Canvas",
+  graphSaveDialogDescription:
+    "Choose a snapshot copy or a linked view materialized live from the active Vault Graph.",
+  graphSaveModeLegend: "Saved view mode",
+  graphSaveModeSnapshot: "Snapshot",
+  graphSaveModeSnapshotDescription:
+    "Copies visible nodes, edges, layout positions, annotations, and resource/evidence references. Stays stable if the Vault changes later.",
+  graphSaveModeLinked: "Linked view",
+  graphSaveModeLinkedDescription:
+    "Stores validated query, focus, layer, as-of, and layout bindings. Reopens and refreshes live from the active Vault Graph with explicit stale/missing indicators.",
+  graphSaveNameLabel: "Canvas file name",
+  graphSaveNamePlaceholder: "Vault Graph View.kvcanvas",
+  graphSaveTargetNote:
+    "Saved as a validated .kvcanvas file in the active Vault folder. Existing files are never overwritten; a numbered copy is created instead.",
+  graphSaveSummaryFormat: "{nodes} nodes · {edges} edges · {clusters} clusters",
+  graphSaveThemeNote:
+    "Global theme and style configuration is not stored in saved views; only this view's layout, pins, and overrides are kept.",
+  graphSaveConfirm: "Save Canvas View",
+  graphSaveSaving: "Saving…",
+  graphSaveCancel: "Cancel",
+  graphSaveErrorFallback: "Unable to save the graph view as a canvas.",
+  graphSaveSuccess: "Saved canvas view",
+  graphSaveRenamedFormat: "Name already existed; saved as {path}",
+  graphSaveNameRequired: "Enter a canvas file name.",
 };
 
 const ZH_CN_GRAPH_TRANSLATIONS: VaultGraphTranslationCatalog = {
@@ -239,6 +310,33 @@ const ZH_CN_GRAPH_TRANSLATIONS: VaultGraphTranslationCatalog = {
   graphMenuJumpProvenance: "跳转至溯源位置",
   explorerNoGroupsYet: "暂无虚拟分组，请在“虚拟分组”视图中创建。",
   settingsCloseButton: "关闭",
+  graphLiveBadge: "实时 Vault 图谱",
+  graphSaveAction: "将图谱视图另存为画布",
+  graphMenuSaveView: "将图谱视图另存为画布…",
+  graphSaveDialogTitle: "将图谱视图另存为画布",
+  graphSaveDialogDescription:
+    "选择独立快照副本，或从当前 Vault 图谱实时生成并链接的视图。",
+  graphSaveModeLegend: "保存视图模式",
+  graphSaveModeSnapshot: "快照",
+  graphSaveModeSnapshotDescription:
+    "复制当前可见节点、连线、布局位置、标注及资源/证据引用；后续 Vault 变更不会影响快照。",
+  graphSaveModeLinked: "链接视图",
+  graphSaveModeLinkedDescription:
+    "保存经过校验的查询、聚焦、层级、历史回溯与布局绑定；重新打开或刷新时从当前 Vault 图谱实时生成，并显示过期/缺失标记。",
+  graphSaveNameLabel: "画布文件名",
+  graphSaveNamePlaceholder: "Vault 图谱视图.kvcanvas",
+  graphSaveTargetNote:
+    "保存为当前 Vault 文件夹中经过校验的 .kvcanvas 文件。不会覆盖已有文件，而是自动生成带编号的副本。",
+  graphSaveSummaryFormat: "{nodes} 节点 · {edges} 连线 · {clusters} 分组",
+  graphSaveThemeNote:
+    "已保存视图不会存储全局主题或样式配置，仅保留该视图自身的布局、固定位置与覆盖项。",
+  graphSaveConfirm: "保存画布视图",
+  graphSaveSaving: "正在保存…",
+  graphSaveCancel: "取消",
+  graphSaveErrorFallback: "无法将图谱视图保存为画布。",
+  graphSaveSuccess: "已保存画布视图",
+  graphSaveRenamedFormat: "名称已存在，已另存为 {path}",
+  graphSaveNameRequired: "请输入画布文件名。",
 };
 
 const VAULT_GRAPH_TRANSLATIONS: Readonly<

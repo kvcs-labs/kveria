@@ -13,6 +13,7 @@
     }
   },
   "dependencies": {
+    "@kveria/canvas": "workspace:*",
     "@kveria/canvas-surface": "workspace:*",
     "@kveria/core": "workspace:*",
     "@vectojs/core": "1.40.1",

@@ -1,3 +1,4 @@
+import type { CanvasDocument } from "@kveria/canvas/core";
 import type {
   AgentProviderConfig,
   DocMediaKind,
@@ -159,6 +160,30 @@ export interface DroppedFileEntry {
 export interface DroppedImportEntry {
   readonly path: string;
   readonly name?: string;
+}
+
+/** Request for saving a Vault Graph view as a validated `.kvcanvas` file. */
+export interface SaveGraphViewCanvasRequestUi {
+  /** Saved view materialization mode. */
+  readonly mode: "snapshot" | "linked";
+  /** Normalized `.kvcanvas` file name inside the active Vault folder. */
+  readonly fileName: string;
+  /** Human-readable view title. */
+  readonly title: string;
+  /** Validated `.kvcanvas` document to persist. */
+  readonly document: CanvasDocument;
+}
+
+/** Result returned by saving a Vault Graph view as a `.kvcanvas` file. */
+export interface SaveGraphViewCanvasResultUi {
+  /** Whether saving and opening succeeded. */
+  readonly ok: boolean;
+  /** Final Vault path (possibly renamed on collision). */
+  readonly filePath?: string;
+  /** Whether a name collision produced a renamed copy. */
+  readonly renamed?: boolean;
+  /** Optional localized/sanitized error. */
+  readonly error?: string | null;
 }
 
 /** Machine-readable per-item failures surfaced by dropped-item import. */

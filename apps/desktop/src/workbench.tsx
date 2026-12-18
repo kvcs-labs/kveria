@@ -91,6 +91,7 @@ import {
   dispatchDroppedFiles,
   getCanvasTranslations,
   getKveriaBridge,
+  getVaultGraphTranslations,
   getWorkbenchTranslations,
   openExternalUrlSafely,
   resolveActiveExtractionProvider,
@@ -224,6 +225,11 @@ function CanvasWorkbenchSurface({
       onDismissConflict={() => {
         if (filePath !== null) {
           state.dismissCanvasConflict(filePath);
+        }
+      }}
+      onRefreshSavedGraphView={() => {
+        if (filePath !== null) {
+          void state.refreshSavedGraphView(filePath);
         }
       }}
       onOpenResource={(reference) => {
@@ -570,6 +576,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
   const t = createTranslator(state.locale);
   const uxT = getWorkbenchTranslations(state.locale);
   const canvasT = getCanvasTranslations(state.locale);
+  const graphT = getVaultGraphTranslations(state.locale);
   const edT = getEditorTranslations(state.locale);
   const dropImportActions = {
     importDroppedEntries: state.importDroppedEntries,
@@ -1098,6 +1105,16 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         keywords: "create canvas kvcanvas ink diagram",
         onExecute: () => {
           void state.createNewCanvas("Untitled.kvcanvas");
+        },
+      },
+      {
+        id: "cmd-save-graph-view",
+        label: graphT.graphSaveAction,
+        category: "action",
+        keywords: "save graph view canvas snapshot linked kvcanvas",
+        onExecute: () => {
+          state.openGraphPanel();
+          state.setGraphSaveDialogOpen(true);
         },
       },
       {
@@ -2607,6 +2624,13 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                           onJumpToProvenance={(target, opts) =>
                             state.jumpToGraphProvenance(target, opts)
                           }
+                          saveDialogOpen={state.graphSaveDialogOpen}
+                          onSaveDialogOpenChange={(open) =>
+                            state.setGraphSaveDialogOpen(open)
+                          }
+                          onSaveGraphView={(request) =>
+                            state.saveGraphViewAsCanvas(request)
+                          }
                         />
                       </>
                     );
@@ -3882,6 +3906,11 @@ export function FloatingWindowShell({
             onJumpToProvenance={(target, opts) =>
               state.jumpToGraphProvenance(target, opts)
             }
+            saveDialogOpen={state.graphSaveDialogOpen}
+            onSaveDialogOpenChange={(open) =>
+              state.setGraphSaveDialogOpen(open)
+            }
+            onSaveGraphView={(request) => state.saveGraphViewAsCanvas(request)}
           />
         )}
         {params.panel === "canvas" && (

@@ -79,6 +79,7 @@ export function createInitialWorkbenchState(
     sidebarOpen: initial.sidebarOpen ?? true,
     inspectorOpen: initial.inspectorOpen ?? true,
     commandPaletteOpen: false,
+    graphSaveDialogOpen: initial.graphSaveDialogOpen ?? false,
     commandPaletteMode: "commands",
     vaultGrepOpen: false,
     vaultGrepQuery: "",

@@ -26,6 +26,8 @@ import type {
   PendingLinkUpdatePrompt,
   PendingSynthesisContext,
   PendingTrashConfirmation,
+  SaveGraphViewCanvasRequestUi,
+  SaveGraphViewCanvasResultUi,
   PluginViewerAvailabilityHintUi,
   PrivacyCostSettings,
   QcceQueryResultSummary,
@@ -231,6 +233,7 @@ export interface WorkbenchState {
   readonly sidebarOpen: boolean;
   readonly inspectorOpen: boolean;
   readonly commandPaletteOpen: boolean;
+  readonly graphSaveDialogOpen: boolean;
   readonly commandPaletteMode: CommandPaletteMode;
   readonly vaultGrepOpen: boolean;
   readonly vaultGrepQuery: string;
@@ -480,6 +483,11 @@ export interface WorkbenchState {
     readonly targetLeafId?: string;
     readonly axis?: SplitAxis;
   }) => Promise<void>;
+  saveGraphViewAsCanvas: (
+    request: SaveGraphViewCanvasRequestUi,
+  ) => Promise<SaveGraphViewCanvasResultUi>;
+  refreshSavedGraphView: (filePath: string) => Promise<boolean>;
+  setGraphSaveDialogOpen: (open: boolean) => void;
   handleCanvasExternalChange: (
     event: VaultExternalChangeEventUi,
   ) => Promise<void>;
@@ -877,6 +885,7 @@ export interface WorkbenchStoreOptions {
   readonly activeTabId?: WorkbenchTabId;
   readonly sidebarOpen?: boolean;
   readonly inspectorOpen?: boolean;
+  readonly graphSaveDialogOpen?: boolean;
   readonly readerPages?: readonly ReaderPageItem[];
   readonly readerAnchors?: readonly ReaderVisualAnchor[];
   readonly readerDirection?: ReadingDirection;
@@ -966,6 +975,9 @@ export type WorkbenchActionKey =
   | "saveDeletedCanvasBackToDisk"
   | "dismissCanvasConflict"
   | "openCanvasPanel"
+  | "saveGraphViewAsCanvas"
+  | "refreshSavedGraphView"
+  | "setGraphSaveDialogOpen"
   | "handleCanvasExternalChange"
   | "dismissNoteSaveNotice"
   | "dismissVaultRestoreNotice"

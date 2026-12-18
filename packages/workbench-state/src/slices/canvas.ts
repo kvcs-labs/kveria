@@ -1,11 +1,18 @@
 import {
   CANVAS_LIMITS,
   createEmptyCanvasDocument,
+  decodeCanvasSavedGraphViewMetadata,
   parseCanvasDocument,
   serializeCanvasDocument,
   snapshotCanvasDocument,
 } from "@kveria/canvas/core";
 import type { CanvasDocument } from "@kveria/canvas/core";
+import {
+  refreshLinkedGraphViewDocument,
+  type GraphEvidenceCard,
+  type GraphProjectionSnapshot,
+  type GraphSavedViewVaultContext,
+} from "@kveria/vault-graph";
 import { ensurePanelVisible, focusTabInLeaf } from "@kveria/panel-wm";
 import type { PanelTabItem } from "@kveria/panel-wm";
 import { getSourceRefAccess } from "@kveria/core";
@@ -28,6 +35,8 @@ type CanvasSlice = Pick<
   | "saveDeletedCanvasBackToDisk"
   | "dismissCanvasConflict"
   | "openCanvasPanel"
+  | "saveGraphViewAsCanvas"
+  | "refreshSavedGraphView"
   | "handleCanvasExternalChange"
 >;
 
@@ -144,6 +153,131 @@ export function createCanvasSlice(ctx: WorkbenchSliceContext): CanvasSlice {
     string,
     { readonly sha256: string; readonly content: string }
   >();
+
+  const toGraphEvidenceCard = (card: {
+    readonly id: string;
+    readonly title: string;
+    readonly status: "grounded" | "relocated" | "stale";
+    readonly sourceId: string;
+    readonly sourcePath: string;
+    readonly quote: string;
+    readonly quoteSha256: string;
+    readonly k5Span?: {
+      readonly docId?: string;
+      readonly blockId?: string | null;
+      readonly charStart?: number;
+      readonly charEnd?: number;
+    };
+  }): GraphEvidenceCard => ({
+    id: card.id,
+    title: card.title,
+    status: card.status,
+    sourceId: card.sourceId,
+    sourcePath: card.sourcePath,
+    quote: card.quote,
+    quoteSha256: card.quoteSha256,
+    ...(card.k5Span !== undefined
+      ? {
+          k5Span: {
+            ...(card.k5Span.docId !== undefined
+              ? { docId: card.k5Span.docId }
+              : {}),
+            ...(card.k5Span.blockId !== undefined
+              ? { blockId: card.k5Span.blockId }
+              : {}),
+            ...(card.k5Span.charStart !== undefined
+              ? { charStart: card.k5Span.charStart }
+              : {}),
+            ...(card.k5Span.charEnd !== undefined
+              ? { charEnd: card.k5Span.charEnd }
+              : {}),
+          },
+        }
+      : {}),
+  });
+
+  const buildGraphSavedViewContext = (
+    state: WorkbenchState,
+    projection: GraphProjectionSnapshot | null,
+  ): GraphSavedViewVaultContext => ({
+    locale: state.locale,
+    explorerNodes: state.explorerSources,
+    fileGroups: state.fileGroups,
+    itemCustomizations: state.itemCustomizations,
+    evidenceCards: state.evidenceCards.map((card) => toGraphEvidenceCard(card)),
+    activeNotePath: state.activeNotePath,
+    activeDocumentText: state.activeDocumentText,
+    activeNodeId: state.activeExplorerNodeId,
+    projection,
+  });
+
+  const resolveLinkedProjection = async (
+    state: WorkbenchState,
+    binding: {
+      readonly layerMode: "l0_only" | "l1_only" | "l0_l1";
+      readonly focusNodeId: string | null;
+      readonly depth: number;
+      readonly includeInvalidated: boolean;
+      readonly asOfCommitSeq?: number;
+      readonly asOfTimestamp?: string;
+      readonly horizon?: number | null;
+    },
+  ): Promise<GraphProjectionSnapshot | null> => {
+    let projection = state.graphProjection;
+    const bridge = getBridge();
+    if (bridge?.projectGraph !== undefined && state.activeVault !== null) {
+      try {
+        const response = await bridge.projectGraph({
+          vaultId: state.activeVault.id,
+          layerMode: binding.layerMode,
+          focusNodeId: binding.focusNodeId,
+          depth: binding.depth,
+          includeInvalidated: binding.includeInvalidated,
+          ...(binding.asOfCommitSeq !== undefined
+            ? { asOfCommitSeq: binding.asOfCommitSeq }
+            : {}),
+          ...(binding.asOfTimestamp !== undefined
+            ? { asOfTimestamp: binding.asOfTimestamp }
+            : {}),
+          ...(binding.horizon !== undefined
+            ? { horizon: binding.horizon }
+            : {}),
+          ...(state.fileGroups.length > 0
+            ? { fileGroups: state.fileGroups }
+            : {}),
+          autoWarmCache: true,
+        });
+        projection = response.projection;
+      } catch {
+        // Fall back to the current in-memory projection on transient errors.
+      }
+    }
+    return projection;
+  };
+
+  const materializeLinkedDocument = async (
+    document: CanvasDocument,
+    state: WorkbenchState,
+  ): Promise<CanvasDocument> => {
+    const decoded = decodeCanvasSavedGraphViewMetadata(document);
+    if (decoded.status !== "valid" || decoded.metadata.mode !== "linked") {
+      return document;
+    }
+    const projection = await resolveLinkedProjection(
+      state,
+      decoded.metadata.binding,
+    );
+    try {
+      const refreshed = refreshLinkedGraphViewDocument(
+        document,
+        buildGraphSavedViewContext(state, projection),
+        new Date().toISOString(),
+      );
+      return refreshed?.document ?? document;
+    } catch {
+      return document;
+    }
+  };
 
   const readCanvasFromBridge = async (
     vaultId: string,
@@ -723,7 +857,10 @@ export function createCanvasSlice(ctx: WorkbenchSliceContext): CanvasSlice {
                 };
               });
             } else {
-              const parsedDocument = parsed.document;
+              const parsedDocument = await materializeLinkedDocument(
+                parsed.document,
+                get(),
+              );
               const snapshot = snapshotCanvasDocument(parsedDocument);
               set((prev) => {
                 const entry = prev.canvasDocumentsByPath[filePath];
@@ -843,6 +980,21 @@ export function createCanvasSlice(ctx: WorkbenchSliceContext): CanvasSlice {
             : {}),
         };
       });
+      const latestForOpen = get().canvasDocumentsByPath[filePath];
+      if (
+        !shouldLoad &&
+        latestForOpen !== undefined &&
+        latestForOpen.dirty !== true &&
+        latestForOpen.status === "ready" &&
+        get().activeVault !== null
+      ) {
+        const decoded = decodeCanvasSavedGraphViewMetadata(
+          latestForOpen.document,
+        );
+        if (decoded.status === "valid" && decoded.metadata.mode === "linked") {
+          await get().refreshSavedGraphView(filePath);
+        }
+      }
       return true;
     },
 
@@ -977,7 +1129,10 @@ export function createCanvasSlice(ctx: WorkbenchSliceContext): CanvasSlice {
           });
           return false;
         }
-        const parsedDocument = parsed.document;
+        const parsedDocument = await materializeLinkedDocument(
+          parsed.document,
+          get(),
+        );
         const snapshot = snapshotCanvasDocument(parsedDocument);
         set((prev) => {
           const entry = prev.canvasDocumentsByPath[filePath];
@@ -1260,6 +1415,252 @@ export function createCanvasSlice(ctx: WorkbenchSliceContext): CanvasSlice {
       await get().createNewCanvas("Untitled.kvcanvas");
     },
 
+    saveGraphViewAsCanvas: async (request) => {
+      const state = get();
+      if (state.activeVault === null) {
+        return {
+          ok: false,
+          error: sanitizeUserErrorMessage(
+            { code: "INVALID_PATH" },
+            state.locale,
+          ),
+        };
+      }
+      const normalizedName = normalizeCanvasFileName(request.fileName);
+      const title = request.title.trim() || canvasTitleFromPath(normalizedName);
+      let serialized: string;
+      try {
+        serialized = serializeCanvasDocument(request.document);
+      } catch (error: unknown) {
+        return {
+          ok: false,
+          error: sanitizeUserErrorMessage(error, state.locale),
+        };
+      }
+      const bridge = getBridge();
+      if (bridge?.createCanvas !== undefined) {
+        try {
+          const res = await bridge.createCanvas({
+            vaultId: state.activeVault.id,
+            fileName: normalizedName,
+            content: serialized,
+            autoRenameOnCollision: true,
+            ...(state.activeNotePath !== null &&
+            state.activeNotePath.startsWith("/")
+              ? { activePath: state.activeNotePath }
+              : {}),
+            viewKind: "tree",
+            placement: "active-folder",
+          });
+          const readBack =
+            bridge.readCanvas !== undefined
+              ? await readCanvasFromBridge(state.activeVault.id, res.filePath)
+              : null;
+          const finalDocument = readBack?.document ?? request.document;
+          const finalSnapshot =
+            readBack?.snapshot ?? snapshotCanvasDocument(finalDocument);
+          const finalBasename =
+            res.filePath.split(/[\\/]/).pop() ?? normalizedName;
+          const renamed =
+            finalBasename.toLowerCase() !== normalizedName.toLowerCase();
+          let nextExplorerSources: readonly VaultExplorerNode[] =
+            state.explorerSources;
+          if (bridge.scanVaultTree !== undefined) {
+            try {
+              const scanned = await bridge.scanVaultTree({
+                vaultId: state.activeVault.id,
+              });
+              nextExplorerSources = scanned.nodes;
+            } catch {
+              // Keep existing tree on transient scan failure.
+            }
+          } else {
+            nextExplorerSources = insertCanvasNodeIntoTree(
+              state.explorerSources,
+              {
+                id: `node:${res.sourceRefId}:${res.relativePath}`,
+                parentId: null,
+                name: finalBasename,
+                path: res.filePath,
+                kind: "canvas",
+                status: "synced",
+                sourceRefId: res.sourceRefId,
+              },
+              undefined,
+            );
+          }
+          const matchingNode = findNodeForPath(
+            nextExplorerSources,
+            res.filePath,
+          );
+          set((prev) => {
+            if (prev.activeVault?.id !== state.activeVault?.id) {
+              return prev;
+            }
+            const tab = buildCanvasTab(res.filePath, title);
+            const layout = ensurePanelVisible(prev.workspaceLayout, "canvas", {
+              key: tab.key,
+              title: tab.title,
+              notePath: tab.notePath,
+              closable: true,
+            });
+            return {
+              explorerSources: nextExplorerSources,
+              ...(matchingNode !== null
+                ? { activeExplorerNodeId: matchingNode.id }
+                : {}),
+              lastCreatedItemPath: res.filePath,
+              workspaceLayout: layout,
+              layoutHistory: { ...prev.layoutHistory, present: layout },
+              canvasDocumentsByPath: {
+                ...prev.canvasDocumentsByPath,
+                [res.filePath]: {
+                  document: finalDocument,
+                  dirty: false,
+                  saving: false,
+                  readOnly: false,
+                  status: readBack?.status ?? "ready",
+                  error: readBack?.error ?? null,
+                  lastSavedSnapshot: finalSnapshot,
+                  ...(readBack?.sha256 !== undefined
+                    ? { lastSavedSha256: readBack.sha256 }
+                    : {}),
+                  sourceRefId: res.sourceRefId,
+                  bufferId: allocateBufferId(),
+                },
+              },
+            };
+          });
+          return { ok: true, filePath: res.filePath, renamed };
+        } catch (error: unknown) {
+          return {
+            ok: false,
+            error: sanitizeUserErrorMessage(error, state.locale),
+          };
+        }
+      }
+      const defaultSource = state.activeVault.sources.find(
+        (src) => getSourceRefAccess(src) === "read-write",
+      );
+      const resolvedSourceRefId = defaultSource?.id ?? "notes";
+      const dir = `${state.activeVault.sources[0]?.rootUri ?? "vault"}/notes`;
+      const filePath = `${dir.replace(/[\\/]+$/, "")}/${normalizedName}`;
+      const nodeId = `node:${resolvedSourceRefId}:${normalizedName}`;
+      const nextExplorerSources = insertCanvasNodeIntoTree(
+        state.explorerSources,
+        {
+          id: nodeId,
+          parentId: null,
+          name: normalizedName,
+          path: filePath,
+          kind: "canvas",
+          status: "synced",
+          sourceRefId: resolvedSourceRefId,
+        },
+        undefined,
+      );
+      set((prev) => {
+        const tab = buildCanvasTab(filePath, title);
+        const layout = ensurePanelVisible(prev.workspaceLayout, "canvas", {
+          key: tab.key,
+          title: tab.title,
+          notePath: tab.notePath,
+          closable: true,
+        });
+        return {
+          explorerSources: nextExplorerSources,
+          activeExplorerNodeId: nodeId,
+          lastCreatedItemPath: filePath,
+          workspaceLayout: layout,
+          layoutHistory: { ...prev.layoutHistory, present: layout },
+          canvasDocumentsByPath: {
+            ...prev.canvasDocumentsByPath,
+            [filePath]: {
+              document: request.document,
+              dirty: false,
+              saving: false,
+              readOnly: false,
+              status: "ready",
+              error: null,
+              lastSavedSnapshot: snapshotCanvasDocument(request.document),
+              sourceRefId: resolvedSourceRefId,
+              bufferId: allocateBufferId(),
+            },
+          },
+        };
+      });
+      return { ok: true, filePath, renamed: false };
+    },
+
+    refreshSavedGraphView: async (filePath) => {
+      const state = get();
+      const entry = state.canvasDocumentsByPath[filePath];
+      if (entry === undefined || state.activeVault === null) {
+        return false;
+      }
+      const decoded = decodeCanvasSavedGraphViewMetadata(entry.document);
+      if (decoded.status !== "valid" || decoded.metadata.mode !== "linked") {
+        return false;
+      }
+      try {
+        const bridge = getBridge();
+        if (bridge?.scanVaultTree !== undefined && state.activeVault !== null) {
+          try {
+            await refreshExplorerTreeNonDestructive(
+              bridge,
+              state.activeVault.id,
+            );
+          } catch {
+            // Keep current explorer tree when a rescan fails.
+          }
+        }
+        const refreshed = await materializeLinkedDocument(
+          entry.document,
+          get(),
+        );
+        set((prev) => {
+          if (prev.activeVault?.id !== state.activeVault?.id) {
+            return prev;
+          }
+          const latest = prev.canvasDocumentsByPath[filePath];
+          if (latest === undefined) {
+            return prev;
+          }
+          return {
+            canvasDocumentsByPath: {
+              ...prev.canvasDocumentsByPath,
+              [filePath]: {
+                ...latest,
+                document: refreshed,
+                dirty: false,
+                saving: false,
+                error: null,
+                lastSavedSnapshot: snapshotCanvasDocument(refreshed),
+              },
+            },
+          };
+        });
+        return true;
+      } catch (error: unknown) {
+        set((prev) => {
+          const latest = prev.canvasDocumentsByPath[filePath];
+          if (latest === undefined) {
+            return prev;
+          }
+          return {
+            canvasDocumentsByPath: {
+              ...prev.canvasDocumentsByPath,
+              [filePath]: {
+                ...latest,
+                error: sanitizeUserErrorMessage(error, prev.locale),
+              },
+            },
+          };
+        });
+        return false;
+      }
+    },
+
     handleCanvasExternalChange: async (event) => {
       const initial = get();
       if (
@@ -1387,7 +1788,10 @@ export function createCanvasSlice(ctx: WorkbenchSliceContext): CanvasSlice {
           if (!parsed.valid || parsed.document === null) {
             continue;
           }
-          const parsedDocument = parsed.document;
+          const parsedDocument = await materializeLinkedDocument(
+            parsed.document,
+            get(),
+          );
           const nextSnapshot = snapshotCanvasDocument(parsedDocument);
           set((prev) => {
             if (prev.activeVault?.id !== vaultId) {

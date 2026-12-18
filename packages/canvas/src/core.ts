@@ -7,6 +7,7 @@
  */
 export * from "./limits.ts";
 export * from "./types.ts";
+export * from "./graph-view.ts";
 export * from "./validation.ts";
 export * from "./migrations.ts";
 export * from "./stroke-outline.ts";

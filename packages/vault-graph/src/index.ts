@@ -15,4 +15,5 @@ export * from "./layers.ts";
 export * from "./theme.ts";
 export * from "./test-hooks.ts";
 export * from "./i18n.ts";
+export * from "./saved-view.ts";
 export * from "./VaultGraphView.tsx";

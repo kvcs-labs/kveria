@@ -5,6 +5,11 @@ import {
   CANVAS_SCHEMA_VERSION,
 } from "./limits.ts";
 import type { CanvasDocument, CanvasValidationResult } from "./types.ts";
+import {
+  CANVAS_VAULT_GRAPH_VIEW_EXTENSION_KEY,
+  isPlainGraphViewRecord,
+  migrateCanvasSavedGraphViewMetadata,
+} from "./graph-view.ts";
 import { CanvasDocumentError } from "./types.ts";
 import {
   assertValidCanvasDocument,
@@ -190,9 +195,43 @@ export function migrateCanvasDocument(
       warnings: migration.applied,
     };
   }
-  return validateCanvasDocument(migration.raw, {
-    migrated: migration.applied.length > 0,
-    warnings: migration.applied.map((id) => `applied migration: ${id}`),
+  let migratedRaw = migration.raw;
+  const applied = [...migration.applied];
+  const extensionMigrationErrors: string[] = [];
+  if (isPlainGraphViewRecord(migratedRaw)) {
+    const extensions = migratedRaw.extensions;
+    if (isPlainGraphViewRecord(extensions)) {
+      const savedViewRaw = extensions[CANVAS_VAULT_GRAPH_VIEW_EXTENSION_KEY];
+      if (savedViewRaw !== undefined) {
+        const savedViewMigration =
+          migrateCanvasSavedGraphViewMetadata(savedViewRaw);
+        if (!savedViewMigration.ok) {
+          extensionMigrationErrors.push(...savedViewMigration.errors);
+        } else if (savedViewMigration.applied.length > 0) {
+          applied.push(...savedViewMigration.applied);
+          migratedRaw = {
+            ...migratedRaw,
+            extensions: {
+              ...extensions,
+              [CANVAS_VAULT_GRAPH_VIEW_EXTENSION_KEY]: savedViewMigration.raw,
+            },
+          };
+        }
+      }
+    }
+  }
+  if (extensionMigrationErrors.length > 0) {
+    return {
+      valid: false,
+      errors: extensionMigrationErrors,
+      document: null,
+      migrated: applied.length > 0,
+      warnings: applied.map((id) => `applied migration: ${id}`),
+    };
+  }
+  return validateCanvasDocument(migratedRaw, {
+    migrated: applied.length > 0,
+    warnings: applied.map((id) => `applied migration: ${id}`),
   });
 }
 
