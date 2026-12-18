@@ -7,7 +7,7 @@ import {
 } from "./gpu-config.ts";
 import { launchElectronApp, type ElectronModuleLike } from "./main.ts";
 import { KVERIA_MEDIA_SCHEME } from "./protocols/media-protocol.ts";
-import { createXdgPersistenceStore } from "./xdg-store.ts";
+import { createXdgPersistenceStore } from "@kveria/host-services";
 
 const require = createRequire(import.meta.url);
 const electronMod = require("electron") as ElectronModuleLike;

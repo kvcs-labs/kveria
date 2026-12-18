@@ -10,5 +10,5 @@ Runtime dependencies shipped or consumed by `@kveria/*` packages:
 | `react-dom`      | `19.3.1` | `MIT`        | DOM renderer for `@kveria/desktop`                                                             |
 | `zustand`        | `5.1.0`  | `MIT`        | Lightweight reactive store for UI & multi-Vault state                                          |
 | `dockview-core`  | `8.11.1` | `MIT`        | Multi-tab and split-pane docking layout engine                                                 |
-| `rebook`         | `0.8.0`  | `MIT`        | Pure-TS EPUB, MOBI, and KF8/AZW3 ebook parser used by the Electron main process                |
-| `@xmldom/xmldom` | `0.9.12` | `MIT`        | XML DOM parser and serializer for the main-process ebook DOM adapter                           |
+| `rebook`         | `0.8.0`  | `MIT`        | Pure-TS EPUB, MOBI, and KF8/AZW3 ebook parser used by `@kveria/ebook-parser`                   |
+| `@xmldom/xmldom` | `0.9.12` | `MIT`        | XML DOM parser and serializer for the `@kveria/ebook-parser` DOM adapter                       |

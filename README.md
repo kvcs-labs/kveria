@@ -11,6 +11,8 @@
 ## Monorepo Layout
 
 - `packages/core` (`@kveria/core`): Runtime-agnostic core services (paths, i18n, Vault/Profile state, keybinding conflict detection, security lattice, Three-Zone compiler, QCCE retrieval).
+- `packages/ebook-parser` (`@kveria/ebook-parser`): Node-oriented EPUB, MOBI, AZW3, and AZW parser preserving bounded DRM/corrupt/oversize error contracts for the Electron host.
+- `packages/host-services` (`@kveria/host-services`): Electron-light host services for XDG profile/Vault persistence, credential vaults, and SSRF-safe scoped provider fetch.
 - `packages/plugin-sdk` (`@kveria/plugin-sdk`): Extension SDK, capability bitmasks, sandboxed Custom Provider contract, and magic-byte format disambiguators.
 - `packages/cli` (`@kveria/cli`): Headless CLI entry point.
 - `apps/desktop` (`@kveria/desktop`): Electron + React 19 UI with `en` / `zh-CN` first-launch onboarding, `light-dark()` scoped themes, and multi-Vault switching.

@@ -6,10 +6,10 @@ import {
   type EnvMap,
   type PluginCredentialHandle,
 } from "@kveria/core";
-import { writeFileAtomicallyWithBackup } from "../xdg-store.ts";
+import { writeFileAtomicallyWithBackup } from "./xdg-store.ts";
 
 /**
- * Internal symbol gating host-only decryption inside `electron/security/`.
+ * Internal symbol gating host-only decryption inside `@kveria/host-services`.
  * Intentionally omitted from public barrel exports so renderer and plugin
  * boundaries cannot invoke plaintext resolution directly.
  */

@@ -9,7 +9,9 @@
         "@kveria/agent": "workspace:*",
         "@kveria/cli": "workspace:*",
         "@kveria/core": "workspace:*",
+        "@kveria/ebook-parser": "workspace:*",
         "@kveria/editor": "workspace:*",
+        "@kveria/host-services": "workspace:*",
         "@kveria/mcp": "workspace:*",
         "@kveria/panel-wm": "workspace:*",
         "@kveria/plugin-host": "workspace:*",
@@ -36,7 +38,9 @@
       "dependencies": {
         "@kveria/agent": "workspace:*",
         "@kveria/core": "workspace:*",
+        "@kveria/ebook-parser": "workspace:*",
         "@kveria/editor": "workspace:*",
+        "@kveria/host-services": "workspace:*",
         "@kveria/panel-wm": "workspace:*",
         "@kveria/plugin-host": "workspace:*",
         "@kveria/plugin-sdk": "workspace:*",
@@ -46,14 +50,12 @@
         "@kveria/terminal": "workspace:*",
         "@vectojs/graph3d": "0.6.1",
         "@vectojs/knowledge-graph": "0.4.0",
-        "@xmldom/xmldom": "0.9.12",
         "dockview-core": "8.11.1",
         "lucide-react": "1.89.0",
         "node-pty": "1.1.0",
         "pdfjs-dist": "6.5.438",
         "react": "19.3.1",
         "react-dom": "19.3.1",
-        "rebook": "0.8.0",
         "three": "0.185.1",
         "unicode-emoji-json": "0.9.0",
         "zustand": "5.1.0",
@@ -96,6 +98,15 @@
         "fzf": "0.5.2",
       },
     },
+    "packages/ebook-parser": {
+      "name": "@kveria/ebook-parser",
+      "version": "0.0.1",
+      "dependencies": {
+        "@kveria/reader": "workspace:*",
+        "@xmldom/xmldom": "0.9.12",
+        "rebook": "0.8.0",
+      },
+    },
     "packages/editor": {
       "name": "@kveria/editor",
       "version": "0.0.1",
@@ -110,6 +121,15 @@
         "@vectojs/tex": "0.1.5",
         "react": "19.3.1",
         "streamdown": "2.8.2",
+      },
+    },
+    "packages/host-services": {
+      "name": "@kveria/host-services",
+      "version": "0.0.1",
+      "dependencies": {
+        "@kveria/agent": "workspace:*",
+        "@kveria/core": "workspace:*",
+        "@kveria/plugin-host": "workspace:*",
       },
     },
     "packages/mcp": {
@@ -268,7 +288,11 @@
 
     "@kveria/desktop": ["@kveria/desktop@workspace:apps/desktop"],
 
+    "@kveria/ebook-parser": ["@kveria/ebook-parser@workspace:packages/ebook-parser"],
+
     "@kveria/editor": ["@kveria/editor@workspace:packages/editor"],
+
+    "@kveria/host-services": ["@kveria/host-services@workspace:packages/host-services"],
 
     "@kveria/mcp": ["@kveria/mcp@workspace:packages/mcp"],
 

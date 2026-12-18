@@ -13,7 +13,7 @@ import {
   getEbookFormatFromFileName,
   isEbookFileName,
   parseEbookDocument,
-} from "../../apps/desktop/electron/ebook-parser.ts";
+} from "@kveria/ebook-parser";
 
 const originalWindow = (globalThis as { window?: unknown }).window;
 

@@ -1,6 +1,5 @@
 export * from "./security.ts";
-export * from "./security/index.ts";
-export * from "./xdg-store.ts";
+export * from "@kveria/host-services";
 export * from "./gpu-config.ts";
 export * from "./ipc-channels.ts";
 export * from "./ipc-protocol.ts";

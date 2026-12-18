@@ -236,7 +236,7 @@ const REDIRECT_STATUSES: ReadonlySet<number> = new Set([
 const IPV4_OCTET_RE = /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
 const PORT_RE = /^\d{1,5}$/;
 const PEM_CERT_BLOCK_RE =
-  /-----BEGIN CERTIFICATE-----[\r\n]+([A-Za-z0-9+/=\r\n]+)-----END CERTIFICATE-----/g;
+  /-----BEGIN CERTIFICATE-----([\r\n][A-Za-z0-9+/=\r\n]+)-----END CERTIFICATE-----/g;
 const PEM_BEGIN_RE = /-----BEGIN CERTIFICATE-----/g;
 const PEM_END_RE = /-----END CERTIFICATE-----/g;
 
@@ -311,6 +311,68 @@ const SOCKS_PROXY_PROTOCOLS: ReadonlySet<string> = new Set([
   "socks5h:",
 ]);
 
+const URL_USERINFO_TERMINATOR_PATTERN = /[/\s"'<>]/;
+
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isSchemeChar(code: number): boolean {
+  return (
+    isAsciiLetter(code) ||
+    (code >= 48 && code <= 57) ||
+    code === 43 ||
+    code === 45 ||
+    code === 46
+  );
+}
+
+function redactEmbeddedUrlUserinfo(text: string): string {
+  let result = "";
+  let cursor = 0;
+  let searchFrom = 0;
+  while (searchFrom < text.length) {
+    const separator = text.indexOf("://", searchFrom);
+    if (separator < 0) {
+      break;
+    }
+    let runStart = separator;
+    while (runStart > cursor && isSchemeChar(text.charCodeAt(runStart - 1))) {
+      runStart -= 1;
+    }
+    let schemeStart = runStart;
+    while (
+      schemeStart < separator &&
+      !isAsciiLetter(text.charCodeAt(schemeStart))
+    ) {
+      schemeStart += 1;
+    }
+    if (schemeStart < separator) {
+      const userStart = separator + 3;
+      let userEnd = userStart;
+      while (
+        userEnd < text.length &&
+        !URL_USERINFO_TERMINATOR_PATTERN.test(text[userEnd]!)
+      ) {
+        userEnd += 1;
+      }
+      const atIndex = text.lastIndexOf("@", userEnd - 1);
+      if (atIndex > userStart) {
+        result += text.slice(cursor, schemeStart);
+        result += `${text.slice(schemeStart, userStart)}${REDACTED_MARKER}@`;
+        cursor = atIndex + 1;
+        searchFrom = cursor;
+        continue;
+      }
+    }
+    searchFrom = separator + 3;
+  }
+  if (cursor === 0) {
+    return text;
+  }
+  return `${result}${text.slice(cursor)}`;
+}
+
 function expandSecretVariants(knownSecrets: readonly string[]): string[] {
   const variants = new Set<string>();
   for (const raw of knownSecrets) {
@@ -376,10 +438,7 @@ export function redactSecretsForLog(
   }
 
   // Scrub URL/proxy embedded userinfo (`scheme://user:pass@host`)
-  text = text.replace(
-    /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s"'<>]+)@/g,
-    `$1${REDACTED_MARKER}@`,
-  );
+  text = redactEmbeddedUrlUserinfo(text);
 
   // Scrub Authorization / Proxy-Authorization / x-api-key header-like fragments
   text = text.replace(
