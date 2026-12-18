@@ -310,7 +310,7 @@ export interface GraphExplorerNode {
   /** Vault-relative path. */
   readonly path: string;
   /** Explorer node kind. */
-  readonly kind: "folder" | "note" | "media" | "canvas";
+  readonly kind: "folder" | "note" | "media" | "canvas" | "workflow";
   /** Synchronization status of the source. */
   readonly status: string;
   /** Source reference identifier. */

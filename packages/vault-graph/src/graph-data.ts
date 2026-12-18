@@ -638,7 +638,9 @@ export function buildVaultKnowledgeGraphData(options: {
         ? "Media"
         : node.kind === "canvas"
           ? "Canvas"
-          : "Note";
+          : node.kind === "workflow"
+            ? "Workflow"
+            : "Note";
     entities.push({
       id: entityId,
       type: entityType,

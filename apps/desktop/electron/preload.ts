@@ -80,6 +80,12 @@ import type {
   VaultImportDroppedItemsResult,
   VaultCreateCanvasRequest,
   VaultCreateCanvasResult,
+  VaultReadWorkflowRequest,
+  VaultReadWorkflowResult,
+  VaultSaveWorkflowRequest,
+  VaultSaveWorkflowResult,
+  VaultCreateWorkflowRequest,
+  VaultCreateWorkflowResult,
   VaultCreateFolderRequest,
   VaultCreateFolderResult,
   VaultCreateNoteRequest,
@@ -146,6 +152,21 @@ import type {
   WindowPopoutPanelResult,
   WindowSetFullscreenRequest,
   WindowStateResult,
+  WorkflowCancelRunRequest,
+  WorkflowCancelRunResult,
+  WorkflowCreateRequest,
+  WorkflowCreateResult,
+  WorkflowGetRunRequest,
+  WorkflowGetRunResult,
+  WorkflowPauseRunRequest,
+  WorkflowPauseRunResult,
+  WorkflowResumeRunRequest,
+  WorkflowResumeRunResult,
+  WorkflowRunRequest,
+  WorkflowRuntimeEvent,
+  WorkflowStartRunResult,
+  WorkflowValidateRequest,
+  WorkflowValidateResult,
 } from "@kveria/desktop-ipc";
 
 /** Listener signature accepted by `IpcRendererLike.on` and `removeListener`. */
@@ -219,6 +240,15 @@ export interface KveriaPreloadApi {
   createCanvas(
     request: VaultCreateCanvasRequest,
   ): Promise<VaultCreateCanvasResult>;
+  readWorkflow(
+    request: VaultReadWorkflowRequest,
+  ): Promise<VaultReadWorkflowResult>;
+  saveWorkflow(
+    request: VaultSaveWorkflowRequest,
+  ): Promise<VaultSaveWorkflowResult>;
+  createWorkflow(
+    request: VaultCreateWorkflowRequest,
+  ): Promise<VaultCreateWorkflowResult>;
   createFolder(
     request: VaultCreateFolderRequest,
   ): Promise<VaultCreateFolderResult>;
@@ -334,6 +364,24 @@ export interface KveriaPreloadApi {
   rollbackPromptRevision(
     request: ContextRollbackRevisionRequest,
   ): Promise<ContextRollbackRevisionResult>;
+  validateWorkflow(
+    request: WorkflowValidateRequest,
+  ): Promise<WorkflowValidateResult>;
+  createWorkflowDocument(
+    request: WorkflowCreateRequest,
+  ): Promise<WorkflowCreateResult>;
+  runWorkflow(request: WorkflowRunRequest): Promise<WorkflowStartRunResult>;
+  cancelWorkflowRun(
+    request: WorkflowCancelRunRequest,
+  ): Promise<WorkflowCancelRunResult>;
+  pauseWorkflowRun(
+    request: WorkflowPauseRunRequest,
+  ): Promise<WorkflowPauseRunResult>;
+  resumeWorkflowRun(
+    request: WorkflowResumeRunRequest,
+  ): Promise<WorkflowResumeRunResult>;
+  getWorkflowRun(request: WorkflowGetRunRequest): Promise<WorkflowGetRunResult>;
+  onWorkflowEvent(listener: (event: WorkflowRuntimeEvent) => void): () => void;
   onPtyData(listener: (event: PtyDataEvent) => void): () => void;
   onPtyExit(listener: (event: PtyExitEvent) => void): () => void;
   onPanelDockedBack(
@@ -519,6 +567,21 @@ export function createKveriaPreloadApi(
     createCanvas: (request) =>
       invokeChannel<VaultCreateCanvasResult>(
         IPC_CHANNELS.vaultCreateCanvas,
+        request,
+      ),
+    readWorkflow: (request) =>
+      invokeChannel<VaultReadWorkflowResult>(
+        IPC_CHANNELS.vaultReadWorkflow,
+        request,
+      ),
+    saveWorkflow: (request) =>
+      invokeChannel<VaultSaveWorkflowResult>(
+        IPC_CHANNELS.vaultSaveWorkflow,
+        request,
+      ),
+    createWorkflow: (request) =>
+      invokeChannel<VaultCreateWorkflowResult>(
+        IPC_CHANNELS.vaultCreateWorkflow,
         request,
       ),
     createFolder: (request) =>
@@ -723,6 +786,37 @@ export function createKveriaPreloadApi(
       invokeChannel<ContextRollbackRevisionResult>(
         IPC_CHANNELS.contextRollbackRevision,
         request,
+      ),
+    validateWorkflow: (request) =>
+      invokeChannel<WorkflowValidateResult>(
+        IPC_CHANNELS.workflowValidate,
+        request,
+      ),
+    createWorkflowDocument: (request) =>
+      invokeChannel<WorkflowCreateResult>(IPC_CHANNELS.workflowCreate, request),
+    runWorkflow: (request) =>
+      invokeChannel<WorkflowStartRunResult>(IPC_CHANNELS.workflowRun, request),
+    cancelWorkflowRun: (request) =>
+      invokeChannel<WorkflowCancelRunResult>(
+        IPC_CHANNELS.workflowCancelRun,
+        request,
+      ),
+    pauseWorkflowRun: (request) =>
+      invokeChannel<WorkflowPauseRunResult>(
+        IPC_CHANNELS.workflowPauseRun,
+        request,
+      ),
+    resumeWorkflowRun: (request) =>
+      invokeChannel<WorkflowResumeRunResult>(
+        IPC_CHANNELS.workflowResumeRun,
+        request,
+      ),
+    getWorkflowRun: (request) =>
+      invokeChannel<WorkflowGetRunResult>(IPC_CHANNELS.workflowGetRun, request),
+    onWorkflowEvent: (listener) =>
+      subscribeChannel<WorkflowRuntimeEvent>(
+        IPC_EVENT_CHANNELS.workflowEvent,
+        listener,
       ),
     onPtyData: (listener) =>
       subscribeChannel<PtyDataEvent>(IPC_EVENT_CHANNELS.ptyData, listener),

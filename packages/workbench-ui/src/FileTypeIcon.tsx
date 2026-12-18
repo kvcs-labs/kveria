@@ -13,6 +13,7 @@ import {
   IconFileVideo,
   IconImage,
   IconPalette,
+  IconWorkflow,
   type IconProps,
 } from "./Icons.tsx";
 
@@ -33,6 +34,7 @@ export type FileKind =
   | "audio"
   | "video"
   | "diagram"
+  | "workflow"
   | "file";
 
 const FILE_KINDS_BY_EXTENSION: Readonly<Record<string, FileKind>> = {
@@ -152,6 +154,8 @@ const FILE_KINDS_BY_EXTENSION: Readonly<Record<string, FileKind>> = {
   avi: "video",
   // Diagrams / canvases
   kvcanvas: "diagram",
+  // Workflow graph documents
+  kvflow: "workflow",
   excalidraw: "diagram",
   xmind: "diagram",
   drawio: "diagram",
@@ -177,6 +181,7 @@ const FILE_KIND_ICON: Readonly<
   audio: IconFileAudio,
   video: IconFileVideo,
   diagram: IconPalette,
+  workflow: IconWorkflow,
   file: IconFileGeneric,
 };
 

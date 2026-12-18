@@ -51,9 +51,10 @@ export const DEFAULT_WATCHER_DEBOUNCE_MS = 250;
 /** Default maximum batch delay in milliseconds under continuous burst traffic. */
 export const DEFAULT_WATCHER_MAX_BATCH_MS = 2000;
 
-/** Returns true for Kveria Canvas files always eligible for watcher events. */
+/** Returns true for Kveria Canvas/Workflow files always eligible for watcher events. */
 function isCanvasPath(relativePath: string): boolean {
-  return relativePath.toLowerCase().endsWith(".kvcanvas");
+  const lower = relativePath.toLowerCase();
+  return lower.endsWith(".kvcanvas") || lower.endsWith(".kvflow");
 }
 
 /** Default burst coalescing window in milliseconds passed to `coalesceFilesystemEvents`. */
@@ -1377,7 +1378,7 @@ export class SourceRefWatcherManager {
         !shouldIncludeVaultPath(
           relPath,
           isCanvasPath(relPath)
-            ? [...entry.source.includeGlobs, "**/*.kvcanvas"]
+            ? [...entry.source.includeGlobs, "**/*.kvcanvas", "**/*.kvflow"]
             : entry.source.includeGlobs,
           entry.source.excludeGlobs,
         )

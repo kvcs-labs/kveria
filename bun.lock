@@ -26,6 +26,7 @@
         "@kveria/vault-graph": "workspace:*",
         "@kveria/workbench-state": "workspace:*",
         "@kveria/workbench-ui": "workspace:*",
+        "@kveria/workflow": "workspace:*",
         "@playwright/test": "1.65.2",
         "@tailwindcss/cli": "4.3.5",
         "@types/bun": "1.4.5",
@@ -60,6 +61,7 @@
         "@kveria/vault-graph": "workspace:*",
         "@kveria/workbench-state": "workspace:*",
         "@kveria/workbench-ui": "workspace:*",
+        "@kveria/workflow": "workspace:*",
         "dockview-core": "8.11.1",
         "node-pty": "1.1.0",
         "pdfjs-dist": "6.5.438",
@@ -135,6 +137,7 @@
         "@kveria/reader": "workspace:*",
         "@kveria/retrieval": "workspace:*",
         "@kveria/storage": "workspace:*",
+        "@kveria/workflow": "workspace:*",
       },
     },
     "packages/ebook-parser": {
@@ -281,6 +284,14 @@
         "unicode-emoji-json": "0.9.0",
       },
     },
+    "packages/workflow": {
+      "name": "@kveria/workflow",
+      "version": "0.0.1",
+      "dependencies": {
+        "@kveria/core": "workspace:*",
+        "@kveria/storage": "workspace:*",
+      },
+    },
   },
   "trustedDependencies": [
     "node-pty",
@@ -401,6 +412,8 @@
     "@kveria/workbench-state": ["@kveria/workbench-state@workspace:packages/workbench-state"],
 
     "@kveria/workbench-ui": ["@kveria/workbench-ui@workspace:packages/workbench-ui"],
+
+    "@kveria/workflow": ["@kveria/workflow@workspace:packages/workflow"],
 
     "@lezer/common": ["@lezer/common@1.5.7", "", {}, "sha512-3+3PN+M/3xSjrlQz8/wBPOl+JYGJ+G37ZszHfnhphFwj41qPUPxsz4WEic3ZyVpL23rX1qefaGqz0lA7jGUqwg=="],
 

@@ -53,6 +53,7 @@ import {
   Trash2,
   Undo2,
   Upload,
+  Workflow,
   X,
   ZoomIn,
   ZoomOut,
@@ -250,3 +251,6 @@ export const IconRefresh = wrapLucideIcon(RefreshCw);
 
 /** Pin icon for pinned graph nodes. */
 export const IconPin = wrapLucideIcon(Pin);
+
+/** Workflow document icon for `.kvflow` canonical graph files. */
+export const IconWorkflow = wrapLucideIcon(Workflow);

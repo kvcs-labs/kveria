@@ -71,6 +71,10 @@ export function createExplorerSlice(ctx: WorkbenchSliceContext): ExplorerSlice {
         });
         return;
       }
+      if (target.kind === "workflow") {
+        set({ activeExplorerNodeId: nodeId });
+        return;
+      }
       if (target.kind === "media") {
         const anchorId =
           target.readerAnchorId ?? state.readerAnchors[0]?.id ?? null;
