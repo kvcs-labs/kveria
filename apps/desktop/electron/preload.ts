@@ -76,6 +76,8 @@ import type {
   VaultApplyUserOcrCorrectionRequest,
   VaultAttachSourceRequest,
   VaultAttachSourceResult,
+  VaultImportCanvasRequest,
+  VaultImportCanvasResult,
   VaultImportDroppedItemsRequest,
   VaultImportDroppedItemsResult,
   VaultCreateCanvasRequest,
@@ -95,6 +97,8 @@ import type {
   VaultDeleteAnnotationRequest,
   VaultDetachSourceRequest,
   VaultDetachSourceResult,
+  VaultExportCanvasRequest,
+  VaultExportCanvasResult,
   VaultExportCompanionNoteRequest,
   VaultExportCompanionNoteResult,
   VaultExternalChangeEvent,
@@ -249,6 +253,12 @@ export interface KveriaPreloadApi {
   createWorkflow(
     request: VaultCreateWorkflowRequest,
   ): Promise<VaultCreateWorkflowResult>;
+  exportCanvas(
+    request: VaultExportCanvasRequest,
+  ): Promise<VaultExportCanvasResult>;
+  importCanvas(
+    request: VaultImportCanvasRequest,
+  ): Promise<VaultImportCanvasResult>;
   createFolder(
     request: VaultCreateFolderRequest,
   ): Promise<VaultCreateFolderResult>;
@@ -582,6 +592,16 @@ export function createKveriaPreloadApi(
     createWorkflow: (request) =>
       invokeChannel<VaultCreateWorkflowResult>(
         IPC_CHANNELS.vaultCreateWorkflow,
+        request,
+      ),
+    exportCanvas: (request) =>
+      invokeChannel<VaultExportCanvasResult>(
+        IPC_CHANNELS.vaultExportCanvas,
+        request,
+      ),
+    importCanvas: (request) =>
+      invokeChannel<VaultImportCanvasResult>(
+        IPC_CHANNELS.vaultImportCanvas,
         request,
       ),
     createFolder: (request) =>

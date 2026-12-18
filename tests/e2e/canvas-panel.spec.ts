@@ -272,6 +272,52 @@ async function installCanvasBridge(
           relativePath: finalName,
         });
       },
+      async exportCanvas(request: {
+        readonly format: string;
+        readonly fileName: string;
+        readonly content: string;
+        readonly encoding: "utf8" | "base64";
+        readonly autoRenameOnCollision?: boolean;
+      }) {
+        callLog.push(`export:${request.format}:${request.fileName}`);
+        const files = readFiles();
+        const dir = "/canvas-vault";
+        const extensionByFormat: Record<string, string> = {
+          kvcanvas: ".kvcanvas",
+          canvas: ".canvas",
+          markdown: ".md",
+          mermaid: ".mmd",
+          svg: ".svg",
+          png: ".png",
+        };
+        const extension = extensionByFormat[request.format] ?? "";
+        const baseName = request.fileName.toLowerCase().endsWith(extension)
+          ? request.fileName
+          : `${request.fileName}${extension}`;
+        let finalName = baseName;
+        let seq = 1;
+        while (
+          request.autoRenameOnCollision !== false &&
+          Object.prototype.hasOwnProperty.call(files, `${dir}/${finalName}`)
+        ) {
+          finalName = baseName.replace(/(\.[^.]+)$/, ` ${seq}$1`);
+          seq += 1;
+        }
+        const filePath = `${dir}/${finalName}`;
+        files[filePath] = request.content;
+        writeFiles(files);
+        return {
+          vaultId: "canvas-vault",
+          filePath,
+          sourceRefId: "notes",
+          relativePath: finalName,
+          fileName: finalName,
+          format: request.format,
+          byteSize: new TextEncoder().encode(request.content).length,
+          sha256: await sha256Hex(request.content),
+          renamed: finalName !== request.fileName,
+        };
+      },
       async readCanvas(request: { readonly filePath: string }) {
         callLog.push(`read:${request.filePath}`);
         const files = readFiles();
@@ -1107,6 +1153,236 @@ test.describe("Hybrid Canvas Panel E2E", () => {
       })
       .toBe("External Update");
 
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
+
+  test("exports Markdown, SVG, PNG, JSON Canvas with warnings and imports .canvas", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installCanvasBridge(page, { locale: "en", theme: "light" });
+    await page.goto("/");
+    await expect(
+      page.getByTestId("kveria-explorer-vault-switcher"),
+    ).toContainText("Canvas Vault");
+    await page.getByTestId("kveria-ribbon-canvas").click();
+    const { panel, surfaceId } = await waitForCanvasReady(page);
+
+    await page.getByTestId("kveria-canvas-add-note").click();
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime?.nodeCount,
+      )
+      .toBe(1);
+    const snapshot = await getCanvasSnapshot(page, surfaceId);
+    const noteId = snapshot.runtime!.document.nodes[0]!.id;
+    const noteText = panel.getByTestId(`kveria-canvas-node-text-${noteId}`);
+    await noteText.fill("Export E2E Note");
+    await noteText.blur();
+    await expect
+      .poll(async () => {
+        const current = await getCanvasSnapshot(page, surfaceId);
+        return current.runtime?.document.nodes[0]?.data.text;
+      })
+      .toBe("Export E2E Note");
+
+    // Draw Ink so visual snapshots and fidelity warnings cover Ink.
+    const hostBox = await page
+      .getByTestId("kveria-canvas-surface-host")
+      .boundingBox();
+    if (hostBox === null) {
+      throw new Error("Expected canvas host box");
+    }
+    await page.getByTestId("kveria-canvas-tool-pen").click();
+    await page.mouse.move(hostBox.x + 90, hostBox.y + hostBox.height - 120);
+    await page.mouse.down();
+    await page.mouse.move(hostBox.x + 230, hostBox.y + hostBox.height - 90, {
+      steps: 8,
+    });
+    await page.mouse.up();
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
+      )
+      .toBe(1);
+    await page.keyboard.press("Escape");
+
+    const readStoredFiles = async (): Promise<Record<string, string>> =>
+      await page.evaluate(() => {
+        const raw = localStorage.getItem("__kveriaCanvasE2eFiles");
+        return raw !== null ? (JSON.parse(raw) as Record<string, string>) : {};
+      });
+
+    // Markdown export (whole canvas) with Ink warning preview.
+    const dialog = page.getByTestId("kveria-canvas-export-dialog");
+    await page.getByTestId("kveria-canvas-export").click();
+    await expect(dialog).toBeVisible();
+    await expect(page.getByTestId("kveria-canvas-export-format")).toHaveValue(
+      "markdown",
+    );
+    await expect(
+      page.getByTestId("kveria-canvas-export-warnings"),
+    ).toContainText("Ink stroke");
+    await page
+      .getByTestId("kveria-canvas-export-file-name")
+      .fill("e2e-markdown");
+    await page.getByTestId("kveria-canvas-export-confirm").click();
+    await expect(dialog).not.toBeVisible();
+    await expect(page.getByTestId("kveria-canvas-feedback")).toContainText(
+      "/canvas-vault/e2e-markdown.md",
+    );
+    let files = await readStoredFiles();
+    const markdown = files["/canvas-vault/e2e-markdown.md"];
+    expect(markdown).toBeDefined();
+    expect(markdown).toContain("# Untitled");
+    expect(markdown).toContain("Export E2E Note");
+    expect(markdown).not.toContain("viewport");
+
+    // SVG snapshot export with explicit dark theme and Ink outlines.
+    await page.getByTestId("kveria-canvas-export").click();
+    await expect(dialog).toBeVisible();
+    await page.getByTestId("kveria-canvas-export-format").selectOption("svg");
+    await expect(page.getByTestId("kveria-canvas-export-theme")).toBeVisible();
+    await page.getByTestId("kveria-canvas-export-theme").selectOption("dark");
+    await page.getByTestId("kveria-canvas-export-file-name").fill("e2e-vector");
+    await expect(
+      page.getByTestId("kveria-canvas-export-summary"),
+    ).toContainText("svg");
+    await page.getByTestId("kveria-canvas-export-confirm").click();
+    await expect(dialog).not.toBeVisible();
+    files = await readStoredFiles();
+    const svg = files["/canvas-vault/e2e-vector.svg"];
+    expect(svg).toBeDefined();
+    expect(svg!.startsWith("<svg")).toBe(true);
+    expect(svg).toContain("Export E2E Note");
+    expect(svg).toContain('data-layer="ink"');
+    expect(svg).toContain('fill="#111827"');
+    expect(svg).not.toMatch(/<script/i);
+    expect(svg).not.toMatch(/\bhref\s*=/i);
+    expect(svg).not.toContain("/canvas-vault/");
+
+    // PNG snapshot export at 2x scale; verify real PNG signature and IHDR.
+    await page.getByTestId("kveria-canvas-export").click();
+    await expect(dialog).toBeVisible();
+    await page.getByTestId("kveria-canvas-export-format").selectOption("png");
+    await expect(page.getByTestId("kveria-canvas-export-scale")).toBeVisible();
+    await page.getByTestId("kveria-canvas-export-scale").selectOption("2");
+    await page.getByTestId("kveria-canvas-export-file-name").fill("e2e-raster");
+    await expect(
+      page.getByTestId("kveria-canvas-export-summary"),
+    ).toContainText("png");
+    await page.getByTestId("kveria-canvas-export-confirm").click();
+    await expect(dialog).not.toBeVisible();
+    files = await readStoredFiles();
+    const pngBase64 = files["/canvas-vault/e2e-raster.png"];
+    expect(pngBase64).toBeDefined();
+    expect(pngBase64!.startsWith("iVBORw0KGgo")).toBe(true);
+    const pngBytes = Buffer.from(pngBase64!, "base64");
+    expect(pngBytes.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+    expect(pngBytes.subarray(12, 16).toString("ascii")).toBe("IHDR");
+    const pngWidth = pngBytes.readUInt32BE(16);
+    const pngHeight = pngBytes.readUInt32BE(20);
+    expect(pngWidth).toBeGreaterThan(100);
+    expect(pngHeight).toBeGreaterThan(100);
+
+    // JSON Canvas export shows explicit lossy warnings and preserves common data.
+    await page.getByTestId("kveria-canvas-export").click();
+    await expect(dialog).toBeVisible();
+    await page
+      .getByTestId("kveria-canvas-export-format")
+      .selectOption("canvas");
+    await expect(
+      page.getByTestId("kveria-canvas-export-warnings"),
+    ).toContainText("JSON Canvas uses a reduced schema");
+    await page
+      .getByTestId("kveria-canvas-export-file-name")
+      .fill("e2e-json-canvas");
+    await page.getByTestId("kveria-canvas-export-confirm").click();
+    await expect(dialog).not.toBeVisible();
+    files = await readStoredFiles();
+    const jsonCanvas = files["/canvas-vault/e2e-json-canvas.canvas"];
+    expect(jsonCanvas).toBeDefined();
+    const parsedCanvas = JSON.parse(jsonCanvas!) as {
+      nodes: Array<Record<string, unknown>>;
+      edges: Array<Record<string, unknown>>;
+    };
+    expect(parsedCanvas.nodes).toHaveLength(1);
+    expect(parsedCanvas.nodes[0]?.type).toBe("text");
+    expect(String(parsedCanvas.nodes[0]?.text)).toContain("Export E2E Note");
+
+    // Selection scope export: select the note and export only that selection.
+    await panel.getByTestId(`kveria-canvas-node-${noteId}`).click({
+      position: { x: 12, y: 12 },
+    });
+    await page.getByTestId("kveria-canvas-export").click();
+    await expect(dialog).toBeVisible();
+    await page.getByTestId("kveria-canvas-export-scope-selection").check();
+    await page
+      .getByTestId("kveria-canvas-export-format")
+      .selectOption("markdown");
+    await page
+      .getByTestId("kveria-canvas-export-file-name")
+      .fill("e2e-selection");
+    await expect(
+      page.getByTestId("kveria-canvas-export-preview-error"),
+    ).toHaveCount(0);
+    await page.getByTestId("kveria-canvas-export-confirm").click();
+    await expect(dialog).not.toBeVisible();
+    files = await readStoredFiles();
+    const selectionMarkdown = files["/canvas-vault/e2e-selection.md"];
+    expect(selectionMarkdown).toContain("Export E2E Note");
+    expect(selectionMarkdown).not.toContain("Ink stroke(s) omitted");
+
+    // Import a JSON Canvas file into a new validated .kvcanvas document.
+    const importPayload = JSON.stringify({
+      nodes: [
+        {
+          id: "imported-note",
+          type: "text",
+          x: 20,
+          y: 20,
+          width: 220,
+          height: 110,
+          text: "Imported E2E Note",
+        },
+        {
+          id: "imported-unknown",
+          type: "future-widget",
+          x: 260,
+          y: 20,
+          width: 160,
+          height: 100,
+        },
+      ],
+      edges: [],
+    });
+    await page.getByTestId("kveria-canvas-import-input").setInputFiles({
+      name: "imported-source.canvas",
+      mimeType: "application/json",
+      buffer: Buffer.from(importPayload, "utf8"),
+    });
+    await expect(page.getByTestId("kveria-canvas-feedback")).toContainText(
+      "Imported imported-source.kvcanvas",
+    );
+    await expect(
+      page.getByTestId("kveria-canvas-feedback-details"),
+    ).toContainText("unsupported type");
+    files = await readStoredFiles();
+    const importedFile = files["/canvas-vault/imported-source.kvcanvas"];
+    expect(importedFile).toBeDefined();
+    expect(importedFile).toContain("Imported E2E Note");
+    expect(importedFile).toContain('"format": "kveria.canvas"');
+    expect(importedFile).toContain("future-widget");
+
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime?.nodeCount,
+      )
+      .toBeGreaterThan(0);
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });

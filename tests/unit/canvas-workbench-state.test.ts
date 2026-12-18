@@ -104,6 +104,36 @@ function createMockCanvasBridge(
         reconciled: true,
       };
     },
+    exportCanvas: async (request) => {
+      callLog.push(`export:${request.format}:${request.fileName}`);
+      const dir = "/vault";
+      let finalName = request.fileName;
+      if (
+        request.autoRenameOnCollision !== false &&
+        [...files.keys()].some((path) => path.endsWith(`/${finalName}`))
+      ) {
+        finalName = finalName.replace(/(\.[^.]+)$/, ` 1$1`);
+      }
+      const filePath = `${dir}/${finalName}`;
+      files.set(filePath, {
+        content:
+          request.encoding === "base64"
+            ? `base64:${request.content}`
+            : request.content,
+        sourceRefId: "primary-notes",
+      });
+      return {
+        vaultId: request.vaultId ?? "quickstart-vault",
+        filePath,
+        sourceRefId: "primary-notes",
+        relativePath: finalName,
+        fileName: finalName,
+        format: request.format,
+        byteSize: Buffer.byteLength(request.content, "utf8"),
+        sha256: sha256(request.content),
+        renamed: finalName !== request.fileName,
+      };
+    },
     createCanvas: async (request) => {
       callLog.push(`create:${request.fileName}`);
       createSeq += 1;
@@ -357,5 +387,58 @@ describe("Canvas workbench state persistence", () => {
     expect(
       await store.getState().saveCanvasFile(roPath, roEntry.document),
     ).toBe(false);
+  });
+
+  test("exports canvas formats through the bridge with source preservation and bridge errors", async () => {
+    const files = new Map<string, MockCanvasFile>();
+    const callLog: string[] = [];
+    const { store } = makeStoreWithBridge(files, callLog);
+    await store
+      .getState()
+      .createNewCanvas("Export Board", undefined, undefined);
+    const sourcePath = "/vault/Export Board.kvcanvas";
+    const sourceBefore = files.get(sourcePath)!.content;
+    const result = await store.getState().exportCanvas({
+      fileName: "Export Board.md",
+      format: "markdown",
+      content: "# Export Board\n",
+      encoding: "utf8",
+      sourcePath,
+    });
+    expect(result.ok).toBe(true);
+    expect(result.filePath).toBe("/vault/Export Board.md");
+    expect(result.renamed).toBe(false);
+    expect(files.get("/vault/Export Board.md")?.content).toBe(
+      "# Export Board\n",
+    );
+    expect(files.get(sourcePath)?.content).toBe(sourceBefore);
+    expect(callLog.join("\n")).toContain("export:markdown:Export Board.md");
+
+    const collision = await store.getState().exportCanvas({
+      fileName: "Export Board.md",
+      format: "markdown",
+      content: "# Second\n",
+      encoding: "utf8",
+    });
+    expect(collision.ok).toBe(true);
+    expect(collision.renamed).toBe(true);
+    expect(collision.filePath).toBe("/vault/Export Board 1.md");
+
+    const noBridgeStore = createWorkbenchStore(
+      { isFirstLaunch: false, locale: "en" },
+      { getBridge: () => ({}) },
+    );
+    noBridgeStore.setState({
+      activeVault: createQuickstartVaultManifest("Quickstart Vault", "/vault"),
+      hydrated: true,
+    });
+    const unavailable = await noBridgeStore.getState().exportCanvas({
+      fileName: "x.md",
+      format: "markdown",
+      content: "# X\n",
+      encoding: "utf8",
+    });
+    expect(unavailable.ok).toBe(false);
+    expect(unavailable.code).toBe("EXPORT_UNAVAILABLE");
   });
 });

@@ -1,4 +1,4 @@
-import type { CanvasDocument } from "@kveria/canvas/core";
+import type { CanvasDocument, CanvasExportFormat } from "@kveria/canvas/core";
 import type {
   AgentProviderConfig,
   DocMediaKind,
@@ -184,6 +184,38 @@ export interface SaveGraphViewCanvasResultUi {
   /** Whether a name collision produced a renamed copy. */
   readonly renamed?: boolean;
   /** Optional localized/sanitized error. */
+  readonly error?: string | null;
+}
+
+/** Request for exporting a Canvas document through the host bridge. */
+export interface CanvasExportSaveRequestUi {
+  /** Suggested collision-safe Vault file name including matching extension. */
+  readonly fileName: string;
+  /** Export format identifier. */
+  readonly format: CanvasExportFormat;
+  /** UTF-8 text or base64-encoded binary content. */
+  readonly content: string;
+  /** Content encoding. */
+  readonly encoding: "utf8" | "base64";
+  /** Optional source `.kvcanvas` path that must remain untouched. */
+  readonly sourcePath?: string | null;
+  /** Explicit fidelity warning strings surfaced before writing. */
+  readonly warnings?: readonly string[];
+}
+
+/** Result returned after exporting a Canvas document through the host bridge. */
+export interface CanvasExportSaveResultUi {
+  /** Whether the file was written. */
+  readonly ok: boolean;
+  /** Final Vault path when successful (possibly collision-renamed). */
+  readonly filePath?: string;
+  /** Final file name when successful. */
+  readonly fileName?: string;
+  /** Whether collision handling renamed the requested file. */
+  readonly renamed?: boolean;
+  /** Machine-readable error code when failed. */
+  readonly code?: string;
+  /** Localized or sanitized error message when failed. */
   readonly error?: string | null;
 }
 
@@ -1382,6 +1414,40 @@ export interface KveriaRendererBridge {
     readonly globWarning?: string;
     readonly fellBackToDefault?: boolean;
     readonly fallbackReason?: VaultTargetFallbackReasonUi;
+  }>;
+  readonly exportCanvas?: (request: {
+    readonly vaultId?: string;
+    readonly format: CanvasExportFormat;
+    readonly fileName: string;
+    readonly content: string;
+    readonly encoding: "utf8" | "base64";
+    readonly sourcePath?: string;
+    readonly activePath?: string;
+    readonly viewKind?: VaultCreationViewKindUi;
+    readonly placement?: VaultNewFilePlacement;
+    readonly overwrite?: boolean;
+    readonly autoRenameOnCollision?: boolean;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly filePath: string;
+    readonly sourceRefId: string;
+    readonly relativePath: string;
+    readonly fileName: string;
+    readonly format: CanvasExportFormat;
+    readonly byteSize: number;
+    readonly sha256: string;
+    readonly renamed: boolean;
+  }>;
+  readonly importCanvas?: (request: {
+    readonly vaultId?: string;
+    readonly filePath: string;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly filePath: string;
+    readonly sourceSha256: string;
+    readonly content: string;
+    readonly warnings: readonly string[];
+    readonly suggestedFileName: string;
   }>;
   readonly createNote?: (request: {
     readonly vaultId?: string;

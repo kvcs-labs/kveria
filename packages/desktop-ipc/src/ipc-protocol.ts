@@ -193,6 +193,7 @@ export type IpcErrorCode =
   | "FILE_EXISTS"
   | "FILE_TOO_LARGE"
   | "SAVE_CONFLICT"
+  | "EXPORT_TARGET_IS_SOURCE"
   | "VAULT_NOT_FOUND"
   | "VAULT_SCOPE_VIOLATION"
   | "VAULT_MANIFEST_INVALID"
@@ -715,6 +716,54 @@ export interface WorkflowCreateRequest {
 /** Response returned by `kveria:workflow:create`. */
 export interface WorkflowCreateResult {
   readonly document: WorkflowDocument;
+}
+
+/** Request payload accepted by `kveria:vault:exportCanvas`. */
+export interface VaultExportCanvasRequest {
+  readonly vaultId?: string;
+  readonly format: CanvasExportFormatIpc;
+  readonly fileName: string;
+  readonly content: string;
+  readonly encoding: "utf8" | "base64";
+  readonly sourcePath?: string;
+  readonly filePath?: string;
+  readonly parentDir?: string;
+  readonly sourceRefId?: string;
+  readonly activePath?: string;
+  readonly activeSourceRefId?: string;
+  readonly viewKind?: VaultCreationViewKind;
+  readonly placement?: VaultNewFilePlacement;
+  readonly overwrite?: boolean;
+  readonly autoRenameOnCollision?: boolean;
+}
+
+/** Response returned by `kveria:vault:exportCanvas`. */
+export interface VaultExportCanvasResult {
+  readonly vaultId: string;
+  readonly filePath: string;
+  readonly sourceRefId: string;
+  readonly relativePath: string;
+  readonly fileName: string;
+  readonly format: CanvasExportFormatIpc;
+  readonly byteSize: number;
+  readonly sha256: string;
+  readonly renamed: boolean;
+}
+
+/** Request payload accepted by `kveria:vault:importCanvas`. */
+export interface VaultImportCanvasRequest {
+  readonly vaultId?: string;
+  readonly filePath: string;
+}
+
+/** Response returned by `kveria:vault:importCanvas`. */
+export interface VaultImportCanvasResult {
+  readonly vaultId: string;
+  readonly filePath: string;
+  readonly sourceSha256: string;
+  readonly content: string;
+  readonly warnings: readonly string[];
+  readonly suggestedFileName: string;
 }
 
 /** Push event emitted on `kveria:vault:externalChange` after coalesced watcher reconciliation. */
@@ -1763,6 +1812,33 @@ export const MAX_NOTE_CONTENT_BYTES = 16 * 1024 * 1024;
 
 /** Maximum UTF-8 byte size accepted when saving or reading a `.kvcanvas` file (16 MiB). */
 export const MAX_CANVAS_CONTENT_BYTES = 16 * 1024 * 1024;
+/** Maximum binary PNG export payload accepted from the renderer (16 MiB). */
+export const MAX_CANVAS_EXPORT_BINARY_BYTES = 16 * 1024 * 1024;
+/** Maximum base64-encoded PNG export payload length. */
+export const MAX_CANVAS_EXPORT_BASE64_LENGTH =
+  Math.ceil(MAX_CANVAS_EXPORT_BINARY_BYTES / 3) * 4 + 4;
+/** Supported Canvas export format identifiers accepted by export IPC. */
+export const CANVAS_EXPORT_FORMAT_IDS = [
+  "kvcanvas",
+  "canvas",
+  "markdown",
+  "mermaid",
+  "svg",
+  "png",
+] as const;
+/** Canvas export format identifier accepted by export IPC. */
+export type CanvasExportFormatIpc = (typeof CANVAS_EXPORT_FORMAT_IDS)[number];
+/** Extension mapping for Canvas export IPC formats. */
+export const CANVAS_EXPORT_FORMAT_EXTENSIONS: Readonly<
+  Record<CanvasExportFormatIpc, string>
+> = {
+  kvcanvas: ".kvcanvas",
+  canvas: ".canvas",
+  markdown: ".md",
+  mermaid: ".mmd",
+  svg: ".svg",
+  png: ".png",
+};
 
 /** Maximum UTF-8 byte size accepted when saving or reading a `.kvflow` file (4 MiB). */
 export const MAX_WORKFLOW_CONTENT_BYTES = WORKFLOW_LIMITS.maxFileBytes;
@@ -4803,6 +4879,241 @@ export function validateVaultCreateCanvasRequest(
     ...(content !== undefined ? { content } : {}),
     ...(overwrite !== undefined ? { overwrite } : {}),
     ...(autoRenameOnCollision !== undefined ? { autoRenameOnCollision } : {}),
+  };
+}
+
+/**
+ * Validates an export canvas path against the expected format extension.
+ *
+ * @param filePath Candidate absolute path.
+ * @param expectedExtension Expected extension including dot.
+ * @param channel Originating IPC channel.
+ */
+function assertCanvasExportPath(
+  filePath: string,
+  expectedExtension: string,
+  channel: string,
+): void {
+  if (!isAbsolute(filePath) || hasParentTraversalSegment(filePath)) {
+    throw new IpcProtocolError(
+      "VAULT_SCOPE_VIOLATION",
+      `Canvas export path must be an absolute path without '..' traversal: "${filePath}".`,
+      channel,
+    );
+  }
+  if (!filePath.toLowerCase().endsWith(expectedExtension.toLowerCase())) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Canvas export path must end with "${expectedExtension}": "${filePath}".`,
+      channel,
+    );
+  }
+}
+
+/**
+ * Validates payload for `kveria:vault:exportCanvas`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated export request.
+ * @throws {IpcProtocolError} If format, content, encoding, size, or paths are invalid.
+ */
+export function validateVaultExportCanvasRequest(
+  payload: unknown,
+): VaultExportCanvasRequest {
+  const channel = IPC_CHANNELS.vaultExportCanvas;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const formatRaw = requireNonEmptyString(record, "format", channel);
+  if (!(CANVAS_EXPORT_FORMAT_IDS as readonly string[]).includes(formatRaw)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Unsupported canvas export format: "${formatRaw}".`,
+      channel,
+    );
+  }
+  const format = formatRaw as CanvasExportFormatIpc;
+  const extension = CANVAS_EXPORT_FORMAT_EXTENSIONS[format];
+  const encodingRaw = requireNonEmptyString(record, "encoding", channel);
+  if (encodingRaw !== "utf8" && encodingRaw !== "base64") {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Unsupported export encoding: "${encodingRaw}".`,
+      channel,
+    );
+  }
+  const encoding = encodingRaw as "utf8" | "base64";
+  if (format === "png" && encoding !== "base64") {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "PNG export content must use base64 encoding.",
+      channel,
+    );
+  }
+  if (format !== "png" && encoding !== "utf8") {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Export format "${format}" must use utf8 encoding.`,
+      channel,
+    );
+  }
+  const rawContent = record.content;
+  if (typeof rawContent !== "string") {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "content must be a string.",
+      channel,
+    );
+  }
+  const content = rawContent;
+  if (content.length === 0) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "Export content must not be empty.",
+      channel,
+    );
+  }
+  if (encoding === "base64") {
+    if (
+      content.length > MAX_CANVAS_EXPORT_BASE64_LENGTH ||
+      content.length % 4 !== 0 ||
+      !STRICT_BASE64_RE.test(content)
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "Base64 export content is invalid or exceeds size limits.",
+        channel,
+      );
+    }
+    const decoded = Buffer.from(content, "base64");
+    if (
+      decoded.byteLength === 0 ||
+      decoded.byteLength > MAX_CANVAS_EXPORT_BINARY_BYTES
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Binary export content exceeds ${MAX_CANVAS_EXPORT_BINARY_BYTES} bytes or is empty.`,
+        channel,
+      );
+    }
+  } else {
+    assertNoControlOrNul(content, "content", channel, "multiline");
+    if (Buffer.byteLength(content, "utf8") > MAX_CANVAS_CONTENT_BYTES) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Export content exceeds ${MAX_CANVAS_CONTENT_BYTES} bytes.`,
+        channel,
+      );
+    }
+  }
+  let fileName = requireNonEmptyString(record, "fileName", channel);
+  const lower = fileName.toLowerCase();
+  fileName = validateSafeSingleSegmentName(fileName, "fileName", channel);
+  if (!lower.endsWith(extension)) {
+    fileName = `${fileName}${extension}`;
+  }
+  if (fileName.length > 200) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "fileName must not exceed 200 characters.",
+      channel,
+    );
+  }
+  const sourcePath = optionalConfinedAbsolutePath(
+    record,
+    "sourcePath",
+    channel,
+  );
+  if (
+    sourcePath !== undefined &&
+    !sourcePath.toLowerCase().endsWith(".kvcanvas")
+  ) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "sourcePath must reference a .kvcanvas file.",
+      channel,
+    );
+  }
+  const filePath = optionalConfinedAbsolutePath(record, "filePath", channel);
+  if (filePath !== undefined) {
+    assertCanvasExportPath(filePath, extension, channel);
+  }
+  const parentDir = optionalConfinedAbsolutePath(record, "parentDir", channel);
+  const sourceRefId =
+    record.sourceRefId !== undefined
+      ? requireSourceRefId(record, "sourceRefId", channel)
+      : undefined;
+  const activePath = optionalConfinedAbsolutePath(
+    record,
+    "activePath",
+    channel,
+  );
+  const activeSourceRefId =
+    record.activeSourceRefId !== undefined
+      ? requireSourceRefId(record, "activeSourceRefId", channel)
+      : undefined;
+  const viewKind = optionalCreationViewKind(record, channel);
+  const placement = optionalVaultPlacement(record, "placement", channel);
+  const overwrite = optionalBoolean(record, "overwrite", channel);
+  const autoRenameOnCollision = optionalBoolean(
+    record,
+    "autoRenameOnCollision",
+    channel,
+  );
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    format,
+    fileName,
+    content,
+    encoding,
+    ...(sourcePath !== undefined ? { sourcePath } : {}),
+    ...(filePath !== undefined ? { filePath } : {}),
+    ...(parentDir !== undefined ? { parentDir } : {}),
+    ...(sourceRefId !== undefined ? { sourceRefId } : {}),
+    ...(activePath !== undefined ? { activePath } : {}),
+    ...(activeSourceRefId !== undefined ? { activeSourceRefId } : {}),
+    ...(viewKind !== undefined ? { viewKind } : {}),
+    ...(placement !== undefined ? { placement } : {}),
+    ...(overwrite !== undefined ? { overwrite } : {}),
+    ...(autoRenameOnCollision !== undefined ? { autoRenameOnCollision } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:importCanvas`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated import request.
+ */
+export function validateVaultImportCanvasRequest(
+  payload: unknown,
+): VaultImportCanvasRequest {
+  const channel = IPC_CHANNELS.vaultImportCanvas;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const filePath = requireNonEmptyString(record, "filePath", channel);
+  if (!isAbsolute(filePath) || hasParentTraversalSegment(filePath)) {
+    throw new IpcProtocolError(
+      "VAULT_SCOPE_VIOLATION",
+      `Canvas import path must be an absolute path without '..' traversal: "${filePath}".`,
+      channel,
+    );
+  }
+  if (!filePath.toLowerCase().endsWith(".canvas")) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Canvas import path must end with ".canvas": "${filePath}".`,
+      channel,
+    );
+  }
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    filePath,
   };
 }
 

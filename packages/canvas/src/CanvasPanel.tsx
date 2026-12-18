@@ -90,6 +90,13 @@ import type {
   CanvasToolMode,
 } from "./types.ts";
 import { isSafeRelativeVaultPath } from "./validation.ts";
+import { importJsonCanvasDocument } from "./export-json-canvas.ts";
+import {
+  CanvasExportDialog,
+  type CanvasExportSelectionInput,
+  type CanvasPanelExportRequest,
+  type CanvasPanelExportResponse,
+} from "./CanvasExportDialog.tsx";
 
 /** External conflict snapshot displayed by the Canvas conflict banner. */
 export interface CanvasPanelConflictState {
@@ -102,6 +109,24 @@ export interface CanvasPanelConflictState {
 
 /** Status of the canvas document backing a Canvas Panel instance. */
 export type CanvasPanelStatus = "loading" | "ready" | "error" | "unsupported";
+
+/** Import request emitted after parsing a user-selected `.canvas` file. */
+export interface CanvasPanelImportRequest {
+  /** Validated imported document. */
+  readonly document: CanvasDocument;
+  /** Original `.canvas` file name. */
+  readonly fileName: string;
+  /** Explicit import warnings. */
+  readonly warnings: readonly string[];
+}
+
+/** Host response returned after creating a new `.kvcanvas` from import. */
+export interface CanvasPanelImportResponse {
+  readonly ok: boolean;
+  readonly fileName?: string;
+  readonly error?: string | null;
+  readonly code?: string;
+}
 
 /** Props accepted by the portable hybrid Canvas Panel component. */
 export interface CanvasPanelProps {
@@ -164,6 +189,18 @@ export interface CanvasPanelProps {
   readonly onlyRenderVisibleElements?: boolean;
   /** Low-zoom LOD threshold for heavy declarative/sandbox bodies. */
   readonly lodThreshold?: number;
+  /** Controlled export dialog open state (optional). */
+  readonly exportDialogOpen?: boolean;
+  /** Called when the export dialog open state changes. */
+  readonly onExportDialogOpenChange?: (open: boolean) => void;
+  /** Host save callback for export requests. */
+  readonly onExportCanvas?: (
+    request: CanvasPanelExportRequest,
+  ) => Promise<CanvasPanelExportResponse>;
+  /** Host callback creating a new canvas from an imported `.canvas` file. */
+  readonly onImportCanvas?: (
+    request: CanvasPanelImportRequest,
+  ) => Promise<CanvasPanelImportResponse>;
 }
 
 type FlowNode = Node<CanvasFlowNodeData>;
@@ -504,6 +541,10 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     resolveMediaUrl,
     onlyRenderVisibleElements = true,
     lodThreshold = 0.35,
+    exportDialogOpen: controlledExportDialogOpen,
+    onExportDialogOpenChange,
+    onExportCanvas,
+    onImportCanvas,
   } = props;
   const registry = nodeRegistry ?? getDefaultCanvasNodeRegistry();
 
@@ -539,6 +580,15 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     selectedEdgeIdsRef.current = next;
     setSelectedEdgeIdsState(next);
   }, []);
+
+  const [internalExportDialogOpen, setInternalExportDialogOpen] =
+    useState(false);
+  const [canvasFeedback, setCanvasFeedback] = useState<{
+    readonly kind: "success" | "error";
+    readonly text: string;
+    readonly details?: readonly string[];
+  } | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const [announcement, setAnnouncement] = useState("");
   const [announcer] = useState(() => new CanvasAnnouncer());
@@ -2236,6 +2286,124 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     [readOnly, runtime],
   );
 
+  const exportDialogOpen =
+    controlledExportDialogOpen ?? internalExportDialogOpen;
+  const setExportDialogOpen = (open: boolean): void => {
+    if (onExportDialogOpenChange !== undefined) {
+      onExportDialogOpenChange(open);
+    } else {
+      setInternalExportDialogOpen(open);
+    }
+  };
+
+  const handleExportRequest = async (
+    request: CanvasPanelExportRequest,
+  ): Promise<CanvasPanelExportResponse> => {
+    if (onExportCanvas === undefined) {
+      return { ok: false, code: "EXPORT_UNAVAILABLE" };
+    }
+    try {
+      const response = await onExportCanvas(request);
+      if (response.ok) {
+        const path = response.filePath ?? response.fileName ?? request.fileName;
+        const template = response.renamed
+          ? t.canvasExportRenamed
+          : t.canvasExportSuccess;
+        setCanvasFeedback({
+          kind: "success",
+          text: template.replace("{path}", path),
+        });
+      }
+      return response;
+    } catch (error: unknown) {
+      const code =
+        error !== null && typeof error === "object"
+          ? (error as { readonly code?: unknown }).code
+          : undefined;
+      return {
+        ok: false,
+        ...(typeof code === "string" ? { code } : {}),
+        error: t.canvasExportErrorFallback,
+      };
+    }
+  };
+
+  const handleImportFile = async (file: File): Promise<void> => {
+    if (file.size === 0) {
+      setCanvasFeedback({
+        kind: "error",
+        text: t.canvasImportErrorEmpty,
+      });
+      return;
+    }
+    if (file.size > CANVAS_LIMITS.maxFileBytes) {
+      setCanvasFeedback({
+        kind: "error",
+        text: t.canvasImportErrorTooLarge,
+      });
+      return;
+    }
+    let content: string;
+    try {
+      content = await file.text();
+    } catch {
+      setCanvasFeedback({
+        kind: "error",
+        text: t.canvasImportErrorFallback,
+      });
+      return;
+    }
+    const imported = importJsonCanvasDocument(content);
+    if (!imported.valid || imported.document === null) {
+      setCanvasFeedback({
+        kind: "error",
+        text: t.canvasImportErrorInvalid,
+      });
+      return;
+    }
+    if (onImportCanvas === undefined) {
+      setCanvasFeedback({
+        kind: "error",
+        text: t.canvasImportErrorUnavailable,
+      });
+      return;
+    }
+    try {
+      const response = await onImportCanvas({
+        document: imported.document,
+        fileName: file.name,
+        warnings: imported.warnings,
+      });
+      if (!response.ok) {
+        const mapped =
+          response.code === "FILE_TOO_LARGE"
+            ? t.canvasImportErrorTooLarge
+            : response.code === "INVALID_PAYLOAD"
+              ? t.canvasImportErrorInvalid
+              : response.error !== undefined &&
+                  response.error !== null &&
+                  response.error.length > 0
+                ? response.error
+                : t.canvasImportErrorFallback;
+        setCanvasFeedback({ kind: "error", text: mapped });
+        return;
+      }
+      setCanvasFeedback({
+        kind: "success",
+        text: t.canvasImportSuccess.replace(
+          "{name}",
+          response.fileName ?? file.name,
+        ),
+        ...(imported.warnings.length > 0 ? { details: imported.warnings } : {}),
+      });
+    } catch {
+      setCanvasFeedback({
+        kind: "error",
+        text: t.canvasImportErrorFallback,
+      });
+    }
+  };
+
   const renderStatusFallback = (): ReactNode => {
     if (status === "loading") {
       return (
@@ -2524,6 +2692,47 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
         </div>
       )}
 
+      {canvasFeedback !== null && (
+        <div
+          data-testid="kveria-canvas-feedback"
+          data-feedback-kind={canvasFeedback.kind}
+          role={canvasFeedback.kind === "error" ? "alert" : "status"}
+          className="flex flex-wrap items-start justify-between gap-2 border-b px-3 py-1.5 text-[11px]"
+          style={{
+            backgroundColor: "var(--surface-panel)",
+            borderColor: "var(--border-subtle)",
+            color:
+              canvasFeedback.kind === "error"
+                ? "var(--status-danger)"
+                : "var(--status-success)",
+          }}
+        >
+          <div className="min-w-52 flex-1">
+            <span>{canvasFeedback.text}</span>
+            {canvasFeedback.details !== undefined &&
+              canvasFeedback.details.length > 0 && (
+                <ul
+                  data-testid="kveria-canvas-feedback-details"
+                  className="mt-1 list-disc pl-4"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  {canvasFeedback.details.map((detail, index) => (
+                    <li key={`${index}:${detail}`}>{detail}</li>
+                  ))}
+                </ul>
+              )}
+          </div>
+          <button
+            type="button"
+            data-testid="kveria-canvas-feedback-dismiss"
+            onClick={() => setCanvasFeedback(null)}
+            className="kveria-btn px-2 py-0.5 text-[11px]"
+          >
+            {t.canvasConflictClose}
+          </button>
+        </div>
+      )}
+
       {/* Toolbar */}
       <div
         role="toolbar"
@@ -2770,6 +2979,39 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
             className="kveria-btn kveria-btn-primary px-2 py-0.5 text-[11px] font-semibold"
           >
             {saving ? "…" : t.canvasActionSave}
+          </button>
+          <button
+            type="button"
+            data-testid="kveria-canvas-import"
+            onClick={() => importInputRef.current?.click()}
+            className="kveria-btn px-2 py-0.5 text-[11px]"
+          >
+            {t.canvasActionImport}
+          </button>
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".canvas,application/json"
+            data-testid="kveria-canvas-import-input"
+            className="hidden"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (file !== undefined) {
+                void handleImportFile(file);
+              }
+            }}
+          />
+          <button
+            type="button"
+            data-testid="kveria-canvas-export"
+            onClick={() => {
+              setCanvasFeedback(null);
+              setExportDialogOpen(true);
+            }}
+            className="kveria-btn px-2 py-0.5 text-[11px]"
+          >
+            {t.canvasActionExport}
           </button>
         </div>
 
@@ -3383,6 +3625,23 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
           </div>
         )}
       </div>
+
+      <CanvasExportDialog
+        open={exportDialogOpen}
+        onOpenChange={setExportDialogOpen}
+        document={document}
+        locale={locale}
+        title={title ?? null}
+        selection={
+          {
+            nodeIds: [...selectedNodeIds],
+            edgeIds: [...selectedEdgeIds],
+            strokeIds: runtime.getSelectedStrokeIds(),
+          } satisfies CanvasExportSelectionInput
+        }
+        defaultTheme={theme.mode}
+        onExport={handleExportRequest}
+      />
 
       <div
         data-testid="kveria-canvas-announcer"

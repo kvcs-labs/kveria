@@ -10,3 +10,4 @@ export * from "./layers.ts";
 export * from "./test-hooks.ts";
 export * from "./nodes.tsx";
 export * from "./CanvasPanel.tsx";
+export * from "./CanvasExportDialog.tsx";

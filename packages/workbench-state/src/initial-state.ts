@@ -80,6 +80,7 @@ export function createInitialWorkbenchState(
     inspectorOpen: initial.inspectorOpen ?? true,
     commandPaletteOpen: false,
     graphSaveDialogOpen: initial.graphSaveDialogOpen ?? false,
+    canvasExportDialogOpen: initial.canvasExportDialogOpen ?? false,
     commandPaletteMode: "commands",
     vaultGrepOpen: false,
     vaultGrepQuery: "",

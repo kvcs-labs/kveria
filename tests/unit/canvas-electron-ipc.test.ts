@@ -22,6 +22,7 @@ import {
   createKveriaMainHost,
   createKveriaPreloadApi,
   IpcProtocolError,
+  MAX_CANVAS_CONTENT_BYTES,
   MAX_NOTE_CONTENT_BYTES,
   registerIpcHandlers,
   type IpcErrorCode,
@@ -542,6 +543,355 @@ describe("Canvas Vault IPC & Electron host persistence", () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
       expect(pushedEvents.length).toBeGreaterThanOrEqual(1);
       expect(externalEvents).toEqual([]);
+      host.dispose();
+    } catch (error) {
+      host.dispose();
+      throw error;
+    }
+  });
+
+  test("exports Canvas formats with confinement, collision safety, limits, source protection, and imports JSON Canvas untouched", async () => {
+    const tempDir = makeTempDir();
+    const env = makeIsolatedEnv(tempDir);
+    const host = createKveriaMainHost({
+      env,
+      nowIso: () => "2026-12-19T12:00:00.000Z",
+      watcherOptions: { enabled: false },
+    });
+    try {
+      const { ipcMain, ipcRenderer } = createInMemoryIpcPair();
+      registerIpcHandlers(ipcMain, host);
+      const api = createKveriaPreloadApi(ipcRenderer);
+      const vaultRoot = join(tempDir, "export-vault");
+      const created = await api.createVault({
+        name: "Export Vault",
+        rootPath: vaultRoot,
+        initialNoteName: "welcome.md",
+        initialNoteContent: "# Welcome\n",
+        createdAt: "2026-12-19T12:00:00.000Z",
+      });
+      const initialCanvas = buildCanvasText({ title: "Source Canvas" });
+      const source = await api.createCanvas({
+        fileName: "source",
+        content: initialCanvas,
+        parentDir: vaultRoot,
+      });
+      const sourceBefore = readFileSync(source.filePath, "utf8");
+
+      // Markdown export writes locally with collision-safe auto-renaming.
+      const mdExport = await api.exportCanvas({
+        format: "markdown",
+        fileName: "notes-export",
+        content: "# Exported\n\nBody\n",
+        encoding: "utf8",
+        parentDir: vaultRoot,
+        sourcePath: source.filePath,
+      });
+      expect(mdExport.filePath).toBe(join(vaultRoot, "notes-export.md"));
+      expect(mdExport.fileName).toBe("notes-export.md");
+      expect(mdExport.renamed).toBe(false);
+      expect(mdExport.format).toBe("markdown");
+      expect(readFileSync(mdExport.filePath, "utf8")).toBe(
+        "# Exported\n\nBody\n",
+      );
+      expect(readFileSync(source.filePath, "utf8")).toBe(sourceBefore);
+
+      const collision = await api.exportCanvas({
+        format: "markdown",
+        fileName: "notes-export.md",
+        content: "# Second\n",
+        encoding: "utf8",
+        parentDir: vaultRoot,
+      });
+      expect(collision.renamed).toBe(true);
+      expect(collision.filePath).not.toBe(mdExport.filePath);
+      expect(readFileSync(mdExport.filePath, "utf8")).toBe(
+        "# Exported\n\nBody\n",
+      );
+      expect(readFileSync(collision.filePath, "utf8")).toBe("# Second\n");
+
+      // Extension normalization for SVG with sanitization checks.
+      const svgExport = await api.exportCanvas({
+        format: "svg",
+        fileName: "diagram",
+        content:
+          '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><title>Safe</title></svg>\n',
+        encoding: "utf8",
+        parentDir: vaultRoot,
+      });
+      expect(svgExport.filePath.endsWith("diagram.svg")).toBe(true);
+      expect(svgExport.fileName).toBe("diagram.svg");
+
+      // Lossy export must never overwrite its source canvas.
+      await expectProtocolError(
+        api.exportCanvas({
+          format: "kvcanvas",
+          fileName: "source.kvcanvas",
+          content: initialCanvas,
+          encoding: "utf8",
+          filePath: source.filePath,
+          sourcePath: source.filePath,
+          overwrite: true,
+        }),
+        "EXPORT_TARGET_IS_SOURCE",
+      );
+      expect(readFileSync(source.filePath, "utf8")).toBe(sourceBefore);
+
+      // Schema/module validation rejects unsafe or malformed payloads.
+      await expectProtocolError(
+        api.exportCanvas({
+          format: "svg",
+          fileName: "evil",
+          content: "<svg><script>alert(1)</script></svg>",
+          encoding: "utf8",
+          parentDir: vaultRoot,
+        }),
+        "INVALID_PAYLOAD",
+      );
+      await expectProtocolError(
+        api.exportCanvas({
+          format: "canvas",
+          fileName: "bad-canvas",
+          content: '{"nodes":"wrong"}',
+          encoding: "utf8",
+          parentDir: vaultRoot,
+        }),
+        "INVALID_PAYLOAD",
+      );
+      await expectProtocolError(
+        api.exportCanvas({
+          format: "kvcanvas",
+          fileName: "not-kvcanvas",
+          content: JSON.stringify({ format: "wrong", schemaVersion: 1 }),
+          encoding: "utf8",
+          parentDir: vaultRoot,
+        }),
+        "INVALID_PAYLOAD",
+      );
+      await expectProtocolError(
+        api.exportCanvas({
+          format: "png",
+          fileName: "wrong-encoding",
+          content: "not-base64",
+          encoding: "utf8",
+          parentDir: vaultRoot,
+        }),
+        "INVALID_PAYLOAD",
+      );
+      await expectProtocolError(
+        api.exportCanvas({
+          format: "png",
+          fileName: "bad-png",
+          content: Buffer.from("not a png").toString("base64"),
+          encoding: "base64",
+          parentDir: vaultRoot,
+        }),
+        "INVALID_PAYLOAD",
+      );
+      await expectProtocolError(
+        api.exportCanvas({
+          format: "markdown",
+          fileName: "too-big.md",
+          content: "a".repeat(MAX_CANVAS_CONTENT_BYTES + 1),
+          encoding: "utf8",
+          parentDir: vaultRoot,
+        }),
+        "INVALID_PAYLOAD",
+      );
+      await expectProtocolError(
+        api.exportCanvas({
+          format: "unknown" as never,
+          fileName: "bad",
+          content: "x",
+          encoding: "utf8",
+          parentDir: vaultRoot,
+        }),
+        "INVALID_PAYLOAD",
+      );
+
+      // Valid binary PNG export writes exact bytes.
+      const pngBytes = Buffer.alloc(33);
+      pngBytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+      pngBytes.set([0, 0, 0, 13], 8);
+      pngBytes.set([0x49, 0x48, 0x44, 0x52], 12);
+      pngBytes.writeUInt32BE(2, 16);
+      pngBytes.writeUInt32BE(3, 20);
+      const pngExport = await api.exportCanvas({
+        format: "png",
+        fileName: "snapshot",
+        content: pngBytes.toString("base64"),
+        encoding: "base64",
+        parentDir: vaultRoot,
+        overwrite: true,
+      });
+      expect(pngExport.filePath.endsWith("snapshot.png")).toBe(true);
+      expect(pngExport.byteSize).toBe(33);
+      expect(readFileSync(pngExport.filePath).equals(pngBytes)).toBe(true);
+
+      // Path confinement, traversal, symlink, and wrong extension rejection.
+      const outsidePath = join(tempDir, "outside.md");
+      writeFileSync(outsidePath, "keep", "utf8");
+      await expectProtocolError(
+        api.exportCanvas({
+          format: "markdown",
+          fileName: "outside.md",
+          content: "# Out\n",
+          encoding: "utf8",
+          filePath: outsidePath,
+        }),
+        "VAULT_SCOPE_VIOLATION",
+      );
+      await expectProtocolError(
+        api.exportCanvas({
+          format: "markdown",
+          fileName: "escape.md",
+          content: "# Out\n",
+          encoding: "utf8",
+          filePath: `${vaultRoot}/../outside.md`,
+        }),
+        "VAULT_SCOPE_VIOLATION",
+      );
+      symlinkSync(outsidePath, join(vaultRoot, "symlink-export.md"));
+      await expectProtocolError(
+        api.exportCanvas({
+          format: "markdown",
+          fileName: "symlink-export.md",
+          content: "# Out\n",
+          encoding: "utf8",
+          filePath: join(vaultRoot, "symlink-export.md"),
+        }),
+        "VAULT_SCOPE_VIOLATION",
+      );
+      await expectProtocolError(
+        api.exportCanvas({
+          format: "markdown",
+          fileName: "wrong.svg",
+          content: "# Out\n",
+          encoding: "utf8",
+          filePath: join(vaultRoot, "wrong.svg"),
+        }),
+        "INVALID_PAYLOAD",
+      );
+      expect(readFileSync(outsidePath, "utf8")).toBe("keep");
+
+      // Read-only SourceRef rejects export writes.
+      const roDir = join(tempDir, "ro-export-source");
+      mkdirSync(roDir, { recursive: true });
+      const currentManifest = host.store.openVaultManifest(
+        created.manifestPath,
+      ).manifest;
+      host.store.saveVaultManifest(
+        {
+          ...currentManifest,
+          sources: [
+            ...currentManifest.sources,
+            {
+              id: "ro-export",
+              label: "Read Only Export",
+              rootUri: roDir,
+              includeGlobs: ["**/*"],
+              excludeGlobs: [],
+              access: "read-only" as const,
+            },
+          ],
+        },
+        created.manifestPath,
+      );
+      await api.openVault({ vaultIdOrPath: created.manifest.id });
+      await expectProtocolError(
+        api.exportCanvas({
+          format: "markdown",
+          fileName: "blocked.md",
+          content: "# No\n",
+          encoding: "utf8",
+          parentDir: roDir,
+        }),
+        "SOURCE_READ_ONLY",
+      );
+
+      // Import JSON Canvas from a Vault file, leaving the source file untouched.
+      const importSource = JSON.stringify({
+        nodes: [
+          {
+            id: "import-note",
+            type: "text",
+            x: 5,
+            y: 10,
+            width: 220,
+            height: 100,
+            text: "Imported from .canvas",
+          },
+        ],
+        edges: [],
+      });
+      const canvasImportPath = join(vaultRoot, "import-me.canvas");
+      writeFileSync(canvasImportPath, importSource, "utf8");
+      const imported = await api.importCanvas({ filePath: canvasImportPath });
+      expect(imported.content).toContain('"format": "kveria.canvas"');
+      expect(imported.content).toContain("Imported from .canvas");
+      expect(imported.suggestedFileName).toBe("import-me.kvcanvas");
+      expect(imported.warnings).toEqual([]);
+      expect(readFileSync(canvasImportPath, "utf8")).toBe(importSource);
+      const importedCreated = await api.createCanvas({
+        fileName: imported.suggestedFileName,
+        content: imported.content,
+        parentDir: vaultRoot,
+      });
+      expect(importedCreated.relativePath).toBe("import-me.kvcanvas");
+      expect(existsSync(importedCreated.filePath)).toBe(true);
+      expect(readFileSync(canvasImportPath, "utf8")).toBe(importSource);
+
+      // Import validation and confinement.
+      const badImportPath = join(vaultRoot, "bad.canvas");
+      writeFileSync(badImportPath, '{"nodes":"wrong"}', "utf8");
+      await expectProtocolError(
+        api.importCanvas({ filePath: badImportPath }),
+        "INVALID_PAYLOAD",
+      );
+      await expectProtocolError(
+        api.importCanvas({ filePath: join(vaultRoot, "welcome.md") }),
+        "INVALID_PAYLOAD",
+      );
+      const outsideCanvas = join(tempDir, "outside.canvas");
+      writeFileSync(outsideCanvas, importSource, "utf8");
+      await expectProtocolError(
+        api.importCanvas({ filePath: outsideCanvas }),
+        "VAULT_SCOPE_VIOLATION",
+      );
+      symlinkSync(outsideCanvas, join(vaultRoot, "escape-import.canvas"));
+      await expectProtocolError(
+        api.importCanvas({ filePath: join(vaultRoot, "escape-import.canvas") }),
+        "VAULT_SCOPE_VIOLATION",
+      );
+      await expectProtocolError(
+        api.exportCanvas({
+          format: "markdown",
+          fileName: "ro.md",
+          content: "# ro\n",
+          encoding: "utf8",
+          parentDir: roDir,
+        }),
+        "SOURCE_READ_ONLY",
+      );
+
+      // Sender-origin guard wraps export and import channels.
+      const evilPair = createInMemoryIpcPair("app://evil/index.html");
+      registerIpcHandlers(evilPair.ipcMain, host);
+      const evilApi = createKveriaPreloadApi(evilPair.ipcRenderer);
+      await expectProtocolError(
+        evilApi.exportCanvas({
+          format: "markdown",
+          fileName: "evil",
+          content: "# Evil\n",
+          encoding: "utf8",
+          parentDir: vaultRoot,
+        }),
+        "CAPABILITY_DENIED",
+      );
+      await expectProtocolError(
+        evilApi.importCanvas({ filePath: canvasImportPath }),
+        "CAPABILITY_DENIED",
+      );
       host.dispose();
     } catch (error) {
       host.dispose();

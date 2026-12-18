@@ -26,6 +26,8 @@ export const IPC_CHANNELS = {
   vaultReadWorkflow: "kveria:vault:readWorkflow",
   vaultSaveWorkflow: "kveria:vault:saveWorkflow",
   vaultCreateWorkflow: "kveria:vault:createWorkflow",
+  vaultExportCanvas: "kveria:vault:exportCanvas",
+  vaultImportCanvas: "kveria:vault:importCanvas",
   vaultCreateFolder: "kveria:vault:createFolder",
   vaultSaveAttachment: "kveria:vault:saveAttachment",
   vaultFindUnusedAttachments: "kveria:vault:findUnusedAttachments",
