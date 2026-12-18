@@ -111,6 +111,7 @@ await bundleEntry(
     "react-dom",
     "@vectojs/core",
     "@vectojs/graph-layout",
+    "@kveria/canvas",
     "@kveria/canvas-surface",
     "@kveria/core",
   ],

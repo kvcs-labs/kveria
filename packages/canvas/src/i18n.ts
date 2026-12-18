@@ -91,6 +91,30 @@ export interface CanvasTranslationCatalog {
   readonly canvasMinimapLabel: string;
   readonly canvasFocusRegionLabel: string;
   readonly canvasShortcutLegend: string;
+  /** Missing graph reference node badge. */
+  readonly canvasNodeStatusMissing: string;
+  /** Stale graph reference node badge. */
+  readonly canvasNodeStatusStale: string;
+  /** Saved Canvas Graph View badge label. */
+  readonly canvasSavedGraphViewBadge: string;
+  /** Snapshot saved graph view mode label. */
+  readonly canvasSavedGraphViewSnapshot: string;
+  /** Linked saved graph view mode label. */
+  readonly canvasSavedGraphViewLinked: string;
+  /** Live materialization description for linked saved views. */
+  readonly canvasSavedGraphViewLiveMaterialized: string;
+  /** Snapshot saved view description. */
+  readonly canvasSavedGraphViewSnapshotDescription: string;
+  /** Linked saved view description. */
+  readonly canvasSavedGraphViewLinkedDescription: string;
+  /** Missing reference count format. */
+  readonly canvasSavedGraphViewMissingFormat: string;
+  /** Stale reference count format. */
+  readonly canvasSavedGraphViewStaleFormat: string;
+  /** Unsupported saved graph view metadata warning. */
+  readonly canvasSavedGraphViewUnsupported: string;
+  /** Refresh linked saved graph view button label. */
+  readonly canvasSavedGraphViewRefresh: string;
 }
 
 const EN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
@@ -190,6 +214,22 @@ const EN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasFocusRegionLabel: "Canvas workspace",
   canvasShortcutLegend:
     "V Select · H Pan · P Pen · Y Highlighter · E Eraser · L Lasso · Esc Select · Space Pan · Ctrl/Cmd+Z Undo · Ctrl/Cmd+S Save",
+  canvasNodeStatusMissing: "Missing reference",
+  canvasNodeStatusStale: "Stale reference",
+  canvasSavedGraphViewBadge: "Saved Canvas View",
+  canvasSavedGraphViewSnapshot: "Snapshot",
+  canvasSavedGraphViewLinked: "Linked view",
+  canvasSavedGraphViewLiveMaterialized:
+    "Materialized live from the active Vault Graph",
+  canvasSavedGraphViewSnapshotDescription:
+    "Independent snapshot copy of the saved graph subgraph.",
+  canvasSavedGraphViewLinkedDescription:
+    "Live-linked binding to the active Vault Graph; saved metadata and pins are preserved.",
+  canvasSavedGraphViewMissingFormat: "{count} missing",
+  canvasSavedGraphViewStaleFormat: "{count} stale",
+  canvasSavedGraphViewUnsupported:
+    "Saved graph view metadata uses an unsupported schema version and is preserved read-only.",
+  canvasSavedGraphViewRefresh: "Refresh from Vault Graph",
 };
 
 const ZH_CN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
@@ -287,6 +327,21 @@ const ZH_CN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasFocusRegionLabel: "画布工作区",
   canvasShortcutLegend:
     "V 选择 · H 平移 · P 钢笔 · Y 荧光笔 · E 橡皮擦 · L 套索 · Esc 选择 · 空格 平移 · Ctrl/Cmd+Z 撤销 · Ctrl/Cmd+S 保存",
+  canvasNodeStatusMissing: "引用缺失",
+  canvasNodeStatusStale: "引用已过期",
+  canvasSavedGraphViewBadge: "已保存画布视图",
+  canvasSavedGraphViewSnapshot: "快照",
+  canvasSavedGraphViewLinked: "链接视图",
+  canvasSavedGraphViewLiveMaterialized: "已从当前 Vault 图谱实时生成",
+  canvasSavedGraphViewSnapshotDescription:
+    "独立快照副本，不受后续 Vault 变更影响。",
+  canvasSavedGraphViewLinkedDescription:
+    "实时链接当前 Vault 图谱，并保留已保存的元数据与固定位置。",
+  canvasSavedGraphViewMissingFormat: "{count} 个缺失",
+  canvasSavedGraphViewStaleFormat: "{count} 个过期",
+  canvasSavedGraphViewUnsupported:
+    "已保存图谱视图元数据架构版本不受支持，仅以只读方式保留。",
+  canvasSavedGraphViewRefresh: "从 Vault 图谱刷新",
 };
 
 const CANVAS_I18N_DICTIONARY: Readonly<

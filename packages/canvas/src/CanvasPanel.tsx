@@ -38,11 +38,13 @@ import {
 import {
   CANVAS_LIMITS,
   CANVAS_DEFAULT_LAYER_IDS,
+  CANVAS_VAULT_GRAPH_STATUS_EXTENSION_KEY,
   createCanvasEdge,
   createCanvasLocalId,
   createCanvasNode,
   type CanvasCommand,
 } from "./core.ts";
+import { decodeCanvasSavedGraphViewMetadata } from "./graph-view.ts";
 import {
   getCanvasTranslations,
   type CanvasTranslationCatalog,
@@ -145,6 +147,8 @@ export interface CanvasPanelProps {
     reference: CanvasResourceRef,
     node: CanvasNode,
   ) => void;
+  /** Refreshes a linked saved graph view live from the active Vault Graph. */
+  readonly onRefreshSavedGraphView?: () => void | Promise<void>;
 }
 
 type FlowNode = Node<CanvasFlowNodeData>;
@@ -233,7 +237,81 @@ function canvasNodeLabels(t: CanvasTranslationCatalog): CanvasNodeLabels {
     canvasNodeReferenceUnsupported: t.canvasNodeReferenceUnsupported,
     canvasNodeUnknownType: t.canvasNodeUnknownType,
     canvasNodeUnknownHint: t.canvasNodeUnknownHint,
+    canvasNodeStatusMissing: t.canvasNodeStatusMissing,
+    canvasNodeStatusStale: t.canvasNodeStatusStale,
   };
+}
+
+function readGraphViewStatusMarker(value: unknown): "missing" | "stale" | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const status = (value as Record<string, unknown>).status;
+  return status === "missing" || status === "stale" ? status : null;
+}
+
+function collectSavedGraphViewStatusCounts(document: CanvasDocument): {
+  readonly missing: number;
+  readonly stale: number;
+  readonly labels: readonly string[];
+} {
+  let missing = 0;
+  let stale = 0;
+  const labels: string[] = [];
+  const seenNames = new Set<string>();
+  const remember = (name: string): void => {
+    if (name.length === 0 || seenNames.has(name) || labels.length >= 5) {
+      return;
+    }
+    seenNames.add(name);
+    labels.push(name);
+  };
+  for (const node of document.nodes) {
+    const status = readGraphViewStatusMarker({
+      status: node.data.graphStatus,
+    });
+    if (status === null) {
+      continue;
+    }
+    if (status === "missing") {
+      missing += 1;
+    } else {
+      stale += 1;
+    }
+    const title = node.data.title;
+    remember(
+      typeof title === "string" && title.length > 0
+        ? title
+        : node.type === "group"
+          ? String(node.data.title ?? node.id)
+          : node.id,
+    );
+  }
+  for (const edge of document.edges) {
+    const status = readGraphViewStatusMarker(
+      edge.extensions?.[CANVAS_VAULT_GRAPH_STATUS_EXTENSION_KEY],
+    );
+    if (status === null) {
+      continue;
+    }
+    if (status === "missing") {
+      missing += 1;
+    } else {
+      stale += 1;
+    }
+    const marker = edge.extensions?.[CANVAS_VAULT_GRAPH_STATUS_EXTENSION_KEY];
+    if (
+      typeof marker === "object" &&
+      marker !== null &&
+      !Array.isArray(marker)
+    ) {
+      const label = (marker as Record<string, unknown>).edgeKey;
+      if (typeof label === "string") {
+        remember(label);
+      }
+    }
+  }
+  return { missing, stale, labels };
 }
 
 function buildFlowNodes(
@@ -362,6 +440,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     onSaveDeletedBack,
     onDismissConflict,
     onOpenResource,
+    onRefreshSavedGraphView,
   } = props;
 
   const t = getCanvasTranslations(locale);
@@ -534,6 +613,14 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
   const layers = useMemo(() => createCanvasLayers(runtime), [runtime]);
 
   const document = runtime.getDocument();
+  const savedGraphView = useMemo(
+    () => decodeCanvasSavedGraphViewMetadata(document),
+    [document],
+  );
+  const savedGraphViewStatusCounts = useMemo(
+    () => collectSavedGraphViewStatusCounts(document),
+    [document],
+  );
   const selectedStrokeIds = runtime.getSelectedStrokeIds();
   const activeLayerId = runtime.getActiveLayerId();
   const selectedStrokeSet = useMemo(
@@ -2111,10 +2198,121 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       data-canvas-active-layer={activeLayerId}
       data-canvas-dirty={dirty ? "true" : "false"}
       data-canvas-readonly={readOnly ? "true" : "false"}
+      data-saved-graph-view-mode={
+        savedGraphView.status === "valid"
+          ? savedGraphView.metadata.mode
+          : savedGraphView.status === "unsupported"
+            ? "unsupported"
+            : undefined
+      }
       data-canvas-zoom={String(viewportValue.zoom)}
       aria-label={title ?? t.canvasPanelLabel}
       className="flex h-full min-h-64 flex-1 flex-col overflow-hidden text-xs"
     >
+      {savedGraphView.status === "valid" && (
+        <div
+          data-testid="kveria-canvas-saved-graphview-banner"
+          data-saved-graph-view-mode={savedGraphView.metadata.mode}
+          data-saved-graph-view-status-count={
+            savedGraphViewStatusCounts.missing +
+            savedGraphViewStatusCounts.stale
+          }
+          role="status"
+          className="flex flex-wrap items-center gap-2 border-b px-3 py-1.5 text-[11px]"
+          style={{
+            backgroundColor: "var(--surface-elevated)",
+            borderColor: "var(--border-subtle)",
+            color: "var(--text-primary)",
+          }}
+        >
+          <span
+            data-testid="kveria-canvas-saved-graphview-badge"
+            className="rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide"
+            style={{
+              borderColor: "var(--accent-primary)",
+              color: "var(--accent-primary)",
+            }}
+          >
+            {t.canvasSavedGraphViewBadge}
+          </span>
+          <span
+            data-testid="kveria-canvas-saved-graphview-mode"
+            className="rounded-full border px-2 py-0.5 text-[10px] font-semibold"
+            style={{
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-primary)",
+            }}
+          >
+            {savedGraphView.metadata.mode === "linked"
+              ? t.canvasSavedGraphViewLinked
+              : t.canvasSavedGraphViewSnapshot}
+          </span>
+          <span
+            data-testid="kveria-canvas-saved-graphview-description"
+            style={{ color: "var(--text-muted)" }}
+          >
+            {savedGraphView.metadata.mode === "linked"
+              ? `${t.canvasSavedGraphViewLinkedDescription} · ${t.canvasSavedGraphViewLiveMaterialized}`
+              : t.canvasSavedGraphViewSnapshotDescription}
+          </span>
+          {savedGraphView.metadata.mode === "linked" &&
+            onRefreshSavedGraphView !== undefined && (
+              <button
+                type="button"
+                data-testid="kveria-canvas-saved-graphview-refresh"
+                onClick={() => {
+                  void onRefreshSavedGraphView();
+                }}
+                className="kveria-btn ml-auto px-2 py-0.5 text-[11px] font-medium"
+              >
+                {t.canvasSavedGraphViewRefresh}
+              </button>
+            )}
+          {(savedGraphViewStatusCounts.missing > 0 ||
+            savedGraphViewStatusCounts.stale > 0) && (
+            <div
+              role="alert"
+              data-testid="kveria-canvas-saved-graphview-stale-summary"
+              className="basis-full text-[11px] font-medium"
+              style={{ color: "var(--status-warning)" }}
+            >
+              {[
+                savedGraphViewStatusCounts.missing > 0
+                  ? t.canvasSavedGraphViewMissingFormat.replace(
+                      "{count}",
+                      String(savedGraphViewStatusCounts.missing),
+                    )
+                  : null,
+                savedGraphViewStatusCounts.stale > 0
+                  ? t.canvasSavedGraphViewStaleFormat.replace(
+                      "{count}",
+                      String(savedGraphViewStatusCounts.stale),
+                    )
+                  : null,
+              ]
+                .filter((part): part is string => part !== null)
+                .join(" · ")}
+              {savedGraphViewStatusCounts.labels.length > 0
+                ? ` — ${savedGraphViewStatusCounts.labels.join(", ")}`
+                : ""}
+            </div>
+          )}
+        </div>
+      )}
+      {savedGraphView.status === "unsupported" && (
+        <div
+          data-testid="kveria-canvas-saved-graphview-unsupported"
+          role="alert"
+          className="border-b px-3 py-1.5 text-[11px]"
+          style={{
+            backgroundColor: "var(--surface-elevated)",
+            borderColor: "var(--border-subtle)",
+            color: "var(--status-warning)",
+          }}
+        >
+          {t.canvasSavedGraphViewUnsupported}
+        </div>
+      )}
       {readOnly && (
         <div
           data-testid="kveria-canvas-readonly-banner"

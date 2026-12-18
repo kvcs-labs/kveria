@@ -32,6 +32,15 @@ import type {
   CanvasVisualAnchorRef,
 } from "./types.ts";
 import { CanvasDocumentError } from "./types.ts";
+import {
+  CANVAS_VAULT_GRAPH_VIEW_EXTENSION_KEY,
+  isPlainGraphViewRecord,
+} from "./graph-view.ts";
+import type {
+  CanvasSavedGraphViewMetadata,
+  CanvasSavedGraphViewOverride,
+  CanvasSavedGraphViewPosition,
+} from "./graph-view.ts";
 
 type AnyRecord = Record<string, unknown>;
 
@@ -1716,6 +1725,430 @@ function validateStroke(
   } as CanvasStroke;
 }
 
+const SAFE_VIEW_TOKEN_RE =
+  /^(?:#[0-9a-fA-F]{3,8}|[A-Za-z][A-Za-z0-9._:-]{0,63})$/;
+const SAFE_VIEW_STRING_MAX = 512;
+
+function validateViewString(
+  value: unknown,
+  path: string,
+  errors: string[],
+  maxChars = SAFE_VIEW_STRING_MAX,
+  options: {
+    readonly allowEmpty?: boolean;
+    readonly allowNewlines?: boolean;
+  } = {},
+): string | null {
+  return validateStringValue(value, path, errors, {
+    allowEmpty: options.allowEmpty === true,
+    allowNewlines: options.allowNewlines === true,
+    maxChars,
+  });
+}
+
+function validateViewNullableId(
+  value: unknown,
+  path: string,
+  errors: string[],
+  options: { readonly allowNull?: boolean } = {},
+): string | null | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (value === null) {
+    if (options.allowNull === true) {
+      return null;
+    }
+    addError(errors, path, "must not be null.");
+    return undefined;
+  }
+  const validated = validateViewString(value, path, errors, 128);
+  return validated ?? undefined;
+}
+
+function validateSavedGraphViewQuery(
+  raw: unknown,
+  path: string,
+  errors: string[],
+): void {
+  if (!isPlainGraphViewRecord(raw)) {
+    addError(errors, path, "must be an object.");
+    return;
+  }
+  if (
+    raw.layerMode !== "l0_only" &&
+    raw.layerMode !== "l1_only" &&
+    raw.layerMode !== "l0_l1"
+  ) {
+    addError(errors, `${path}.layerMode`, "must be l0_only, l1_only or l0_l1.");
+  }
+  if (raw.focusNodeId !== null) {
+    if (raw.focusNodeId === undefined) {
+      addError(errors, `${path}.focusNodeId`, "is required (string or null).");
+    } else {
+      validateViewString(raw.focusNodeId, `${path}.focusNodeId`, errors);
+    }
+  }
+  validateFiniteNumber(raw.depth, `${path}.depth`, errors, {
+    min: 0,
+    max: 64,
+    integer: true,
+  });
+  if (typeof raw.includeInvalidated !== "boolean") {
+    addError(errors, `${path}.includeInvalidated`, "must be a boolean.");
+  }
+  if (raw.asOfCommitSeq !== undefined) {
+    validateFiniteNumber(raw.asOfCommitSeq, `${path}.asOfCommitSeq`, errors, {
+      min: 0,
+      max: 1_000_000_000_000,
+      integer: true,
+    });
+  }
+  if (raw.asOfTimestamp !== undefined) {
+    validateViewString(raw.asOfTimestamp, `${path}.asOfTimestamp`, errors, 64);
+  }
+  if (raw.horizon !== undefined && raw.horizon !== null) {
+    validateFiniteNumber(raw.horizon, `${path}.horizon`, errors, {
+      min: 0,
+      max: 1_000_000_000_000,
+      integer: true,
+    });
+  }
+  if (raw.showOrphans !== undefined && typeof raw.showOrphans !== "boolean") {
+    addError(errors, `${path}.showOrphans`, "must be a boolean.");
+  }
+  if (raw.showTags !== undefined && typeof raw.showTags !== "boolean") {
+    addError(errors, `${path}.showTags`, "must be a boolean.");
+  }
+  if (raw.filterText !== undefined) {
+    validateViewString(raw.filterText, `${path}.filterText`, errors, 512, {
+      allowEmpty: true,
+    });
+  }
+  if (
+    raw.scopeMode !== undefined &&
+    raw.scopeMode !== "global" &&
+    raw.scopeMode !== "local"
+  ) {
+    addError(errors, `${path}.scopeMode`, "must be global or local.");
+  }
+}
+
+function validateSavedGraphViewLayout(
+  raw: unknown,
+  path: string,
+  errors: string[],
+): void {
+  if (!isPlainGraphViewRecord(raw)) {
+    addError(errors, path, "must be an object.");
+    return;
+  }
+  if (typeof raw.engine !== "string" || !SAFE_TOKEN_RE.test(raw.engine)) {
+    addError(errors, `${path}.engine`, "must be a safe layout engine token.");
+  }
+  validateFiniteNumber(raw.seed, `${path}.seed`, errors, {
+    min: -1_000_000_000,
+    max: 1_000_000_000,
+  });
+  if (!isPlainGraphViewRecord(raw.positions)) {
+    addError(errors, `${path}.positions`, "must be an object.");
+    return;
+  }
+  const keys = Object.getOwnPropertyNames(raw.positions);
+  if (keys.length > CANVAS_LIMITS.maxJsonEntries) {
+    addError(
+      errors,
+      `${path}.positions`,
+      `must not exceed ${CANVAS_LIMITS.maxJsonEntries} entries.`,
+    );
+  }
+  for (const key of keys) {
+    if (FORBIDDEN_KEYS.has(key)) {
+      addError(errors, `${path}.positions`, `contains forbidden key "${key}".`);
+      continue;
+    }
+    if (
+      key.length === 0 ||
+      key.length > 512 ||
+      /[\u0000-\u001f\u007f]/.test(key)
+    ) {
+      addError(
+        errors,
+        `${path}.positions`,
+        "contains an invalid position key.",
+      );
+      continue;
+    }
+    const pos = raw.positions[key];
+    const posPath = `${path}.positions.${key}`;
+    if (!isPlainGraphViewRecord(pos)) {
+      addError(errors, posPath, "must be an object.");
+      continue;
+    }
+    validateCoordinate(pos.x, `${posPath}.x`, errors);
+    validateCoordinate(pos.y, `${posPath}.y`, errors);
+    if (typeof pos.pinned !== "boolean") {
+      addError(errors, `${posPath}.pinned`, "must be a boolean.");
+    }
+  }
+}
+
+function validateSavedGraphViewOverrides(
+  raw: unknown,
+  path: string,
+  errors: string[],
+): void {
+  if (!isPlainGraphViewRecord(raw)) {
+    addError(errors, path, "must be an object.");
+    return;
+  }
+  const keys = Object.getOwnPropertyNames(raw);
+  if (keys.length > CANVAS_LIMITS.maxJsonEntries) {
+    addError(
+      errors,
+      path,
+      `must not exceed ${CANVAS_LIMITS.maxJsonEntries} entries.`,
+    );
+  }
+  for (const key of keys) {
+    if (FORBIDDEN_KEYS.has(key)) {
+      addError(errors, path, `contains forbidden key "${key}".`);
+      continue;
+    }
+    if (
+      key.length === 0 ||
+      key.length > 512 ||
+      /[\u0000-\u001f\u007f]/.test(key)
+    ) {
+      addError(errors, path, "contains an invalid override key.");
+      continue;
+    }
+    const override = raw[key];
+    const overridePath = `${path}.${key}`;
+    if (!isPlainGraphViewRecord(override)) {
+      addError(errors, overridePath, "must be an object.");
+      continue;
+    }
+    if (override.tint !== undefined) {
+      if (
+        typeof override.tint !== "string" ||
+        !SAFE_VIEW_TOKEN_RE.test(override.tint)
+      ) {
+        addError(
+          errors,
+          `${overridePath}.tint`,
+          "must be a safe tint token or hex color.",
+        );
+      }
+    }
+    if (override.label !== undefined) {
+      validateViewString(override.label, `${overridePath}.label`, errors, 512);
+    }
+    if (override.note !== undefined) {
+      validateViewString(
+        override.note,
+        `${overridePath}.note`,
+        errors,
+        CANVAS_LIMITS.maxTextChars,
+        {
+          allowEmpty: true,
+          allowNewlines: true,
+        },
+      );
+    }
+  }
+}
+
+function validateSavedGraphViewReferences(
+  raw: unknown,
+  path: string,
+  errors: string[],
+): void {
+  if (!Array.isArray(raw)) {
+    addError(errors, path, "must be an array.");
+    return;
+  }
+  if (raw.length > CANVAS_LIMITS.maxJsonEntries) {
+    addError(
+      errors,
+      path,
+      `must not exceed ${CANVAS_LIMITS.maxJsonEntries} entries.`,
+    );
+  }
+  for (let index = 0; index < raw.length; index += 1) {
+    const item = raw[index];
+    const itemPath = `${path}[${index}]`;
+    if (!isPlainGraphViewRecord(item)) {
+      addError(errors, itemPath, "must be an object.");
+      continue;
+    }
+    if (
+      item.kind !== "document" &&
+      item.kind !== "entity" &&
+      item.kind !== "evidence" &&
+      item.kind !== "edge" &&
+      item.kind !== "cluster"
+    ) {
+      addError(errors, `${itemPath}.kind`, "must be a valid reference kind.");
+    }
+    validateViewString(item.id, `${itemPath}.id`, errors, 512);
+    if (item.label !== undefined) {
+      validateViewString(item.label, `${itemPath}.label`, errors, 512);
+    }
+    if (
+      item.layer !== undefined &&
+      item.layer !== "L0" &&
+      item.layer !== "L1"
+    ) {
+      addError(errors, `${itemPath}.layer`, "must be L0 or L1.");
+    }
+    if (item.entityType !== undefined && item.entityType !== null) {
+      validateViewString(
+        item.entityType,
+        `${itemPath}.entityType`,
+        errors,
+        128,
+      );
+    }
+    if (
+      item.canonicalPath !== undefined &&
+      item.canonicalPath !== null &&
+      !isSafeRelativeVaultPath(item.canonicalPath)
+    ) {
+      addError(
+        errors,
+        `${itemPath}.canonicalPath`,
+        "must be a safe relative Vault path or null.",
+      );
+    }
+    if (
+      item.sourceRefId !== undefined &&
+      item.sourceRefId !== null &&
+      !isValidCanvasId(item.sourceRefId)
+    ) {
+      addError(
+        errors,
+        `${itemPath}.sourceRefId`,
+        "must be a valid SourceRef id or null.",
+      );
+    }
+    validateViewNullableId(item.docId, `${itemPath}.docId`, errors, {
+      allowNull: true,
+    });
+    validateViewNullableId(
+      item.evidenceCardId,
+      `${itemPath}.evidenceCardId`,
+      errors,
+      { allowNull: true },
+    );
+    if (item.sourceId !== undefined) {
+      validateViewString(item.sourceId, `${itemPath}.sourceId`, errors, 512);
+    }
+    if (item.targetId !== undefined) {
+      validateViewString(item.targetId, `${itemPath}.targetId`, errors, 512);
+    }
+    if (item.predicate !== undefined) {
+      validateViewString(item.predicate, `${itemPath}.predicate`, errors, 128);
+    }
+    if (item.quoteSha256 !== undefined && item.quoteSha256 !== null) {
+      if (
+        typeof item.quoteSha256 !== "string" ||
+        !SHA256_RE.test(item.quoteSha256)
+      ) {
+        addError(
+          errors,
+          `${itemPath}.quoteSha256`,
+          "must be a 64-character SHA-256 digest or null.",
+        );
+      }
+    }
+    validateViewNullableId(item.commitId, `${itemPath}.commitId`, errors, {
+      allowNull: true,
+    });
+    if (item.memberNodeIds !== undefined) {
+      if (!Array.isArray(item.memberNodeIds)) {
+        addError(errors, `${itemPath}.memberNodeIds`, "must be an array.");
+      } else if (item.memberNodeIds.length > CANVAS_LIMITS.maxJsonEntries) {
+        addError(
+          errors,
+          `${itemPath}.memberNodeIds`,
+          `must not exceed ${CANVAS_LIMITS.maxJsonEntries} entries.`,
+        );
+      } else {
+        for (
+          let memberIndex = 0;
+          memberIndex < item.memberNodeIds.length;
+          memberIndex += 1
+        ) {
+          validateViewString(
+            item.memberNodeIds[memberIndex],
+            `${itemPath}.memberNodeIds[${memberIndex}]`,
+            errors,
+            512,
+          );
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Validates schema-v1 saved Vault Graph view metadata stored under
+ * `document.extensions["kveria.vaultGraph"]`.
+ *
+ * @param raw Candidate metadata object.
+ * @param path Diagnostics path prefix.
+ * @param errors Mutable error list.
+ * @returns Normalized metadata when valid, otherwise `null`.
+ */
+export function validateCanvasSavedGraphViewMetadata(
+  raw: unknown,
+  path = "extensions.kveria.vaultGraph",
+  errors: string[] = [],
+): CanvasSavedGraphViewMetadata | null {
+  if (!isPlainGraphViewRecord(raw)) {
+    addError(errors, path, "must be a plain object.");
+    return null;
+  }
+  if (raw.schemaVersion !== 1) {
+    addError(errors, `${path}.schemaVersion`, "must equal 1.");
+  }
+  if (raw.mode !== "snapshot" && raw.mode !== "linked") {
+    addError(errors, `${path}.mode`, "must be snapshot or linked.");
+  }
+  validateSavedGraphViewQuery(raw.binding, `${path}.binding`, errors);
+  validateSavedGraphViewLayout(raw.layout, `${path}.layout`, errors);
+  if (raw.overrides !== undefined) {
+    validateSavedGraphViewOverrides(raw.overrides, `${path}.overrides`, errors);
+  }
+  if (raw.references !== undefined) {
+    validateSavedGraphViewReferences(
+      raw.references,
+      `${path}.references`,
+      errors,
+    );
+  }
+  if (raw.sourceVaultId !== undefined && raw.sourceVaultId !== null) {
+    validateViewString(raw.sourceVaultId, `${path}.sourceVaultId`, errors, 128);
+  }
+  validateViewString(raw.createdAt, `${path}.createdAt`, errors, 64);
+  if (raw.materializedAt !== undefined) {
+    validateViewString(
+      raw.materializedAt,
+      `${path}.materializedAt`,
+      errors,
+      64,
+    );
+  }
+  if (raw.generator !== undefined) {
+    validateViewString(raw.generator, `${path}.generator`, errors, 128);
+  }
+  if (errors.length > 0) {
+    return null;
+  }
+  return raw as unknown as CanvasSavedGraphViewMetadata;
+}
+
 /**
  * Strictly validates and clones a `.kvcanvas` document, preserving unknown
  * node types, unknown fields and extension bags.
@@ -2039,6 +2472,29 @@ export function validateCanvasDocument(
     errors,
     active,
   );
+  if (extensions !== undefined) {
+    const savedGraphRaw = extensions[CANVAS_VAULT_GRAPH_VIEW_EXTENSION_KEY];
+    if (isPlainGraphViewRecord(savedGraphRaw)) {
+      const savedVersion = savedGraphRaw.schemaVersion;
+      const isFuture =
+        typeof savedVersion === "number" &&
+        Number.isInteger(savedVersion) &&
+        savedVersion > 1;
+      if (!isFuture) {
+        validateCanvasSavedGraphViewMetadata(
+          savedGraphRaw,
+          `document.extensions.${CANVAS_VAULT_GRAPH_VIEW_EXTENSION_KEY}`,
+          errors,
+        );
+      }
+    } else if (savedGraphRaw !== undefined) {
+      addError(
+        errors,
+        `document.extensions.${CANVAS_VAULT_GRAPH_VIEW_EXTENSION_KEY}`,
+        "must be a plain object.",
+      );
+    }
+  }
   if (errors.length > 0) {
     return {
       valid: false,

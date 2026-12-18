@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { CanvasDocument } from "@kveria/canvas/core";
 import type {
   AccentSeedId,
   DocLocatorStatus,
@@ -563,6 +564,30 @@ export interface GraphCustomizationPickerProps {
   readonly onReset: () => void;
 }
 
+/** Request emitted by the save-graph-view dialog to persist a `.kvcanvas` view. */
+export interface SaveGraphViewRequest {
+  /** Snapshot copy or linked live-materialized mode. */
+  readonly mode: "snapshot" | "linked";
+  /** Normalized `.kvcanvas` file name inside the active Vault folder. */
+  readonly fileName: string;
+  /** Human-readable view title. */
+  readonly title: string;
+  /** Validated `.kvcanvas` document to persist. */
+  readonly document: CanvasDocument;
+}
+
+/** Result returned by the host persistence bridge for saved graph views. */
+export interface SaveGraphViewResult {
+  /** Whether the view was persisted and opened. */
+  readonly ok: boolean;
+  /** Final Vault file path (may differ after collision auto-rename). */
+  readonly filePath?: string;
+  /** Whether a collision caused the view to be saved under a renamed file. */
+  readonly renamed?: boolean;
+  /** Optional localized/sanitized error message. */
+  readonly error?: string | null;
+}
+
 /** Props accepted by `VaultGraphView`. */
 export interface VaultGraphViewProps {
   /** Active locale. */
@@ -641,4 +666,12 @@ export interface VaultGraphViewProps {
   readonly renderCustomizationPicker?: (
     props: GraphCustomizationPickerProps,
   ) => ReactNode;
+  /** Controlled visibility for the save-graph-view dialog. */
+  readonly saveDialogOpen?: boolean;
+  /** Called when the save-graph-view dialog should open or close. */
+  readonly onSaveDialogOpenChange?: (open: boolean) => void;
+  /** Persists the requested saved graph view as a validated `.kvcanvas`. */
+  readonly onSaveGraphView?: (
+    request: SaveGraphViewRequest,
+  ) => Promise<SaveGraphViewResult> | SaveGraphViewResult;
 }

@@ -11,6 +11,7 @@ import {
   Plus,
   RefreshCw,
   Rows2,
+  Save,
   Search,
   Sparkles,
   Tag,
@@ -64,6 +65,8 @@ export const IconNetwork = wrapLucideIcon(Network);
 export const IconPin = wrapLucideIcon(Pin);
 /** Plus icon. */
 export const IconPlus = wrapLucideIcon(Plus);
+/** Save icon. */
+export const IconSave = wrapLucideIcon(Save);
 /** Refresh/reheat icon. */
 export const IconRefresh = wrapLucideIcon(RefreshCw);
 /** Search icon. */

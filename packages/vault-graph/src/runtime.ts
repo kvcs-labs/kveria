@@ -251,6 +251,7 @@ export class VaultGraphRuntime {
   private readonly onDirty: ((reason: string) => void) | undefined;
   private readonly onStateChange: ((reason: string) => void) | undefined;
   private graphConfig: ResolvedGraphCanvasConfig;
+  private readonly layoutSeedValue: number;
   private built: BuiltVaultKnowledgeGraph;
   private locale: LocaleId;
   private itemCustomizations: Readonly<Record<string, VaultItemCustomization>>;
@@ -303,6 +304,11 @@ export class VaultGraphRuntime {
         : resolveGraphCanvasConfig({ user: options.graphConfig });
 
     const layoutOptions = options.layout ?? {};
+    this.layoutSeedValue =
+      layoutOptions.seed ??
+      options.seed ??
+      this.graphConfig.physics.seed ??
+      DEFAULT_GRAPH_LAYOUT_SEED;
     this.layoutEngine = new GraphLayoutEngine({
       ...resolveGraphPhysicsForceOptions(
         this.graphConfig.physics,
@@ -310,11 +316,7 @@ export class VaultGraphRuntime {
       ),
       maxSimulatedNodes: this.graphConfig.physics.maxSimulatedNodes,
       ...layoutOptions,
-      seed:
-        layoutOptions.seed ??
-        options.seed ??
-        this.graphConfig.physics.seed ??
-        DEFAULT_GRAPH_LAYOUT_SEED,
+      seed: this.layoutSeedValue,
       stepBudget:
         layoutOptions.stepBudget ??
         options.stepBudget ??
@@ -354,6 +356,11 @@ export class VaultGraphRuntime {
   /** Current graph filter controls. */
   getFilters(): GraphFilterState {
     return this.filters;
+  }
+
+  /** Deterministic layout seed bound to this runtime instance. */
+  getLayoutSeed(): number {
+    return this.layoutSeedValue;
   }
 
   /** Current resolved Graph configuration. */

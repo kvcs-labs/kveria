@@ -22,6 +22,8 @@ export type CanvasNodeLabels = Pick<
   | "canvasNodeReferenceUnsupported"
   | "canvasNodeUnknownType"
   | "canvasNodeUnknownHint"
+  | "canvasNodeStatusMissing"
+  | "canvasNodeStatusStale"
 >;
 
 /** Callbacks and metadata injected into every custom React Flow node. */
@@ -135,6 +137,45 @@ function EditableTitle({
   );
 }
 
+function readGraphStatus(node: CanvasNode): "missing" | "stale" | null {
+  const status = node.data.graphStatus;
+  return status === "missing" || status === "stale" ? status : null;
+}
+
+function GraphStatusBadge({
+  node,
+  labels,
+}: {
+  readonly node: CanvasNode;
+  readonly labels: CanvasNodeLabels;
+}): ReactNode {
+  const status = readGraphStatus(node);
+  if (status === null) {
+    return null;
+  }
+  return (
+    <span
+      data-testid={`kveria-canvas-node-status-${node.id}`}
+      data-graph-status={status}
+      className="rounded-full border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide"
+      style={{
+        borderColor:
+          status === "missing"
+            ? "var(--status-danger)"
+            : "var(--status-warning)",
+        color:
+          status === "missing"
+            ? "var(--status-danger)"
+            : "var(--status-warning)",
+      }}
+    >
+      {status === "missing"
+        ? labels.canvasNodeStatusMissing
+        : labels.canvasNodeStatusStale}
+    </span>
+  );
+}
+
 function ReferenceBody({
   node,
   data,
@@ -166,6 +207,7 @@ function ReferenceBody({
         >
           {typeTitle}
         </span>
+        <GraphStatusBadge node={node} labels={labels} />
         <EditableTitle
           value={readString(node.data, "title")}
           placeholder={labels.canvasNodeTitlePlaceholder}
@@ -286,6 +328,7 @@ function CanvasFlowNodeCard({
   }, [committedGroupTitle]);
 
   const isGroup = node.type === "group";
+  const graphStatus = readGraphStatus(node);
   const isUnknown = ![
     "note",
     "vault-note",
@@ -301,6 +344,7 @@ function CanvasFlowNodeCard({
       data-testid={`kveria-canvas-node-${id}`}
       data-node-type={node.type}
       data-node-kind={isGroup ? "group" : "card"}
+      data-graph-status={graphStatus ?? undefined}
       className={
         isGroup
           ? "kveria-canvas-node kveria-canvas-node-group flex h-full w-full flex-col rounded-xl border-2 border-dashed"
@@ -367,6 +411,7 @@ function CanvasFlowNodeCard({
               className="nodrag nowheel nopan w-full rounded border border-transparent bg-transparent px-1.5 py-1 text-xs font-semibold outline-none focus:border-current"
               style={{ color: "var(--text-primary)" }}
             />
+            <GraphStatusBadge node={node} labels={labels} />
           </div>
           <span
             className="sr-only"
@@ -388,6 +433,7 @@ function CanvasFlowNodeCard({
             >
               {labels.canvasNodeNoteTitle}
             </span>
+            <GraphStatusBadge node={node} labels={labels} />
             <EditableTitle
               value={readString(node.data, "title")}
               placeholder={labels.canvasNodeTitlePlaceholder}

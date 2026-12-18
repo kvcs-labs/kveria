@@ -14,6 +14,7 @@ export {
   buildVaultKnowledgeGraphData,
   computeDeterministic2dGraphLayout,
   computeLabelLodTier,
+  getVaultGraphTranslations,
   isValidCompleteAsOfTimestamp,
   type BuiltVaultKnowledgeGraph,
   type GraphCustomizationPickerProps,
