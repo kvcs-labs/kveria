@@ -27,6 +27,7 @@
   "devDependencies": {
     "@changesets/cli": "3.1.0",
     "@kveria/agent": "workspace:*",
+    "@kveria/canvas-surface": "workspace:*",
     "@kveria/cli": "workspace:*",
     "@kveria/core": "workspace:*",
     "@kveria/desktop-ipc": "workspace:*",
