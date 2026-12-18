@@ -22,8 +22,6 @@ import {
 import { StreamdownMathView, renderTexToSvgDataUrl } from "@kveria/editor";
 import { createWorkbenchStore } from "../../apps/desktop/src/store.ts";
 import {
-  KnowledgeGraphModel,
-  MemoryDataSource,
   VaultExplorer,
   VaultGraphView,
   buildVaultKnowledgeGraphData,
@@ -279,7 +277,7 @@ describe("Explorer Modes, Profile Avatar, Knowledge Graph, and Streamdown TeX", 
     expect(books.some((item) => item.slug.includes("book"))).toBe(true);
   });
 
-  test("4. VaultExplorer Tree/Clusters modes, @vectojs/knowledge-graph model, and 2D-only full-panel VaultGraphView work cleanly", async () => {
+  test("4. VaultExplorer Tree/Clusters modes, owned semantic graph data, and 2D-only full-panel VaultGraphView work cleanly", () => {
     const store = createWorkbenchStore({ isFirstLaunch: false, locale: "en" });
     store.getState().openQuickstartVault("$KVERIA_VAULT_PATH/quickstart");
 
@@ -357,7 +355,7 @@ describe("Explorer Modes, Profile Avatar, Knowledge Graph, and Streamdown TeX", 
     expect(clustersHtml).toContain("quickstart-note.md");
     expect(clustersHtml).toContain("kvcs-chronicles-ch1.cbz");
 
-    // @vectojs/knowledge-graph/model builds entities and facts cleanly.
+    // Owned semantic graph data build produces entities/facts without fake folder nodes.
     const built = buildVaultKnowledgeGraphData({
       locale: "en",
       nodes: store.getState().explorerSources,
@@ -366,33 +364,30 @@ describe("Explorer Modes, Profile Avatar, Knowledge Graph, and Streamdown TeX", 
       activeNotePath: notePath,
       activeDocumentText: "# Title\n\nTagged #kvcs and #grounding.",
     });
-    const source = new MemoryDataSource(built.graphData);
-    const model = new KnowledgeGraphModel({ source, lang: "en" });
-    await model.bootstrap(
-      built.graphData.entities.map((e) => e.id),
-      true,
-    );
-    expect(model.entityCount).toBeGreaterThanOrEqual(5);
-    expect(model.factCount).toBeGreaterThanOrEqual(4);
+    expect(built.graphData.entities.length).toBeGreaterThanOrEqual(5);
+    expect(built.graphData.facts.length).toBeGreaterThanOrEqual(4);
     // Zero fake OS folder or cluster nodes in the graph; folders & FileGroups live solely in clusters.
-    expect(model.listEntities().some((e) => e.type === "Folder")).toBe(false);
-    expect(model.listEntities().some((e) => e.type === "Cluster")).toBe(false);
+    expect(built.graphData.entities.some((e) => e.type === "Folder")).toBe(
+      false,
+    );
+    expect(built.graphData.entities.some((e) => e.type === "Cluster")).toBe(
+      false,
+    );
     expect(
       built.clusters.some(
         (c) =>
           c.kind === "file_group" && c.label.includes("Cross-Source Study"),
       ),
     ).toBe(true);
-    expect(model.listEntities().some((e) => e.type === "Tag")).toBe(true);
-    expect(model.listEntities().some((e) => e.type === "Evidence")).toBe(true);
-    model.dispose();
+    expect(built.graphData.entities.some((e) => e.type === "Tag")).toBe(true);
+    expect(built.graphData.entities.some((e) => e.type === "Evidence")).toBe(
+      true,
+    );
 
     const layout = computeDeterministic2dGraphLayout({
       entities: built.graphData.entities,
       facts: built.graphData.facts,
       locale: "en",
-      width: 760,
-      height: 480,
       explorerNodeIdByEntityId: built.explorerNodeIdByEntityId,
       evidenceCardIdByEntityId: built.evidenceCardIdByEntityId,
       pathByEntityId: built.pathByEntityId,
@@ -406,7 +401,7 @@ describe("Explorer Modes, Profile Avatar, Knowledge Graph, and Streamdown TeX", 
     expect(layout.positionedEdges.length).toBeGreaterThan(0);
     expect(layout.positionedClusters.length).toBeGreaterThan(0);
 
-    // 2D-only full-panel VaultGraphView renders interactive SVG nodes + cluster hulls without folder nodes or 3D toggle.
+    // 2D-only full-panel VaultGraphView renders VectoJS canvas + semantic nodes + cluster hulls without folder nodes or 3D toggle.
     const graphHtml = renderToStaticMarkup(
       createElement(VaultGraphView, {
         locale: "en",
@@ -420,7 +415,7 @@ describe("Explorer Modes, Profile Avatar, Knowledge Graph, and Streamdown TeX", 
         onSelectNode: () => undefined,
       }),
     );
-    expect(graphHtml).toContain('data-testid="kveria-vault-graph-svg"');
+    expect(graphHtml).toContain('data-testid="kveria-vault-graph-canvas"');
     expect(graphHtml).toContain('data-testid="kveria-graph-zoom-in"');
     expect(graphHtml).toContain('data-testid="kveria-graph-fit"');
     expect(graphHtml).toContain("Cross-Source Study");

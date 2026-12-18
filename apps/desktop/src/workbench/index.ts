@@ -358,19 +358,23 @@ export {
   type VaultFileOpsDialogsProps,
 } from "./VaultFileOpsDialogs.tsx";
 export {
-  KnowledgeGraphModel,
-  MemoryDataSource,
   VaultGraphView,
   buildVaultKnowledgeGraphData,
   computeDeterministic2dGraphLayout,
   computeLabelLodTier,
   isValidCompleteAsOfTimestamp,
   type BuiltVaultKnowledgeGraph,
+  type GraphCustomizationPickerProps,
+  type GraphData,
   type GraphEdgeSemanticMeta,
+  type GraphEntity,
+  type GraphEvidenceCard,
+  type GraphExplorerNode,
+  type GraphFact,
   type GraphLabelLodTier,
   type GraphNodeSemanticMeta,
   type PositionedGraphCluster,
   type PositionedGraphEdge,
   type PositionedGraphNode,
   type VaultGraphViewProps,
-} from "./VaultGraphView.tsx";
+} from "@kveria/vault-graph";

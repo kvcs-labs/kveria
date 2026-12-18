@@ -1,0 +1,23 @@
+{
+  "name": "@kveria/vault-graph",
+  "version": "0.0.1",
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "bun": "./src/index.ts",
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@kveria/canvas-surface": "workspace:*",
+    "@kveria/core": "workspace:*",
+    "@vectojs/core": "1.40.1",
+    "@vectojs/graph-layout": "0.3.0",
+    "lucide-react": "1.89.0",
+    "react": "19.3.1"
+  }
+}

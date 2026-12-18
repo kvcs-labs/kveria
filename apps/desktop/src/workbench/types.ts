@@ -1,7 +1,5 @@
 import type {
-  AccentSeedId,
   AgentProviderConfig,
-  DocLocatorStatus,
   DocMediaKind,
   ExplorerViewMode,
   FindUnusedVaultAttachmentsResult,
@@ -11,7 +9,6 @@ import type {
   ProfileAvatarConfig,
   ProfileConfig,
   ProfileEditorBehaviorConfig,
-  ProjectionCoverageTier,
   SafeAttachmentMimeType,
   SourceRef,
   SourceRefAccessMode,
@@ -31,6 +28,10 @@ import type {
   VisualAnnotationSidecar,
   WorkspaceWmConfig,
 } from "@kveria/core";
+import type {
+  GraphProjectRequest,
+  GraphProjectResponse,
+} from "@kveria/vault-graph";
 import type { K5CitationSpan } from "@kveria/editor";
 import type {
   EbookDocument,
@@ -1051,181 +1052,25 @@ export interface NoteHeadingOutlineItem {
   readonly utf16Offset: number;
 }
 
-/** Layer visibility mode for the 2D Graph Panel (`kveria:graph:project`). */
-export type GraphLayerMode = "l0_only" | "l1_only" | "l0_l1";
-
-/** Projection layer tag carried by semantic graph nodes and edges. */
-export type GraphProjectionLayer = "L0" | "L1";
-
-/** Semantic node kind in a projected Vault graph (zero physical folder nodes). */
-export type GraphProjectionNodeKind = "document" | "entity";
-
-/** Semantic edge kind in a projected Vault graph. */
-export type GraphProjectionEdgeKind =
-  "doc_link" | "citation" | "assertion" | "identity_link";
-
-/** Honest Doyle TMS status rendered on semantic graph edges. */
-export type GraphProjectionTmsStatus = "VALID" | "NEEDS_REVIEW" | "INVALIDATED";
-
-/** Cache fulfillment outcome reported by `kveria:graph:project`. */
-export type GraphProjectionCacheStatus = "hit" | "miss" | "stale" | "bypassed";
-
-/** Grounded K-5 provenance span attached to an L1 edge. */
-export interface GraphProjectionEvidence {
-  readonly docId: string | null;
-  readonly blockId: string | null;
-  readonly charStart: number | null;
-  readonly charEnd: number | null;
-  readonly quote: string | null;
-  readonly quoteSha256: string | null;
-}
-
-/** Cluster hull metadata grouping Vault documents without folder nodes. */
-export interface GraphProjectionCluster {
-  readonly clusterId: string;
-  readonly kind: "folder" | "file_group";
-  readonly label: string;
-  readonly colorToken: AccentSeedId | null;
-  readonly memberNodeIds: readonly string[];
-}
-
-/** Projected L0 document or L1 entity node consumed by `VaultGraphView`. */
-export interface GraphProjectionNode {
-  readonly id: string;
-  readonly layer: GraphProjectionLayer;
-  readonly kind: GraphProjectionNodeKind;
-  readonly label: string;
-  readonly entityType: string | null;
-  readonly docId: string | null;
-  readonly canonicalPath: string | null;
-  readonly mediaKind: DocMediaKind | null;
-  readonly docStatus: DocLocatorStatus | null;
-  readonly scopeId: string | null;
-  readonly clusterId: string | null;
-  readonly clusterIds: readonly string[];
-  readonly commitId: string | null;
-  readonly revealOrdinal: number | null;
-  readonly degree: number;
-  readonly hopDistance: number | null;
-  readonly metadata: Readonly<Record<string, unknown>>;
-}
-
-/** Projected L0 link or L1 assertion/citation edge consumed by `VaultGraphView`. */
-export interface GraphProjectionEdge {
-  readonly id: string;
-  readonly layer: GraphProjectionLayer;
-  readonly kind: GraphProjectionEdgeKind;
-  readonly sourceId: string;
-  readonly targetId: string;
-  readonly predicate: string;
-  readonly tmsStatus: GraphProjectionTmsStatus;
-  readonly epistemicStatus: string | null;
-  readonly scopeId: string | null;
-  readonly commitId: string | null;
-  readonly revealOrdinal: number | null;
-  readonly docId: string | null;
-  readonly evidence: GraphProjectionEvidence | null;
-  readonly metadata: Readonly<Record<string, unknown>>;
-}
-
-/** Aggregate node, edge, and TMS status counts for a graph projection. */
-export interface GraphProjectionCounts {
-  readonly totalNodes: number;
-  readonly totalEdges: number;
-  readonly returnedNodes: number;
-  readonly returnedEdges: number;
-  readonly l0DocumentNodes: number;
-  readonly l0LinkEdges: number;
-  readonly l1EntityNodes: number;
-  readonly l1AssertionEdges: number;
-  readonly validAssertions: number;
-  readonly needsReviewAssertions: number;
-  readonly invalidatedAssertions: number;
-  readonly hiddenInvalidatedCount: number;
-}
-
-/** Browser-safe semantic projection payload mirrored from `@kveria/storage`. */
-export interface GraphProjectionSnapshot {
-  readonly nodes: readonly GraphProjectionNode[];
-  readonly edges: readonly GraphProjectionEdge[];
-  readonly clusters: readonly GraphProjectionCluster[];
-  readonly counts: GraphProjectionCounts;
-  readonly headCommitSeq: number;
-  readonly headCommitId: string | null;
-  readonly asOfCommitSeq: number;
-  readonly asOfCommitId: string | null;
-  readonly asOfTimestamp: string | null;
-  readonly stateHash: string;
-  readonly truncated: boolean;
-  readonly degraded: boolean;
-  readonly l0Only: boolean;
-  readonly coverage: ProjectionCoverageTier;
-  readonly fromCache: boolean;
-  readonly cacheStatus: GraphProjectionCacheStatus;
-  readonly centerNodeId: string | null;
-  readonly hops: number | null;
-}
-
-/** Commit summary entry returned alongside a graph projection. */
-export interface GraphCommitSummary {
-  readonly commitSeq: number;
-  readonly commitId: string;
-  readonly revealOrdinal: number;
-  readonly stage: string;
-  readonly createdAt: string;
-}
-
-/** Interactive query controls synchronized between `VaultGraphView` and the store. */
-export interface GraphProjectionQuery {
-  readonly layerMode: GraphLayerMode;
-  readonly focusNodeId: string | null;
-  readonly depth: number;
-  readonly includeInvalidated: boolean;
-  readonly asOfCommitSeq?: number;
-  readonly asOfTimestamp?: string;
-  readonly horizon?: number | null;
-}
-
-/** Provenance jump target emitted when clicking an L1 node or assertion edge. */
-export interface GraphProvenanceTarget {
-  readonly label: string;
-  readonly docId: string | null;
-  readonly canonicalPath: string | null;
-  readonly evidence: GraphProjectionEvidence | null;
-  readonly commitId: string | null;
-  readonly tmsStatus?: GraphProjectionTmsStatus;
-  readonly predicate?: string;
-}
-
-/** Request payload accepted by `kveria:graph:project`. */
-export interface GraphProjectRequest {
-  readonly vaultId?: string;
-  readonly layerMode?: GraphLayerMode;
-  readonly focusNodeId?: string | null;
-  readonly depth?: number;
-  readonly includeInvalidated?: boolean;
-  readonly includeNeedsReview?: boolean;
-  readonly includeIdentityLinks?: boolean;
-  readonly includeGroundingEdges?: boolean;
-  readonly asOfCommitSeq?: number;
-  readonly asOfTimestamp?: string;
-  readonly horizon?: number | null;
-  readonly maxRevealOrdinal?: number | null;
-  readonly maxCharEnd?: number | null;
-  readonly scopeFilter?: string | null;
-  readonly maxNodes?: number;
-  readonly maxEdges?: number;
-  readonly autoWarmCache?: boolean;
-  readonly fileGroups?: readonly VaultFileGroup[];
-}
-
-/** Response returned by `kveria:graph:project`. */
-export interface GraphProjectResponse {
-  readonly vaultId: string;
-  readonly layerMode: GraphLayerMode;
-  readonly projection: GraphProjectionSnapshot;
-  readonly commits: readonly GraphCommitSummary[];
-}
+export type {
+  GraphCommitSummary,
+  GraphLayerMode,
+  GraphProjectRequest,
+  GraphProjectResponse,
+  GraphProjectionCacheStatus,
+  GraphProjectionCluster,
+  GraphProjectionCounts,
+  GraphProjectionEdge,
+  GraphProjectionEdgeKind,
+  GraphProjectionEvidence,
+  GraphProjectionLayer,
+  GraphProjectionNode,
+  GraphProjectionNodeKind,
+  GraphProjectionQuery,
+  GraphProjectionSnapshot,
+  GraphProjectionTmsStatus,
+  GraphProvenanceTarget,
+} from "@kveria/vault-graph";
 
 /** Coalesced filesystem action emitted by `onVaultExternalChange`. */
 export type VaultExternalChangeActionUi = "modified" | "added" | "removed";

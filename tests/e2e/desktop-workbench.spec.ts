@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 interface RecordedBridgeState {
   readonly relocations: Array<{
@@ -529,6 +529,148 @@ async function readMockLog(page: Page): Promise<RecordedBridgeState> {
     }
     return host.__kveriaMockLog;
   });
+}
+
+async function getGraphSurfaceId(graphPanel: Locator): Promise<string> {
+  const surfaceId = await graphPanel
+    .getByTestId("kveria-vault-graph-canvas")
+    .getAttribute("data-kveria-graph-surface-id");
+  if (surfaceId === null || surfaceId.length === 0) {
+    throw new Error("Expected vault graph canvas surface id.");
+  }
+  return surfaceId;
+}
+
+async function waitForGraphSettled(
+  page: Page,
+  surfaceId: string,
+): Promise<void> {
+  await page.waitForFunction(
+    (id) => {
+      const registry = (
+        window as unknown as {
+          readonly __kveriaVaultGraphTestRegistry?: {
+            readonly get?: (key: string) =>
+              | {
+                  readonly getSnapshot?: () => {
+                    readonly runtime?: {
+                      readonly layoutActive?: boolean;
+                    };
+                  };
+                }
+              | undefined;
+          };
+        }
+      ).__kveriaVaultGraphTestRegistry;
+      const snapshot = registry?.get?.(id)?.getSnapshot?.();
+      return snapshot !== undefined && snapshot.runtime?.layoutActive === false;
+    },
+    surfaceId,
+    { timeout: 10_000 },
+  );
+}
+
+async function getGraphNodeClientPoint(
+  page: Page,
+  graphPanel: Locator,
+  entityId: string,
+): Promise<{ readonly x: number; readonly y: number }> {
+  const canvas = graphPanel.getByTestId("kveria-vault-graph-canvas");
+  const box = await canvas.boundingBox();
+  if (box === null) {
+    throw new Error("Expected vault graph canvas bounding box.");
+  }
+  const surfaceId = await getGraphSurfaceId(graphPanel);
+  const point = await page.evaluate(
+    ({ id, entityId: targetId }) => {
+      const registry = (
+        window as unknown as {
+          readonly __kveriaVaultGraphTestRegistry?: {
+            readonly get?: (key: string) =>
+              | {
+                  readonly getNodeScreenPoint?: (nodeId: string) => {
+                    readonly x: number;
+                    readonly y: number;
+                    readonly radius: number;
+                  } | null;
+                }
+              | undefined;
+          };
+        }
+      ).__kveriaVaultGraphTestRegistry;
+      return registry?.get?.(id)?.getNodeScreenPoint?.(targetId) ?? null;
+    },
+    { id: surfaceId, entityId },
+  );
+  if (point === null) {
+    throw new Error(
+      `Expected visible graph node "${entityId}" in surface "${surfaceId}".`,
+    );
+  }
+  return { x: box.x + point.x, y: box.y + point.y };
+}
+
+async function getGraphSnapshot(
+  page: Page,
+  graphPanel: Locator,
+): Promise<{
+  readonly runtime: {
+    readonly layoutActive: boolean;
+    readonly nodeCount: number;
+    readonly edgeCount: number;
+    readonly clusterCount: number;
+    readonly nodes: readonly {
+      readonly id: string;
+      readonly pinned: boolean;
+    }[];
+    readonly clusters: readonly {
+      readonly clusterId: string;
+      readonly kind: string;
+    }[];
+  };
+  readonly canvas: {
+    readonly layerIds: readonly string[];
+    readonly semanticNodes: readonly { readonly id: string }[];
+  } | null;
+}> {
+  const surfaceId = await getGraphSurfaceId(graphPanel);
+  return page.evaluate((id) => {
+    const registry = (
+      window as unknown as {
+        readonly __kveriaVaultGraphTestRegistry?: {
+          readonly get?: (key: string) =>
+            | {
+                readonly getSnapshot?: () => {
+                  readonly runtime: {
+                    readonly layoutActive: boolean;
+                    readonly nodeCount: number;
+                    readonly edgeCount: number;
+                    readonly clusterCount: number;
+                    readonly nodes: readonly {
+                      readonly id: string;
+                      readonly pinned: boolean;
+                    }[];
+                    readonly clusters: readonly {
+                      readonly clusterId: string;
+                      readonly kind: string;
+                    }[];
+                  };
+                  readonly canvas: {
+                    readonly layerIds: readonly string[];
+                    readonly semanticNodes: readonly { readonly id: string }[];
+                  } | null;
+                };
+              }
+            | undefined;
+        };
+      }
+    ).__kveriaVaultGraphTestRegistry;
+    const snapshot = registry?.get?.(id)?.getSnapshot?.();
+    if (snapshot === undefined) {
+      throw new Error(`Expected vault graph hooks for surface "${id}".`);
+    }
+    return { runtime: snapshot.runtime, canvas: snapshot.canvas };
+  }, surfaceId);
 }
 
 async function completeOnboardingToQuickstart(page: Page): Promise<void> {
@@ -1977,9 +2119,26 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     await page.getByTestId("kveria-ribbon-graph").click();
     const graphPanel = page.getByTestId("kveria-vault-graph-view");
     await expect(graphPanel).toBeVisible();
-    await expect(
-      graphPanel.getByTestId("kveria-vault-graph-svg"),
-    ).toBeVisible();
+    const graphCanvas = graphPanel.getByTestId("kveria-vault-graph-canvas");
+    await expect(graphCanvas).toBeVisible();
+    await expect(graphCanvas.locator("canvas")).toHaveCount(1);
+    const graphSurfaceId = await getGraphSurfaceId(graphPanel);
+    await waitForGraphSettled(page, graphSurfaceId);
+    const initialGraphSnapshot = await getGraphSnapshot(page, graphPanel);
+    expect(initialGraphSnapshot.canvas?.layerIds).toEqual(
+      expect.arrayContaining([
+        "background",
+        "graph-clusters",
+        "graph-edges",
+        "graph-nodes",
+        "graph-labels",
+      ]),
+    );
+    expect(
+      initialGraphSnapshot.canvas?.semanticNodes.some(
+        (node) => node.id === "graph-node:item:note-quickstart-guide",
+      ),
+    ).toBe(true);
     await expect(graphPanel.getByTestId("kveria-graph-stats")).toContainText(
       "nodes",
     );
@@ -1988,31 +2147,50 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
       graphPanel.getByTestId("kveria-vault-graph-node-list"),
     ).toHaveCount(0);
 
-    // Zoom & left-drag node reposition/pin.
+    // Zoom & canvas left-drag node reposition/pin via hit-test coordinates.
     await graphPanel.getByTestId("kveria-graph-zoom-in").click();
+    await expect(
+      graphPanel.getByTestId("kveria-graph-zoom-value"),
+    ).not.toHaveText("0%");
     const guideNode = graphPanel.getByTestId(
       "kveria-graph-node-item:note-quickstart-guide",
     );
-    await expect(guideNode).toBeVisible();
-    const nodeBox = await guideNode.boundingBox();
-    expect(nodeBox).not.toBeNull();
-    if (nodeBox) {
-      const cx = nodeBox.x + nodeBox.width / 2;
-      const cy = nodeBox.y + nodeBox.height / 2;
-      await page.mouse.move(cx, cy);
-      await page.mouse.down();
-      await page.mouse.move(cx + 28, cy + 16, { steps: 4 });
-      await page.mouse.up();
-    }
+    await expect(guideNode).toHaveCount(1);
+    await waitForGraphSettled(page, graphSurfaceId);
+    const guidePoint = await getGraphNodeClientPoint(
+      page,
+      graphPanel,
+      "item:note-quickstart-guide",
+    );
+    const cx = guidePoint.x;
+    const cy = guidePoint.y;
+    await page.mouse.move(cx, cy);
+    await page.mouse.down();
+    await page.mouse.move(cx + 28, cy + 16, { steps: 4 });
+    await page.mouse.up();
     await expect(guideNode).toHaveAttribute("data-pinned", "true");
+    const draggedSnapshot = await getGraphSnapshot(page, graphPanel);
+    expect(
+      draggedSnapshot.runtime.nodes.find(
+        (node) => node.id === "item:note-quickstart-guide",
+      )?.pinned,
+    ).toBe(true);
 
-    // Zero fake OS folder nodes; folders & FileGroups are rendered as cluster hulls.
+    // Zero fake OS folder nodes; folders & FileGroups are semantic cluster hulls.
     await expect(
       graphPanel.getByTestId("kveria-graph-node-item:src-folder-notes"),
     ).toHaveCount(0);
     await expect(
       graphPanel.getByTestId("kveria-graph-cluster-group:cross-study"),
-    ).toBeVisible();
+    ).toHaveCount(1);
+    const clusterSnapshot = await getGraphSnapshot(page, graphPanel);
+    expect(
+      clusterSnapshot.runtime.clusters.some(
+        (cluster) =>
+          cluster.clusterId === "group:cross-study" &&
+          cluster.kind === "file_group",
+      ),
+    ).toBe(true);
 
     // Layer toggles, progressive-disclosure As-of panel, and Local graph toggle work smoothly.
     await expect(graphPanel.getByTestId("kveria-graph-layer-l0")).toBeVisible();
@@ -2033,7 +2211,17 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     const evidenceNode = graphPanel.getByTestId(
       "kveria-graph-node-evidence:ev-note-grounded-1",
     );
-    await evidenceNode.click({ button: "right" });
+    await expect(evidenceNode).toHaveCount(1);
+    await graphPanel.getByTestId("kveria-graph-fit").click();
+    await waitForGraphSettled(page, graphSurfaceId);
+    const evidencePoint = await getGraphNodeClientPoint(
+      page,
+      graphPanel,
+      "evidence:ev-note-grounded-1",
+    );
+    await page.mouse.click(evidencePoint.x, evidencePoint.y, {
+      button: "right",
+    });
     const evidenceCtxMenu = graphPanel.getByTestId("kveria-graph-context-menu");
     await expect(evidenceCtxMenu).toBeVisible();
     await expect(
@@ -2061,7 +2249,16 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     await expect(evidenceCtxMenu).toHaveCount(0);
 
     // Right-click note node context menu exposes all node actions.
-    await guideNode.click({ button: "right" });
+    await graphPanel.getByTestId("kveria-graph-fit").click();
+    await waitForGraphSettled(page, graphSurfaceId);
+    const guideCtxPoint = await getGraphNodeClientPoint(
+      page,
+      graphPanel,
+      "item:note-quickstart-guide",
+    );
+    await page.mouse.click(guideCtxPoint.x, guideCtxPoint.y, {
+      button: "right",
+    });
     const ctxMenu = graphPanel.getByTestId("kveria-graph-context-menu");
     await expect(ctxMenu).toBeVisible();
     await expect(
@@ -2087,17 +2284,28 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     await graphPanel.getByTestId("kveria-graph-clear-focus").click();
 
     // Left-click graph node opens target reader/note cleanly.
-    await graphPanel
-      .getByTestId("kveria-graph-node-item:media-kvcs-chronicles")
-      .click();
+    await graphPanel.getByTestId("kveria-graph-fit").click();
+    await waitForGraphSettled(page, graphSurfaceId);
+    const mediaPoint = await getGraphNodeClientPoint(
+      page,
+      graphPanel,
+      "item:media-kvcs-chronicles",
+    );
+    await page.mouse.click(mediaPoint.x, mediaPoint.y);
     await expect(
       page.getByTestId("kveria-topbar-tab-tab-reader"),
     ).toHaveAttribute("aria-selected", "true");
 
     await page.getByTestId("kveria-ribbon-graph").click();
-    await graphPanel
-      .getByTestId("kveria-graph-node-item:note-quickstart-guide")
-      .click();
+    await graphPanel.getByTestId("kveria-graph-fit").click();
+    const reopenedSurfaceId = await getGraphSurfaceId(graphPanel);
+    await waitForGraphSettled(page, reopenedSurfaceId);
+    const reopenedGuidePoint = await getGraphNodeClientPoint(
+      page,
+      graphPanel,
+      "item:note-quickstart-guide",
+    );
+    await page.mouse.click(reopenedGuidePoint.x, reopenedGuidePoint.y);
     await expect(
       page.getByTestId("kveria-topbar-tab-tab-notes"),
     ).toHaveAttribute("aria-selected", "true");

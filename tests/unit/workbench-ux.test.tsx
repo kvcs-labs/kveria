@@ -1457,7 +1457,7 @@ describe("Workbench UX (VaultExplorer, EvidenceInspector, RecoveryBar, SettingsD
     store.getState().openGraphPanel();
     const graphHtml = renderToStaticMarkup(<KveriaApp store={store} />);
     expect(graphHtml).toContain('data-testid="kveria-vault-graph-view"');
-    expect(graphHtml).toContain('data-testid="kveria-vault-graph-svg"');
+    expect(graphHtml).toContain('data-testid="kveria-vault-graph-canvas"');
     expect(graphHtml).not.toContain('data-testid="kveria-graph-mode-3d"');
   });
 
