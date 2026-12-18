@@ -53,6 +53,7 @@ const VALID_PANEL_KINDS: ReadonlySet<string> = new Set([
   "explorer",
   "notes",
   "graph",
+  "canvas",
   "reader",
   "evidence",
   "agents",
@@ -119,6 +120,9 @@ export function formatLeafTabDisplayTitle(
     normalized === "2D 知识图谱"
   ) {
     return locale === "zh-CN" ? "2D 知识图谱" : "2D Knowledge Graph";
+  }
+  if (normalized === "Canvas" || normalized === "画布") {
+    return locale === "zh-CN" ? "画布" : "Canvas";
   }
   if (
     normalized === "Reader" ||
@@ -1051,7 +1055,9 @@ export function WorkspaceCompositor({
 
         <div
           className={
-            activeTab?.kind === "graph" || activeTab?.kind === "agents"
+            activeTab?.kind === "graph" ||
+            activeTab?.kind === "agents" ||
+            activeTab?.kind === "canvas"
               ? "flex min-h-0 flex-1 flex-col overflow-hidden"
               : "min-h-0 flex-1 overflow-auto p-3"
           }
@@ -1227,7 +1233,15 @@ export function WorkspaceCompositor({
               {t.wmDockBack}
             </button>
           </div>
-          <div className="min-h-0 flex-1 overflow-auto p-3">
+          <div
+            className={
+              entry.tab.kind === "graph" ||
+              entry.tab.kind === "agents" ||
+              entry.tab.kind === "canvas"
+                ? "flex min-h-0 flex-1 flex-col overflow-hidden"
+                : "min-h-0 flex-1 overflow-auto p-3"
+            }
+          >
             {renderPanel(entry.tab, entry.id)}
           </div>
         </section>

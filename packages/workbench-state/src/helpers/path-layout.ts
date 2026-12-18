@@ -91,7 +91,10 @@ export function createPathLayoutHelpers(deps: {
     newPath: string,
     isDirectory: boolean,
   ): PanelTabItem {
-    if (tab.kind !== "notes" || tab.notePath === undefined) {
+    if (
+      (tab.kind !== "notes" && tab.kind !== "canvas") ||
+      tab.notePath === undefined
+    ) {
       return tab;
     }
     const mappedPath = rewriteRenamedPathKey(
@@ -105,7 +108,11 @@ export function createPathLayoutHelpers(deps: {
     }
     const nextTitle = mappedPath.split(/[\\/]/).pop() ?? tab.title;
     const nextKey =
-      tab.key === `note:${tab.notePath}` ? `note:${mappedPath}` : tab.key;
+      tab.key === `note:${tab.notePath}`
+        ? `note:${mappedPath}`
+        : tab.key === `canvas:${tab.notePath}`
+          ? `canvas:${mappedPath}`
+          : tab.key;
     return {
       ...tab,
       key: nextKey,
@@ -329,6 +336,17 @@ export function createPathLayoutHelpers(deps: {
         ),
       }),
     );
+    const nextCanvasDocuments: Record<
+      string,
+      WorkbenchState["canvasDocumentsByPath"][string]
+    > = {};
+    for (const [key, entry] of Object.entries(
+      prev.canvasDocumentsByPath ?? {},
+    )) {
+      if (!isPathInsideScope(key, removedPath, isDirectory)) {
+        nextCanvasDocuments[key] = entry;
+      }
+    }
     const nextLayout = pruneWorkspaceLayoutNotePaths(
       prev.workspaceLayout,
       removedPath,
@@ -346,6 +364,7 @@ export function createPathLayoutHelpers(deps: {
 
     return {
       noteBuffersByPath: nextBuffers,
+      canvasDocumentsByPath: nextCanvasDocuments,
       itemCustomizations: nextCustomizations,
       fileGroups: nextGroups,
       workspaceLayout: nextLayout,
@@ -381,6 +400,7 @@ export function createPathLayoutHelpers(deps: {
   ): Pick<
     WorkbenchState,
     | "noteBuffersByPath"
+    | "canvasDocumentsByPath"
     | "itemCustomizations"
     | "fileGroups"
     | "workspaceLayout"
@@ -426,6 +446,16 @@ export function createPathLayoutHelpers(deps: {
       newPath,
       isDirectory,
     );
+    const nextCanvasDocuments: Record<
+      string,
+      WorkbenchState["canvasDocumentsByPath"][string]
+    > = {};
+    for (const [key, entry] of Object.entries(
+      prev.canvasDocumentsByPath ?? {},
+    )) {
+      const mapped = rewriteRenamedPathKey(key, oldPath, newPath, isDirectory);
+      nextCanvasDocuments[mapped] = entry;
+    }
     const mappedJumpPath =
       prev.pendingJumpLocation !== null
         ? rewriteRenamedPathKey(
@@ -451,6 +481,7 @@ export function createPathLayoutHelpers(deps: {
           }
         : {}),
       noteBuffersByPath: nextBuffers,
+      canvasDocumentsByPath: nextCanvasDocuments,
       itemCustomizations: nextCustomizations,
       fileGroups: nextGroups,
       workspaceLayout: nextWorkspaceLayout,

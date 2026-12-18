@@ -411,7 +411,7 @@ export interface VaultScannedExplorerNode {
   readonly parentId: string | null;
   readonly name: string;
   readonly path: string;
-  readonly kind: "folder" | "note" | "media";
+  readonly kind: "folder" | "note" | "media" | "canvas";
   readonly status: "synced" | "relocated" | "missing" | "stale" | "offline";
   readonly sourceRefId: string;
   readonly access?: SourceRefAccessMode;
@@ -486,6 +486,88 @@ export interface VaultSaveNoteConflictResult {
 /** Response returned by `kveria:vault:saveNote`. */
 export type VaultSaveNoteResult =
   VaultSaveNoteSuccessResult | VaultSaveNoteConflictResult;
+
+/** Request payload accepted by `kveria:vault:readCanvas`. */
+export interface VaultReadCanvasRequest {
+  readonly vaultId?: string;
+  readonly filePath: string;
+}
+
+/** Response returned by `kveria:vault:readCanvas`. */
+export interface VaultReadCanvasResult {
+  readonly vaultId: string;
+  readonly filePath: string;
+  readonly content: string;
+  readonly byteSize: number;
+  readonly mtimeMs: number;
+  readonly sha256: string;
+  readonly readOnly: boolean;
+  readonly sourceRefId: string;
+}
+
+/** Request payload accepted by `kveria:vault:saveCanvas`. */
+export interface VaultSaveCanvasRequest {
+  readonly vaultId?: string;
+  readonly filePath: string;
+  readonly content: string;
+  readonly expectedSha256?: string;
+  readonly reconcile?: boolean;
+}
+
+/** Successful disk write response returned by `kveria:vault:saveCanvas`. */
+export interface VaultSaveCanvasSuccessResult {
+  readonly ok: true;
+  readonly conflict: false;
+  readonly vaultId: string;
+  readonly filePath: string;
+  readonly byteSize: number;
+  readonly sha256: string;
+  readonly reconciled: boolean;
+}
+
+/** Structured optimistic-concurrency conflict response returned by `kveria:vault:saveCanvas`. */
+export interface VaultSaveCanvasConflictResult {
+  readonly ok: false;
+  readonly conflict: true;
+  readonly code: "SAVE_CONFLICT";
+  readonly reason: VaultSaveNoteConflictReason;
+  readonly vaultId: string;
+  readonly filePath: string;
+  readonly currentSha256: string | null;
+  readonly diskExists: boolean;
+  readonly reconciled: false;
+}
+
+/** Response returned by `kveria:vault:saveCanvas`. */
+export type VaultSaveCanvasResult =
+  VaultSaveCanvasSuccessResult | VaultSaveCanvasConflictResult;
+
+/** Request payload accepted by `kveria:vault:createCanvas`. */
+export interface VaultCreateCanvasRequest {
+  readonly vaultId?: string;
+  readonly parentDir?: string;
+  readonly sourceRefId?: string;
+  readonly activePath?: string;
+  readonly activeSourceRefId?: string;
+  readonly viewKind?: VaultCreationViewKind;
+  readonly placement?: VaultNewFilePlacement;
+  readonly fileName: string;
+  readonly content?: string;
+  readonly overwrite?: boolean;
+  readonly autoRenameOnCollision?: boolean;
+}
+
+/** Response returned by `kveria:vault:createCanvas`. */
+export interface VaultCreateCanvasResult {
+  readonly vaultId: string;
+  readonly filePath: string;
+  readonly sourceRefId: string;
+  readonly relativePath: string;
+  readonly hiddenByGlob?: boolean;
+  readonly globWarning?: string;
+  readonly fellBackToDefault?: boolean;
+  readonly fallbackReason?: VaultTargetFallbackReason;
+}
 
 /** Push event emitted on `kveria:vault:externalChange` after coalesced watcher reconciliation. */
 export interface VaultExternalChangeEvent {
@@ -964,6 +1046,7 @@ export type PopoutPanelKind =
   | "explorer"
   | "notes"
   | "graph"
+  | "canvas"
   | "reader"
   | "evidence"
   | "agents"
@@ -1508,6 +1591,9 @@ const STRICT_BASE64_RE =
 const WINDOWS_ILLEGAL_SEGMENT_CHARS_RE = /[<>:"|?*]/;
 /** Maximum UTF-8 byte size accepted when saving or reading a Vault note (16 MiB). */
 export const MAX_NOTE_CONTENT_BYTES = 16 * 1024 * 1024;
+
+/** Maximum UTF-8 byte size accepted when saving or reading a `.kvcanvas` file (16 MiB). */
+export const MAX_CANVAS_CONTENT_BYTES = 16 * 1024 * 1024;
 
 /** Maximum raw byte size handed to a plugin file viewer before UTF-8/base64 encoding (16 MiB). */
 export const MAX_PLUGIN_VIEWER_FILE_BYTES = 16 * 1024 * 1024;
@@ -4361,6 +4447,190 @@ export function validateVaultSaveNoteRequest(
 }
 
 /**
+ * Validates a `.kvcanvas` path: absolute, no '..' traversal, `.kvcanvas` suffix.
+ *
+ * @param filePath Candidate absolute path.
+ * @param channel Originating IPC channel for error attribution.
+ */
+function assertCanvasFilePath(filePath: string, channel: string): void {
+  if (!isAbsolute(filePath) || hasParentTraversalSegment(filePath)) {
+    throw new IpcProtocolError(
+      "VAULT_SCOPE_VIOLATION",
+      `Canvas path must be an absolute path without '..' traversal: "${filePath}".`,
+      channel,
+    );
+  }
+  if (!filePath.toLowerCase().endsWith(".kvcanvas")) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Canvas path must end with ".kvcanvas": "${filePath}".`,
+      channel,
+    );
+  }
+}
+
+/**
+ * Validates payload for `kveria:vault:readCanvas`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultReadCanvasRequest`.
+ */
+export function validateVaultReadCanvasRequest(
+  payload: unknown,
+): VaultReadCanvasRequest {
+  const channel = IPC_CHANNELS.vaultReadCanvas;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const filePath = requireNonEmptyString(record, "filePath", channel);
+  assertCanvasFilePath(filePath, channel);
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    filePath,
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:saveCanvas`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultSaveCanvasRequest`.
+ */
+export function validateVaultSaveCanvasRequest(
+  payload: unknown,
+): VaultSaveCanvasRequest {
+  const channel = IPC_CHANNELS.vaultSaveCanvas;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const filePath = requireNonEmptyString(record, "filePath", channel);
+  assertCanvasFilePath(filePath, channel);
+  const content = record.content;
+  if (typeof content !== "string") {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "content must be a string.",
+      channel,
+    );
+  }
+  assertNoControlOrNul(content, "content", channel, "multiline");
+  if (Buffer.byteLength(content, "utf8") > MAX_CANVAS_CONTENT_BYTES) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Canvas content exceeds ${MAX_CANVAS_CONTENT_BYTES} bytes.`,
+      channel,
+    );
+  }
+  let expectedSha256: string | undefined;
+  if (record.expectedSha256 !== undefined) {
+    const rawHash = requireNonEmptyString(record, "expectedSha256", channel);
+    if (!SHA256_HEX_RE.test(rawHash)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "expectedSha256 must be a 64-character hexadecimal SHA-256 digest.",
+        channel,
+      );
+    }
+    expectedSha256 = rawHash.toLowerCase();
+  }
+  const reconcile = optionalBoolean(record, "reconcile", channel);
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    filePath,
+    content,
+    ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
+    ...(reconcile !== undefined ? { reconcile } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:vault:createCanvas`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `VaultCreateCanvasRequest`.
+ */
+export function validateVaultCreateCanvasRequest(
+  payload: unknown,
+): VaultCreateCanvasRequest {
+  const channel = IPC_CHANNELS.vaultCreateCanvas;
+  const record = assertPlainObject(payload, channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const parentDir = optionalConfinedAbsolutePath(record, "parentDir", channel);
+  const sourceRefId =
+    record.sourceRefId !== undefined
+      ? requireSourceRefId(record, "sourceRefId", channel)
+      : undefined;
+  const activePath = optionalConfinedAbsolutePath(
+    record,
+    "activePath",
+    channel,
+  );
+  const activeSourceRefId =
+    record.activeSourceRefId !== undefined
+      ? requireSourceRefId(record, "activeSourceRefId", channel)
+      : undefined;
+  const viewKind = optionalCreationViewKind(record, channel);
+  const placement = optionalVaultPlacement(record, "placement", channel);
+  let fileName = requireNonEmptyString(record, "fileName", channel);
+  if (!fileName.toLowerCase().endsWith(".kvcanvas")) {
+    fileName = `${fileName}.kvcanvas`;
+  }
+  fileName = validateSafeSingleSegmentName(fileName, "fileName", channel);
+  if (fileName.length > 200) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "fileName must not exceed 200 characters.",
+      channel,
+    );
+  }
+  let content: string | undefined;
+  if (record.content !== undefined) {
+    if (typeof record.content !== "string") {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "content must be a string.",
+        channel,
+      );
+    }
+    assertNoControlOrNul(record.content, "content", channel, "multiline");
+    if (Buffer.byteLength(record.content, "utf8") > MAX_CANVAS_CONTENT_BYTES) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Canvas content exceeds ${MAX_CANVAS_CONTENT_BYTES} bytes.`,
+        channel,
+      );
+    }
+    content = record.content;
+  }
+  const overwrite = optionalBoolean(record, "overwrite", channel);
+  const autoRenameOnCollision = optionalBoolean(
+    record,
+    "autoRenameOnCollision",
+    channel,
+  );
+  return {
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    ...(parentDir !== undefined ? { parentDir } : {}),
+    ...(sourceRefId !== undefined ? { sourceRefId } : {}),
+    ...(activePath !== undefined ? { activePath } : {}),
+    ...(activeSourceRefId !== undefined ? { activeSourceRefId } : {}),
+    ...(viewKind !== undefined ? { viewKind } : {}),
+    ...(placement !== undefined ? { placement } : {}),
+    fileName,
+    ...(content !== undefined ? { content } : {}),
+    ...(overwrite !== undefined ? { overwrite } : {}),
+    ...(autoRenameOnCollision !== undefined ? { autoRenameOnCollision } : {}),
+  };
+}
+
+/**
  * Validates payload for `kveria:vault:createNote`.
  *
  * @param payload Raw IPC request payload.
@@ -5085,6 +5355,7 @@ const VALID_POPOUT_PANELS: ReadonlySet<string> = new Set([
   "explorer",
   "notes",
   "graph",
+  "canvas",
   "reader",
   "evidence",
   "agents",

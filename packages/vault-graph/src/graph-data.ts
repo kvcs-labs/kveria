@@ -633,7 +633,12 @@ export function buildVaultKnowledgeGraphData(options: {
       members.add(entityId);
     }
 
-    const entityType = node.kind === "media" ? "Media" : "Note";
+    const entityType =
+      node.kind === "media"
+        ? "Media"
+        : node.kind === "canvas"
+          ? "Canvas"
+          : "Note";
     entities.push({
       id: entityId,
       type: entityType,
@@ -687,7 +692,7 @@ export function buildVaultKnowledgeGraphData(options: {
 
   const emittedDocLinks = new Set<string>();
   for (const node of lookup.leaves) {
-    if (node.kind !== "note") {
+    if (node.kind !== "note" && node.kind !== "canvas") {
       continue;
     }
     const text =

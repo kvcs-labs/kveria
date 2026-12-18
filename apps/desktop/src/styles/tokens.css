@@ -1,6 +1,8 @@
 @import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
 @source "..";
 @source "../../../../packages/canvas-surface/src";
+@source "../../../../packages/canvas/src";
 @source "../../../../packages/editor/src";
 @source "../../../../packages/reader/src";
 @source "../../../../packages/terminal/src";
@@ -2155,4 +2157,43 @@ dialog.kveria-map-folders-dialog[open] {
   background-color: var(--md-surface-container-lowest);
   box-shadow: var(--md-shadow-2);
   padding: 0.25rem;
+}
+
+/* Kveria Hybrid Canvas Panel overrides over the imported React Flow stylesheet */
+.kveria-canvas-host .react-flow__node {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: inherit;
+  color: inherit;
+}
+.kveria-canvas-host .react-flow__node.selected {
+  box-shadow: none;
+}
+.kveria-canvas-host .react-flow__handle.kveria-canvas-handle {
+  width: 10px;
+  height: 10px;
+  background: var(--surface-elevated);
+  border: 2px solid var(--accent-primary);
+}
+.kveria-canvas-host .react-flow__minimap.kveria-canvas-minimap {
+  background: var(--surface-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+}
+.kveria-canvas-host .react-flow__edge-text {
+  font-size: 10px;
+}
+.kveria-canvas-host .react-flow__attribution {
+  background: transparent;
+  font-size: 9px;
+}
+
+/* Keep the VectoJS backing canvas filling the hybrid Canvas host despite
+   inline pixel sizing written by the scene renderer. */
+.kveria-canvas-host canvas[data-kveria-canvas] {
+  width: 100% !important;
+  height: 100% !important;
 }

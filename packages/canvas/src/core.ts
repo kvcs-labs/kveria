@@ -1,0 +1,16 @@
+/**
+ * Headless, browser-safe `@kveria/canvas` core entry point.
+ *
+ * Contains zero React, DOM, Electron or Node-only imports so document
+ * validation, history, Ink outline generation, export hooks and Agent
+ * contracts can run in the browser, Bun tests, CLI and future worker contexts.
+ */
+export * from "./limits.ts";
+export * from "./types.ts";
+export * from "./validation.ts";
+export * from "./migrations.ts";
+export * from "./stroke-outline.ts";
+export * from "./ink-geometry.ts";
+export * from "./history.ts";
+export * from "./export-hooks.ts";
+export * from "./builders.ts";

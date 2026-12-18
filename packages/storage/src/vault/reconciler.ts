@@ -3335,6 +3335,7 @@ export function reconcileVault(
 
 const KNOWN_PLUGIN_MEDIA_TYPES: Readonly<Record<string, string>> = {
   ".excalidraw": "application/vnd.excalidraw+json",
+  ".kvcanvas": "application/vnd.kveria.canvas+json",
   ".xmind": "application/vnd.xmind.workbook",
   ".docx":
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",

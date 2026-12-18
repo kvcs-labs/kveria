@@ -30,3 +30,10 @@ export {
   type PositionedGraphNode,
   type VaultGraphViewProps,
 } from "@kveria/vault-graph";
+export {
+  CanvasPanel,
+  getCanvasTranslations,
+  type CanvasPanelConflictState,
+  type CanvasPanelProps,
+  type CanvasPanelStatus,
+} from "@kveria/canvas";

@@ -781,11 +781,15 @@ export function createVaultSlice(ctx: WorkbenchSliceContext): VaultSlice {
       return true;
     },
 
-    createNewFile: async (fileName, parentDir, sourceRefId, options) =>
-      await get().createNewNote(fileName, parentDir, sourceRefId, {
+    createNewFile: async (fileName, parentDir, sourceRefId, options) => {
+      if (fileName.trim().toLowerCase().endsWith(".kvcanvas")) {
+        return await get().createNewCanvas(fileName, parentDir, sourceRefId);
+      }
+      return await get().createNewNote(fileName, parentDir, sourceRefId, {
         ...options,
         genericFile: true,
-      }),
+      });
+    },
 
     createNewFolder: async (folderName, parentDir, sourceRefId, options) => {
       const state = get();

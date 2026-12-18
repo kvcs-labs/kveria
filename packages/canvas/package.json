@@ -1,0 +1,29 @@
+{
+  "name": "@kveria/canvas",
+  "version": "0.0.1",
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "bun": "./src/index.ts",
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./core": {
+      "bun": "./src/core.ts",
+      "types": "./src/core.ts",
+      "default": "./dist/core.js"
+    }
+  },
+  "dependencies": {
+    "@kveria/canvas-surface": "workspace:*",
+    "@kveria/core": "workspace:*",
+    "@vectojs/core": "1.40.1",
+    "@xyflow/react": "13.1.0",
+    "perfect-freehand": "1.2.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  }
+}

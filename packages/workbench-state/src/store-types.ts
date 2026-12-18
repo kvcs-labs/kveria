@@ -91,6 +91,7 @@ import type {
   VisualBookmark,
 } from "@kveria/reader";
 import type { L1ExtractionBatchPlan } from "@kveria/retrieval";
+import type { CanvasDocument } from "@kveria/canvas/core";
 import type { OpenPtySessionInput, PtySessionRecord } from "@kveria/terminal";
 
 /** Four explicit steps of zero-config first-launch onboarding. */
@@ -131,6 +132,43 @@ export interface NoteBufferEntry {
   readonly externalConflict?: NoteConflictState;
   readonly deletedOnDisk?: boolean;
   readonly bufferId?: string;
+}
+
+/** Conflict metadata for a `.kvcanvas` document backed by a Vault file. */
+export interface CanvasDocumentConflictUi {
+  readonly detectedAt: string;
+  readonly source: "external-change" | "save-conflict";
+  readonly diskExists: boolean;
+  readonly diskSha256: string | null;
+  readonly diskText?: string | null;
+}
+
+/** Per-path persisted/working `.kvcanvas` document state. */
+export interface CanvasDocumentEntry {
+  readonly document: CanvasDocument;
+  readonly dirty: boolean;
+  readonly saving: boolean;
+  readonly readOnly: boolean;
+  readonly status: "loading" | "ready" | "error" | "unsupported";
+  readonly error: string | null;
+  readonly lastSavedSnapshot?: string;
+  readonly lastSavedSha256?: string;
+  readonly conflict?: CanvasDocumentConflictUi;
+  readonly deletedOnDisk?: boolean;
+  readonly sourceRefId?: string;
+  readonly bufferId?: string;
+}
+
+/** Options accepted when creating a new Canvas document in the active Vault. */
+export interface CreateVaultCanvasOptions {
+  readonly content?: string;
+}
+
+/** Options accepted when opening a `.kvcanvas` file. */
+export interface OpenCanvasFileOptions {
+  readonly reload?: boolean;
+  readonly sourceRefId?: string;
+  readonly readOnly?: boolean;
 }
 
 /** Per-path queue entry coordinating serialized note saves. */
@@ -179,6 +217,7 @@ export interface WorkbenchState {
   readonly lastSavedDocumentText: string;
   readonly activeNotePath: string | null;
   readonly noteBuffersByPath: Readonly<Record<string, NoteBufferEntry>>;
+  readonly canvasDocumentsByPath: Readonly<Record<string, CanvasDocumentEntry>>;
   readonly noteDirty: boolean;
   readonly savingNote: boolean;
   readonly noteSaveNotice: string | null;
@@ -415,6 +454,35 @@ export interface WorkbenchState {
   ) => void;
   saveActiveNote: () => Promise<boolean>;
   saveNoteForPath: (notePath?: string | null) => Promise<boolean>;
+  createNewCanvas: (
+    fileName?: string,
+    parentDir?: string,
+    sourceRefId?: string,
+    options?: CreateVaultCanvasOptions,
+  ) => Promise<boolean>;
+  openCanvasFile: (
+    filePath: string,
+    options?: OpenCanvasFileOptions,
+  ) => Promise<boolean>;
+  setCanvasDocument: (filePath: string, document: CanvasDocument) => void;
+  saveCanvasFile: (
+    filePath?: string | null,
+    document?: CanvasDocument,
+  ) => Promise<boolean>;
+  reloadCanvasFile: (filePath: string) => Promise<boolean>;
+  resolveCanvasConflictReloadFromDisk: (filePath: string) => Promise<boolean>;
+  resolveCanvasConflictOverwriteDisk: (filePath: string) => Promise<boolean>;
+  resolveCanvasConflictSaveAsCopy: (filePath: string) => Promise<boolean>;
+  saveDeletedCanvasBackToDisk: (filePath: string) => Promise<boolean>;
+  dismissCanvasConflict: (filePath: string) => void;
+  openCanvasPanel: (options?: {
+    readonly filePath?: string | null;
+    readonly targetLeafId?: string;
+    readonly axis?: SplitAxis;
+  }) => Promise<void>;
+  handleCanvasExternalChange: (
+    event: VaultExternalChangeEventUi,
+  ) => Promise<void>;
   loadNotePathIntoBuffer: (notePath: string) => Promise<void>;
   handleVaultExternalChange: (
     event: VaultExternalChangeEventUi,
@@ -818,6 +886,9 @@ export interface WorkbenchStoreOptions {
   readonly readerCurrentPage?: number;
   readonly readerFullscreen?: boolean;
   readonly explorerSources?: readonly VaultExplorerNode[];
+  readonly canvasDocumentsByPath?: Readonly<
+    Record<string, CanvasDocumentEntry>
+  >;
   readonly evidenceCards?: readonly EvidenceCard[];
   readonly settingsOpen?: boolean;
   readonly settingsSection?: SettingsSectionId;
@@ -884,6 +955,18 @@ export type WorkbenchActionKey =
   | "loadNotePathIntoBuffer"
   | "saveNoteForPath"
   | "saveActiveNote"
+  | "createNewCanvas"
+  | "openCanvasFile"
+  | "setCanvasDocument"
+  | "saveCanvasFile"
+  | "reloadCanvasFile"
+  | "resolveCanvasConflictReloadFromDisk"
+  | "resolveCanvasConflictOverwriteDisk"
+  | "resolveCanvasConflictSaveAsCopy"
+  | "saveDeletedCanvasBackToDisk"
+  | "dismissCanvasConflict"
+  | "openCanvasPanel"
+  | "handleCanvasExternalChange"
   | "dismissNoteSaveNotice"
   | "dismissVaultRestoreNotice"
   | "handleVaultExternalChange"

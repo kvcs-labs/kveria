@@ -38,13 +38,28 @@ export function KveriaApp({
   const floatingParams = parseFloatingWindowQuery(effectiveSearch);
 
   useEffect(() => {
-    void store
-      .getState()
-      .hydrateFromBridge(
-        floatingParams?.notePath,
-        floatingParams?.agentSessionId,
-      );
-  }, [store, floatingParams?.notePath, floatingParams?.agentSessionId]);
+    const stateApi = store.getState();
+    if (floatingParams?.panel === "canvas") {
+      void stateApi
+        .hydrateFromBridge(undefined, floatingParams.agentSessionId)
+        .then(() => {
+          if (floatingParams.notePath !== undefined) {
+            return store.getState().openCanvasFile(floatingParams.notePath);
+          }
+          return undefined;
+        });
+      return;
+    }
+    void stateApi.hydrateFromBridge(
+      floatingParams?.notePath,
+      floatingParams?.agentSessionId,
+    );
+  }, [
+    store,
+    floatingParams?.panel,
+    floatingParams?.notePath,
+    floatingParams?.agentSessionId,
+  ]);
 
   useEffect(() => {
     // Preserve the pre-paint theme-init state until the persisted profile is

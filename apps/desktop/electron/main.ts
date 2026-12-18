@@ -61,6 +61,11 @@ import {
   type VisualAnnotationSidecar,
 } from "@kveria/core";
 import {
+  createEmptyCanvasDocument,
+  parseCanvasDocument,
+  serializeCanvasDocument,
+} from "@kveria/canvas/core";
+import {
   EbookParseError,
   MAX_CBZ_INPUT_BYTES,
   MAX_EBOOK_INPUT_BYTES,
@@ -168,6 +173,7 @@ import {
   MAX_DROPPED_IMPORT_TOTAL_BYTES,
   MAX_NOTE_CONTENT_BYTES,
   MAX_PLUGIN_VIEWER_FILE_BYTES,
+  MAX_CANVAS_CONTENT_BYTES,
   validateAgentCancelRunRequest,
   validateAgentGetSessionHistoryRequest,
   validateAgentListSessionsRequest,
@@ -205,6 +211,7 @@ import {
   validateQuickstartVaultRequest,
   validateVaultApplyMachineOcrRequest,
   validateVaultApplyUserOcrCorrectionRequest,
+  validateVaultCreateCanvasRequest,
   validateVaultCreateFolderRequest,
   validateVaultCreateNoteRequest,
   validateVaultCreateRequest,
@@ -217,6 +224,7 @@ import {
   validateVaultGrepRequest,
   validateVaultOpenRequest,
   validateVaultReadAnnotationsRequest,
+  validateVaultReadCanvasRequest,
   validateVaultReadNoteRequest,
   validateVaultReadVisualDocumentRequest,
   validateVaultReconcileRequest,
@@ -230,6 +238,7 @@ import {
   validateVaultTrashItemRequest,
   validateVaultMoveItemRequest,
   validateVaultSaveAttachmentRequest,
+  validateVaultSaveCanvasRequest,
   validateVaultSaveNoteRequest,
   validateVaultScanTreeRequest,
   validateVaultUpsertAnnotationRequest,
@@ -284,7 +293,10 @@ import {
   type VaultAttachSourceResult,
   type VaultAttachedFolderItem,
   type VaultCreateFolderResult,
+  type VaultCreateCanvasResult,
   type VaultCreateNoteResult,
+  type VaultReadCanvasResult,
+  type VaultSaveCanvasResult,
   type VaultCreateResult,
   type VaultDetachSourceResult,
   type VaultExportCompanionNoteResult,
@@ -1624,7 +1636,12 @@ function scanDirectoryTree(
       });
     } else if (stat.isFile()) {
       const ext = extname(entryName).toLowerCase();
-      const kind = MEDIA_EXTENSIONS.has(ext) ? "media" : "note";
+      const kind =
+        ext === ".kvcanvas"
+          ? "canvas"
+          : MEDIA_EXTENSIONS.has(ext)
+            ? "media"
+            : "note";
       files.push({
         id: nodeId,
         parentId,
@@ -3996,6 +4013,253 @@ export function createKveriaMainHost(
       byteSize,
       sha256,
       reconciled,
+    };
+  };
+
+  const handleVaultReadCanvas = (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): VaultReadCanvasResult => {
+    const channel = IPC_CHANNELS.vaultReadCanvas;
+    const req = validateVaultReadCanvasRequest(payload);
+    const { manifest, roots } = resolveActiveVaultAndRoots(
+      req.vaultId,
+      channel,
+    );
+    const { canonicalPath, root } = assertExistingNoteInsideVault(
+      req.filePath,
+      roots,
+      channel,
+    );
+    const file = readBoundedFileSync(
+      canonicalPath,
+      MAX_CANVAS_CONTENT_BYTES,
+      channel,
+      "Canvas content",
+    );
+    const content = file.bytes.toString("utf8");
+    const parsed = parseCanvasDocument(content);
+    if (!parsed.valid || parsed.document === null) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Invalid .kvcanvas document: ${parsed.errors[0] ?? "validation failed"}`,
+        channel,
+      );
+    }
+    const sha256 = createHash("sha256").update(file.bytes).digest("hex");
+    return {
+      vaultId: manifest.id,
+      filePath: canonicalPath,
+      content,
+      byteSize: file.byteSize,
+      mtimeMs: file.mtimeMs,
+      sha256,
+      readOnly: getSourceRefAccess(root.sourceRef) === "read-only",
+      sourceRefId: root.sourceRef.id,
+    };
+  };
+
+  const handleVaultSaveCanvas = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<VaultSaveCanvasResult> => {
+    const channel = IPC_CHANNELS.vaultSaveCanvas;
+    const req = validateVaultSaveCanvasRequest(payload);
+    const { manifest, roots } = resolveActiveVaultAndRoots(
+      req.vaultId,
+      channel,
+    );
+    const parsed = parseCanvasDocument(req.content);
+    if (!parsed.valid || parsed.document === null) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Invalid .kvcanvas document: ${parsed.errors[0] ?? "validation failed"}`,
+        channel,
+      );
+    }
+    const { canonicalPath, root } = resolveWritablePathInsideVault(
+      req.filePath,
+      roots,
+      channel,
+      false,
+    );
+    try {
+      assertSourceRefWritable(root.sourceRef, "save canvas");
+    } catch (error: unknown) {
+      throw mapVaultTargetErrorToIpc(error, channel);
+    }
+
+    if (req.expectedSha256 !== undefined) {
+      const diskState = readDiskFileSha256OrMissing(canonicalPath, channel);
+      if (!diskState.exists) {
+        return {
+          ok: false,
+          conflict: true,
+          code: "SAVE_CONFLICT",
+          reason: "file_missing",
+          vaultId: manifest.id,
+          filePath: canonicalPath,
+          currentSha256: null,
+          diskExists: false,
+          reconciled: false,
+        };
+      }
+      if (diskState.sha256 !== req.expectedSha256) {
+        return {
+          ok: false,
+          conflict: true,
+          code: "SAVE_CONFLICT",
+          reason: "hash_mismatch",
+          vaultId: manifest.id,
+          filePath: canonicalPath,
+          currentSha256: diskState.sha256,
+          diskExists: true,
+          reconciled: false,
+        };
+      }
+    }
+
+    const byteSize = Buffer.byteLength(req.content, "utf8");
+    const sha256 = createHash("sha256")
+      .update(req.content, "utf8")
+      .digest("hex");
+    watcherManager.recordSelfWrite(canonicalPath, sha256);
+    writeFileAtomicallyClean(canonicalPath, req.content);
+
+    let reconciled = false;
+    if (req.reconcile !== false) {
+      await reconcileActiveVault(manifest);
+      reconciled = true;
+    }
+    return {
+      ok: true,
+      conflict: false,
+      vaultId: manifest.id,
+      filePath: canonicalPath,
+      byteSize,
+      sha256,
+      reconciled,
+    };
+  };
+
+  const handleVaultCreateCanvas = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<VaultCreateCanvasResult> => {
+    const channel = IPC_CHANNELS.vaultCreateCanvas;
+    const req = validateVaultCreateCanvasRequest(payload);
+    const { manifest, roots } = resolveActiveVaultAndRoots(
+      req.vaultId,
+      channel,
+    );
+    const vaultBaseDir = resolveManifestBaseDir(manifest);
+    let target;
+    let baseFileName: string;
+    try {
+      target = resolveVaultCreationTarget({
+        manifest,
+        vaultBaseDir,
+        env,
+        parentDir: req.parentDir,
+        sourceRefId: req.sourceRefId,
+        activePath: req.activePath,
+        activeSourceRefId: req.activeSourceRefId,
+        viewKind: req.viewKind,
+        placement: req.placement,
+      });
+      baseFileName = validateSafeVaultSegmentName(req.fileName, "fileName");
+    } catch (error: unknown) {
+      throw mapVaultTargetErrorToIpc(error, channel);
+    }
+    let finalFileName = baseFileName;
+    if (req.autoRenameOnCollision === true && req.overwrite !== true) {
+      try {
+        finalFileName = allocateNonCollidingFileName({
+          targetDir: target.dirPath,
+          desiredName: baseFileName,
+          relativeDir: target.relativeDir,
+          sourceRefId: target.sourceRefId,
+        }).fileName;
+      } catch (error: unknown) {
+        throw mapVaultTargetErrorToIpc(error, channel);
+      }
+    }
+    const targetFile = join(target.dirPath, finalFileName);
+    const { canonicalPath, root } = resolveWritablePathInsideVault(
+      targetFile,
+      roots,
+      channel,
+      false,
+    );
+    try {
+      assertSourceRefWritable(root.sourceRef, "create canvas");
+    } catch (error: unknown) {
+      throw mapVaultTargetErrorToIpc(error, channel);
+    }
+    const relPosix = relative(root.canonicalRoot, canonicalPath)
+      .replace(/\\/g, "/")
+      .normalize("NFC");
+    if (existsSync(canonicalPath)) {
+      if (req.overwrite !== true) {
+        throw new IpcProtocolError(
+          "FILE_EXISTS",
+          `Canvas already exists: ${canonicalPath}`,
+          channel,
+        );
+      }
+    } else if (existsSync(target.dirPath)) {
+      const siblingEntries = readdirSync(target.dirPath).map((entry) =>
+        target.relativeDir.length === 0
+          ? entry
+          : `${target.relativeDir}/${entry}`,
+      );
+      const caseCollision = checkCaseOnlyPathCollision(
+        relPosix,
+        siblingEntries,
+        root.sourceRef.id,
+      );
+      if (caseCollision !== undefined) {
+        throw new IpcProtocolError(
+          "FILE_EXISTS",
+          `Case-only filename collision in "${root.sourceRef.id}": ${caseCollision.collidingPaths.join(" vs ")}`,
+          channel,
+        );
+      }
+    }
+    const content =
+      req.content ??
+      serializeCanvasDocument(
+        createEmptyCanvasDocument({
+          title: finalFileName.replace(/\.kvcanvas$/i, ""),
+        }),
+      );
+    const parsed = parseCanvasDocument(content);
+    if (!parsed.valid || parsed.document === null) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Invalid .kvcanvas document: ${parsed.errors[0] ?? "validation failed"}`,
+        channel,
+      );
+    }
+    const visibility = checkCreatedPathGlobVisibility(root.sourceRef, relPosix);
+    const createdSha256 = createHash("sha256")
+      .update(content, "utf8")
+      .digest("hex");
+    watcherManager.recordSelfWrite(canonicalPath, createdSha256);
+    writeFileAtomicallyClean(canonicalPath, content);
+    await reconcileActiveVault(manifest);
+    return {
+      vaultId: manifest.id,
+      filePath: canonicalPath,
+      sourceRefId: root.sourceRef.id,
+      relativePath: relPosix,
+      hiddenByGlob: visibility.hiddenByGlob,
+      ...(visibility.warningMessage !== undefined
+        ? { globWarning: visibility.warningMessage }
+        : {}),
+      ...(target.fellBackToDefault
+        ? { fellBackToDefault: true, fallbackReason: target.reason }
+        : {}),
     };
   };
 
@@ -7967,6 +8231,9 @@ export function createKveriaMainHost(
     [IPC_CHANNELS.vaultReadNote]: handleVaultReadNote,
     [IPC_CHANNELS.vaultSaveNote]: handleVaultSaveNote,
     [IPC_CHANNELS.vaultCreateNote]: handleVaultCreateNote,
+    [IPC_CHANNELS.vaultReadCanvas]: handleVaultReadCanvas,
+    [IPC_CHANNELS.vaultSaveCanvas]: handleVaultSaveCanvas,
+    [IPC_CHANNELS.vaultCreateCanvas]: handleVaultCreateCanvas,
     [IPC_CHANNELS.vaultCreateFolder]: handleVaultCreateFolder,
     [IPC_CHANNELS.vaultSaveAttachment]: handleVaultSaveAttachment,
     [IPC_CHANNELS.vaultFindUnusedAttachments]: handleVaultFindUnusedAttachments,

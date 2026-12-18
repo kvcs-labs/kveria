@@ -30,6 +30,7 @@ import {
   verifyK5CitationSpan,
   type VimPreviewState,
 } from "@kveria/editor";
+import { createEmptyCanvasDocument } from "@kveria/canvas/core";
 import {
   ResizeDivider,
   WorkspaceCompositor,
@@ -41,6 +42,7 @@ import type { WorkbenchState } from "./store.ts";
 import { AgentTerminalDrawer } from "@kveria/terminal";
 import {
   AgentChatPanel,
+  CanvasPanel,
   CommandPaletteDialog,
   ContextInspectorPanel,
   DocumentInspectorPanel,
@@ -59,6 +61,7 @@ import {
   IconInspector,
   IconLayers,
   IconNetwork,
+  IconPalette,
   IconPlus,
   IconSave,
   IconSearch,
@@ -86,16 +89,165 @@ import {
   VaultGrepDialog,
   computeNoteStatistics,
   dispatchDroppedFiles,
+  getCanvasTranslations,
   getKveriaBridge,
   getWorkbenchTranslations,
   openExternalUrlSafely,
   resolveActiveExtractionProvider,
   resolvePluginViewerTarget,
   useExternalFileDrop,
+  type CanvasPanelStatus,
   type CommandPaletteActionItem,
   type DroppedFileEntry,
   type VaultExplorerNode,
 } from "./workbench/index.ts";
+
+/** Props accepted by the portable hybrid `CanvasWorkbenchSurface`. */
+interface CanvasWorkbenchSurfaceProps {
+  readonly state: WorkbenchState;
+  readonly filePath: string | null;
+  readonly title: string;
+}
+
+function resolveCanvasWorkbenchStatus(
+  entry: WorkbenchState["canvasDocumentsByPath"][string] | undefined,
+): CanvasPanelStatus {
+  if (entry === undefined) {
+    return "loading";
+  }
+  switch (entry.status) {
+    case "ready":
+      return "ready";
+    case "unsupported":
+      return "unsupported";
+    case "error":
+      return "error";
+    default:
+      return "loading";
+  }
+}
+
+/**
+ * Desktop composition wrapper binding a portable `CanvasPanel` to workbench
+ * state persistence, conflict actions, and Vault resource navigation.
+ */
+function CanvasWorkbenchSurface({
+  state,
+  filePath,
+  title,
+}: CanvasWorkbenchSurfaceProps): ReactNode {
+  const entry =
+    filePath !== null ? state.canvasDocumentsByPath[filePath] : undefined;
+  const openCanvasFile = state.openCanvasFile;
+  useEffect(() => {
+    if (filePath === null || entry !== undefined) {
+      return;
+    }
+    if (state.hydrated && state.activeVault !== null) {
+      void openCanvasFile(filePath);
+    }
+  }, [filePath, entry, state.hydrated, state.activeVault, openCanvasFile]);
+  const document =
+    entry?.document ??
+    createEmptyCanvasDocument({
+      id: "canvas-pending",
+      title,
+    });
+  const status = resolveCanvasWorkbenchStatus(entry);
+  const conflict = entry?.conflict;
+  const explorerNode =
+    filePath !== null
+      ? findExplorerNodeByPath(state.explorerSources, filePath)
+      : null;
+  return (
+    <CanvasPanel
+      filePath={filePath}
+      title={title}
+      document={document}
+      locale={state.locale}
+      canvasConfig={state.appearance.canvas}
+      graphConfig={state.appearance.graph}
+      status={status}
+      statusMessage={entry?.error ?? null}
+      readOnly={
+        entry?.readOnly === true || explorerNode?.access === "read-only"
+      }
+      dirty={entry?.dirty === true}
+      saving={entry?.saving === true}
+      conflict={conflict ?? null}
+      deletedOnDisk={entry?.deletedOnDisk === true}
+      saveError={
+        entry?.error !== null &&
+        entry?.error !== undefined &&
+        entry.status === "ready"
+          ? entry.error
+          : null
+      }
+      {...(explorerNode !== null
+        ? {
+            defaultReference: {
+              sourceRefId: explorerNode.sourceRefId,
+              path: explorerNode.name,
+            },
+          }
+        : {})}
+      onChange={(nextDocument) => {
+        if (filePath !== null) {
+          state.setCanvasDocument(filePath, nextDocument);
+        }
+      }}
+      onRequestSave={async (nextDocument) => {
+        if (filePath !== null) {
+          await state.saveCanvasFile(filePath, nextDocument);
+        }
+      }}
+      onReloadFromDisk={() => {
+        if (filePath !== null) {
+          void state.resolveCanvasConflictReloadFromDisk(filePath);
+        }
+      }}
+      onOverwriteDisk={async () => {
+        if (filePath !== null) {
+          await state.resolveCanvasConflictOverwriteDisk(filePath);
+        }
+      }}
+      onSaveAsCopy={async () => {
+        if (filePath !== null) {
+          await state.resolveCanvasConflictSaveAsCopy(filePath);
+        }
+      }}
+      onSaveDeletedBack={async () => {
+        if (filePath !== null) {
+          await state.saveDeletedCanvasBackToDisk(filePath);
+        }
+      }}
+      onDismissConflict={() => {
+        if (filePath !== null) {
+          state.dismissCanvasConflict(filePath);
+        }
+      }}
+      onOpenResource={(reference) => {
+        const direct = findExplorerNodeByPath(
+          state.explorerSources,
+          reference.path,
+        );
+        if (direct !== null) {
+          state.selectExplorerNode(direct.id);
+          return;
+        }
+        const match = flattenLeafNodes(state.explorerSources).find(
+          (node) =>
+            node.sourceRefId === reference.sourceRefId &&
+            (node.path.replace(/\\/g, "/").endsWith(`/${reference.path}`) ||
+              node.name === reference.path.split("/").pop()),
+        );
+        if (match !== undefined) {
+          state.selectExplorerNode(match.id);
+        }
+      }}
+    />
+  );
+}
 
 /** Props accepted by `WorkbenchShell`. */
 export interface WorkbenchShellProps {
@@ -300,6 +452,8 @@ function renderPanelKindIcon(kind: PanelKind): ReactNode {
   switch (kind) {
     case "graph":
       return <IconNetwork size={13} />;
+    case "canvas":
+      return <IconPalette size={13} />;
     case "reader":
       return <IconBookOpen size={13} />;
     case "evidence":
@@ -415,6 +569,7 @@ function ReaderSurface({
 export function WorkbenchShell({ state }: WorkbenchShellProps) {
   const t = createTranslator(state.locale);
   const uxT = getWorkbenchTranslations(state.locale);
+  const canvasT = getCanvasTranslations(state.locale);
   const edT = getEditorTranslations(state.locale);
   const dropImportActions = {
     importDroppedEntries: state.importDroppedEntries,
@@ -865,6 +1020,21 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         return;
       }
       if (matchesShortcutChord(event, "Mod+S")) {
+        const focusedLeafForSave = findLeafById(
+          current.workspaceLayout.root,
+          current.workspaceLayout.focusedLeafId,
+        );
+        const activeTabForSave = focusedLeafForSave?.tabs.find(
+          (tab) => tab.key === focusedLeafForSave.activeTabKey,
+        );
+        if (
+          activeTabForSave?.kind === "canvas" &&
+          activeTabForSave.notePath !== undefined
+        ) {
+          event.preventDefault();
+          void current.saveCanvasFile(activeTabForSave.notePath);
+          return;
+        }
         if (current.activeVault !== null) {
           event.preventDefault();
           void current.saveActiveNote();
@@ -911,6 +1081,24 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         shortcut: "Mod+G",
         keywords: "graph 2d network nodes",
         onExecute: () => state.openGraphPanel(),
+      },
+      {
+        id: "cmd-tab-canvas",
+        label: canvasT.canvasPanelLabel,
+        category: "tab",
+        keywords: "canvas hybrid ink draw diagram nodes",
+        onExecute: () => {
+          void state.openCanvasPanel();
+        },
+      },
+      {
+        id: "cmd-new-canvas",
+        label: `${state.locale === "zh-CN" ? "新建画布" : "New Canvas"}`,
+        category: "action",
+        keywords: "create canvas kvcanvas ink diagram",
+        onExecute: () => {
+          void state.createNewCanvas("Untitled.kvcanvas");
+        },
       },
       {
         id: "cmd-tab-reader",
@@ -1346,10 +1534,14 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                     state.locale,
                   );
                   const isTabDirty =
-                    tab.kind === "notes" &&
-                    (tab.notePath !== undefined
-                      ? state.noteBuffersByPath[tab.notePath]?.dirty === true
-                      : state.noteDirty);
+                    (tab.kind === "notes" &&
+                      (tab.notePath !== undefined
+                        ? state.noteBuffersByPath[tab.notePath]?.dirty === true
+                        : state.noteDirty)) ||
+                    (tab.kind === "canvas" &&
+                      tab.notePath !== undefined &&
+                      state.canvasDocumentsByPath[tab.notePath]?.dirty ===
+                        true);
                   const canClose =
                     focusedLeaf.tabs.length > 1 && tab.closable !== false;
 
@@ -1610,6 +1802,26 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                 className="kveria-ribbon-btn"
               >
                 <IconNetwork size={16} />
+              </button>
+
+              <button
+                type="button"
+                data-testid="kveria-ribbon-canvas"
+                aria-label={canvasT.canvasPanelLabel}
+                data-active={
+                  focusedLeaf?.tabs.find(
+                    (tab) => tab.key === focusedLeaf.activeTabKey,
+                  )?.kind === "canvas"
+                    ? "true"
+                    : "false"
+                }
+                title={canvasT.canvasPanelLabel}
+                onClick={() => {
+                  void state.openCanvasPanel();
+                }}
+                className="kveria-ribbon-btn"
+              >
+                <IconPalette size={16} />
               </button>
 
               <button
@@ -2318,6 +2530,18 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                           </>
                         )}
                       </div>
+                    );
+                  }
+                  if (tab.kind === "canvas") {
+                    return (
+                      <>
+                        <h1 className="sr-only">{canvasT.canvasPanelLabel}</h1>
+                        <CanvasWorkbenchSurface
+                          state={state}
+                          filePath={tab.notePath ?? null}
+                          title={tab.title}
+                        />
+                      </>
                     );
                   }
                   if (tab.kind === "graph") {
@@ -3366,7 +3590,7 @@ export function FloatingWindowShell({
           })
         : undefined;
     const unsubExternal =
-      params.panel === "notes"
+      params.panel === "notes" || params.panel === "canvas"
         ? bridge.onVaultExternalChange?.((event) => {
             void floatingStateRef.current.handleVaultExternalChange(event);
           })
@@ -3488,7 +3712,10 @@ export function FloatingWindowShell({
 
       <main
         className={
-          params.panel === "agents" || floatingReaderFullscreenActive
+          params.panel === "agents" ||
+          params.panel === "graph" ||
+          params.panel === "canvas" ||
+          floatingReaderFullscreenActive
             ? "flex min-h-0 flex-1 flex-col overflow-hidden"
             : "flex min-h-0 flex-1 flex-col p-4"
         }
@@ -3655,6 +3882,13 @@ export function FloatingWindowShell({
             onJumpToProvenance={(target, opts) =>
               state.jumpToGraphProvenance(target, opts)
             }
+          />
+        )}
+        {params.panel === "canvas" && (
+          <CanvasWorkbenchSurface
+            state={state}
+            filePath={params.notePath ?? null}
+            title={params.title}
           />
         )}
         {params.panel === "reader" && (

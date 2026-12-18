@@ -22,6 +22,7 @@ Portable Zustand workbench state for Kveria desktop UI and tests.
   panels, scratchpad, and graph panel actions.
 - `onboarding` — first-launch onboarding, keymap overrides, hardware acceleration.
 - `notes` — editor buffers, serialized note save queue, conflict recovery, attachments.
+- `canvas` — `.kvcanvas` document load/create/save, optimistic concurrency, conflict recovery, tab opening, and watcher reconciliation.
 - `vault` — vault open/create/rename/trash/move/copy, link updates, and source mounts.
 - `ui` — explorer UI toggles, vim preview, command palette, and vault grep.
 - `query` — QCCE search, synthesis handoff, and L1 extraction consent/plan.

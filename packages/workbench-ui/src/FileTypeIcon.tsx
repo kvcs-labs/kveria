@@ -151,6 +151,7 @@ const FILE_KINDS_BY_EXTENSION: Readonly<Record<string, FileKind>> = {
   mkv: "video",
   avi: "video",
   // Diagrams / canvases
+  kvcanvas: "diagram",
   excalidraw: "diagram",
   xmind: "diagram",
   drawio: "diagram",

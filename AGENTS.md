@@ -14,6 +14,9 @@
 
 - `packages/core` (`@kveria/core`): XDG-first path resolution, `en`/`zh-CN` i18n, Vault manifest & session state, contextual `(chord, when)` keybindings, Bitty 4-gate permission lattice, Wheel-TS Three-Zone prefix-cache compiler, QCCE + `D-RR` retrieval pipeline.
 - `packages/ebook-parser` (`@kveria/ebook-parser`): Node-oriented bounded EPUB/MOBI/AZW3/AZW parser shared by the Electron host.
+- `packages/canvas-surface` (`@kveria/canvas-surface`): Shared VectoJS scene host, viewport, theme, layers and test hooks for canvas surfaces.
+- `packages/vault-graph` (`@kveria/vault-graph`): Pure VectoJS Vault Graph Panel and force layout.
+- `packages/canvas` (`@kveria/canvas`): Browser-safe `.kvcanvas` document core and hybrid React Flow + VectoJS Canvas Panel with Ink tools and persistence hooks.
 - `packages/host-services` (`@kveria/host-services`): Electron-light host services (XDG persistence, credential vault, scoped fetch) decoupled from `apps/desktop/electron`.
 - `packages/plugin-sdk` (`@kveria/plugin-sdk`): Plugin manifest contracts, capability bitmasks, sandboxed Custom Provider template (`ctx.fetch` proxy, `AbortSignal`, normalized usage), and format/magic-byte ingestor interfaces.
 - `packages/cli` (`@kveria/cli` / `kveria`): Lightweight headless CLI for reads, diagnostics, permission explanation, keybinding conflict detection, and agent automation (no desktop GUI or daemon baggage).
