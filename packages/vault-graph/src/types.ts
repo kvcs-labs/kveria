@@ -623,6 +623,20 @@ export interface VaultGraphViewProps {
     target: GraphProvenanceTarget,
     options?: { readonly openInNewTab?: boolean },
   ) => void;
+  /** Optional resolved Graph appearance, physics and background configuration. */
+  readonly graphConfig?:
+    | import("@kveria/core").GraphCanvasConfig
+    | import("@kveria/core").GraphCanvasConfigPatch;
+  /** Optional ordered plugin-contributed Graph style/layout defaults. */
+  readonly pluginGraphDefaults?: readonly import("@kveria/core").PluginGraphDefaults[];
+  /** Optional vault-level Graph configuration overrides. */
+  readonly vaultGraphOverrides?: import("@kveria/core").GraphCanvasConfigPatch;
+  /** Optional document-level Graph configuration overrides. */
+  readonly documentGraphOverrides?: import("@kveria/core").GraphCanvasConfigPatch;
+  /** Optional per-entity explicit Graph style overrides. */
+  readonly graphNodeOverrides?: Readonly<
+    Record<string, import("@kveria/core").PluginGraphNodeStyleDefault>
+  >;
   /** Optional host-provided item customization picker renderer. */
   readonly renderCustomizationPicker?: (
     props: GraphCustomizationPickerProps,

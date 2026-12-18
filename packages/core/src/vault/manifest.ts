@@ -4,6 +4,14 @@ import {
   isVaultRelativeRootUri,
   normalizeVaultRelativePath,
 } from "./path-utils.ts";
+import {
+  mergeCanvasSurfaceConfigPatch,
+  mergeGraphCanvasConfigPatch,
+  normalizeCanvasSurfaceConfigPatch,
+  normalizeGraphCanvasConfigPatch,
+  type CanvasSurfaceConfigPatch,
+  type GraphCanvasConfigPatch,
+} from "../config/graph-canvas-config.ts";
 
 /** Supported appearance modes in user profiles. */
 export type ThemeMode =
@@ -174,6 +182,10 @@ export interface ProfileAppearanceConfig {
   readonly density: InterfaceDensity;
   readonly cornerStyle?: CornerStyle;
   readonly motionSpeed?: MotionSpeedMode;
+  /** Sparse Graph appearance, physics and background overrides. */
+  readonly graph?: GraphCanvasConfigPatch;
+  /** Sparse Canvas surface and Ink brush overrides. */
+  readonly canvas?: CanvasSurfaceConfigPatch;
 }
 
 /** Markdown editor interaction and view defaults stored in a user profile. */
@@ -201,6 +213,8 @@ export const DEFAULT_PROFILE_APPEARANCE: ProfileAppearanceConfig = {
   density: "comfortable",
   cornerStyle: "m3",
   motionSpeed: "standard",
+  graph: {},
+  canvas: {},
 };
 
 /** Baseline editor behavior defaults applied to new or legacy profiles. */
@@ -1052,7 +1066,45 @@ function normalizeAppearanceConfig(raw: unknown): ProfileAppearanceConfig {
         : DEFAULT_PROFILE_APPEARANCE.density,
     cornerStyle,
     motionSpeed,
+    graph: normalizeGraphCanvasConfigPatch(rec.graph),
+    canvas: normalizeCanvasSurfaceConfigPatch(rec.canvas),
   };
+}
+
+/**
+ * Merges a partial appearance update into an existing profile appearance
+ * configuration while preserving sparse Graph/Canvas patches.
+ *
+ * Empty `graph` or `canvas` patch objects reset those sections to defaults.
+ *
+ * @param base Existing normalized profile appearance.
+ * @param patch Partial appearance update.
+ * @returns Merged normalized appearance configuration.
+ */
+export function mergeProfileAppearancePatch(
+  base: ProfileAppearanceConfig | undefined,
+  patch: Partial<ProfileAppearanceConfig>,
+): ProfileAppearanceConfig {
+  const normalizedBase = normalizeAppearanceConfig(base ?? {});
+  const graphPatch = patch.graph;
+  const canvasPatch = patch.canvas;
+  return normalizeAppearanceConfig({
+    ...normalizedBase,
+    ...patch,
+    graph:
+      graphPatch !== undefined
+        ? Object.keys(normalizeGraphCanvasConfigPatch(graphPatch)).length === 0
+          ? {}
+          : mergeGraphCanvasConfigPatch(normalizedBase.graph, graphPatch)
+        : normalizedBase.graph,
+    canvas:
+      canvasPatch !== undefined
+        ? Object.keys(normalizeCanvasSurfaceConfigPatch(canvasPatch)).length ===
+          0
+          ? {}
+          : mergeCanvasSurfaceConfigPatch(normalizedBase.canvas, canvasPatch)
+        : normalizedBase.canvas,
+  });
 }
 
 function normalizeEditorBehaviorConfig(

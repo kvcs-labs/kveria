@@ -42,6 +42,8 @@ import {
   SUPPORTED_LOCALES,
   THEME_MODES,
   validateProviderEndpointUrl,
+  validateGraphCanvasConfigPatch,
+  validateCanvasSurfaceConfigPatch,
   validateSafeAnchorId,
   validateSafeAnnotationDocId,
   validateSafeRegexPattern,
@@ -50,7 +52,9 @@ import {
   type AgentProviderConfig,
   type AgentProviderKind,
   type CapabilityGrantMode,
+  type CanvasSurfaceConfigPatch,
   type CornerStyle,
+  type GraphCanvasConfigPatch,
   type DocMediaKind,
   type EditorDefaultViewMode,
   type ExplorerViewMode,
@@ -3038,6 +3042,8 @@ function validateAppearanceUpdate(
     density?: InterfaceDensity;
     cornerStyle?: CornerStyle;
     motionSpeed?: MotionSpeedMode;
+    graph?: GraphCanvasConfigPatch;
+    canvas?: CanvasSurfaceConfigPatch;
   } = {};
 
   if (rec.accentSeed !== undefined) {
@@ -3144,6 +3150,28 @@ function validateAppearanceUpdate(
       );
     }
     result.motionSpeed = motion as MotionSpeedMode;
+  }
+  if (rec.graph !== undefined) {
+    const graphResult = validateGraphCanvasConfigPatch(rec.graph);
+    if (!graphResult.valid) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Invalid graph appearance configuration: ${graphResult.errors.join("; ")}`,
+        channel,
+      );
+    }
+    result.graph = graphResult.value;
+  }
+  if (rec.canvas !== undefined) {
+    const canvasResult = validateCanvasSurfaceConfigPatch(rec.canvas);
+    if (!canvasResult.valid) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Invalid canvas appearance configuration: ${canvasResult.errors.join("; ")}`,
+        channel,
+      );
+    }
+    result.canvas = canvasResult.value;
   }
   return result;
 }

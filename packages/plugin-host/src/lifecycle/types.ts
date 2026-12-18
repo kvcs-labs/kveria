@@ -3,6 +3,8 @@ import type {
   EnvMap,
   LatticeLayerName,
   ProfilePluginConsentRecord,
+  PluginGraphLayoutHint,
+  PluginGraphNodeStyleDefault,
   ProfilePluginEntry,
   SourceRefAccessMode,
   VaultPluginOverride,
@@ -36,6 +38,8 @@ export type PluginConsentReason = "initial-consent" | "capability-escalation";
 
 export type {
   ProfilePluginConsentRecord,
+  PluginGraphLayoutHint,
+  PluginGraphNodeStyleDefault,
   ProfilePluginEntry,
   SourceRefAccessMode,
   VaultPluginOverride,
@@ -417,12 +421,29 @@ export interface ActivePluginToolEntry {
   readonly allowedSourceRefIds?: readonly string[];
 }
 
+/** Active validated Graph/Canvas style and layout defaults contributed by one plugin. */
+export interface ActivePluginGraphDefaultsEntry {
+  /** Owning reverse-DNS plugin identifier. */
+  readonly pluginId: string;
+  /** Human-readable plugin name. */
+  readonly pluginName: string;
+  /** Active semantic version of the owning plugin. */
+  readonly pluginVersion: string;
+  /** Safe declarative node style defaults keyed by node type or semantic role. */
+  readonly nodeStyleDefaults?: Readonly<
+    Record<string, PluginGraphNodeStyleDefault>
+  >;
+  /** Bounded declarative layout hints keyed by node type or semantic role. */
+  readonly layoutHints?: Readonly<Record<string, PluginGraphLayoutHint>>;
+}
+
 /** Snapshot catalog of all active extension contributions across `"active"` plugins. */
 export interface ActivePluginContributionsCatalog {
   readonly llmProviders: readonly ActivePluginLlmProviderEntry[];
   readonly fileViewers: readonly ActivePluginFileViewerEntry[];
   readonly ingestors: readonly ActivePluginIngestorEntry[];
   readonly tools: readonly ActivePluginToolEntry[];
+  readonly graphDefaults: readonly ActivePluginGraphDefaultsEntry[];
 }
 
 /** Hint describing an installed but currently unavailable file-viewer plugin for an extension. */

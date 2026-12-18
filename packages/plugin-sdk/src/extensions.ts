@@ -1,6 +1,15 @@
 import type { IngestedEvidenceSpan } from "./ingestor.ts";
 import type { CapabilityName } from "./capabilities.ts";
 import type { ProviderMessage } from "./provider.ts";
+import type {
+  PluginGraphLayoutHint,
+  PluginGraphNodeStyleDefault,
+} from "@kveria/core";
+
+export type {
+  PluginGraphLayoutHint,
+  PluginGraphNodeStyleDefault,
+} from "@kveria/core";
 
 /** Panel presentation mode advertised by a custom file-viewer plugin. */
 export type PluginFileViewerPanelKind = "file-viewer" | "custom-panel";
@@ -112,6 +121,12 @@ export interface PluginContributes {
   readonly ingestors?: readonly PluginIngestorContribution[];
   /** Contributed capability-scoped agent tools (`Tool`). */
   readonly tools?: readonly PluginToolContribution[];
+  /** Declarative safe node style defaults keyed by node type or semantic role. */
+  readonly nodeStyleDefaults?: Readonly<
+    Record<string, PluginGraphNodeStyleDefault>
+  >;
+  /** Declarative bounded layout hints keyed by node type or semantic role. */
+  readonly layoutHints?: Readonly<Record<string, PluginGraphLayoutHint>>;
 }
 
 /** Serializable tool descriptor forwarded to plugin LLM providers. */

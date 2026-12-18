@@ -1,4 +1,9 @@
-import { getDefaultAccentSeedForTheme } from "@kveria/core";
+import {
+  getDefaultAccentSeedForTheme,
+  mergeCanvasSurfaceConfigPatch,
+  mergeGraphCanvasConfigPatch,
+  mergeProfileAppearancePatch,
+} from "@kveria/core";
 import type {
   ProfileAppearanceConfig,
   ProfileEditorBehaviorConfig,
@@ -44,6 +49,10 @@ type ProfileWorkspaceSlice = Pick<
   | "selectLocale"
   | "selectTheme"
   | "updateAppearance"
+  | "updateGraphConfig"
+  | "resetGraphConfig"
+  | "updateCanvasConfig"
+  | "resetCanvasConfig"
   | "updateEditorBehavior"
   | "updateWorkspaceWm"
   | "resizeWorkspaceSplit"
@@ -197,10 +206,10 @@ export function createProfileWorkspaceSlice(
 
     updateAppearance: (patch) => {
       const state = get();
-      const nextAppearance: ProfileAppearanceConfig = {
-        ...state.appearance,
-        ...patch,
-      };
+      const nextAppearance = mergeProfileAppearancePatch(
+        state.appearance,
+        patch,
+      );
       set({
         appearance: nextAppearance,
         ...(state.profile !== null
@@ -209,6 +218,82 @@ export function createProfileWorkspaceSlice(
       });
       if (state.profile !== null) {
         persistProfilePatchSafely({ appearance: patch });
+      }
+    },
+
+    updateGraphConfig: (patch) => {
+      const state = get();
+      const nextGraph = mergeGraphCanvasConfigPatch(
+        state.appearance.graph,
+        patch,
+      );
+      const nextAppearance: ProfileAppearanceConfig = {
+        ...state.appearance,
+        graph: nextGraph,
+      };
+      set({
+        appearance: nextAppearance,
+        ...(state.profile !== null
+          ? { profile: { ...state.profile, appearance: nextAppearance } }
+          : {}),
+      });
+      if (state.profile !== null) {
+        persistProfilePatchSafely({ appearance: { graph: nextGraph } });
+      }
+    },
+
+    resetGraphConfig: () => {
+      const state = get();
+      const nextAppearance: ProfileAppearanceConfig = {
+        ...state.appearance,
+        graph: {},
+      };
+      set({
+        appearance: nextAppearance,
+        ...(state.profile !== null
+          ? { profile: { ...state.profile, appearance: nextAppearance } }
+          : {}),
+      });
+      if (state.profile !== null) {
+        persistProfilePatchSafely({ appearance: { graph: {} } });
+      }
+    },
+
+    updateCanvasConfig: (patch) => {
+      const state = get();
+      const nextCanvas = mergeCanvasSurfaceConfigPatch(
+        state.appearance.canvas,
+        patch,
+      );
+      const nextAppearance: ProfileAppearanceConfig = {
+        ...state.appearance,
+        canvas: nextCanvas,
+      };
+      set({
+        appearance: nextAppearance,
+        ...(state.profile !== null
+          ? { profile: { ...state.profile, appearance: nextAppearance } }
+          : {}),
+      });
+      if (state.profile !== null) {
+        persistProfilePatchSafely({ appearance: { canvas: nextCanvas } });
+      }
+    },
+
+    resetCanvasConfig: () => {
+      const state = get();
+      const nextAppearance: ProfileAppearanceConfig = {
+        ...state.appearance,
+        canvas: {},
+      };
+      set({
+        appearance: nextAppearance,
+        ...(state.profile !== null
+          ? { profile: { ...state.profile, appearance: nextAppearance } }
+          : {}),
+      });
+      if (state.profile !== null) {
+        persistProfilePatchSafely({ appearance: { canvas: {} } });
       }
     },
 

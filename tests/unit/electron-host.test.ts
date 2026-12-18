@@ -1393,6 +1393,17 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
         density: "compact",
         readableLineWidth: "wide",
         cornerStyle: "pill",
+        graph: {
+          styles: {
+            roles: { "node.document": "#123456" },
+            node: { l0Size: 16 },
+          },
+          physics: { preset: "compact" },
+        },
+        canvas: {
+          gridSize: 32,
+          ink: { brushes: { pen: { sizePx: 3 } } },
+        },
       },
       editorBehavior: {
         showLineNumbers: true,
@@ -1408,6 +1419,14 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
 
     expect(updated.profile.appearance?.accentSeed).toBe("emerald");
     expect(updated.profile.appearance?.density).toBe("compact");
+    expect(
+      updated.profile.appearance?.graph?.styles?.roles?.["node.document"],
+    ).toBe("#123456");
+    expect(updated.profile.appearance?.graph?.physics?.preset).toBe("compact");
+    expect(updated.profile.appearance?.canvas?.gridSize).toBe(32);
+    expect(updated.profile.appearance?.canvas?.ink?.brushes?.pen?.sizePx).toBe(
+      3,
+    );
     expect(updated.profile.editorBehavior?.tabSize).toBe(4);
     expect(updated.profile.hardwareAcceleration).toBe(false);
     expect(updated.profile.airGapped).toBe(true);
@@ -1415,8 +1434,61 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       "Mod+O",
     );
 
+    // Sparse graph/canvas updates merge deeply and persist across profile:get.
+    const mergedUpdate = await api.updateProfile({
+      appearance: {
+        graph: {
+          styles: { roles: { "node.tag": "#abcdef" } },
+          background: { pattern: "grid", showAstrolabe: true },
+        },
+        canvas: { defaultNodeSize: 64 },
+      },
+    });
+    expect(
+      mergedUpdate.profile.appearance?.graph?.styles?.roles?.["node.document"],
+    ).toBe("#123456");
+    expect(
+      mergedUpdate.profile.appearance?.graph?.styles?.roles?.["node.tag"],
+    ).toBe("#abcdef");
+    expect(mergedUpdate.profile.appearance?.graph?.styles?.node?.l0Size).toBe(
+      16,
+    );
+    expect(mergedUpdate.profile.appearance?.graph?.physics?.preset).toBe(
+      "compact",
+    );
+    expect(mergedUpdate.profile.appearance?.graph?.background?.pattern).toBe(
+      "grid",
+    );
+    expect(mergedUpdate.profile.appearance?.canvas?.gridSize).toBe(32);
+    expect(mergedUpdate.profile.appearance?.canvas?.defaultNodeSize).toBe(64);
+
+    // Unsafe CSS/expressions and out-of-range values fail closed at IPC.
+    await expectProtocolError(
+      api.updateProfile({
+        appearance: {
+          graph: {
+            styles: { roles: { "node.document": "url(https://evil.test)" } },
+          },
+        },
+      }),
+      "INVALID_PAYLOAD",
+    );
+    await expectProtocolError(
+      api.updateProfile({
+        appearance: { graph: { physics: { repulsion: 999999 } } },
+      }),
+      "INVALID_PAYLOAD",
+    );
+
     const fetched = await api.getProfile();
     expect(fetched.profile?.appearance?.accentSeed).toBe("emerald");
+    expect(
+      fetched.profile?.appearance?.graph?.styles?.roles?.["node.document"],
+    ).toBe("#123456");
+    expect(fetched.profile?.appearance?.graph?.background?.showAstrolabe).toBe(
+      true,
+    );
+    expect(fetched.profile?.appearance?.canvas?.defaultNodeSize).toBe(64);
     expect(fetched.keybindings?.overrides["workbench.quickOpen"]).toBe("Mod+O");
 
     // Colliding keybinding override must be rejected without corrupting saved keybindings.

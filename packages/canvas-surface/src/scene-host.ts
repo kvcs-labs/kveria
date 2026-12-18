@@ -660,6 +660,19 @@ export class CanvasSceneHost {
   }
 
   /**
+   * Updates background pattern/opacity/decorative options without remounting.
+   *
+   * @param options Partial background options to merge.
+   */
+  setBackgroundOptions(options: Partial<CanvasBackgroundOptions>): void {
+    if (this.disposedState || this.backgroundLayer === null) {
+      return;
+    }
+    this.backgroundLayer.setPattern(options);
+    this.markDirty("background-options");
+  }
+
+  /**
    * Adds a layer to the registry and mounts it into the scene.
    *
    * @param layer Layer to add.

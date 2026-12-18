@@ -37,6 +37,7 @@ import {
   classifyProviderEndpointTier,
   createQuickstartVaultManifest,
   DEFAULT_KEYBINDINGS,
+  mergeProfileAppearancePatch,
   detectKeybindingConflicts,
   getEffectiveOcrText,
   getSourceRefAccess,
@@ -7488,10 +7489,10 @@ export function createKveriaMainHost(
         : {}),
       ...(req.appearance !== undefined
         ? {
-            appearance: {
-              ...normalizedBase.appearance,
-              ...req.appearance,
-            },
+            appearance: mergeProfileAppearancePatch(
+              normalizedBase.appearance,
+              req.appearance,
+            ),
           }
         : {}),
       ...(req.editorBehavior !== undefined

@@ -140,6 +140,262 @@ function parseStringArrayField(
   return raw.map((item) => item.trim()).filter((item) => item.length > 0);
 }
 
+const GRAPH_STYLE_ROLES_LOCAL = new Set([
+  "node.document",
+  "node.evidence",
+  "node.entity",
+  "node.tag",
+  "node.selection",
+  "node.highlight",
+  "edge.docLink",
+  "edge.citation",
+  "edge.assertion",
+  "edge.identityLink",
+  "edge.tag",
+  "edge.validation.valid",
+  "edge.validation.needsReview",
+  "edge.validation.invalidated",
+  "edge.highlight",
+  "cluster.folder",
+  "cluster.fileGroup",
+  "cluster.default",
+  "label.default",
+  "label.muted",
+  "label.cluster",
+  "label.edge",
+  "ink.pen",
+  "ink.highlighter",
+  "ink.eraser",
+]);
+const GRAPH_COLOR_TOKENS_LOCAL = new Set([
+  "background",
+  "surface",
+  "surfaceElevated",
+  "surfaceOverlay",
+  "text",
+  "textMuted",
+  "accent",
+  "onAccent",
+  "border",
+  "statusSuccess",
+  "statusWarning",
+  "statusDanger",
+  "selection",
+  "focusRing",
+  "gridLine",
+  "gridMajorLine",
+  "particle",
+  "particleHighlight",
+]);
+const GRAPH_SAFE_KEY_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
+const GRAPH_HEX_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const GRAPH_RGB_RE =
+  /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/i;
+const GRAPH_RGBA_RE =
+  /^rgba\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(0|1|0?\.\d+)\s*\)$/i;
+
+function isValidGraphColorLocal(value: unknown): value is string {
+  if (typeof value !== "string") {
+    return false;
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > 64) {
+    return false;
+  }
+  if (trimmed.startsWith("token:")) {
+    return GRAPH_COLOR_TOKENS_LOCAL.has(trimmed.slice("token:".length));
+  }
+  if (GRAPH_HEX_RE.test(trimmed)) {
+    return true;
+  }
+  const rgb = GRAPH_RGB_RE.exec(trimmed);
+  if (rgb !== null) {
+    return [rgb[1], rgb[2], rgb[3]].every((part) => {
+      const channel = Number(part);
+      return Number.isInteger(channel) && channel >= 0 && channel <= 255;
+    });
+  }
+  const rgba = GRAPH_RGBA_RE.exec(trimmed);
+  if (rgba !== null) {
+    const channelsValid = [rgba[1], rgba[2], rgba[3]].every((part) => {
+      const channel = Number(part);
+      return Number.isInteger(channel) && channel >= 0 && channel <= 255;
+    });
+    const alpha = Number(rgba[4]);
+    return channelsValid && Number.isFinite(alpha) && alpha >= 0 && alpha <= 1;
+  }
+  return false;
+}
+
+interface LocalGraphDefaults {
+  readonly nodeStyleDefaults?: PluginHostContributes["nodeStyleDefaults"];
+  readonly layoutHints?: PluginHostContributes["layoutHints"];
+}
+
+function parseGraphDefaultsField(
+  raw: Record<string, unknown>,
+  fieldName: "contributes" | "extensions",
+): LocalGraphDefaults {
+  const out: {
+    nodeStyleDefaults?: Record<string, Record<string, unknown>>;
+    layoutHints?: Record<string, Record<string, unknown>>;
+  } = {};
+  const safeKey = (key: string): boolean =>
+    GRAPH_SAFE_KEY_RE.test(key) &&
+    !key.includes("..") &&
+    !key.includes("/") &&
+    !key.includes("\\");
+  const validateEntryBounds = (
+    rec: Record<string, unknown>,
+    bounds: Readonly<
+      Record<
+        string,
+        {
+          readonly min: number;
+          readonly max: number;
+          readonly integer?: boolean;
+        }
+      >
+    >,
+    label: string,
+  ): Record<string, number> => {
+    const value: Record<string, number> = {};
+    for (const [field, bound] of Object.entries(bounds)) {
+      const rawValue = rec[field];
+      if (rawValue === undefined) {
+        continue;
+      }
+      if (
+        typeof rawValue !== "number" ||
+        !Number.isFinite(rawValue) ||
+        rawValue < bound.min ||
+        rawValue > bound.max ||
+        (bound.integer === true && !Number.isInteger(rawValue))
+      ) {
+        throw new KvpkgError(
+          "MANIFEST_INVALID",
+          `${label}.${field} is out of bounds.`,
+        );
+      }
+      value[field] = rawValue;
+    }
+    return value;
+  };
+  const parseRole = (
+    rec: Record<string, unknown>,
+    label: string,
+  ): string | undefined => {
+    if (rec.role === undefined) {
+      return undefined;
+    }
+    if (
+      typeof rec.role !== "string" ||
+      !GRAPH_STYLE_ROLES_LOCAL.has(rec.role)
+    ) {
+      throw new KvpkgError(
+        "MANIFEST_INVALID",
+        `${label}.role must be a known graph style role.`,
+      );
+    }
+    return rec.role;
+  };
+
+  if (raw.nodeStyleDefaults !== undefined) {
+    if (!isPlainObject(raw.nodeStyleDefaults)) {
+      throw new KvpkgError(
+        "MANIFEST_INVALID",
+        `manifest.json ${fieldName}.nodeStyleDefaults must be an object.`,
+      );
+    }
+    const defaults: Record<string, Record<string, unknown>> = {};
+    for (const [key, entry] of Object.entries(raw.nodeStyleDefaults)) {
+      if (!safeKey(key) || !isPlainObject(entry)) {
+        throw new KvpkgError(
+          "MANIFEST_INVALID",
+          `Invalid ${fieldName}.nodeStyleDefaults entry "${key}".`,
+        );
+      }
+      const item: Record<string, unknown> = {};
+      const role = parseRole(entry, `${fieldName}.nodeStyleDefaults["${key}"]`);
+      if (role !== undefined) {
+        item.role = role;
+      }
+      if (entry.color !== undefined) {
+        if (!isValidGraphColorLocal(entry.color)) {
+          throw new KvpkgError(
+            "MANIFEST_INVALID",
+            `${fieldName}.nodeStyleDefaults["${key}"].color is unsafe.`,
+          );
+        }
+        item.color = entry.color.trim();
+      }
+      Object.assign(
+        item,
+        validateEntryBounds(
+          entry,
+          {
+            size: { min: 4, max: 40 },
+            strokeWidth: { min: 0.2, max: 8 },
+            opacity: { min: 0.1, max: 1 },
+          },
+          `${fieldName}.nodeStyleDefaults["${key}"]`,
+        ),
+      );
+      if (Object.keys(item).length > 0) {
+        defaults[key] = item;
+      }
+    }
+    if (Object.keys(defaults).length > 0) {
+      out.nodeStyleDefaults = defaults;
+    }
+  }
+  if (raw.layoutHints !== undefined) {
+    if (!isPlainObject(raw.layoutHints)) {
+      throw new KvpkgError(
+        "MANIFEST_INVALID",
+        `manifest.json ${fieldName}.layoutHints must be an object.`,
+      );
+    }
+    const hints: Record<string, Record<string, unknown>> = {};
+    for (const [key, entry] of Object.entries(raw.layoutHints)) {
+      if (!safeKey(key) || !isPlainObject(entry)) {
+        throw new KvpkgError(
+          "MANIFEST_INVALID",
+          `Invalid ${fieldName}.layoutHints entry "${key}".`,
+        );
+      }
+      const item: Record<string, unknown> = {};
+      const role = parseRole(entry, `${fieldName}.layoutHints["${key}"]`);
+      if (role !== undefined) {
+        item.role = role;
+      }
+      Object.assign(
+        item,
+        validateEntryBounds(
+          entry,
+          {
+            repulsion: { min: 40, max: 2000 },
+            linkDistance: { min: 16, max: 400 },
+            linkStrength: { min: 0, max: 1 },
+            centerStrength: { min: 0, max: 0.5 },
+            collisionRadius: { min: 0, max: 120 },
+            collisionStrength: { min: 0, max: 1 },
+            clusterPadding: { min: 4, max: 120 },
+          },
+          `${fieldName}.layoutHints["${key}"]`,
+        ),
+      );
+      if (Object.keys(item).length > 0) {
+        hints[key] = item;
+      }
+    }
+    if (Object.keys(hints).length > 0) {
+      out.layoutHints = hints;
+    }
+  }
+  return out;
+}
+
 /**
  * Parses and validates an optional `contributes` or `extensions` manifest block,
  * normalizing file extensions and rejecting prototype-pollution keys without
@@ -478,10 +734,16 @@ export function parsePluginContributesField(
     }
   }
 
+  const parsedGraphDefaults = parseGraphDefaultsField(raw, fieldName);
+  const nodeStyleDefaults = parsedGraphDefaults.nodeStyleDefaults;
+  const layoutHints = parsedGraphDefaults.layoutHints;
+
   return {
     ...(llmProviders !== undefined ? { llmProviders } : {}),
     ...(fileViewers !== undefined ? { fileViewers } : {}),
     ...(ingestors !== undefined ? { ingestors } : {}),
     ...(tools !== undefined ? { tools } : {}),
+    ...(nodeStyleDefaults !== undefined ? { nodeStyleDefaults } : {}),
+    ...(layoutHints !== undefined ? { layoutHints } : {}),
   };
 }

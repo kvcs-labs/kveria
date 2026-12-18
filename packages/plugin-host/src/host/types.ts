@@ -2,9 +2,15 @@ import type {
   CapabilityGrantMode,
   LatticeLayerName,
   PluginCredentialHandle,
+  PluginGraphLayoutHint,
+  PluginGraphNodeStyleDefault,
 } from "@kveria/core";
 
-export type { PluginCredentialHandle };
+export type {
+  PluginCredentialHandle,
+  PluginGraphLayoutHint,
+  PluginGraphNodeStyleDefault,
+};
 
 /** Default per-invocation execution timeout in milliseconds (30 seconds). */
 export const DEFAULT_PLUGIN_TIMEOUT_MS = 30_000;
@@ -185,6 +191,12 @@ export interface PluginHostContributes {
   readonly ingestors?: readonly PluginHostIngestorContribution[];
   /** Contributed capability-scoped agent tools (`Tool`). */
   readonly tools?: readonly PluginHostToolContribution[];
+  /** Safe declarative node style defaults keyed by node type or semantic role. */
+  readonly nodeStyleDefaults?: Readonly<
+    Record<string, PluginGraphNodeStyleDefault>
+  >;
+  /** Bounded declarative layout hints keyed by node type or semantic role. */
+  readonly layoutHints?: Readonly<Record<string, PluginGraphLayoutHint>>;
 }
 
 /**

@@ -39,8 +39,10 @@ import type {
 } from "./types.ts";
 import type {
   AccentSeedId,
+  CanvasSurfaceConfigPatch,
   ExplorerViewMode,
   FindUnusedVaultAttachmentsResult,
+  GraphCanvasConfigPatch,
   LlmProviderBinding,
   LocaleId,
   ProfileAppearanceConfig,
@@ -321,6 +323,10 @@ export interface WorkbenchState {
   selectLocale: (locale: LocaleId) => void;
   selectTheme: (theme: ThemeMode) => void;
   updateAppearance: (patch: Partial<ProfileAppearanceConfig>) => void;
+  updateGraphConfig: (patch: GraphCanvasConfigPatch) => void;
+  resetGraphConfig: () => void;
+  updateCanvasConfig: (patch: CanvasSurfaceConfigPatch) => void;
+  resetCanvasConfig: () => void;
   updateEditorBehavior: (patch: Partial<ProfileEditorBehaviorConfig>) => void;
   updateWorkspaceWm: (patch: Partial<WorkspaceWmConfig>) => void;
   resizeWorkspaceSplit: (
@@ -832,6 +838,10 @@ export type WorkbenchActionKey =
   | "selectLocale"
   | "selectTheme"
   | "updateAppearance"
+  | "updateGraphConfig"
+  | "resetGraphConfig"
+  | "updateCanvasConfig"
+  | "resetCanvasConfig"
   | "updateEditorBehavior"
   | "updateWorkspaceWm"
   | "resizeWorkspaceSplit"

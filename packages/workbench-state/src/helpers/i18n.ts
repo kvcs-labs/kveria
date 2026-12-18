@@ -272,6 +272,138 @@ export interface WorkbenchTranslationCatalog {
   readonly settingsProviderPresetHintVertexProject: string;
   readonly settingsProviderPresetHintAzureResource: string;
   readonly settingsAppearanceSection: string;
+  readonly settingsNavGraph: string;
+  readonly settingsGraphSection: string;
+  readonly settingsGraphIntro: string;
+  readonly settingsGraphResetAll: string;
+  readonly settingsGraphResetGraph: string;
+  readonly settingsGraphResetCanvas: string;
+  readonly settingsGraphPreviewLabel: string;
+  readonly settingsGraphPreviewSummary: string;
+  readonly settingsGraphColorHint: string;
+  readonly settingsGraphColorInvalid: string;
+  readonly settingsGraphValueRange: string;
+  readonly settingsGraphValueInvalid: string;
+  readonly settingsGraphNodeHeading: string;
+  readonly settingsGraphEdgeHeading: string;
+  readonly settingsGraphClusterHeading: string;
+  readonly settingsGraphPhysicsHeading: string;
+  readonly settingsGraphBackgroundHeading: string;
+  readonly settingsGraphCanvasHeading: string;
+  readonly settingsGraphPresetLabel: string;
+  readonly settingsGraphPresetBalanced: string;
+  readonly settingsGraphPresetCompact: string;
+  readonly settingsGraphPresetSpacious: string;
+  readonly settingsGraphPresetCalm: string;
+  readonly settingsGraphPresetCustom: string;
+  readonly settingsGraphColorNodeDocument: string;
+  readonly settingsGraphColorNodeEvidence: string;
+  readonly settingsGraphColorNodeEntity: string;
+  readonly settingsGraphColorNodeTag: string;
+  readonly settingsGraphColorNodeSelection: string;
+  readonly settingsGraphColorNodeHighlight: string;
+  readonly settingsGraphColorEdgeDocLink: string;
+  readonly settingsGraphColorEdgeCitation: string;
+  readonly settingsGraphColorEdgeAssertion: string;
+  readonly settingsGraphColorEdgeIdentityLink: string;
+  readonly settingsGraphColorEdgeTag: string;
+  readonly settingsGraphColorEdgeValid: string;
+  readonly settingsGraphColorEdgeNeedsReview: string;
+  readonly settingsGraphColorEdgeInvalidated: string;
+  readonly settingsGraphColorEdgeHighlight: string;
+  readonly settingsGraphColorClusterFolder: string;
+  readonly settingsGraphColorClusterFileGroup: string;
+  readonly settingsGraphColorClusterDefault: string;
+  readonly settingsGraphColorLabelDefault: string;
+  readonly settingsGraphColorLabelMuted: string;
+  readonly settingsGraphColorLabelCluster: string;
+  readonly settingsGraphColorLabelEdge: string;
+  readonly settingsGraphNodeL0Size: string;
+  readonly settingsGraphNodeL1Size: string;
+  readonly settingsGraphNodeMinSize: string;
+  readonly settingsGraphNodeMaxSize: string;
+  readonly settingsGraphNodeDegreeScale: string;
+  readonly settingsGraphNodeOpacity: string;
+  readonly settingsGraphNodeTintFillOpacity: string;
+  readonly settingsGraphNodeNeutralFillOpacity: string;
+  readonly settingsGraphNodeStrokeWidth: string;
+  readonly settingsGraphNodeActiveStrokeWidth: string;
+  readonly settingsGraphEdgeWidth: string;
+  readonly settingsGraphEdgeHighlightedWidth: string;
+  readonly settingsGraphEdgeNeedsReviewWidth: string;
+  readonly settingsGraphEdgeOpacity: string;
+  readonly settingsGraphEdgeHighlightedOpacity: string;
+  readonly settingsGraphEdgeDimmedOpacity: string;
+  readonly settingsGraphEdgeInvalidatedOpacity: string;
+  readonly settingsGraphEdgeDashDocLink: string;
+  readonly settingsGraphEdgeDashCitation: string;
+  readonly settingsGraphEdgeDashAssertion: string;
+  readonly settingsGraphEdgeDashIdentityLink: string;
+  readonly settingsGraphEdgeDashTag: string;
+  readonly settingsGraphEdgeDashNeedsReview: string;
+  readonly settingsGraphEdgeDashInvalidated: string;
+  readonly settingsGraphDashSolid: string;
+  readonly settingsGraphDashShortDash: string;
+  readonly settingsGraphDashDashed: string;
+  readonly settingsGraphDashDotted: string;
+  readonly settingsGraphDashLongDash: string;
+  readonly settingsGraphLabelNodeSize: string;
+  readonly settingsGraphLabelClusterSize: string;
+  readonly settingsGraphLabelEdgeSize: string;
+  readonly settingsGraphLabelMaxChars: string;
+  readonly settingsGraphLodLowZoom: string;
+  readonly settingsGraphLodHighZoom: string;
+  readonly settingsGraphClusterPadding: string;
+  readonly settingsGraphClusterCornerRadius: string;
+  readonly settingsGraphClusterFillOpacity: string;
+  readonly settingsGraphClusterNeutralFillOpacity: string;
+  readonly settingsGraphClusterStrokeOpacity: string;
+  readonly settingsGraphClusterStrokeWidth: string;
+  readonly settingsGraphPhysicsRepulsion: string;
+  readonly settingsGraphPhysicsLinkDistance: string;
+  readonly settingsGraphPhysicsLinkStrength: string;
+  readonly settingsGraphPhysicsCenterStrength: string;
+  readonly settingsGraphPhysicsCollisionRadius: string;
+  readonly settingsGraphPhysicsCollisionStrength: string;
+  readonly settingsGraphPhysicsVelocityDecay: string;
+  readonly settingsGraphPhysicsTheta: string;
+  readonly settingsGraphPhysicsAlphaDecay: string;
+  readonly settingsGraphPhysicsAlphaMin: string;
+  readonly settingsGraphPhysicsSeed: string;
+  readonly settingsGraphPhysicsMaxNodes: string;
+  readonly settingsGraphBackgroundPattern: string;
+  readonly settingsGraphBackgroundPatternNone: string;
+  readonly settingsGraphBackgroundPatternGrid: string;
+  readonly settingsGraphBackgroundPatternDecorative: string;
+  readonly settingsGraphBackgroundShowGrid: string;
+  readonly settingsGraphBackgroundShowParticles: string;
+  readonly settingsGraphBackgroundShowAstrolabe: string;
+  readonly settingsGraphBackgroundOpacity: string;
+  readonly settingsGraphBackgroundGridSize: string;
+  readonly settingsGraphBackgroundMajorGridEvery: string;
+  readonly settingsGraphBackgroundParticleCount: string;
+  readonly settingsGraphBackgroundParticleSize: string;
+  readonly settingsGraphBackgroundAnimateParticles: string;
+  readonly settingsGraphBackgroundPointerRepulsion: string;
+  readonly settingsGraphBackgroundMotionPolicy: string;
+  readonly settingsGraphMotionSystem: string;
+  readonly settingsGraphMotionReduce: string;
+  readonly settingsGraphMotionFull: string;
+  readonly settingsGraphCanvasGridSize: string;
+  readonly settingsGraphCanvasShowGrid: string;
+  readonly settingsGraphCanvasSnapToGrid: string;
+  readonly settingsGraphCanvasDefaultNodeSize: string;
+  readonly settingsGraphCanvasDefaultNodeColor: string;
+  readonly settingsGraphCanvasBackground: string;
+  readonly settingsGraphInkActiveBrush: string;
+  readonly settingsGraphInkBrushPen: string;
+  readonly settingsGraphInkBrushHighlighter: string;
+  readonly settingsGraphInkBrushEraser: string;
+  readonly settingsGraphInkColorPen: string;
+  readonly settingsGraphInkColorHighlighter: string;
+  readonly settingsGraphInkColorEraser: string;
+  readonly settingsGraphInkSize: string;
+  readonly settingsGraphInkOpacity: string;
   readonly settingsLocaleLabel: string;
   readonly settingsThemeLabel: string;
   readonly settingsThemeSystem: string;
@@ -1292,6 +1424,142 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsProviderPresetHintAzureResource:
       "Replace YOUR_RESOURCE with your Azure resource name, then store an Azure API key below and use the deployment/model name.",
     settingsAppearanceSection: "Appearance & Fonts",
+    settingsNavGraph: "Graph & Canvas",
+    settingsGraphSection: "Graph & Canvas",
+    settingsGraphIntro:
+      "Configure global Graph colors, node sizes, force layout physics, background decoration, Canvas defaults, and Ink brushes. Changes apply live to open Graph scenes and persist in your profile.",
+    settingsGraphResetAll: "Reset Graph & Canvas defaults",
+    settingsGraphResetGraph: "Reset Graph",
+    settingsGraphResetCanvas: "Reset Canvas & Ink",
+    settingsGraphPreviewLabel: "Live style preview",
+    settingsGraphPreviewSummary:
+      "{preset} preset · {pattern} background · {lodLow}× LOD start",
+    settingsGraphColorHint:
+      "Use token:<role>, #rrggbb, rgb(), or rgba(). Arbitrary CSS is rejected.",
+    settingsGraphColorInvalid:
+      "Invalid color. Use token:<role>, #hex, rgb(), or rgba().",
+    settingsGraphValueRange: "Allowed range: {min} to {max}",
+    settingsGraphValueInvalid: "Enter a number between {min} and {max}.",
+    settingsGraphNodeHeading: "Node Style & Size",
+    settingsGraphEdgeHeading: "Edges, TMS & Labels",
+    settingsGraphClusterHeading: "Cluster Hulls",
+    settingsGraphPhysicsHeading: "Graph Physics",
+    settingsGraphBackgroundHeading: "Background & Motion",
+    settingsGraphCanvasHeading: "Canvas & Ink",
+    settingsGraphPresetLabel: "Physics Preset",
+    settingsGraphPresetBalanced: "Balanced",
+    settingsGraphPresetCompact: "Compact",
+    settingsGraphPresetSpacious: "Spacious",
+    settingsGraphPresetCalm: "Calm",
+    settingsGraphPresetCustom: "Custom",
+    settingsGraphColorNodeDocument: "Document nodes (L0)",
+    settingsGraphColorNodeEvidence: "Evidence nodes",
+    settingsGraphColorNodeEntity: "Entity nodes (L1)",
+    settingsGraphColorNodeTag: "Tag nodes",
+    settingsGraphColorNodeSelection: "Selected node fill",
+    settingsGraphColorNodeHighlight: "Highlight / active ring",
+    settingsGraphColorEdgeDocLink: "Document link edges",
+    settingsGraphColorEdgeCitation: "Citation edges",
+    settingsGraphColorEdgeAssertion: "Assertion edges",
+    settingsGraphColorEdgeIdentityLink: "Identity link edges",
+    settingsGraphColorEdgeTag: "Tagged edges",
+    settingsGraphColorEdgeValid: "Valid TMS edges",
+    settingsGraphColorEdgeNeedsReview: "Needs-review TMS edges",
+    settingsGraphColorEdgeInvalidated: "Invalidated TMS edges",
+    settingsGraphColorEdgeHighlight: "Highlighted edges",
+    settingsGraphColorClusterFolder: "Folder cluster hull",
+    settingsGraphColorClusterFileGroup: "File group cluster hull",
+    settingsGraphColorClusterDefault: "Neutral cluster fill",
+    settingsGraphColorLabelDefault: "Node labels",
+    settingsGraphColorLabelMuted: "Muted labels",
+    settingsGraphColorLabelCluster: "Cluster labels",
+    settingsGraphColorLabelEdge: "Edge predicate labels",
+    settingsGraphNodeL0Size: "L0 node size",
+    settingsGraphNodeL1Size: "L1 node size",
+    settingsGraphNodeMinSize: "Minimum node size",
+    settingsGraphNodeMaxSize: "Maximum node size",
+    settingsGraphNodeDegreeScale: "Degree growth factor",
+    settingsGraphNodeOpacity: "Node opacity",
+    settingsGraphNodeTintFillOpacity: "Tinted fill opacity",
+    settingsGraphNodeNeutralFillOpacity: "Neutral fill opacity",
+    settingsGraphNodeStrokeWidth: "Node stroke width",
+    settingsGraphNodeActiveStrokeWidth: "Active stroke width",
+    settingsGraphEdgeWidth: "Edge width",
+    settingsGraphEdgeHighlightedWidth: "Highlighted edge width",
+    settingsGraphEdgeNeedsReviewWidth: "Needs-review edge width",
+    settingsGraphEdgeOpacity: "Edge opacity",
+    settingsGraphEdgeHighlightedOpacity: "Highlighted edge opacity",
+    settingsGraphEdgeDimmedOpacity: "Dimmed edge opacity",
+    settingsGraphEdgeInvalidatedOpacity: "Invalidated edge opacity",
+    settingsGraphEdgeDashDocLink: "Document link dash",
+    settingsGraphEdgeDashCitation: "Citation dash",
+    settingsGraphEdgeDashAssertion: "Assertion dash",
+    settingsGraphEdgeDashIdentityLink: "Identity link dash",
+    settingsGraphEdgeDashTag: "Tag edge dash",
+    settingsGraphEdgeDashNeedsReview: "Needs-review dash",
+    settingsGraphEdgeDashInvalidated: "Invalidated dash",
+    settingsGraphDashSolid: "Solid",
+    settingsGraphDashShortDash: "Short dash",
+    settingsGraphDashDashed: "Dashed",
+    settingsGraphDashDotted: "Dotted",
+    settingsGraphDashLongDash: "Long dash",
+    settingsGraphLabelNodeSize: "Node label size",
+    settingsGraphLabelClusterSize: "Cluster label size",
+    settingsGraphLabelEdgeSize: "Edge label size",
+    settingsGraphLabelMaxChars: "Label truncation length",
+    settingsGraphLodLowZoom: "Low LOD zoom threshold",
+    settingsGraphLodHighZoom: "High LOD zoom threshold",
+    settingsGraphClusterPadding: "Cluster padding",
+    settingsGraphClusterCornerRadius: "Cluster corner radius",
+    settingsGraphClusterFillOpacity: "Cluster fill opacity",
+    settingsGraphClusterNeutralFillOpacity: "Neutral cluster fill opacity",
+    settingsGraphClusterStrokeOpacity: "Cluster stroke opacity",
+    settingsGraphClusterStrokeWidth: "Cluster stroke width",
+    settingsGraphPhysicsRepulsion: "Repulsion",
+    settingsGraphPhysicsLinkDistance: "Link distance",
+    settingsGraphPhysicsLinkStrength: "Link strength",
+    settingsGraphPhysicsCenterStrength: "Center gravity",
+    settingsGraphPhysicsCollisionRadius: "Collision radius",
+    settingsGraphPhysicsCollisionStrength: "Collision strength",
+    settingsGraphPhysicsVelocityDecay: "Velocity decay",
+    settingsGraphPhysicsTheta: "Barnes-Hut theta",
+    settingsGraphPhysicsAlphaDecay: "Alpha decay",
+    settingsGraphPhysicsAlphaMin: "Alpha minimum",
+    settingsGraphPhysicsSeed: "Simulation seed",
+    settingsGraphPhysicsMaxNodes: "Max simulated nodes",
+    settingsGraphBackgroundPattern: "Background pattern",
+    settingsGraphBackgroundPatternNone: "None",
+    settingsGraphBackgroundPatternGrid: "Grid only",
+    settingsGraphBackgroundPatternDecorative: "Decorative",
+    settingsGraphBackgroundShowGrid: "Show grid",
+    settingsGraphBackgroundShowParticles: "Show particles",
+    settingsGraphBackgroundShowAstrolabe: "Show astrolabe overlay",
+    settingsGraphBackgroundOpacity: "Background opacity",
+    settingsGraphBackgroundGridSize: "Grid spacing",
+    settingsGraphBackgroundMajorGridEvery: "Major line every N",
+    settingsGraphBackgroundParticleCount: "Particle count",
+    settingsGraphBackgroundParticleSize: "Particle size",
+    settingsGraphBackgroundAnimateParticles: "Animate particles",
+    settingsGraphBackgroundPointerRepulsion: "Pointer repulsion",
+    settingsGraphBackgroundMotionPolicy: "Motion policy",
+    settingsGraphMotionSystem: "Respect system reduced motion",
+    settingsGraphMotionReduce: "Always reduce motion",
+    settingsGraphMotionFull: "Allow full motion",
+    settingsGraphCanvasGridSize: "Canvas grid size",
+    settingsGraphCanvasShowGrid: "Show canvas grid",
+    settingsGraphCanvasSnapToGrid: "Snap to grid",
+    settingsGraphCanvasDefaultNodeSize: "Default canvas node size",
+    settingsGraphCanvasDefaultNodeColor: "Default canvas node color",
+    settingsGraphCanvasBackground: "Canvas background",
+    settingsGraphInkActiveBrush: "Active Ink brush",
+    settingsGraphInkBrushPen: "Pen",
+    settingsGraphInkBrushHighlighter: "Highlighter",
+    settingsGraphInkBrushEraser: "Eraser",
+    settingsGraphInkColorPen: "Pen color",
+    settingsGraphInkColorHighlighter: "Highlighter color",
+    settingsGraphInkColorEraser: "Eraser color",
+    settingsGraphInkSize: "{brush} size",
+    settingsGraphInkOpacity: "{brush} opacity",
     settingsLocaleLabel: "Interface Language",
     settingsThemeLabel: "Color Theme",
     settingsThemeSystem: "Follow System",
@@ -2391,6 +2659,142 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsProviderPresetHintAzureResource:
       "请将 YOUR_RESOURCE 替换为你的 Azure 资源名，在下方保存 Azure API 密钥，并使用部署名/模型名。",
     settingsAppearanceSection: "外观与字体",
+    settingsNavGraph: "图谱与画布",
+    settingsGraphSection: "图谱与画布",
+    settingsGraphIntro:
+      "配置全局图谱配色、节点尺寸、力导向物理参数、背景装饰、画布默认设置与 Ink 画笔。修改会实时应用到已打开的图谱场景并保存到用户配置。",
+    settingsGraphResetAll: "重置图谱与画布默认值",
+    settingsGraphResetGraph: "重置图谱",
+    settingsGraphResetCanvas: "重置画布与 Ink",
+    settingsGraphPreviewLabel: "实时样式预览",
+    settingsGraphPreviewSummary:
+      "{preset} 预设 · {pattern} 背景 · LOD 起点 {lodLow}×",
+    settingsGraphColorHint:
+      "请使用 token:<role>、#rrggbb、rgb() 或 rgba()；任意 CSS 将被拒绝。",
+    settingsGraphColorInvalid:
+      "颜色无效，请使用 token:<role>、#hex、rgb() 或 rgba()。",
+    settingsGraphValueRange: "允许范围：{min} 至 {max}",
+    settingsGraphValueInvalid: "请输入 {min} 至 {max} 之间的数字。",
+    settingsGraphNodeHeading: "节点样式与尺寸",
+    settingsGraphEdgeHeading: "连线、TMS 与标签",
+    settingsGraphClusterHeading: "分组包络",
+    settingsGraphPhysicsHeading: "图谱物理参数",
+    settingsGraphBackgroundHeading: "背景与动效",
+    settingsGraphCanvasHeading: "画布与 Ink",
+    settingsGraphPresetLabel: "物理预设",
+    settingsGraphPresetBalanced: "均衡",
+    settingsGraphPresetCompact: "紧凑",
+    settingsGraphPresetSpacious: "舒展",
+    settingsGraphPresetCalm: "平稳",
+    settingsGraphPresetCustom: "自定义",
+    settingsGraphColorNodeDocument: "文档节点 (L0)",
+    settingsGraphColorNodeEvidence: "证据节点",
+    settingsGraphColorNodeEntity: "实体节点 (L1)",
+    settingsGraphColorNodeTag: "标签节点",
+    settingsGraphColorNodeSelection: "选中节点填充",
+    settingsGraphColorNodeHighlight: "高亮 / 激活描边",
+    settingsGraphColorEdgeDocLink: "文档链接连线",
+    settingsGraphColorEdgeCitation: "引用连线",
+    settingsGraphColorEdgeAssertion: "断言连线",
+    settingsGraphColorEdgeIdentityLink: "身份链接连线",
+    settingsGraphColorEdgeTag: "标签连线",
+    settingsGraphColorEdgeValid: "有效 TMS 连线",
+    settingsGraphColorEdgeNeedsReview: "待复核 TMS 连线",
+    settingsGraphColorEdgeInvalidated: "已失效 TMS 连线",
+    settingsGraphColorEdgeHighlight: "高亮连线",
+    settingsGraphColorClusterFolder: "文件夹分组包络",
+    settingsGraphColorClusterFileGroup: "虚拟分组包络",
+    settingsGraphColorClusterDefault: "中性分组填充",
+    settingsGraphColorLabelDefault: "节点标签",
+    settingsGraphColorLabelMuted: "弱化标签",
+    settingsGraphColorLabelCluster: "分组标签",
+    settingsGraphColorLabelEdge: "连线谓词标签",
+    settingsGraphNodeL0Size: "L0 节点尺寸",
+    settingsGraphNodeL1Size: "L1 节点尺寸",
+    settingsGraphNodeMinSize: "节点最小尺寸",
+    settingsGraphNodeMaxSize: "节点最大尺寸",
+    settingsGraphNodeDegreeScale: "度数增长系数",
+    settingsGraphNodeOpacity: "节点不透明度",
+    settingsGraphNodeTintFillOpacity: "着色填充不透明度",
+    settingsGraphNodeNeutralFillOpacity: "中性填充不透明度",
+    settingsGraphNodeStrokeWidth: "节点描边宽度",
+    settingsGraphNodeActiveStrokeWidth: "激活描边宽度",
+    settingsGraphEdgeWidth: "连线宽度",
+    settingsGraphEdgeHighlightedWidth: "高亮连线宽度",
+    settingsGraphEdgeNeedsReviewWidth: "待复核连线宽度",
+    settingsGraphEdgeOpacity: "连线不透明度",
+    settingsGraphEdgeHighlightedOpacity: "高亮连线不透明度",
+    settingsGraphEdgeDimmedOpacity: "弱化连线不透明度",
+    settingsGraphEdgeInvalidatedOpacity: "失效连线不透明度",
+    settingsGraphEdgeDashDocLink: "文档链接虚线",
+    settingsGraphEdgeDashCitation: "引用虚线",
+    settingsGraphEdgeDashAssertion: "断言虚线",
+    settingsGraphEdgeDashIdentityLink: "身份链接虚线",
+    settingsGraphEdgeDashTag: "标签连线虚线",
+    settingsGraphEdgeDashNeedsReview: "待复核虚线",
+    settingsGraphEdgeDashInvalidated: "失效虚线",
+    settingsGraphDashSolid: "实线",
+    settingsGraphDashShortDash: "短虚线",
+    settingsGraphDashDashed: "虚线",
+    settingsGraphDashDotted: "点线",
+    settingsGraphDashLongDash: "长虚线",
+    settingsGraphLabelNodeSize: "节点标签字号",
+    settingsGraphLabelClusterSize: "分组标签字号",
+    settingsGraphLabelEdgeSize: "连线标签字号",
+    settingsGraphLabelMaxChars: "标签截断长度",
+    settingsGraphLodLowZoom: "低 LOD 缩放阈值",
+    settingsGraphLodHighZoom: "高 LOD 缩放阈值",
+    settingsGraphClusterPadding: "分组内边距",
+    settingsGraphClusterCornerRadius: "分组圆角半径",
+    settingsGraphClusterFillOpacity: "分组填充不透明度",
+    settingsGraphClusterNeutralFillOpacity: "中性分组填充不透明度",
+    settingsGraphClusterStrokeOpacity: "分组描边不透明度",
+    settingsGraphClusterStrokeWidth: "分组描边宽度",
+    settingsGraphPhysicsRepulsion: "排斥力",
+    settingsGraphPhysicsLinkDistance: "连线距离",
+    settingsGraphPhysicsLinkStrength: "连线强度",
+    settingsGraphPhysicsCenterStrength: "中心引力",
+    settingsGraphPhysicsCollisionRadius: "碰撞半径",
+    settingsGraphPhysicsCollisionStrength: "碰撞强度",
+    settingsGraphPhysicsVelocityDecay: "速度衰减",
+    settingsGraphPhysicsTheta: "Barnes-Hut theta",
+    settingsGraphPhysicsAlphaDecay: "温度衰减",
+    settingsGraphPhysicsAlphaMin: "最小温度",
+    settingsGraphPhysicsSeed: "模拟种子",
+    settingsGraphPhysicsMaxNodes: "最大模拟节点数",
+    settingsGraphBackgroundPattern: "背景模式",
+    settingsGraphBackgroundPatternNone: "无",
+    settingsGraphBackgroundPatternGrid: "仅网格",
+    settingsGraphBackgroundPatternDecorative: "装饰背景",
+    settingsGraphBackgroundShowGrid: "显示网格",
+    settingsGraphBackgroundShowParticles: "显示粒子",
+    settingsGraphBackgroundShowAstrolabe: "显示星盘叠层",
+    settingsGraphBackgroundOpacity: "背景不透明度",
+    settingsGraphBackgroundGridSize: "网格间距",
+    settingsGraphBackgroundMajorGridEvery: "每 N 条主线",
+    settingsGraphBackgroundParticleCount: "粒子数量",
+    settingsGraphBackgroundParticleSize: "粒子尺寸",
+    settingsGraphBackgroundAnimateParticles: "粒子动画",
+    settingsGraphBackgroundPointerRepulsion: "指针排斥",
+    settingsGraphBackgroundMotionPolicy: "动效策略",
+    settingsGraphMotionSystem: "遵循系统减弱动效",
+    settingsGraphMotionReduce: "始终减弱动效",
+    settingsGraphMotionFull: "允许完整动效",
+    settingsGraphCanvasGridSize: "画布网格尺寸",
+    settingsGraphCanvasShowGrid: "显示画布网格",
+    settingsGraphCanvasSnapToGrid: "吸附网格",
+    settingsGraphCanvasDefaultNodeSize: "默认画布节点尺寸",
+    settingsGraphCanvasDefaultNodeColor: "默认画布节点颜色",
+    settingsGraphCanvasBackground: "画布背景",
+    settingsGraphInkActiveBrush: "当前 Ink 画笔",
+    settingsGraphInkBrushPen: "钢笔",
+    settingsGraphInkBrushHighlighter: "荧光笔",
+    settingsGraphInkBrushEraser: "橡皮擦",
+    settingsGraphInkColorPen: "钢笔颜色",
+    settingsGraphInkColorHighlighter: "荧光笔颜色",
+    settingsGraphInkColorEraser: "橡皮擦颜色",
+    settingsGraphInkSize: "{brush}尺寸",
+    settingsGraphInkOpacity: "{brush}不透明度",
     settingsLocaleLabel: "界面语言",
     settingsThemeLabel: "配色主题",
     settingsThemeSystem: "跟随系统",

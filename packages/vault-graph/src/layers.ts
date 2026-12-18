@@ -5,8 +5,13 @@ import {
   type Scene,
 } from "@vectojs/core";
 import {
+  GRAPH_EDGE_DASH_PATTERNS,
   PRESET_ACCENT_HEX_MAP,
   type AccentSeedId,
+  type GraphCanvasConfig,
+  type GraphEdgeDashStyle,
+  type GraphStyleRole,
+  type ResolvedGraphCanvasConfig,
   type VaultItemCustomization,
 } from "@kveria/core";
 import type {
@@ -17,6 +22,7 @@ import type {
   ViewportBounds,
 } from "@kveria/canvas-surface";
 import { computeLabelLodTier } from "./graph-data.ts";
+import { resolveGraphRoleColor, resolveGraphThemeColor } from "./theme.ts";
 import type { VaultGraphRuntime } from "./runtime.ts";
 import type {
   PositionedGraphCluster,
@@ -223,6 +229,47 @@ export function resolveGraphTintColor(
 
 function uiFont(theme: CanvasTheme, sizePx: number, weight?: number): string {
   return `${weight !== undefined ? `${weight} ` : ""}${sizePx}px ${theme.fonts.uiFamily}`;
+}
+
+function roleColor(
+  config: Pick<GraphCanvasConfig, "styles">,
+  role: GraphStyleRole,
+  theme: CanvasTheme,
+): string {
+  return resolveGraphRoleColor(role, config, theme);
+}
+
+function edgeDashPattern(style: GraphEdgeDashStyle): readonly number[] | null {
+  return GRAPH_EDGE_DASH_PATTERNS[style];
+}
+
+function resolveNodeRole(
+  config: ResolvedGraphCanvasConfig,
+  node: PositionedGraphNode,
+): GraphStyleRole {
+  const entityId = String(node.entity.id);
+  const typeStyle =
+    config.entityOverrides[entityId] ??
+    config.nodeTypeStyles[node.entity.type] ??
+    config.nodeTypeStyles[
+      node.entity.type === "Evidence"
+        ? "node.evidence"
+        : node.entity.type === "Tag"
+          ? "node.tag"
+          : node.layer === "L1"
+            ? "node.entity"
+            : "node.document"
+    ];
+  if (typeStyle?.role !== undefined) {
+    return typeStyle.role;
+  }
+  if (node.entity.type === "Evidence") {
+    return "node.evidence";
+  }
+  if (node.entity.type === "Tag") {
+    return "node.tag";
+  }
+  return node.layer === "L1" ? "node.entity" : "node.document";
 }
 
 function fillCenteredText(
@@ -466,7 +513,10 @@ class GraphClusterEntity extends GraphLayerEntity {
     if (projection.clusters.length === 0) {
       return;
     }
-    const lodTier = computeLabelLodTier(viewport.zoom);
+    const config = this.runtime.getGraphConfig();
+    const clusterStyle = config.styles.cluster;
+    const labelStyle = config.styles.label;
+    const lodTier = computeLabelLodTier(viewport.zoom, labelStyle);
     for (const cluster of projection.clusters) {
       if (!boundsIntersect(clusterWorldBounds(cluster), cullBounds)) {
         continue;
@@ -477,19 +527,37 @@ class GraphClusterEntity extends GraphLayerEntity {
       );
       const fill =
         tint !== null
-          ? withAlpha(tint, 0.08)
-          : withAlpha(theme.paint.surfaceOverlay, 0.35);
+          ? withAlpha(tint, clusterStyle.fillOpacity)
+          : cluster.kind === "file_group"
+            ? withAlpha(
+                roleColor(config, "cluster.fileGroup", theme),
+                clusterStyle.fillOpacity,
+              )
+            : withAlpha(
+                roleColor(config, "cluster.default", theme),
+                clusterStyle.neutralFillOpacity,
+              );
       const stroke =
         tint !== null
-          ? withAlpha(tint, 0.45)
-          : withAlpha(theme.paint.border, 0.45);
+          ? withAlpha(tint, clusterStyle.strokeOpacity)
+          : withAlpha(
+              roleColor(
+                config,
+                cluster.kind === "file_group"
+                  ? "cluster.fileGroup"
+                  : "cluster.folder",
+                theme,
+              ),
+              clusterStyle.strokeOpacity,
+            );
+      const strokeWidth = clusterStyle.strokeWidth;
       renderer.beginPath();
       renderer.roundRect(
         cluster.x,
         cluster.y,
         cluster.width,
         cluster.height,
-        18,
+        clusterStyle.cornerRadius,
       );
       renderer.fill(fill);
       if (cluster.kind === "folder") {
@@ -498,7 +566,16 @@ class GraphClusterEntity extends GraphLayerEntity {
         const y = cluster.y;
         const right = cluster.x + cluster.width;
         const bottom = cluster.y + cluster.height;
-        drawDashedLine(renderer, x, y, right, y, stroke, 1.2, dashPattern);
+        drawDashedLine(
+          renderer,
+          x,
+          y,
+          right,
+          y,
+          stroke,
+          strokeWidth,
+          dashPattern,
+        );
         drawDashedLine(
           renderer,
           right,
@@ -506,7 +583,7 @@ class GraphClusterEntity extends GraphLayerEntity {
           right,
           bottom,
           stroke,
-          1.2,
+          strokeWidth,
           dashPattern,
         );
         drawDashedLine(
@@ -516,20 +593,29 @@ class GraphClusterEntity extends GraphLayerEntity {
           x,
           bottom,
           stroke,
-          1.2,
+          strokeWidth,
           dashPattern,
         );
-        drawDashedLine(renderer, x, bottom, x, y, stroke, 1.2, dashPattern);
+        drawDashedLine(
+          renderer,
+          x,
+          bottom,
+          x,
+          y,
+          stroke,
+          strokeWidth,
+          dashPattern,
+        );
       } else {
-        renderer.stroke(stroke, 1.2);
+        renderer.stroke(stroke, strokeWidth);
       }
       if (lodTier !== "low") {
         renderer.fillText(
           cluster.label,
           cluster.x + 10,
           cluster.y + 14,
-          uiFont(theme, 9.5, 600),
-          theme.paint.textMuted,
+          uiFont(theme, labelStyle.clusterSize, 600),
+          roleColor(config, "label.cluster", theme),
         );
       }
     }
@@ -548,8 +634,11 @@ class GraphEdgeEntity extends GraphLayerEntity {
     cullBounds: ViewportBounds,
   ): void {
     const projection = this.runtime.getProjection();
+    const config = this.runtime.getGraphConfig();
+    const edgeStyle = config.styles.edge;
+    const labelStyle = config.styles.label;
     const hoveredId = this.runtime.getHoveredEntityId();
-    const lodTier = computeLabelLodTier(viewport.zoom);
+    const lodTier = computeLabelLodTier(viewport.zoom, labelStyle);
     for (const edge of projection.edges) {
       if (!boundsIntersect(edgeWorldBounds(edge), cullBounds)) {
         continue;
@@ -560,31 +649,51 @@ class GraphEdgeEntity extends GraphLayerEntity {
       const isDimmed = hoveredId !== null && !isHighlighted;
       const isInvalidated = edge.tmsStatus === "INVALIDATED";
       const isNeedsReview = edge.tmsStatus === "NEEDS_REVIEW";
-      const baseColor = isInvalidated
-        ? theme.paint.statusDanger
+      const role: GraphStyleRole = isInvalidated
+        ? "edge.validation.invalidated"
         : isNeedsReview
-          ? theme.paint.statusWarning
+          ? "edge.validation.needsReview"
           : isHighlighted
-            ? theme.paint.accent
-            : theme.paint.textMuted;
+            ? "edge.highlight"
+            : edge.edgeKind === "tagged"
+              ? "edge.tag"
+              : edge.edgeKind === "citation"
+                ? "edge.citation"
+                : edge.edgeKind === "identity_link"
+                  ? "edge.identityLink"
+                  : edge.edgeKind === "assertion"
+                    ? "edge.assertion"
+                    : edge.edgeKind === "doc_link"
+                      ? "edge.docLink"
+                      : "edge.validation.valid";
+      const baseColor = roleColor(config, role, theme);
       const alpha = isDimmed
-        ? 0.22
+        ? edgeStyle.dimmedOpacity
         : isInvalidated
-          ? 0.48
+          ? edgeStyle.invalidatedOpacity
           : isHighlighted
-            ? 0.95
-            : 0.72;
+            ? edgeStyle.highlightedOpacity
+            : edgeStyle.opacity;
       const color = withAlpha(baseColor, alpha);
-      const width = isHighlighted ? 2.2 : isNeedsReview ? 1.8 : 1.4;
-      const dashPattern = isInvalidated
-        ? [2, 4]
+      const width = isHighlighted
+        ? edgeStyle.highlightedWidth
         : isNeedsReview
-          ? [5, 3]
+          ? edgeStyle.needsReviewWidth
+          : edgeStyle.width;
+      const dashStyle = isInvalidated
+        ? edgeStyle.dashes.invalidated
+        : isNeedsReview
+          ? edgeStyle.dashes.needsReview
           : edge.edgeKind === "tagged"
-            ? [3, 3]
-            : edge.edgeKind === "citation" || edge.edgeKind === "identity_link"
-              ? [6, 4]
-              : null;
+            ? edgeStyle.dashes.tag
+            : edge.edgeKind === "citation"
+              ? edgeStyle.dashes.citation
+              : edge.edgeKind === "identity_link"
+                ? edgeStyle.dashes.identityLink
+                : edge.edgeKind === "doc_link"
+                  ? edgeStyle.dashes.docLink
+                  : edgeStyle.dashes.assertion;
+      const dashPattern = edgeDashPattern(dashStyle);
       if (dashPattern !== null) {
         drawDashedLine(
           renderer,
@@ -606,7 +715,7 @@ class GraphEdgeEntity extends GraphLayerEntity {
       const midY = (edge.y1 + edge.y2) / 2;
       if (isInvalidated) {
         const danger = withAlpha(
-          theme.paint.statusDanger,
+          roleColor(config, "edge.validation.invalidated", theme),
           isDimmed ? 0.25 : 0.85,
         );
         renderer.beginPath();
@@ -618,11 +727,11 @@ class GraphEdgeEntity extends GraphLayerEntity {
       }
       if (lodTier === "high") {
         const labelColor = isInvalidated
-          ? theme.paint.statusDanger
+          ? roleColor(config, "edge.validation.invalidated", theme)
           : isNeedsReview
-            ? theme.paint.statusWarning
-            : theme.paint.textMuted;
-        const font = uiFont(theme, 8.5);
+            ? roleColor(config, "edge.validation.needsReview", theme)
+            : roleColor(config, "label.edge", theme);
+        const font = uiFont(theme, labelStyle.edgeSize);
         fillCenteredText(
           renderer,
           edge.predicate,
@@ -684,6 +793,8 @@ class GraphNodeEntity extends GraphLayerEntity {
     cullBounds: ViewportBounds,
   ): void {
     const projection = this.runtime.getProjection();
+    const config = this.runtime.getGraphConfig();
+    const nodeStyle = config.styles.node;
     const hoveredId = this.runtime.getHoveredEntityId();
     const keyboardFocusedId = this.runtime.getKeyboardFocusedEntityId();
     const focusedId = this.runtime.getFilters().focusedEntityId;
@@ -704,25 +815,42 @@ class GraphNodeEntity extends GraphLayerEntity {
         hoveredId !== null &&
         (entityId === hoveredId || hoverNeighbors?.has(entityId) === true);
       const isDimmed = hoveredId !== null && !isHoveredOrNeighbor;
-      const opacity = isDimmed ? 0.35 : 1;
+      const role = resolveNodeRole(config, node);
+      const typeStyle =
+        config.entityOverrides[entityId] ??
+        config.nodeTypeStyles[node.entity.type] ??
+        config.nodeTypeStyles[role];
+      const effectiveOpacity =
+        (isDimmed ? 0.35 : 1) * nodeStyle.opacity * (typeStyle?.opacity ?? 1);
       const tintColor = resolveGraphTintColor(node.tint, theme);
+      const styleColor =
+        typeStyle?.color !== undefined
+          ? resolveGraphThemeColor(typeStyle.color, theme)
+          : null;
+      const roleFill = roleColor(config, role, theme);
       const fillBase = isActive
-        ? theme.paint.selection
-        : (tintColor ?? theme.paint.surfaceOverlay);
+        ? roleColor(config, "node.selection", theme)
+        : (tintColor ?? styleColor ?? roleFill);
+      const strokeBase = isActive
+        ? roleColor(config, "node.highlight", theme)
+        : (tintColor ?? styleColor ?? roleColor(config, role, theme));
       const fillAlpha = isDimmed
         ? 0.35
-        : !isActive && tintColor !== null
-          ? 0.24
-          : 1;
-      const strokeBase = isActive
-        ? theme.paint.accent
-        : (tintColor ?? theme.paint.border);
+        : !isActive &&
+            (tintColor !== null ||
+              styleColor !== null ||
+              role !== "node.document")
+          ? nodeStyle.tintFillOpacity
+          : nodeStyle.neutralFillOpacity;
       if (isActive) {
         renderer.fillCircle(
           node.x,
           node.y,
           node.radius + 6,
-          withAlpha(theme.paint.accent, 0.16 * opacity),
+          withAlpha(
+            roleColor(config, "node.highlight", theme),
+            0.16 * effectiveOpacity,
+          ),
           1,
         );
       }
@@ -730,10 +858,13 @@ class GraphNodeEntity extends GraphLayerEntity {
         node.x,
         node.y,
         isActive ? node.radius + 2 : node.radius,
-        withAlpha(fillBase, fillAlpha),
+        withAlpha(fillBase, fillAlpha * (isDimmed ? 1 : 1)),
         1,
       );
-      const strokeColor = withAlpha(strokeBase, opacity);
+      const strokeColor = withAlpha(strokeBase, effectiveOpacity);
+      const strokeWidth = isActive
+        ? nodeStyle.activeStrokeWidth
+        : (typeStyle?.strokeWidth ?? nodeStyle.strokeWidth);
       if (node.layer === "L1") {
         drawDashedCircle(
           renderer,
@@ -741,7 +872,7 @@ class GraphNodeEntity extends GraphLayerEntity {
           node.y,
           isActive ? node.radius + 2 : node.radius,
           strokeColor,
-          isActive ? 2.4 : 1.5,
+          strokeWidth,
           [3, 2],
         );
       } else {
@@ -753,7 +884,7 @@ class GraphNodeEntity extends GraphLayerEntity {
           0,
           Math.PI * 2,
         );
-        renderer.stroke(strokeColor, isActive ? 2.4 : 1.5);
+        renderer.stroke(strokeColor, strokeWidth);
       }
       const customization: VaultItemCustomization | undefined =
         node.itemPath !== undefined
@@ -769,7 +900,7 @@ class GraphNodeEntity extends GraphLayerEntity {
           node.x,
           node.y + 4,
           uiFont(theme, 12),
-          theme.paint.text,
+          roleColor(config, "label.default", theme),
         );
       } else if (
         customization?.iconKind === "image" &&
@@ -785,7 +916,7 @@ class GraphNodeEntity extends GraphLayerEntity {
           node.x + node.radius * 0.72,
           node.y - node.radius * 0.72,
           4,
-          theme.paint.accent,
+          roleColor(config, "node.highlight", theme),
           1,
         );
         renderer.beginPath();
@@ -819,7 +950,9 @@ class GraphLabelEntity extends GraphLayerEntity {
     cullBounds: ViewportBounds,
   ): void {
     const projection = this.runtime.getProjection();
-    const lodTier = computeLabelLodTier(viewport.zoom);
+    const config = this.runtime.getGraphConfig();
+    const labelStyle = config.styles.label;
+    const lodTier = computeLabelLodTier(viewport.zoom, labelStyle);
     const hoveredId = this.runtime.getHoveredEntityId();
     const focusedId = this.runtime.getFilters().focusedEntityId;
     const activeNodeId = this.runtime.getActiveNodeId();
@@ -841,15 +974,21 @@ class GraphLabelEntity extends GraphLayerEntity {
         continue;
       }
       const isDimmed = hoveredId !== null && !isHoveredOrNeighbor;
+      const maxChars = labelStyle.maxChars;
       const label =
-        node.label.length > 22 ? `${node.label.slice(0, 21)}…` : node.label;
+        node.label.length > maxChars
+          ? `${node.label.slice(0, Math.max(1, maxChars - 1))}…`
+          : node.label;
       fillCenteredText(
         renderer,
         label,
         node.x,
         node.y + node.radius + 13,
-        uiFont(theme, 10.5, isActive ? 700 : 500),
-        withAlpha(theme.paint.text, isDimmed ? 0.35 : 1),
+        uiFont(theme, labelStyle.nodeSize, isActive ? 700 : 500),
+        withAlpha(
+          roleColor(config, "label.default", theme),
+          isDimmed ? 0.35 : 1,
+        ),
       );
     }
   }

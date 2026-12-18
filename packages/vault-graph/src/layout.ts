@@ -3,9 +3,14 @@ import {
   type ForceLayoutSnapshot,
 } from "@kveria/canvas-surface";
 import type {
+  GraphPhysicsConfig,
+  ResolvedPluginLayoutHint,
+} from "@kveria/core";
+import type {
   ForceLayout2DOptions,
   GraphData as PhysicsGraphData,
   GraphLink,
+  GraphNode,
   NodeId,
 } from "@vectojs/graph-layout";
 import type {
@@ -37,6 +42,8 @@ export interface GraphLayoutEngineOptions extends ForceLayout2DOptions {
   readonly stepBudget?: number;
   /** Optional deterministic prewarm ticks executed after setting a fresh graph. Defaults to `0`. */
   readonly prewarmIterations?: number;
+  /** Maximum nodes included in the physics simulation. Defaults to `2048`. */
+  readonly maxSimulatedNodes?: number;
   /** Called after graph mutations, pin changes, reheats, and simulation steps. */
   readonly onUpdate?: (snapshot: ForceLayoutSnapshot) => void;
 }
@@ -59,6 +66,79 @@ interface LayoutLinkRecord {
   readonly source: string;
   readonly target: string;
   readonly predicate: string;
+  readonly sourceType?: string;
+  readonly targetType?: string;
+}
+
+/** Default maximum number of nodes included in the physics simulation. */
+export const DEFAULT_GRAPH_MAX_SIMULATED_NODES = 2048;
+
+/**
+ * Builds bounded `ForceLayout2D` options from normalized Graph physics config
+ * and optional per-node-type plugin layout hints.
+ *
+ * @param physics Normalized Graph physics configuration.
+ * @param layoutHints Optional resolved plugin layout hints keyed by type/role.
+ * @returns Force layout options ready for `ForceLayoutRunner`.
+ */
+export function resolveGraphPhysicsForceOptions(
+  physics: GraphPhysicsConfig,
+  layoutHints?: Readonly<Record<string, ResolvedPluginLayoutHint>>,
+): ForceLayout2DOptions {
+  const base: ForceLayout2DOptions = {
+    repulsion: physics.repulsion,
+    collisionRadius: physics.collisionRadius,
+    collisionStrength: physics.collisionStrength,
+    linkDistance: physics.linkDistance,
+    linkStrength: physics.linkStrength,
+    centerStrength: physics.centerStrength,
+    velocityDecay: physics.velocityDecay,
+    theta: physics.theta,
+    alphaDecay: physics.alphaDecay,
+    alphaMin: physics.alphaMin,
+    seed: physics.seed,
+  };
+  if (layoutHints === undefined || Object.keys(layoutHints).length === 0) {
+    return base;
+  }
+  const hintForType = (
+    entityType: unknown,
+  ): ResolvedPluginLayoutHint | undefined =>
+    typeof entityType === "string" ? layoutHints[entityType] : undefined;
+  const hintForLink = (
+    link: GraphLink,
+  ): ResolvedPluginLayoutHint | undefined => {
+    const sourceHint = hintForType(link.sourceType);
+    const targetHint = hintForType(link.targetType);
+    if (sourceHint === undefined) {
+      return targetHint;
+    }
+    if (targetHint === undefined) {
+      return sourceHint;
+    }
+    return { ...sourceHint, ...targetHint };
+  };
+  return {
+    ...base,
+    repulsion: (node: GraphNode) =>
+      hintForType(node.entityType)?.repulsion ?? physics.repulsion,
+    collisionRadius: (node: GraphNode) =>
+      hintForType(node.entityType)?.collisionRadius ?? physics.collisionRadius,
+    linkDistance: (link: GraphLink) =>
+      hintForLink(link)?.linkDistance ?? physics.linkDistance,
+    linkStrength: (link: GraphLink) =>
+      hintForLink(link)?.linkStrength ?? physics.linkStrength,
+    ...(Object.values(layoutHints).some(
+      (hint) => hint.centerStrength !== undefined,
+    )
+      ? {
+          centerStrength:
+            Object.values(layoutHints).find(
+              (hint) => hint.centerStrength !== undefined,
+            )?.centerStrength ?? physics.centerStrength,
+        }
+      : {}),
+  };
 }
 
 /**
@@ -73,11 +153,16 @@ interface LayoutLinkRecord {
 export class GraphLayoutEngine {
   /** Per-frame synchronous simulation tick budget. */
   public readonly stepBudget: number;
-  private readonly runner: ForceLayoutRunner;
+  /** Maximum nodes included in the physics simulation. */
+  public maxSimulatedNodes: number;
+  private runner: ForceLayoutRunner;
   private readonly prewarmIterations: number;
+  private nodeTypesById = new Map<string, string>();
   private nodeIds = new Set<string>();
   private linksById = new Map<string, LayoutLinkRecord>();
   private readonly pinned = new Set<string>();
+  private onUpdateCallback:
+    ((snapshot: ForceLayoutSnapshot) => void) | undefined;
   private disposed = false;
 
   /**
@@ -86,20 +171,32 @@ export class GraphLayoutEngine {
    * @param options Physics overrides, step budget, prewarm ticks and update callback.
    */
   constructor(options: GraphLayoutEngineOptions = {}) {
-    const { stepBudget, prewarmIterations, onUpdate, ...physicsOverrides } =
-      options;
+    const {
+      stepBudget,
+      prewarmIterations,
+      maxSimulatedNodes,
+      onUpdate,
+      ...physicsOverrides
+    } = options;
     this.stepBudget =
       typeof stepBudget === "number" &&
       Number.isFinite(stepBudget) &&
       stepBudget >= 1
         ? Math.floor(stepBudget)
         : DEFAULT_GRAPH_LAYOUT_STEP_BUDGET;
+    this.maxSimulatedNodes =
+      typeof maxSimulatedNodes === "number" &&
+      Number.isFinite(maxSimulatedNodes) &&
+      maxSimulatedNodes >= 1
+        ? Math.floor(maxSimulatedNodes)
+        : DEFAULT_GRAPH_MAX_SIMULATED_NODES;
     this.prewarmIterations =
       typeof prewarmIterations === "number" &&
       Number.isFinite(prewarmIterations) &&
       prewarmIterations > 0
         ? Math.floor(prewarmIterations)
         : 0;
+    this.onUpdateCallback = onUpdate;
     this.runner = new ForceLayoutRunner({
       ...GRAPH_LAYOUT_PHYSICS_DEFAULTS,
       ...physicsOverrides,
@@ -107,6 +204,99 @@ export class GraphLayoutEngine {
       stepBudget: this.stepBudget,
       ...(onUpdate !== undefined ? { onUpdate } : {}),
     });
+  }
+
+  /**
+   * Updates physics options while preserving current node positions, pins and
+   * topology, then reheats the simulation deterministically.
+   *
+   * @param options New physics options and optional step/max-node limits.
+   * @param reheatAlpha Reheat temperature in `(0, 1]`.
+   */
+  updatePhysics(
+    options: {
+      readonly physics?: ForceLayout2DOptions;
+      readonly maxSimulatedNodes?: number;
+      readonly stepBudget?: number;
+      readonly prewarmIterations?: number;
+    },
+    reheatAlpha = 0.45,
+  ): void {
+    if (this.disposed) {
+      return;
+    }
+    const previousPositions = new Map<
+      string,
+      { readonly x: number; readonly y: number }
+    >();
+    for (const id of this.nodeIds) {
+      const position = this.runner.getNodePosition(id);
+      if (position !== null) {
+        previousPositions.set(id, { x: position.x, y: position.y });
+      }
+    }
+    const pinnedPositions = new Map<
+      string,
+      { readonly x: number; readonly y: number }
+    >();
+    for (const id of this.pinned) {
+      const position = previousPositions.get(id);
+      if (position !== undefined) {
+        pinnedPositions.set(id, position);
+      }
+    }
+    const nextMax =
+      typeof options.maxSimulatedNodes === "number" &&
+      Number.isFinite(options.maxSimulatedNodes) &&
+      options.maxSimulatedNodes >= 1
+        ? Math.floor(options.maxSimulatedNodes)
+        : this.maxSimulatedNodes;
+    const allowedIds = new Set<string>();
+    for (const id of this.nodeIds) {
+      if (allowedIds.size >= nextMax) {
+        break;
+      }
+      allowedIds.add(id);
+    }
+    const nextLinks = new Map<string, LayoutLinkRecord>();
+    for (const [id, link] of this.linksById) {
+      if (allowedIds.has(link.source) && allowedIds.has(link.target)) {
+        nextLinks.set(id, link);
+      }
+    }
+    const nextNodes: GraphNode[] = [...allowedIds].map((id) => {
+      const position = previousPositions.get(id);
+      return {
+        id,
+        entityType: this.nodeTypesById.get(id) ?? "Entity",
+        ...(position !== undefined ? { x: position.x, y: position.y } : {}),
+      };
+    });
+    const nextRunner = new ForceLayoutRunner({
+      ...GRAPH_LAYOUT_PHYSICS_DEFAULTS,
+      ...(options.physics ?? {}),
+      seed: options.physics?.seed ?? DEFAULT_GRAPH_LAYOUT_SEED,
+      stepBudget: options.stepBudget ?? this.stepBudget,
+      ...(this.onUpdateCallback !== undefined
+        ? { onUpdate: this.onUpdateCallback }
+        : {}),
+    });
+    nextRunner.setGraph({
+      nodes: nextNodes,
+      links: [...nextLinks.values()].map(toPhysicsLink),
+    });
+    for (const [id, position] of pinnedPositions) {
+      if (allowedIds.has(id)) {
+        nextRunner.pinNode(id, position.x, position.y);
+      }
+    }
+    const previousRunner = this.runner;
+    this.runner = nextRunner;
+    this.maxSimulatedNodes = nextMax;
+    this.nodeIds = allowedIds;
+    this.linksById = nextLinks;
+    previousRunner.dispose();
+    this.runner.reheat(reheatAlpha);
   }
 
   /** Number of nodes currently simulated. */
@@ -165,8 +355,14 @@ export class GraphLayoutEngine {
       return false;
     }
     const nextNodeIds = new Set<string>();
+    const nextNodeTypes = new Map<string, string>();
     for (const entity of entities) {
-      nextNodeIds.add(String(entity.id));
+      if (nextNodeIds.size >= this.maxSimulatedNodes) {
+        break;
+      }
+      const id = String(entity.id);
+      nextNodeIds.add(id);
+      nextNodeTypes.set(id, entity.type);
     }
 
     const nextLinks = new Map<string, LayoutLinkRecord>();
@@ -191,6 +387,8 @@ export class GraphLayoutEngine {
           source,
           target,
           predicate: fact.predicate,
+          sourceType: nextNodeTypes.get(source),
+          targetType: nextNodeTypes.get(target),
         });
       }
     }
@@ -202,13 +400,16 @@ export class GraphLayoutEngine {
 
     if (isInitial) {
       const graphData: PhysicsGraphData = {
-        nodes: entities.map((entity) => ({
-          id: String(entity.id),
-          entityType: entity.type,
-        })),
+        nodes: entities
+          .filter((entity) => nextNodeIds.has(String(entity.id)))
+          .map((entity) => ({
+            id: String(entity.id),
+            entityType: entity.type,
+          })),
         links: [...nextLinks.values()].map(toPhysicsLink),
       };
       this.nodeIds = nextNodeIds;
+      this.nodeTypesById = nextNodeTypes;
       this.linksById = nextLinks;
       this.runner.setGraph(graphData);
       if (options.prewarm !== false && this.prewarmIterations > 0) {
@@ -252,14 +453,18 @@ export class GraphLayoutEngine {
       changed = true;
     }
 
-    const newNodes = entities
-      .filter((entity) => !this.nodeIds.has(String(entity.id)))
-      .map((entity) => ({
-        id: String(entity.id),
-        entityType: entity.type,
-      }));
-    for (const node of newNodes) {
-      this.nodeIds.add(String(node.id));
+    const newNodes: { readonly id: string; readonly entityType: string }[] = [];
+    for (const entity of entities) {
+      if (this.nodeIds.size >= this.maxSimulatedNodes) {
+        break;
+      }
+      const id = String(entity.id);
+      if (this.nodeIds.has(id)) {
+        continue;
+      }
+      this.nodeIds.add(id);
+      this.nodeTypesById.set(id, entity.type);
+      newNodes.push({ id, entityType: entity.type });
     }
 
     const newLinks = [...nextLinks.values()].filter(
@@ -491,6 +696,12 @@ function toPhysicsLink(record: LayoutLinkRecord): GraphLink {
     source: record.source,
     target: record.target,
     predicate: record.predicate,
+    ...(record.sourceType !== undefined
+      ? { sourceType: record.sourceType }
+      : {}),
+    ...(record.targetType !== undefined
+      ? { targetType: record.targetType }
+      : {}),
   };
 }
 

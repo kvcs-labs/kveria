@@ -148,6 +148,11 @@ export {
 } from "./plugin-viewer-helpers.ts";
 export { SettingsDialog, type SettingsDialogProps } from "./SettingsDialog.tsx";
 export {
+  GraphCanvasSettingsSection,
+  graphConfigColorToCssPreview,
+  type GraphCanvasSettingsSectionProps,
+} from "./GraphCanvasSettingsSection.tsx";
+export {
   VaultGrepDialog,
   type VaultGrepDialogProps,
 } from "./VaultGrepDialog.tsx";

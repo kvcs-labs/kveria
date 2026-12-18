@@ -35,6 +35,14 @@ export interface BackgroundPatternOptions {
   readonly showGrid?: boolean;
   /** Whether to paint decorative particles. Defaults to `true`. */
   readonly showParticles?: boolean;
+  /** Whether to paint a subtle decorative astrolabe overlay. Defaults to `false`. */
+  readonly showAstrolabe?: boolean;
+  /** Multiplier applied to grid line opacity in `[0, 1]`. Defaults to `1`. */
+  readonly gridOpacity?: number;
+  /** Multiplier applied to particle opacity in `[0, 1]`. Defaults to `1`. */
+  readonly particleOpacity?: number;
+  /** Multiplier applied to astrolabe opacity in `[0, 1]`. Defaults to `0.22`. */
+  readonly astrolabeOpacity?: number;
   /** Number of decorative particles. Defaults to `24`. */
   readonly particleCount?: number;
   /** Deterministic particle placement/animation seed. Defaults to `1`. */
@@ -104,6 +112,7 @@ const DEFAULT_GRID_SIZE = 32;
 const DEFAULT_MAJOR_GRID_EVERY = 4;
 const DEFAULT_PARTICLE_COUNT = 24;
 const DEFAULT_PARTICLE_SIZE = 1.4;
+const DEFAULT_ASTROLABE_OPACITY = 0.22;
 const DEFAULT_POINTER_RADIUS = 120;
 const DEFAULT_POINTER_STRENGTH = 18;
 const MAX_GRID_LINES_PER_AXIS = 2048;
@@ -122,6 +131,13 @@ function finiteNonNegative(
   return typeof value === "number" && Number.isFinite(value) && value >= 0
     ? value
     : fallback;
+}
+
+function finiteUnit(value: number | undefined): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return 1;
+  }
+  return Math.max(0, Math.min(1, value));
 }
 
 function normalizeSeed(seed: number | undefined): number {
@@ -200,11 +216,15 @@ export class BackgroundEntity extends Entity {
   private majorGridEveryValue: number;
   private showGridValue: boolean;
   private showParticlesValue: boolean;
+  private showAstrolabeValue: boolean;
+  private gridOpacityValue: number;
+  private particleOpacityValue: number;
+  private astrolabeOpacityValue: number;
   private particleCountValue: number;
   private seedValue: number;
   private particleSizeValue: number;
   private animateParticlesValue: boolean;
-  private reducedMotionOverride: boolean;
+  private reducedMotionOverride: boolean | undefined;
   private pointerRepulsionValue: boolean;
   private pointerRadiusValue: number;
   private pointerStrengthValue: number;
@@ -239,6 +259,13 @@ export class BackgroundEntity extends Entity {
     );
     this.showGridValue = options.showGrid ?? true;
     this.showParticlesValue = options.showParticles ?? true;
+    this.showAstrolabeValue = options.showAstrolabe ?? false;
+    this.gridOpacityValue = finiteUnit(options.gridOpacity ?? 1);
+    this.particleOpacityValue = finiteUnit(options.particleOpacity ?? 1);
+    this.astrolabeOpacityValue = finiteNonNegative(
+      options.astrolabeOpacity,
+      DEFAULT_ASTROLABE_OPACITY,
+    );
     this.particleCountValue = Math.max(
       0,
       Math.round(
@@ -251,7 +278,7 @@ export class BackgroundEntity extends Entity {
       DEFAULT_PARTICLE_SIZE,
     );
     this.animateParticlesValue = options.animateParticles ?? false;
-    this.reducedMotionOverride = options.reducedMotion ?? false;
+    this.reducedMotionOverride = options.reducedMotion;
     this.pointerRepulsionValue = options.pointerRepulsion ?? false;
     this.pointerRadiusValue = finitePositive(
       options.pointerRadius,
@@ -280,7 +307,7 @@ export class BackgroundEntity extends Entity {
 
   /** Whether reduced-motion behavior is currently effective. */
   get reducedMotion(): boolean {
-    return this.reducedMotionOverride || this.themeValue.reducedMotion;
+    return this.reducedMotionOverride ?? this.themeValue.reducedMotion;
   }
 
   /**
@@ -331,6 +358,10 @@ export class BackgroundEntity extends Entity {
     const previousMajor = this.majorGridEveryValue;
     const previousShowGrid = this.showGridValue;
     const previousShowParticles = this.showParticlesValue;
+    const previousShowAstrolabe = this.showAstrolabeValue;
+    const previousGridOpacity = this.gridOpacityValue;
+    const previousParticleOpacity = this.particleOpacityValue;
+    const previousAstrolabeOpacity = this.astrolabeOpacityValue;
 
     if (options.gridSize !== undefined) {
       this.gridSizeValue = finitePositive(options.gridSize, DEFAULT_GRID_SIZE);
@@ -348,6 +379,21 @@ export class BackgroundEntity extends Entity {
     }
     if (options.showParticles !== undefined) {
       this.showParticlesValue = options.showParticles;
+    }
+    if (options.showAstrolabe !== undefined) {
+      this.showAstrolabeValue = options.showAstrolabe;
+    }
+    if (options.gridOpacity !== undefined) {
+      this.gridOpacityValue = finiteUnit(options.gridOpacity);
+    }
+    if (options.particleOpacity !== undefined) {
+      this.particleOpacityValue = finiteUnit(options.particleOpacity);
+    }
+    if (options.astrolabeOpacity !== undefined) {
+      this.astrolabeOpacityValue = Math.min(
+        1,
+        finiteNonNegative(options.astrolabeOpacity, DEFAULT_ASTROLABE_OPACITY),
+      );
     }
     if (options.particleCount !== undefined) {
       this.particleCountValue = Math.max(
@@ -399,7 +445,11 @@ export class BackgroundEntity extends Entity {
       previousGridSize !== this.gridSizeValue ||
       previousMajor !== this.majorGridEveryValue ||
       previousShowGrid !== this.showGridValue ||
-      previousShowParticles !== this.showParticlesValue
+      previousShowParticles !== this.showParticlesValue ||
+      previousShowAstrolabe !== this.showAstrolabeValue ||
+      previousGridOpacity !== this.gridOpacityValue ||
+      previousParticleOpacity !== this.particleOpacityValue ||
+      previousAstrolabeOpacity !== this.astrolabeOpacityValue
     ) {
       this.invalidate();
     }
@@ -607,6 +657,9 @@ export class BackgroundEntity extends Entity {
           this.computeGridGeometry(width, height),
         );
       }
+      if (this.showAstrolabeValue) {
+        this.paintAstrolabeWithRenderer(renderer, width, height);
+      }
     }
     this.paintParticles(renderer, width, height);
     renderer.flush();
@@ -684,7 +737,8 @@ export class BackgroundEntity extends Entity {
       `dpr=${theme.dpr}`,
       `pan=${this.viewportValue.panX},${this.viewportValue.panY}`,
       `zoom=${this.viewportValue.zoom}`,
-      `grid=${this.showGridValue ? this.gridSizeValue : 0}:${this.majorGridEveryValue}`,
+      `grid=${this.showGridValue ? this.gridSizeValue : 0}:${this.majorGridEveryValue}:${this.gridOpacityValue}`,
+      `astrolabe=${this.showAstrolabeValue ? this.astrolabeOpacityValue : 0}`,
     ].join("|");
   }
 
@@ -735,44 +789,140 @@ export class BackgroundEntity extends Entity {
     }
     context.fillStyle = this.themeValue.paint.background;
     context.fillRect(0, 0, width, height);
-    if (!this.showGridValue) {
+    if (this.showGridValue) {
+      const geometry = this.computeGridGeometry(width, height);
+      const strokeLines = (
+        xPositions: readonly number[],
+        yPositions: readonly number[],
+        color: string,
+        lineWidth: number,
+      ): void => {
+        if (xPositions.length === 0 && yPositions.length === 0) {
+          return;
+        }
+        context.beginPath();
+        for (const x of xPositions) {
+          context.moveTo(x, 0);
+          context.lineTo(x, height);
+        }
+        for (const y of yPositions) {
+          context.moveTo(0, y);
+          context.lineTo(width, y);
+        }
+        context.strokeStyle = color;
+        context.lineWidth = lineWidth;
+        context.stroke();
+      };
+      const previousAlpha = context.globalAlpha ?? 1;
+      context.globalAlpha = previousAlpha * this.gridOpacityValue;
+      strokeLines(
+        geometry.minorX,
+        geometry.minorY,
+        this.themeValue.paint.gridLine,
+        1,
+      );
+      strokeLines(
+        geometry.majorX,
+        geometry.majorY,
+        this.themeValue.paint.gridMajorLine,
+        1.25,
+      );
+      context.globalAlpha = previousAlpha;
+    }
+    if (this.showAstrolabeValue) {
+      this.paintAstrolabeWithContext(context, width, height);
+    }
+  }
+
+  private paintAstrolabeWithContext(
+    context: CanvasRenderingContext2D,
+    width: number,
+    height: number,
+  ): void {
+    if (this.astrolabeOpacityValue <= 0) {
       return;
     }
-    const geometry = this.computeGridGeometry(width, height);
-    const strokeLines = (
-      xPositions: readonly number[],
-      yPositions: readonly number[],
-      color: string,
-      lineWidth: number,
-    ): void => {
-      if (xPositions.length === 0 && yPositions.length === 0) {
-        return;
-      }
+    const centerX = width / 2;
+    const centerY = height / 2;
+    const maxRadius = Math.max(8, Math.min(width, height) * 0.44);
+    const previousAlpha = context.globalAlpha ?? 1;
+    context.globalAlpha = previousAlpha * this.astrolabeOpacityValue;
+    context.strokeStyle = this.themeValue.paint.particle;
+    context.lineWidth = 1;
+    for (let ring = 1; ring <= 4; ring++) {
+      const radius = (maxRadius * ring) / 4;
       context.beginPath();
-      for (const x of xPositions) {
-        context.moveTo(x, 0);
-        context.lineTo(x, height);
+      if (typeof context.arc === "function") {
+        context.arc(centerX, centerY, radius, 0, Math.PI * 2);
+        context.stroke();
       }
-      for (const y of yPositions) {
-        context.moveTo(0, y);
-        context.lineTo(width, y);
-      }
-      context.strokeStyle = color;
-      context.lineWidth = lineWidth;
-      context.stroke();
+    }
+    const tickCount = 24;
+    context.beginPath();
+    for (let index = 0; index < tickCount; index++) {
+      const angle = (index / tickCount) * Math.PI * 2;
+      const inner = maxRadius * (index % 6 === 0 ? 0.92 : 0.96);
+      context.moveTo(
+        centerX + Math.cos(angle) * inner,
+        centerY + Math.sin(angle) * inner,
+      );
+      context.lineTo(
+        centerX + Math.cos(angle) * maxRadius,
+        centerY + Math.sin(angle) * maxRadius,
+      );
+    }
+    context.stroke();
+    context.globalAlpha = previousAlpha;
+  }
+
+  private paintAstrolabeWithRenderer(
+    renderer: IRenderer,
+    width: number,
+    height: number,
+  ): void {
+    if (this.astrolabeOpacityValue <= 0) {
+      return;
+    }
+    const centerX = width / 2;
+    const centerY = height / 2;
+    const maxRadius = Math.max(8, Math.min(width, height) * 0.44);
+    const rendererWithAlpha = renderer as unknown as {
+      setGlobalAlpha?: (alpha: number) => void;
     };
-    strokeLines(
-      geometry.minorX,
-      geometry.minorY,
-      this.themeValue.paint.gridLine,
-      1,
-    );
-    strokeLines(
-      geometry.majorX,
-      geometry.majorY,
-      this.themeValue.paint.gridMajorLine,
-      1.25,
-    );
+    const hadSetter = typeof rendererWithAlpha.setGlobalAlpha === "function";
+    if (hadSetter) {
+      rendererWithAlpha.setGlobalAlpha?.(this.astrolabeOpacityValue);
+    }
+    for (let ring = 1; ring <= 4; ring++) {
+      renderer.beginPath();
+      renderer.arc(
+        centerX,
+        centerY,
+        (maxRadius * ring) / 4,
+        0,
+        Math.PI * 2,
+        false,
+      );
+      renderer.stroke(this.themeValue.paint.particle, 1);
+    }
+    const tickCount = 24;
+    renderer.beginPath();
+    for (let index = 0; index < tickCount; index++) {
+      const angle = (index / tickCount) * Math.PI * 2;
+      const inner = maxRadius * (index % 6 === 0 ? 0.92 : 0.96);
+      renderer.moveTo(
+        centerX + Math.cos(angle) * inner,
+        centerY + Math.sin(angle) * inner,
+      );
+      renderer.lineTo(
+        centerX + Math.cos(angle) * maxRadius,
+        centerY + Math.sin(angle) * maxRadius,
+      );
+    }
+    renderer.stroke(this.themeValue.paint.particle, 1);
+    if (hadSetter) {
+      rendererWithAlpha.setGlobalAlpha?.(1);
+    }
   }
 
   private paintBackground(
@@ -815,6 +965,12 @@ export class BackgroundEntity extends Entity {
       }
       renderer.stroke(color, lineWidth);
     };
+    const rendererWithAlpha = renderer as unknown as {
+      setGlobalAlpha?: (alpha: number) => void;
+    };
+    if (typeof rendererWithAlpha.setGlobalAlpha === "function") {
+      rendererWithAlpha.setGlobalAlpha?.(this.gridOpacityValue);
+    }
     strokeLines(
       geometry.minorX,
       geometry.minorY,
@@ -827,6 +983,9 @@ export class BackgroundEntity extends Entity {
       this.themeValue.paint.gridMajorLine,
       1.25,
     );
+    if (typeof rendererWithAlpha.setGlobalAlpha === "function") {
+      rendererWithAlpha.setGlobalAlpha?.(1);
+    }
   }
 
   private computeGridGeometry(width: number, height: number): GridGeometry {
@@ -929,7 +1088,13 @@ export class BackgroundEntity extends Entity {
       const color = highlighted
         ? this.themeValue.paint.particleHighlight
         : this.themeValue.paint.particle;
-      renderer.fillCircle(screenX, screenY, particle.radius, color, 1);
+      renderer.fillCircle(
+        screenX,
+        screenY,
+        particle.radius,
+        color,
+        this.particleOpacityValue,
+      );
     }
   }
 }
@@ -1010,6 +1175,15 @@ export class CanvasBackgroundLayer implements CanvasLayer {
   /** @inheritdoc */
   public updateTheme(theme: CanvasTheme): void {
     this.entity.setTheme(theme);
+  }
+
+  /**
+   * Updates background pattern, opacity, astrolabe and motion options live.
+   *
+   * @param options Partial background options to merge.
+   */
+  public setPattern(options: Partial<CanvasBackgroundOptions>): void {
+    this.entity.setPattern(options);
   }
 
   /** @inheritdoc */

@@ -2329,6 +2329,10 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                           nodes={state.explorerSources}
                           fileGroups={state.fileGroups}
                           itemCustomizations={state.itemCustomizations}
+                          graphConfig={state.appearance.graph}
+                          pluginGraphDefaults={
+                            state.activePluginContributions.graphDefaults ?? []
+                          }
                           evidenceCards={state.evidenceCards}
                           activeNotePath={state.activeNotePath}
                           activeDocumentText={state.activeDocumentText}
@@ -3001,6 +3005,13 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         onSelectLocale={(locale) => state.selectLocale(locale)}
         onSelectTheme={(theme) => state.selectTheme(theme)}
         onUpdateAppearance={(patch) => state.updateAppearance(patch)}
+        pluginGraphDefaults={
+          state.activePluginContributions.graphDefaults ?? []
+        }
+        onUpdateGraphConfig={(patch) => state.updateGraphConfig(patch)}
+        onResetGraphConfig={() => state.resetGraphConfig()}
+        onUpdateCanvasConfig={(patch) => state.updateCanvasConfig(patch)}
+        onResetCanvasConfig={() => state.resetCanvasConfig()}
         onUpdateAvatar={(nextAvatar) => state.updateAvatar(nextAvatar)}
         onUpdateEditorBehavior={(patch) => state.updateEditorBehavior(patch)}
         onUpdateVaultSettings={(patch) => state.updateVaultSettings(patch)}
@@ -3601,6 +3612,10 @@ export function FloatingWindowShell({
             nodes={state.explorerSources}
             fileGroups={state.fileGroups}
             itemCustomizations={state.itemCustomizations}
+            graphConfig={state.appearance.graph}
+            pluginGraphDefaults={
+              state.activePluginContributions.graphDefaults ?? []
+            }
             evidenceCards={state.evidenceCards}
             activeNotePath={state.activeNotePath}
             activeDocumentText={state.activeDocumentText}
