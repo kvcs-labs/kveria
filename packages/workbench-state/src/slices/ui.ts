@@ -21,6 +21,7 @@ type UiSlice = Pick<
   | "setInspectorOpen"
   | "setCommandPaletteOpen"
   | "setGraphSaveDialogOpen"
+  | "setCanvasExportDialogOpen"
   | "setVaultGrepOpen"
   | "setVaultGrepQuery"
   | "setVaultGrepMode"
@@ -106,6 +107,10 @@ export function createUiSlice(ctx: WorkbenchSliceContext): UiSlice {
 
     setGraphSaveDialogOpen: (open) => {
       set({ graphSaveDialogOpen: open });
+    },
+
+    setCanvasExportDialogOpen: (open) => {
+      set({ canvasExportDialogOpen: open });
     },
 
     setVaultGrepOpen: (open) => {

@@ -20,7 +20,11 @@ import { sanitizeUserErrorMessage } from "../helpers/error-sanitizer.ts";
 import { getWorkbenchTranslations } from "../helpers/i18n.ts";
 import type { WorkbenchSliceContext } from "../runtime/context.ts";
 import type { CanvasDocumentEntry, WorkbenchState } from "../store-types.ts";
-import type { VaultExplorerNode } from "../types.ts";
+import type {
+  CanvasExportSaveRequestUi,
+  CanvasExportSaveResultUi,
+  VaultExplorerNode,
+} from "../types.ts";
 
 type CanvasSlice = Pick<
   WorkbenchState,
@@ -36,6 +40,7 @@ type CanvasSlice = Pick<
   | "dismissCanvasConflict"
   | "openCanvasPanel"
   | "saveGraphViewAsCanvas"
+  | "exportCanvas"
   | "refreshSavedGraphView"
   | "handleCanvasExternalChange"
 >;
@@ -1590,6 +1595,89 @@ export function createCanvasSlice(ctx: WorkbenchSliceContext): CanvasSlice {
         };
       });
       return { ok: true, filePath, renamed: false };
+    },
+
+    exportCanvas: async (
+      request: CanvasExportSaveRequestUi,
+    ): Promise<CanvasExportSaveResultUi> => {
+      const state = get();
+      if (state.activeVault === null) {
+        return {
+          ok: false,
+          code: "VAULT_NOT_FOUND",
+          error: null,
+        };
+      }
+      const bridge = getBridge();
+      if (bridge?.exportCanvas === undefined) {
+        return {
+          ok: false,
+          code: "EXPORT_UNAVAILABLE",
+          error: null,
+        };
+      }
+      try {
+        const res = await bridge.exportCanvas({
+          vaultId: state.activeVault.id,
+          format: request.format,
+          fileName: request.fileName,
+          content: request.content,
+          encoding: request.encoding,
+          autoRenameOnCollision: true,
+          ...(request.sourcePath !== undefined && request.sourcePath !== null
+            ? { sourcePath: request.sourcePath }
+            : {}),
+          ...(state.activeNotePath !== null &&
+          state.activeNotePath.startsWith("/")
+            ? { activePath: state.activeNotePath }
+            : {}),
+          viewKind: "tree",
+          placement: "active-folder",
+        });
+        let nextExplorerSources: readonly VaultExplorerNode[] =
+          state.explorerSources;
+        if (bridge.scanVaultTree !== undefined) {
+          try {
+            const scanned = await bridge.scanVaultTree({
+              vaultId: state.activeVault.id,
+            });
+            nextExplorerSources = scanned.nodes;
+          } catch {
+            // Keep existing tree on transient scan failure.
+          }
+        } else if (res.relativePath.toLowerCase().endsWith(".kvcanvas")) {
+          nextExplorerSources = insertCanvasNodeIntoTree(
+            state.explorerSources,
+            {
+              id: `node:${res.sourceRefId}:${res.relativePath}`,
+              parentId: null,
+              name: res.fileName,
+              path: res.filePath,
+              kind: "canvas",
+              status: "synced",
+              sourceRefId: res.sourceRefId,
+            },
+            undefined,
+          );
+        }
+        set({ explorerSources: nextExplorerSources });
+        return {
+          ok: true,
+          filePath: res.filePath,
+          fileName: res.fileName,
+          renamed: res.renamed,
+        };
+      } catch (error: unknown) {
+        const rawCode =
+          error !== null && typeof error === "object"
+            ? (error as { readonly code?: unknown }).code
+            : undefined;
+        return {
+          ok: false,
+          ...(typeof rawCode === "string" ? { code: rawCode } : {}),
+          error: sanitizeUserErrorMessage(error, state.locale),
+        };
+      }
     },
 
     refreshSavedGraphView: async (filePath) => {

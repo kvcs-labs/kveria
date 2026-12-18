@@ -26,6 +26,8 @@ import type {
   PendingLinkUpdatePrompt,
   PendingSynthesisContext,
   PendingTrashConfirmation,
+  CanvasExportSaveRequestUi,
+  CanvasExportSaveResultUi,
   SaveGraphViewCanvasRequestUi,
   SaveGraphViewCanvasResultUi,
   PluginViewerAvailabilityHintUi,
@@ -234,6 +236,7 @@ export interface WorkbenchState {
   readonly inspectorOpen: boolean;
   readonly commandPaletteOpen: boolean;
   readonly graphSaveDialogOpen: boolean;
+  readonly canvasExportDialogOpen: boolean;
   readonly commandPaletteMode: CommandPaletteMode;
   readonly vaultGrepOpen: boolean;
   readonly vaultGrepQuery: string;
@@ -486,8 +489,12 @@ export interface WorkbenchState {
   saveGraphViewAsCanvas: (
     request: SaveGraphViewCanvasRequestUi,
   ) => Promise<SaveGraphViewCanvasResultUi>;
+  exportCanvas: (
+    request: CanvasExportSaveRequestUi,
+  ) => Promise<CanvasExportSaveResultUi>;
   refreshSavedGraphView: (filePath: string) => Promise<boolean>;
   setGraphSaveDialogOpen: (open: boolean) => void;
+  setCanvasExportDialogOpen: (open: boolean) => void;
   handleCanvasExternalChange: (
     event: VaultExternalChangeEventUi,
   ) => Promise<void>;
@@ -886,6 +893,7 @@ export interface WorkbenchStoreOptions {
   readonly sidebarOpen?: boolean;
   readonly inspectorOpen?: boolean;
   readonly graphSaveDialogOpen?: boolean;
+  readonly canvasExportDialogOpen?: boolean;
   readonly readerPages?: readonly ReaderPageItem[];
   readonly readerAnchors?: readonly ReaderVisualAnchor[];
   readonly readerDirection?: ReadingDirection;
@@ -976,8 +984,10 @@ export type WorkbenchActionKey =
   | "dismissCanvasConflict"
   | "openCanvasPanel"
   | "saveGraphViewAsCanvas"
+  | "exportCanvas"
   | "refreshSavedGraphView"
   | "setGraphSaveDialogOpen"
+  | "setCanvasExportDialogOpen"
   | "handleCanvasExternalChange"
   | "dismissNoteSaveNotice"
   | "dismissVaultRestoreNotice"

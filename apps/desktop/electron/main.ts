@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lookup as dnsLookupResolve } from "node:dns/promises";
 import {
   closeSync,
@@ -16,6 +16,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import {
   basename,
@@ -62,6 +63,7 @@ import {
 } from "@kveria/core";
 import {
   createEmptyCanvasDocument,
+  importJsonCanvasDocument,
   parseCanvasDocument,
   serializeCanvasDocument,
 } from "@kveria/canvas/core";
@@ -214,6 +216,8 @@ import {
   validateVaultApplyUserOcrCorrectionRequest,
   validateVaultCreateCanvasRequest,
   validateVaultCreateFolderRequest,
+  validateVaultExportCanvasRequest,
+  validateVaultImportCanvasRequest,
   validateVaultCreateNoteRequest,
   validateVaultCreateRequest,
   validateVaultDeleteAnnotationRequest,
@@ -305,6 +309,8 @@ import {
   type VaultAttachedFolderItem,
   type VaultCreateFolderResult,
   type VaultCreateCanvasResult,
+  type VaultExportCanvasResult,
+  type VaultImportCanvasResult,
   type VaultCreateWorkflowResult,
   type VaultCreateNoteResult,
   type VaultReadCanvasResult,
@@ -1536,6 +1542,27 @@ function hasSymlinkBetween(rootDir: string, targetPath: string): boolean {
     }
   }
   return false;
+}
+
+/**
+ * Atomically writes binary bytes through a sibling temporary file.
+ *
+ * @param targetPath Destination path inside a Vault SourceRef.
+ * @param bytes Binary payload to persist.
+ */
+function writeBytesAtomicallyClean(
+  targetPath: string,
+  bytes: Uint8Array,
+): void {
+  mkdirSync(dirname(targetPath), { recursive: true });
+  const tempPath = `${targetPath}.tmp-${randomUUID()}`;
+  try {
+    writeFileSync(tempPath, bytes, { flag: "wx", mode: 0o644 });
+    renameSync(tempPath, targetPath);
+  } catch (error: unknown) {
+    rmSync(tempPath, { force: true });
+    throw error;
+  }
 }
 
 function isInsideCanonicalRoot(
@@ -4372,6 +4399,340 @@ export function createKveriaMainHost(
       ...(target.fellBackToDefault
         ? { fellBackToDefault: true, fallbackReason: target.reason }
         : {}),
+    };
+  };
+
+  const validateExportContentForFormat = (
+    format: string,
+    content: string,
+    bytes: Buffer,
+    channel: string,
+  ): void => {
+    if (format === "kvcanvas") {
+      const parsed = parseCanvasDocument(content);
+      if (!parsed.valid || parsed.document === null) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          `Invalid .kvcanvas export content: ${parsed.errors[0] ?? "validation failed"}`,
+          channel,
+        );
+      }
+      return;
+    }
+    if (format === "canvas") {
+      const imported = importJsonCanvasDocument(content);
+      if (!imported.valid || imported.document === null) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          `Invalid JSON Canvas export content: ${imported.errors[0] ?? "validation failed"}`,
+          channel,
+        );
+      }
+      return;
+    }
+    if (format === "svg") {
+      if (
+        !content.trimStart().startsWith("<svg") ||
+        /<\s*script\b/i.test(content) ||
+        /<\s*foreignObject\b/i.test(content) ||
+        /javascript\s*:/i.test(content) ||
+        /data\s*:\s*text\/html/i.test(content) ||
+        /\son[a-z]+\s*=/i.test(content) ||
+        /\bhref\s*=/i.test(content)
+      ) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          "SVG export content failed sanitization validation.",
+          channel,
+        );
+      }
+      return;
+    }
+    if (format === "png") {
+      const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+      for (let index = 0; index < signature.length; index += 1) {
+        if (bytes[index] !== signature[index]) {
+          throw new IpcProtocolError(
+            "INVALID_PAYLOAD",
+            "PNG export content has an invalid PNG signature.",
+            channel,
+          );
+        }
+      }
+      if (
+        bytes.byteLength < 33 ||
+        bytes.subarray(12, 16).toString("ascii") !== "IHDR"
+      ) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          "PNG export content is missing a valid IHDR chunk.",
+          channel,
+        );
+      }
+      const width = bytes.readUInt32BE(16);
+      const height = bytes.readUInt32BE(20);
+      if (
+        width === 0 ||
+        height === 0 ||
+        width > 16384 ||
+        height > 16384 ||
+        width * height > 33_554_432
+      ) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          "PNG export dimensions exceed allowed bounds.",
+          channel,
+        );
+      }
+    }
+  };
+
+  const handleVaultExportCanvas = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<VaultExportCanvasResult> => {
+    const channel = IPC_CHANNELS.vaultExportCanvas;
+    const req = validateVaultExportCanvasRequest(payload);
+    const { manifest, roots } = resolveActiveVaultAndRoots(
+      req.vaultId,
+      channel,
+    );
+    const bytes =
+      req.encoding === "base64"
+        ? Buffer.from(req.content, "base64")
+        : Buffer.from(req.content, "utf8");
+    validateExportContentForFormat(req.format, req.content, bytes, channel);
+    let sourceCanonicalPath: string | undefined;
+    if (req.sourcePath !== undefined) {
+      sourceCanonicalPath = assertExistingNoteInsideVault(
+        req.sourcePath,
+        roots,
+        channel,
+      ).canonicalPath;
+    }
+    let canonicalPath: string;
+    let root: ScopedVaultRoot;
+    let finalFileName: string;
+    let baseFileName: string;
+    let renamed = false;
+    if (req.filePath !== undefined) {
+      const resolved = resolveWritablePathInsideVault(
+        req.filePath,
+        roots,
+        channel,
+        false,
+      );
+      canonicalPath = resolved.canonicalPath;
+      root = resolved.root;
+      baseFileName = basename(req.filePath);
+      finalFileName = baseFileName;
+      if (
+        sourceCanonicalPath !== undefined &&
+        sourceCanonicalPath === canonicalPath
+      ) {
+        throw new IpcProtocolError(
+          "EXPORT_TARGET_IS_SOURCE",
+          "Export target must not overwrite the source canvas file.",
+          channel,
+        );
+      }
+      if (existsSync(canonicalPath) && req.overwrite !== true) {
+        if (req.autoRenameOnCollision === true) {
+          const allocated = allocateNonCollidingFileName({
+            targetDir: dirname(canonicalPath),
+            desiredName: baseFileName,
+            relativeDir: relative(
+              root.canonicalRoot,
+              dirname(canonicalPath),
+            ).replace(/\\/g, "/"),
+            sourceRefId: root.sourceRef.id,
+          });
+          finalFileName = allocated.fileName;
+          const nextPath = join(dirname(canonicalPath), finalFileName);
+          const nextResolved = resolveWritablePathInsideVault(
+            nextPath,
+            roots,
+            channel,
+            false,
+          );
+          canonicalPath = nextResolved.canonicalPath;
+          root = nextResolved.root;
+          renamed = finalFileName !== baseFileName;
+        } else {
+          throw new IpcProtocolError(
+            "FILE_EXISTS",
+            `Export target already exists: ${canonicalPath}`,
+            channel,
+          );
+        }
+      }
+    } else {
+      const vaultBaseDir = resolveManifestBaseDir(manifest);
+      let target;
+      try {
+        target = resolveVaultCreationTarget({
+          manifest,
+          vaultBaseDir,
+          env,
+          parentDir: req.parentDir,
+          sourceRefId: req.sourceRefId,
+          activePath: req.activePath,
+          activeSourceRefId: req.activeSourceRefId,
+          viewKind: req.viewKind,
+          placement: req.placement,
+        });
+        baseFileName = validateSafeVaultSegmentName(req.fileName, "fileName");
+      } catch (error: unknown) {
+        throw mapVaultTargetErrorToIpc(error, channel);
+      }
+      finalFileName = baseFileName;
+      if (req.overwrite !== true && req.autoRenameOnCollision !== false) {
+        try {
+          finalFileName = allocateNonCollidingFileName({
+            targetDir: target.dirPath,
+            desiredName: baseFileName,
+            relativeDir: target.relativeDir,
+            sourceRefId: target.sourceRefId,
+          }).fileName;
+        } catch (error: unknown) {
+          throw mapVaultTargetErrorToIpc(error, channel);
+        }
+      }
+      const targetFile = join(target.dirPath, finalFileName);
+      const resolved = resolveWritablePathInsideVault(
+        targetFile,
+        roots,
+        channel,
+        false,
+      );
+      canonicalPath = resolved.canonicalPath;
+      root = resolved.root;
+      renamed = finalFileName !== baseFileName;
+      if (
+        sourceCanonicalPath !== undefined &&
+        sourceCanonicalPath === canonicalPath
+      ) {
+        throw new IpcProtocolError(
+          "EXPORT_TARGET_IS_SOURCE",
+          "Export target must not overwrite the source canvas file.",
+          channel,
+        );
+      }
+      if (existsSync(canonicalPath) && req.overwrite !== true) {
+        throw new IpcProtocolError(
+          "FILE_EXISTS",
+          `Canvas export already exists: ${canonicalPath}`,
+          channel,
+        );
+      }
+      if (!existsSync(canonicalPath) && existsSync(target.dirPath)) {
+        const relPosix = relative(root.canonicalRoot, canonicalPath)
+          .replace(/\\/g, "/")
+          .normalize("NFC");
+        const siblingEntries = readdirSync(target.dirPath).map((entry) =>
+          target.relativeDir.length === 0
+            ? entry
+            : `${target.relativeDir}/${entry}`,
+        );
+        const caseCollision = checkCaseOnlyPathCollision(
+          relPosix,
+          siblingEntries,
+          root.sourceRef.id,
+        );
+        if (caseCollision !== undefined) {
+          throw new IpcProtocolError(
+            "FILE_EXISTS",
+            `Case-only filename collision in "${root.sourceRef.id}": ${caseCollision.collidingPaths.join(" vs ")}`,
+            channel,
+          );
+        }
+      }
+    }
+    try {
+      assertSourceRefWritable(root.sourceRef, "export canvas");
+    } catch (error: unknown) {
+      throw mapVaultTargetErrorToIpc(error, channel);
+    }
+    if (
+      sourceCanonicalPath !== undefined &&
+      sourceCanonicalPath === canonicalPath
+    ) {
+      throw new IpcProtocolError(
+        "EXPORT_TARGET_IS_SOURCE",
+        "Export target must not overwrite the source canvas file.",
+        channel,
+      );
+    }
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    watcherManager.recordSelfWrite(canonicalPath, sha256);
+    writeBytesAtomicallyClean(canonicalPath, bytes);
+    await reconcileActiveVault(manifest);
+    const relPosix = relative(root.canonicalRoot, canonicalPath)
+      .replace(/\\/g, "/")
+      .normalize("NFC");
+    return {
+      vaultId: manifest.id,
+      filePath: canonicalPath,
+      sourceRefId: root.sourceRef.id,
+      relativePath: relPosix,
+      fileName: finalFileName,
+      format: req.format,
+      byteSize: bytes.byteLength,
+      sha256,
+      renamed,
+    };
+  };
+
+  const handleVaultImportCanvas = (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): VaultImportCanvasResult => {
+    const channel = IPC_CHANNELS.vaultImportCanvas;
+    const req = validateVaultImportCanvasRequest(payload);
+    const { manifest, roots } = resolveActiveVaultAndRoots(
+      req.vaultId,
+      channel,
+    );
+    const { canonicalPath } = assertExistingNoteInsideVault(
+      req.filePath,
+      roots,
+      channel,
+    );
+    const file = readBoundedFileSync(
+      canonicalPath,
+      MAX_CANVAS_CONTENT_BYTES,
+      channel,
+      "Canvas import",
+    );
+    const sourceSha256 = createHash("sha256").update(file.bytes).digest("hex");
+    const imported = importJsonCanvasDocument(file.bytes.toString("utf8"));
+    if (!imported.valid || imported.document === null) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Invalid JSON Canvas document: ${imported.errors[0] ?? "validation failed"}`,
+        channel,
+      );
+    }
+    const content = serializeCanvasDocument(imported.document);
+    let suggestedFileName = basename(canonicalPath).replace(
+      /\.canvas$/i,
+      ".kvcanvas",
+    );
+    try {
+      suggestedFileName = validateSafeVaultSegmentName(
+        suggestedFileName,
+        "fileName",
+      );
+    } catch {
+      suggestedFileName = "Imported Canvas.kvcanvas";
+    }
+    return {
+      vaultId: manifest.id,
+      filePath: canonicalPath,
+      sourceSha256,
+      content,
+      warnings: imported.warnings,
+      suggestedFileName,
     };
   };
 
@@ -8700,6 +9061,8 @@ export function createKveriaMainHost(
     [IPC_CHANNELS.vaultReadCanvas]: handleVaultReadCanvas,
     [IPC_CHANNELS.vaultSaveCanvas]: handleVaultSaveCanvas,
     [IPC_CHANNELS.vaultCreateCanvas]: handleVaultCreateCanvas,
+    [IPC_CHANNELS.vaultExportCanvas]: handleVaultExportCanvas,
+    [IPC_CHANNELS.vaultImportCanvas]: handleVaultImportCanvas,
     [IPC_CHANNELS.vaultReadWorkflow]: handleVaultReadWorkflow,
     [IPC_CHANNELS.vaultSaveWorkflow]: handleVaultSaveWorkflow,
     [IPC_CHANNELS.vaultCreateWorkflow]: handleVaultCreateWorkflow,

@@ -30,7 +30,10 @@ import {
   verifyK5CitationSpan,
   type VimPreviewState,
 } from "@kveria/editor";
-import { createEmptyCanvasDocument } from "@kveria/canvas/core";
+import {
+  createEmptyCanvasDocument,
+  serializeCanvasDocument,
+} from "@kveria/canvas/core";
 import {
   ResizeDivider,
   WorkspaceCompositor,
@@ -230,6 +233,40 @@ function CanvasWorkbenchSurface({
       onRefreshSavedGraphView={() => {
         if (filePath !== null) {
           void state.refreshSavedGraphView(filePath);
+        }
+      }}
+      exportDialogOpen={state.canvasExportDialogOpen}
+      onExportDialogOpenChange={(open) => {
+        state.setCanvasExportDialogOpen(open);
+      }}
+      onExportCanvas={async (request) => {
+        return await state.exportCanvas({
+          ...request,
+          sourcePath: filePath,
+        });
+      }}
+      onImportCanvas={async (imported) => {
+        const baseName =
+          imported.fileName.trim().length > 0
+            ? imported.fileName
+            : "Imported.canvas";
+        const targetName = baseName.toLowerCase().endsWith(".canvas")
+          ? `${baseName.slice(0, -".canvas".length)}.kvcanvas`
+          : baseName.toLowerCase().endsWith(".kvcanvas")
+            ? baseName
+            : `${baseName}.kvcanvas`;
+        try {
+          const ok = await state.createNewCanvas(
+            targetName,
+            undefined,
+            undefined,
+            { content: serializeCanvasDocument(imported.document) },
+          );
+          return ok
+            ? { ok: true, fileName: targetName }
+            : { ok: false, error: null, code: "IMPORT_FAILED" };
+        } catch {
+          return { ok: false, error: null, code: "IMPORT_FAILED" };
         }
       }}
       onOpenResource={(reference) => {
@@ -1105,6 +1142,16 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         keywords: "create canvas kvcanvas ink diagram",
         onExecute: () => {
           void state.createNewCanvas("Untitled.kvcanvas");
+        },
+      },
+      {
+        id: "cmd-export-canvas",
+        label: canvasT.canvasActionExport,
+        category: "action",
+        keywords: "export canvas svg png markdown mermaid json canvas kvcanvas",
+        onExecute: () => {
+          void state.openCanvasPanel();
+          state.setCanvasExportDialogOpen(true);
         },
       },
       {

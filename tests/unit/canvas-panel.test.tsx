@@ -321,4 +321,42 @@ describe("CanvasPanel hybrid component", () => {
     runtimeA.dispose();
     runtimeB.dispose();
   });
+
+  test("renders export/import toolbar entries and localized export dialog options", () => {
+    const html = renderPanel({
+      document: createEmptyCanvasDocument({
+        id: "panel-export",
+        title: "Board",
+      }),
+      exportDialogOpen: true,
+    });
+    expect(html).toContain('data-testid="kveria-canvas-export"');
+    expect(html).toContain('data-testid="kveria-canvas-import"');
+    expect(html).toContain('data-testid="kveria-canvas-import-input"');
+    expect(html).toContain('data-testid="kveria-canvas-export-dialog"');
+    expect(html).toContain('data-testid="kveria-canvas-export-format"');
+    expect(html).toContain('data-testid="kveria-canvas-export-scope-canvas"');
+    expect(html).toContain(
+      'data-testid="kveria-canvas-export-scope-selection"',
+    );
+    expect(html).toContain(".kvcanvas (lossless)");
+    expect(html).toContain("JSON Canvas (.canvas)");
+    expect(html).toContain("Mermaid (.mmd)");
+    expect(html).toContain("PNG snapshot (.png)");
+    expect(html).toContain("Fidelity warnings");
+
+    const zh = renderPanel({
+      document: createEmptyCanvasDocument({
+        id: "panel-export-zh",
+        title: "画板",
+      }),
+      locale: "zh-CN",
+      exportDialogOpen: true,
+    });
+    expect(zh).toContain("导出");
+    expect(zh).toContain("导入 .canvas");
+    expect(zh).toContain("导出画布");
+    expect(zh).toContain("保真度警告");
+    expect(zh).toContain("整个画布");
+  });
 });

@@ -275,7 +275,13 @@ export type CanvasErrorCode =
   | "NODE_DEFINITION_CONFLICT"
   | "UNKNOWN_NODE_TYPE"
   | "UNSUPPORTED_NODE_VERSION"
-  | "EXPORT_CAPABILITY_UNSUPPORTED";
+  | "EXPORT_CAPABILITY_UNSUPPORTED"
+  | "EMPTY_CANVAS"
+  | "EMPTY_SELECTION"
+  | "UNSUPPORTED_EXPORT_FORMAT"
+  | "EXPORT_TOO_LARGE"
+  | "RASTER_UNAVAILABLE"
+  | "INVALID_IMPORT_DATA";
 
 /** Error thrown for invalid Canvas documents, commands and resources. */
 export class CanvasDocumentError extends Error {

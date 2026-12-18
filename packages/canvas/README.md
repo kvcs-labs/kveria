@@ -171,11 +171,25 @@ Listen for `{ kind: "response", id, ok, result | error }` and host
   and media URIs, zero remote assets by default, and no secrets/paths sent to
   sandboxed renderers unless host policy grants a mediated callback.
 - Export: renderers never own semantic export. Node definitions declare
-  `exportCapabilities`; host serializers (follow-up #196) call
-  `registry.resolveExportCapabilities(document, format)` or
-  `assertExportSupported` and receive explicit warnings/errors for unsupported
-  or unknown nodes. DOM/iframe static snapshots are only produced where the
-  node declares a supported static/snapshot capability.
+  `exportCapabilities`; host serializers call
+  `registry.resolveExportCapabilities(document, format)` (or
+  `assertExportSupported` for strict flows) and surface explicit warnings for
+  unsupported/unknown nodes instead of dropping them silently. Built-in
+  adapters cover lossless `.kvcanvas`, JSON Canvas `.canvas`, sanitized
+  Markdown outlines, Mermaid `.mmd`/Markdown-fence flowcharts, deterministic
+  SVG snapshots, and local Canvas2D/OffscreenCanvas PNG snapshots (1x/2x)
+  including Ink stroke outlines. Visual exports render unknown/custom
+  renderers as labeled placeholders; semantic exports emit placeholders or
+  explicit skipped-node reports. All exports are local-only, bounded,
+  sanitized, and deterministic; selection scope (`canvas`/`selection`) is
+  validated before writing. Export/import save flows use validated Electron
+  IPC (`exportCanvas`, `importCanvas`) with sender-origin guards, Vault path
+  confinement, symlink/traversal rejection, read-only SourceRef rejection,
+  collision-safe naming, per-format size limits, and source `.kvcanvas`
+  preservation. Future PDF, HTML bundle, video, Excalidraw, and Draw.io
+  formats are registered as explicit extension points in
+  `createDefaultCanvasExportAdapterRegistry()` and remain out of scope for the
+  built-in adapters.
 
 ## Persistence
 
