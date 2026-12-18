@@ -21,8 +21,6 @@ import {
   summarizeDropImportErrors,
   useExternalFileDrop,
   ExternalDropTracker,
-} from "../../apps/desktop/src/workbench/drop-import.tsx";
-import {
   getWorkbenchTranslations,
   inferExplorerKindFromName,
 } from "../../apps/desktop/src/workbench/index.ts";

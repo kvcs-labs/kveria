@@ -14,13 +14,13 @@ import {
   type VaultManifest,
 } from "@kveria/core";
 import { utf8ByteLength } from "@kveria/editor";
-import { getWorkbenchTranslations } from "./i18n.ts";
+import {
+  getWorkbenchTranslations,
+  type EvidenceCard,
+  type NoteHeadingOutlineItem,
+  type VaultExplorerNode,
+} from "@kveria/workbench-state";
 import { IconShield } from "./Icons.tsx";
-import type {
-  EvidenceCard,
-  NoteHeadingOutlineItem,
-  VaultExplorerNode,
-} from "./types.ts";
 
 /** Selectable sections of the Document Inspector sidebar. */
 export type DocumentInspectorTabId = "outline" | "backlinks" | "properties";
@@ -109,12 +109,29 @@ export function extractMarkdownHeadingOutline(
         fenceLen = 0;
       }
     } else if (!inFence) {
-      const headingMatch = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?$/.exec(
-        trimmedLine,
-      );
-      if (headingMatch !== null) {
-        const hashes = headingMatch[1] ?? "#";
-        const text = (headingMatch[2] ?? "").trim();
+      const headingPrefix = /^ {0,3}(#{1,6})[ \t]+/.exec(trimmedLine);
+      if (headingPrefix !== null) {
+        const hashes = headingPrefix[1] ?? "#";
+        const remainder = trimmedLine.slice(headingPrefix[0].length);
+        let contentEnd = remainder.length;
+        let hashStart = contentEnd;
+        while (hashStart > 0 && remainder[hashStart - 1] === "#") {
+          hashStart -= 1;
+        }
+        if (hashStart < contentEnd) {
+          let whitespaceStart = hashStart;
+          while (
+            whitespaceStart > 0 &&
+            (remainder[whitespaceStart - 1] === " " ||
+              remainder[whitespaceStart - 1] === "\t")
+          ) {
+            whitespaceStart -= 1;
+          }
+          if (whitespaceStart < hashStart && whitespaceStart > 0) {
+            contentEnd = whitespaceStart;
+          }
+        }
+        const text = remainder.slice(0, contentEnd).trim();
         if (text.length > 0) {
           items.push({
             level: hashes.length,
@@ -190,7 +207,11 @@ function findNodeByPath(
 }
 
 function basenamePosix(posixPath: string): string {
-  const trimmed = posixPath.replace(/\/+$/, "");
+  let end = posixPath.length;
+  while (end > 0 && posixPath.charCodeAt(end - 1) === 47) {
+    end -= 1;
+  }
+  const trimmed = posixPath.slice(0, end);
   const idx = trimmed.lastIndexOf("/");
   return idx >= 0 ? trimmed.slice(idx + 1) : trimmed;
 }

@@ -1,6 +1,8 @@
 import type { LocaleId } from "@kveria/core";
-import { getWorkbenchTranslations } from "./i18n.ts";
-import type { RecoveryActionId } from "./types.ts";
+import {
+  getWorkbenchTranslations,
+  type RecoveryActionId,
+} from "@kveria/workbench-state";
 
 /** Props accepted by `RecoveryBar`. */
 export interface RecoveryBarProps {

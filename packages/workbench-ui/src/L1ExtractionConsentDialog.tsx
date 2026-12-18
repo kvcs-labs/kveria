@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef } from "react";
 import type { LocaleId } from "@kveria/core";
 import type { L1ExtractionBatchPlan } from "@kveria/retrieval";
-import { getWorkbenchTranslations } from "./i18n.ts";
+import { getWorkbenchTranslations } from "@kveria/workbench-state";
 import { IconShield, IconSparkles } from "./Icons.tsx";
 
 /** Props accepted by `L1ExtractionConsentDialog`. */

@@ -19,7 +19,7 @@ import {
   type PresetAccentSeedId,
   type ProfileAvatarConfig,
 } from "@kveria/core";
-import { getWorkbenchTranslations } from "./i18n.ts";
+import { getWorkbenchTranslations } from "@kveria/workbench-state";
 import {
   IconCheck,
   IconSearch,

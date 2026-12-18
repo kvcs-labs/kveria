@@ -10,7 +10,6 @@ import {
 import { createTranslator } from "@kveria/core";
 import { StreamdownMathView } from "@kveria/editor";
 import { getTerminalTranslations } from "@kveria/terminal";
-import type { WorkbenchState } from "../store.ts";
 import {
   deriveAgentApprovalTrustBoundary,
   deriveAgentBillingBadge,
@@ -18,14 +17,18 @@ import {
   filterAgentSlashCommands,
   formatAgentUsd,
   getAgentCommandRuntimeSupport,
+  getWorkbenchTranslations,
   isAgentProviderPresetBlockedByAirGap,
   isAgentSlashCommandSupported,
   normalizeAgentRuntimeKind,
   resolveAgentProviderPresets,
+  type AgentChatCitationItem,
+  type AgentChatSessionState,
+  type AgentRuntimePreference,
   type AgentSlashCommandEntry,
-} from "./agent-chat-helpers.ts";
+  type WorkbenchState,
+} from "@kveria/workbench-state";
 import { ContextInspectorPanel } from "./ContextInspectorPanel.tsx";
-import { getWorkbenchTranslations } from "./i18n.ts";
 import { InlineL1ExtractionPrompt } from "./InlineL1ExtractionPrompt.tsx";
 import {
   IconCheck,
@@ -41,12 +44,7 @@ import {
   IconSparkles,
   IconTerminal,
 } from "./Icons.tsx";
-import { openExternalUrlSafely } from "./types.ts";
-import type {
-  AgentChatCitationItem,
-  AgentChatSessionState,
-  AgentRuntimePreference,
-} from "./types.ts";
+import { openWorkbenchUiExternalUrl } from "./host.ts";
 
 /** Props accepted by `AgentChatPanel`. */
 export interface AgentChatPanelProps {
@@ -1201,7 +1199,7 @@ export function AgentChatPanel({
                     resolveImageUrl={(rawSrc) =>
                       state.resolveEditorImageUrl(null, rawSrc)
                     }
-                    onOpenExternalUrl={openExternalUrlSafely}
+                    onOpenExternalUrl={openWorkbenchUiExternalUrl}
                   />
                 )}
 

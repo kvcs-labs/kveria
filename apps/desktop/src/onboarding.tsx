@@ -7,12 +7,13 @@ import {
 import type { OnboardingStep, WorkbenchState } from "./store.ts";
 import {
   EmojiAvatarPicker,
+  IconCheck,
+  IconFolderOpen,
   ProfileAvatarBadge,
-} from "./workbench/EmojiAvatarPicker.tsx";
-import { getWorkbenchTranslations } from "./workbench/i18n.ts";
-import { IconCheck, IconFolderOpen } from "./workbench/Icons.tsx";
-import { ThemePicker } from "./workbench/ThemePicker.tsx";
-import { getKveriaBridge } from "./workbench/types.ts";
+  ThemePicker,
+  getKveriaBridge,
+  getWorkbenchTranslations,
+} from "./workbench/index.ts";
 
 /** Props accepted by `OnboardingWizard`. */
 export interface OnboardingWizardProps {

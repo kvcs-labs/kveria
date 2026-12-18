@@ -14,11 +14,11 @@ import {
 } from "@kveria/core";
 import {
   FileTypeIcon,
+  ThemePicker,
   classifyFileKind,
-} from "../../apps/desktop/src/workbench/FileTypeIcon.tsx";
-import { ThemePicker } from "../../apps/desktop/src/workbench/ThemePicker.tsx";
+  resolvePluginViewerTarget,
+} from "../../apps/desktop/src/workbench/index.ts";
 import { getWorkbenchTranslations } from "../../apps/desktop/src/workbench/i18n.ts";
-import { resolvePluginViewerTarget } from "../../apps/desktop/src/workbench/plugin-viewer-helpers.ts";
 import type { ActivePluginContributionsUi } from "../../apps/desktop/src/workbench/types.ts";
 
 const CURATED_THEMES: readonly ThemeMode[] = [

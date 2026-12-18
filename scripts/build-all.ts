@@ -113,6 +113,23 @@ await bundleEntry(
   ],
 );
 await bundleEntry(
+  `${ROOT}/packages/workbench-ui/src/index.ts`,
+  `${ROOT}/packages/workbench-ui/dist`,
+  "browser",
+  [
+    "react",
+    "react-dom",
+    "lucide-react",
+    "unicode-emoji-json/data-by-emoji.json",
+    "@kveria/core",
+    "@kveria/editor",
+    "@kveria/retrieval",
+    "@kveria/storage",
+    "@kveria/terminal",
+    "@kveria/workbench-state",
+  ],
+);
+await bundleEntry(
   `${ROOT}/packages/plugin-sdk/src/index.ts`,
   `${ROOT}/packages/plugin-sdk/dist`,
   "bun",

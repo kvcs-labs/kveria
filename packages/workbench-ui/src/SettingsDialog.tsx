@@ -39,11 +39,32 @@ import {
   ProfileAvatarBadge,
 } from "./EmojiAvatarPicker.tsx";
 import {
+  LLM_PROVIDER_PRESETS,
+  LLM_PROVIDER_PRESET_CATEGORIES,
+  buildProviderPresetDraft,
+  classifyProviderEndpointForUi,
   describePluginCapabilityPlainLanguage,
+  describePluginProviderVisibility,
+  getProviderDisplayLabel,
   getProviderPresetHint,
   getProviderPresetLabel,
   getWorkbenchTranslations,
-} from "./i18n.ts";
+  validateProviderBindingDraft,
+  type ActivePluginContributionsUi,
+  type AgentRuntimePreference,
+  type CredentialMetadataUi,
+  type CredentialStoreRequestUi,
+  type GpuStatusSummary,
+  type InstalledPluginEntry,
+  type LlmProviderPresetCategory,
+  type PluginActivationStatus,
+  type PluginFaultStatus,
+  type PrivacyCostSettings,
+  type ProviderBindingDraft,
+  type ProviderDraftField,
+  type ProviderValidationErrorCode,
+  type SettingsSectionId,
+} from "@kveria/workbench-state";
 import {
   IconCpu,
   IconEdit,
@@ -57,32 +78,7 @@ import {
 } from "./Icons.tsx";
 import { PluginConsentDialog } from "./PluginConsentDialog.tsx";
 import { ThemePicker } from "./ThemePicker.tsx";
-import {
-  getKveriaBridge,
-  type ActivePluginContributionsUi,
-  type AgentRuntimePreference,
-  type CredentialMetadataUi,
-  type CredentialStoreRequestUi,
-  type GpuStatusSummary,
-  type InstalledPluginEntry,
-  type PluginActivationStatus,
-  type PluginFaultStatus,
-  type PrivacyCostSettings,
-  type SettingsSectionId,
-} from "./types.ts";
-import {
-  LLM_PROVIDER_PRESETS,
-  LLM_PROVIDER_PRESET_CATEGORIES,
-  buildProviderPresetDraft,
-  classifyProviderEndpointForUi,
-  describePluginProviderVisibility,
-  getProviderDisplayLabel,
-  validateProviderBindingDraft,
-  type LlmProviderPresetCategory,
-  type ProviderBindingDraft,
-  type ProviderDraftField,
-  type ProviderValidationErrorCode,
-} from "./provider-helpers.ts";
+import { getWorkbenchUiBridge } from "./host.ts";
 
 const EMPTY_PROVIDER_DRAFT: ProviderBindingDraft = {
   id: "",
@@ -544,7 +540,7 @@ export function SettingsDialog({
   };
 
   const handleNativeKvpkgBrowse = async (): Promise<void> => {
-    const bridge = getKveriaBridge();
+    const bridge = getWorkbenchUiBridge();
     if (bridge?.openDialogPath === undefined) {
       return;
     }
@@ -905,7 +901,7 @@ export function SettingsDialog({
     onClose();
   };
 
-  const hasNativeDialog = getKveriaBridge()?.openDialogPath !== undefined;
+  const hasNativeDialog = getWorkbenchUiBridge()?.openDialogPath !== undefined;
   const pendingConsentPlugin =
     pendingConsentPluginId !== null
       ? (plugins.find((p) => p.id === pendingConsentPluginId) ?? null)

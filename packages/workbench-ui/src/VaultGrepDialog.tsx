@@ -14,13 +14,16 @@ import type {
   VaultGrepMode,
   VaultGrepResult,
 } from "@kveria/core";
+import {
+  DEFAULT_QCCE_MAX_CARDS,
+  getWorkbenchTranslations,
+  type EvidenceCard,
+  type VaultSearchTier,
+} from "@kveria/workbench-state";
 import { EvidenceCardListItem } from "./EvidenceInspector.tsx";
 import { renderGrepLineHighlight } from "./fuzzy-highlight.tsx";
-import { getWorkbenchTranslations } from "./i18n.ts";
 import { IconSearch, IconSparkles } from "./Icons.tsx";
 import { QcceEvidenceControls } from "./QcceEvidenceControls.tsx";
-import { DEFAULT_QCCE_MAX_CARDS } from "./qcce-helpers.ts";
-import type { EvidenceCard, VaultSearchTier } from "./types.ts";
 
 /** Props accepted by `VaultGrepDialog`. */
 export interface VaultGrepDialogProps {

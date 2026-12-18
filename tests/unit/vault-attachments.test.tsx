@@ -45,7 +45,7 @@ import { createMediaProtocolHandler } from "../../apps/desktop/electron/protocol
 import { createXdgPersistenceStore } from "@kveria/host-services";
 import { createWorkbenchStore } from "../../apps/desktop/src/store.ts";
 import { WORKBENCH_I18N_DICTIONARY } from "../../apps/desktop/src/workbench/i18n.ts";
-import { SettingsDialog } from "../../apps/desktop/src/workbench/SettingsDialog.tsx";
+import { SettingsDialog } from "../../apps/desktop/src/workbench/index.ts";
 
 const tempDirs: string[] = [];
 
