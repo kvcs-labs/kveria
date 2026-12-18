@@ -81,6 +81,19 @@ await bundleEntry(
   ["react", "react-dom", "@vectojs/core", "@vectojs/graph-layout"],
 );
 await bundleEntry(
+  `${ROOT}/packages/vault-graph/src/index.ts`,
+  `${ROOT}/packages/vault-graph/dist`,
+  "browser",
+  [
+    "react",
+    "react-dom",
+    "@vectojs/core",
+    "@vectojs/graph-layout",
+    "@kveria/canvas-surface",
+    "@kveria/core",
+  ],
+);
+await bundleEntry(
   `${ROOT}/packages/plugin-sdk/src/index.ts`,
   `${ROOT}/packages/plugin-sdk/dist`,
   "bun",

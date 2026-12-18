@@ -45,6 +45,7 @@ import {
   ContextInspectorPanel,
   DocumentInspectorPanel,
   EvidenceInspector,
+  EmojiAvatarPicker,
   IconBookOpen,
   IconClose,
   IconCommand,
@@ -2355,6 +2356,20 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                           onToggleGroupMembership={(groupId, itemPath) =>
                             state.toggleFileGroupMembership(groupId, itemPath)
                           }
+                          renderCustomizationPicker={(picker) => (
+                            <EmojiAvatarPicker
+                              locale={picker.locale}
+                              mode="item-icon"
+                              selectedEmoji={picker.selectedEmoji}
+                              selectedImageDataUrl={picker.selectedImageDataUrl}
+                              accentSeed={picker.accentSeed}
+                              allowDefaultAccent={picker.allowDefaultAccent}
+                              onSelectEmoji={picker.onSelectEmoji}
+                              onSelectImage={picker.onSelectImage}
+                              onSelectAccent={picker.onSelectAccent}
+                              onReset={picker.onReset}
+                            />
+                          )}
                           projection={state.graphProjection}
                           commits={state.graphCommits}
                           projectionLoading={state.graphLoading}
@@ -3602,6 +3617,20 @@ export function FloatingWindowShell({
             onToggleGroupMembership={(groupId, itemPath) =>
               state.toggleFileGroupMembership(groupId, itemPath)
             }
+            renderCustomizationPicker={(picker) => (
+              <EmojiAvatarPicker
+                locale={picker.locale}
+                mode="item-icon"
+                selectedEmoji={picker.selectedEmoji}
+                selectedImageDataUrl={picker.selectedImageDataUrl}
+                accentSeed={picker.accentSeed}
+                allowDefaultAccent={picker.allowDefaultAccent}
+                onSelectEmoji={picker.onSelectEmoji}
+                onSelectImage={picker.onSelectImage}
+                onSelectAccent={picker.onSelectAccent}
+                onReset={picker.onReset}
+              />
+            )}
             projection={state.graphProjection}
             commits={state.graphCommits}
             projectionLoading={state.graphLoading}
