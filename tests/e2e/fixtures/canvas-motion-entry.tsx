@@ -123,6 +123,25 @@ function App(): ReactNode {
           document={document}
           locale="en"
           onChange={(next) => setDocument(next)}
+          onExportCanvas={async (request) => {
+            try {
+              const key = "__kveriaCanvasMotionExports";
+              const raw = localStorage.getItem(key);
+              const existing =
+                raw !== null
+                  ? (JSON.parse(raw) as Record<string, unknown>)
+                  : {};
+              existing[request.fileName] = request;
+              localStorage.setItem(key, JSON.stringify(existing));
+              return {
+                ok: true,
+                fileName: request.fileName,
+                filePath: `/canvas-vault/${request.fileName}`,
+              };
+            } catch {
+              return { ok: false, code: "EXPORT_UNAVAILABLE" };
+            }
+          }}
         />
       </div>
     </div>

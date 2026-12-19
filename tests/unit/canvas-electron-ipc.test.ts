@@ -15,16 +15,23 @@ import { join } from "node:path";
 import {
   createCanvasNode,
   createEmptyCanvasDocument,
+  muxWebM,
   serializeCanvasDocument,
   validateCanvasDocument,
 } from "@kveria/canvas/core";
 import {
   createKveriaMainHost,
   createKveriaPreloadApi,
+  CANVAS_EXPORT_FORMAT_EXTENSIONS,
+  CANVAS_EXPORT_FORMAT_IDS,
   IpcProtocolError,
   MAX_CANVAS_CONTENT_BYTES,
+  MAX_CANVAS_EXPORT_BASE64_LENGTH,
+  MAX_CANVAS_EXPORT_VIDEO_BASE64_LENGTH,
+  MAX_CANVAS_EXPORT_VIDEO_BYTES,
   MAX_NOTE_CONTENT_BYTES,
   registerIpcHandlers,
+  validateVaultExportCanvasRequest,
   type IpcErrorCode,
   type IpcMainInvokeHandler,
   type IpcMainLike,
@@ -728,6 +735,109 @@ describe("Canvas Vault IPC & Electron host persistence", () => {
       expect(pngExport.byteSize).toBe(33);
       expect(readFileSync(pngExport.filePath).equals(pngBytes)).toBe(true);
 
+      // Animated SVG exports use .svg naming and the same sanitization checks.
+      const animatedSvgExport = await api.exportCanvas({
+        format: "animated-svg",
+        fileName: "motion",
+        content:
+          '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" role="img"><title>Motion</title><style>.frame{opacity:0}</style></svg>\n',
+        encoding: "utf8",
+        parentDir: vaultRoot,
+      });
+      expect(animatedSvgExport.filePath.endsWith("motion.svg")).toBe(true);
+      expect(animatedSvgExport.format).toBe("animated-svg");
+      await expectProtocolError(
+        api.exportCanvas({
+          format: "animated-svg",
+          fileName: "evil-animated",
+          content:
+            '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+          encoding: "utf8",
+          parentDir: vaultRoot,
+        }),
+        "INVALID_PAYLOAD",
+      );
+      await expectProtocolError(
+        api.exportCanvas({
+          format: "animated-svg",
+          fileName: "wrong-encoding",
+          content: "PHN2Zz48L3N2Zz4=",
+          encoding: "base64",
+          parentDir: vaultRoot,
+        }),
+        "INVALID_PAYLOAD",
+      );
+
+      // WebM video exports require base64, EBML magic/DocType, and .webm naming.
+      const webmBytes = Buffer.from(
+        muxWebM({
+          width: 2,
+          height: 2,
+          codec: "vp8",
+          durationMs: 33,
+          chunks: [
+            {
+              data: new Uint8Array([1, 2, 3]),
+              timestampUs: 0,
+              keyframe: true,
+            },
+          ],
+        }),
+      );
+      const videoExport = await api.exportCanvas({
+        format: "video",
+        fileName: "clip",
+        content: webmBytes.toString("base64"),
+        encoding: "base64",
+        parentDir: vaultRoot,
+      });
+      expect(videoExport.filePath.endsWith("clip.webm")).toBe(true);
+      expect(videoExport.format).toBe("video");
+      expect(videoExport.byteSize).toBe(webmBytes.byteLength);
+      expect(readFileSync(videoExport.filePath).equals(webmBytes)).toBe(true);
+      await expectProtocolError(
+        api.exportCanvas({
+          format: "video",
+          fileName: "wrong-encoding",
+          content: "webm",
+          encoding: "utf8",
+          parentDir: vaultRoot,
+        }),
+        "INVALID_PAYLOAD",
+      );
+      await expectProtocolError(
+        api.exportCanvas({
+          format: "video",
+          fileName: "bad-webm",
+          content: Buffer.from("not a webm").toString("base64"),
+          encoding: "base64",
+          parentDir: vaultRoot,
+        }),
+        "INVALID_PAYLOAD",
+      );
+      await expectProtocolError(
+        api.exportCanvas({
+          format: "video",
+          fileName: "bad-ebml",
+          content: Buffer.from([
+            0x1a, 0x45, 0xdf, 0xa3, 0x84, 0x42, 0x86, 0x81, 0x01,
+          ]).toString("base64"),
+          encoding: "base64",
+          parentDir: vaultRoot,
+        }),
+        "INVALID_PAYLOAD",
+      );
+      await expectProtocolError(
+        api.exportCanvas({
+          format: "video",
+          fileName: "bad-base64",
+          content: "!!!!",
+          encoding: "base64",
+          parentDir: vaultRoot,
+        }),
+        "INVALID_PAYLOAD",
+      );
+
       // Path confinement, traversal, symlink, and wrong extension rejection.
       const outsidePath = join(tempDir, "outside.md");
       writeFileSync(outsidePath, "keep", "utf8");
@@ -897,5 +1007,56 @@ describe("Canvas Vault IPC & Electron host persistence", () => {
       host.dispose();
       throw error;
     }
+  });
+
+  test("validates Canvas export IPC formats, encodings, and video size bounds", () => {
+    expect(CANVAS_EXPORT_FORMAT_IDS).toContain("animated-svg");
+    expect(CANVAS_EXPORT_FORMAT_IDS).toContain("video");
+    expect(CANVAS_EXPORT_FORMAT_EXTENSIONS["animated-svg"]).toBe(".svg");
+    expect(CANVAS_EXPORT_FORMAT_EXTENSIONS.video).toBe(".webm");
+    expect(MAX_CANVAS_EXPORT_VIDEO_BYTES).toBe(64 * 1024 * 1024);
+    expect(MAX_CANVAS_EXPORT_VIDEO_BASE64_LENGTH).toBe(
+      Math.ceil(MAX_CANVAS_EXPORT_VIDEO_BYTES / 3) * 4 + 4,
+    );
+    const abovePngLimit = "A".repeat(MAX_CANVAS_EXPORT_BASE64_LENGTH + 4);
+    const acceptedVideo = validateVaultExportCanvasRequest({
+      format: "video",
+      fileName: "clip",
+      content: abovePngLimit,
+      encoding: "base64",
+    });
+    expect(acceptedVideo.format).toBe("video");
+    expect(acceptedVideo.fileName).toBe("clip.webm");
+    let pngError: unknown;
+    try {
+      validateVaultExportCanvasRequest({
+        format: "png",
+        fileName: "frame",
+        content: abovePngLimit,
+        encoding: "base64",
+      });
+    } catch (error: unknown) {
+      pngError = error;
+    }
+    expect(pngError).toBeInstanceOf(IpcProtocolError);
+    if (pngError instanceof IpcProtocolError) {
+      expect(pngError.code).toBe("INVALID_PAYLOAD");
+    }
+    expect(() =>
+      validateVaultExportCanvasRequest({
+        format: "animated-svg",
+        fileName: "motion",
+        content: "PHN2Zz48L3N2Zz4=",
+        encoding: "base64",
+      }),
+    ).toThrow(IpcProtocolError);
+    expect(() =>
+      validateVaultExportCanvasRequest({
+        format: "video",
+        fileName: "clip",
+        content: "raw-webm",
+        encoding: "utf8",
+      }),
+    ).toThrow(IpcProtocolError);
   });
 });

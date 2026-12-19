@@ -96,6 +96,37 @@ closed.
 - Timeline/generator labels, tooltips, status and validation errors ship in
   both `en` and `zh-CN` dictionaries in `packages/canvas/src/i18n.ts`.
 
+### Motion export (single-frame, animated SVG, WebM)
+
+- `CanvasExportRequest` adds `timeMs` (single-frame SVG/PNG time), `frameRate`
+  (`1..60`, default timeline fps clamped) and `durationMs` (default timeline
+  duration, clamped to 120 s for video). `CANVAS_EXPORT_LIMITS` bounds animated
+  SVG to 300 frames / 16 MiB and video to 120 s / 60 fps / 1800 frames /
+  64 MiB with bounded bitrate (`resolveCanvasVideoBitrate`).
+- Single-frame `svg` and `png` exports evaluate
+  `evaluateCanvasMotion(document, timeMs)` and honor derived motion-frame node
+  rotation/scale/hidden/opacity/fill/stroke/textColor/fontSize, edge and stroke
+  `drawProgress`/opacity/width, layer opacity/visibility and live generators.
+- `animated-svg` exports deterministic self-contained sanitized SVG (no
+  scripts/foreignObject/handlers/hrefs/`url()`), with per-frame vector groups
+  evaluated at fixed timestamps and toggled by generated CSS keyframes, honoring
+  `timeline.loop` (infinite vs one-shot + final-frame
+  hold). Without a timeline or explicit duration it renders a single frame with
+  an explicit warning. `exportCanvasDocumentSync` supports `animated-svg`.
+- `video` renders fixed `i * 1e6 / fps` timestamps through the shared Canvas2D
+  scene renderer and WebCodecs `VideoEncoder` (VP8 preferred, VP9 fallback),
+  then muxes with the pure TypeScript EBML/WebM muxer (`muxWebM`, testable with
+  injected fake frames/encoders). Encoded chunks are copied immediately, output
+  is base64 with `.webm` / `video/webm`, and missing Canvas2D/WebCodecs support
+  fails closed with `RASTER_UNAVAILABLE`.
+- The export dialog exposes format labels/options in `en` and `zh-CN`, including
+  single-frame time (seconds) and animated/video frame rate/duration, preview
+  busy/error/warning handling, and correct `.svg`/`.webm` names/extensions.
+- Electron IPC validates `animated-svg` with the same SVG sanitization rules and
+  `video` as base64 WebM (EBML magic `1A 45 DF A3`, `webm` DocType, Segment
+  element, 64 MiB binary/base64 bounds); workbench export preserves source
+  `.kvcanvas` files and collision-safe naming.
+
 ## Node Extension SDK
 
 ### Typed definition contract
@@ -241,17 +272,18 @@ Listen for `{ kind: "response", id, ok, result | error }` and host
   unsupported/unknown nodes instead of dropping them silently. Built-in
   adapters cover lossless `.kvcanvas`, JSON Canvas `.canvas`, sanitized
   Markdown outlines, Mermaid `.mmd`/Markdown-fence flowcharts, deterministic
-  SVG snapshots, and local Canvas2D/OffscreenCanvas PNG snapshots (1x/2x)
-  including Ink stroke outlines. Visual exports render unknown/custom
-  renderers as labeled placeholders; semantic exports emit placeholders or
-  explicit skipped-node reports. All exports are local-only, bounded,
-  sanitized, and deterministic; selection scope (`canvas`/`selection`) is
-  validated before writing. Export/import save flows use validated Electron
-  IPC (`exportCanvas`, `importCanvas`) with sender-origin guards, Vault path
-  confinement, symlink/traversal rejection, read-only SourceRef rejection,
-  collision-safe naming, per-format size limits, and source `.kvcanvas`
-  preservation. Future PDF, HTML bundle, video, Excalidraw, and Draw.io
-  formats are registered as explicit extension points in
+  SVG snapshots, animated SVG frame animations, local
+  Canvas2D/OffscreenCanvas PNG snapshots (1x/2x) and WebCodecs/EBML WebM video
+  exports (VP8/VP9) including Ink stroke outlines and motion-frame transforms.
+  Visual exports render unknown/custom renderers as labeled placeholders;
+  semantic exports emit placeholders or explicit skipped-node reports. All
+  exports are local-only, bounded, sanitized, and deterministic; selection
+  scope (`canvas`/`selection`) is validated before writing. Export/import save
+  flows use validated Electron IPC (`exportCanvas`, `importCanvas`) with
+  sender-origin guards, Vault path confinement, symlink/traversal rejection,
+  read-only SourceRef rejection, collision-safe naming, per-format size limits,
+  and source `.kvcanvas` preservation. Future PDF, HTML bundle, Excalidraw, and
+  Draw.io formats are registered as explicit extension points in
   `createDefaultCanvasExportAdapterRegistry()` and remain out of scope for the
   built-in adapters.
 

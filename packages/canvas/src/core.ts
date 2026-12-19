@@ -24,6 +24,7 @@ export * from "./export-mermaid.ts";
 export * from "./export-json-canvas.ts";
 export * from "./export-svg.ts";
 export * from "./export-png.ts";
+export * from "./export-webm.ts";
 export * from "./export.ts";
 export * from "./motion.ts";
 export * from "./motion-player.ts";

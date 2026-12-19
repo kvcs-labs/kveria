@@ -32,8 +32,13 @@ import {
   importJsonCanvasDocument,
   serializeCanvasJsonCanvasExport,
 } from "./export-json-canvas.ts";
-import { serializeCanvasSvgExport } from "./export-svg.ts";
+import {
+  serializeCanvasAnimatedSvgExport,
+  serializeCanvasSvgExport,
+} from "./export-svg.ts";
 import { serializeCanvasPngExport } from "./export-png.ts";
+import { serializeCanvasVideoExport } from "./export-webm.ts";
+import { evaluateCanvasMotion } from "./motion.ts";
 /** Adapter registry exposing built-in serializers and future format hooks. */
 export class CanvasExportAdapterRegistry {
   private readonly adapters = new Map<string, CanvasExportAdapter>();
@@ -116,9 +121,9 @@ function createPlannedAdapter(
 }
 
 /**
- * Creates a fresh adapter registry containing the built-in Canvas adapters and
- * documented future placeholders (PDF, HTML bundle, video, Excalidraw,
- * Draw.io).
+ * Creates a fresh adapter registry containing the built-in Canvas adapters
+ * (including animated SVG and WebM video) and documented future placeholders
+ * (PDF, HTML bundle, Excalidraw, Draw.io).
  *
  * @returns Populated export adapter registry.
  */
@@ -210,9 +215,36 @@ export function createDefaultCanvasExportAdapterRegistry(): CanvasExportAdapterR
       };
     },
   });
+  registry.register({
+    format: "animated-svg",
+    extension: ".svg",
+    mimeType: "image/svg+xml",
+    fidelity: "snapshot",
+    implemented: true,
+    serialize: (context) => ({
+      content: serializeCanvasAnimatedSvgExport(context).content,
+      encoding: "utf8",
+      fidelity: "snapshot",
+    }),
+  });
+  registry.register({
+    format: "video",
+    extension: ".webm",
+    mimeType: "video/webm",
+    fidelity: "snapshot",
+    implemented: true,
+    serialize: async (context) => {
+      const result = await serializeCanvasVideoExport(context);
+      return {
+        content: result.content,
+        encoding: "base64",
+        byteLength: result.byteLength,
+        fidelity: "snapshot",
+      };
+    },
+  });
   registry.register(createPlannedAdapter("pdf", ".pdf", "application/pdf"));
   registry.register(createPlannedAdapter("html", ".html", "text/html"));
-  registry.register(createPlannedAdapter("video", ".webm", "video/webm"));
   registry.register(
     createPlannedAdapter("excalidraw", ".excalidraw", "application/json"),
   );
@@ -266,10 +298,25 @@ function prepareExport(
       `Export format "${String(request.format)}" is a reserved extension point and is not implemented in this build.`,
     );
   }
-  const normalized = normalizeCanvasExportOptions(request);
   const validDocument = assertExportableCanvasDocument(document);
+  const normalized = normalizeCanvasExportOptions(request, validDocument);
+  let exportDocument = validDocument;
+  const motionWarnings: string[] = [];
+  if (normalized.format === "svg" || normalized.format === "png") {
+    const frame = evaluateCanvasMotion(validDocument, normalized.timeMs);
+    exportDocument = frame.document;
+    for (const warning of frame.warnings) {
+      pushUniqueWarning(motionWarnings, warning);
+    }
+    for (const error of frame.generatorErrors) {
+      pushUniqueWarning(
+        motionWarnings,
+        `Generator "${error.nodeId}" failed: ${error.code}: ${error.message}`,
+      );
+    }
+  }
   const scoped = buildScopedCanvasDocument(
-    validDocument,
+    exportDocument,
     normalized,
     hasExportableCanvasContent,
   );
@@ -279,7 +326,7 @@ function prepareExport(
     sourceDocument: validDocument,
     options: normalized,
     registry: nodeRegistry,
-    warnings: [],
+    warnings: [...motionWarnings],
     unsupportedNodes: [],
     skippedNodes: [],
   };
@@ -298,10 +345,14 @@ function finalizeExport(
       ? Math.floor((output.content.length * 3) / 4)
       : assertCanvasExportTextSize(output.content));
   if (output.encoding === "base64") {
-    if (byteLength <= 0 || byteLength > CANVAS_EXPORT_LIMITS.maxRasterBytes) {
+    const binaryLimit =
+      prepared.context.options.format === "video"
+        ? CANVAS_EXPORT_LIMITS.maxVideoBytes
+        : CANVAS_EXPORT_LIMITS.maxRasterBytes;
+    if (byteLength <= 0 || byteLength > binaryLimit) {
       throw new CanvasDocumentError(
         "EXPORT_TOO_LARGE",
-        `Binary export exceeds the ${CANVAS_EXPORT_LIMITS.maxRasterBytes}-byte limit.`,
+        `Binary export exceeds the ${binaryLimit}-byte limit.`,
       );
     }
   }
@@ -326,7 +377,9 @@ function finalizeExport(
 
 /**
  * Capability-aware Canvas export dispatcher covering `.kvcanvas`, JSON Canvas,
- * Markdown, Mermaid, SVG and PNG. Selection scopes are validated before
+ * Markdown, Mermaid, SVG, PNG, animated SVG and WebM video. Single-frame visual
+ * exports evaluate motion at `timeMs`; motion exports evaluate fixed
+ * deterministic frame timestamps. Selection scopes are validated before
  * serialization; unsupported renderers are reported with explicit warnings.
  *
  * @param document Canvas document to export.
@@ -345,7 +398,8 @@ export async function exportCanvasDocument(
 }
 
 /**
- * Synchronous export path for text/SVG formats. PNG requires the asynchronous
+ * Synchronous export path for text/SVG formats (including animated SVG).
+ * Raster/video formats (PNG, WebM video) require the asynchronous
  * `exportCanvasDocument` entry point.
  *
  * @param document Canvas document to export.
@@ -359,7 +413,10 @@ export function exportCanvasDocumentSync(
   options: CanvasExportOptions = {},
 ): CanvasExportResult {
   const prepared = prepareExport(document, request, options);
-  if (prepared.context.options.format === "png") {
+  if (
+    prepared.context.options.format === "png" ||
+    prepared.context.options.format === "video"
+  ) {
     throw new CanvasDocumentError(
       "RASTER_UNAVAILABLE",
       `Export format "${request.format}" requires the asynchronous export API.`,

@@ -1,4 +1,6 @@
 import { computePersistedStrokeOutline } from "./stroke-outline.ts";
+import { readCanvasMotionFrameExtension } from "./motion.ts";
+import { computePartialStrokeOutline } from "./motion-render.ts";
 import type {
   CanvasBounds,
   CanvasDocument,
@@ -22,6 +24,11 @@ export interface CanvasInkExportOptions {
   readonly layerIds?: readonly string[];
   /** Optional stroke id filter. */
   readonly strokeIds?: readonly string[];
+  /**
+   * When true, honor derived `extensions["kveria.motionFrame"]` draw
+   * progress by computing partial outlines for animated exports.
+   */
+  readonly respectMotionFrame?: boolean;
 }
 
 /**
@@ -62,7 +69,13 @@ export function exportCanvasInkStrokes(
     if (options.includeLockedLayers === false && layer?.locked === true) {
       continue;
     }
-    const outlined = computePersistedStrokeOutline(stroke);
+    const motionFrame = options.respectMotionFrame
+      ? readCanvasMotionFrameExtension(stroke.extensions)
+      : null;
+    const outlined =
+      motionFrame?.drawProgress !== undefined && motionFrame.drawProgress < 1
+        ? computePartialStrokeOutline(stroke, motionFrame.drawProgress)
+        : computePersistedStrokeOutline(stroke);
     out.push(
       buildVectorStrokeExport(stroke, outlined.outline, outlined.bounds),
     );
