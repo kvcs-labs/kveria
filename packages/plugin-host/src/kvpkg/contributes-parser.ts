@@ -1,6 +1,7 @@
 import { KvpkgError } from "./errors.ts";
 import { parseCanvasNodesField } from "./canvas-nodes-parser.ts";
 import { parseWorkflowNodesField } from "./workflow-nodes-parser.ts";
+import { parseMotionNodesField } from "./motion-nodes-parser.ts";
 import type {
   PluginHostCapabilityName,
   PluginHostContributes,
@@ -746,6 +747,11 @@ export function parsePluginContributesField(
     fieldName,
     context,
   );
+  const motionNodes = parseMotionNodesField(
+    raw.motionNodes,
+    fieldName,
+    context,
+  );
   const parsedGraphDefaults = parseGraphDefaultsField(raw, fieldName);
   const nodeStyleDefaults = parsedGraphDefaults.nodeStyleDefaults;
   const layoutHints = parsedGraphDefaults.layoutHints;
@@ -757,6 +763,7 @@ export function parsePluginContributesField(
     ...(tools !== undefined ? { tools } : {}),
     ...(canvasNodes !== undefined ? { canvasNodes } : {}),
     ...(workflowNodes !== undefined ? { workflowNodes } : {}),
+    ...(motionNodes !== undefined ? { motionNodes } : {}),
     ...(nodeStyleDefaults !== undefined ? { nodeStyleDefaults } : {}),
     ...(layoutHints !== undefined ? { layoutHints } : {}),
   };

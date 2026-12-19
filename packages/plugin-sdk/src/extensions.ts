@@ -3,6 +3,7 @@ import type { CapabilityName } from "./capabilities.ts";
 import type { ProviderMessage } from "./provider.ts";
 import type { PluginCanvasNodeContribution } from "./canvas-nodes.ts";
 import type { PluginWorkflowNodeContribution } from "./workflow-nodes.ts";
+import type { PluginMotionNodeContribution } from "./motion-nodes.ts";
 import type {
   PluginGraphLayoutHint,
   PluginGraphNodeStyleDefault,
@@ -14,6 +15,7 @@ export type {
 } from "@kveria/core";
 export type { PluginCanvasNodeContribution } from "./canvas-nodes.ts";
 export type { PluginWorkflowNodeContribution } from "./workflow-nodes.ts";
+export type { PluginMotionNodeContribution } from "./motion-nodes.ts";
 
 /** Panel presentation mode advertised by a custom file-viewer plugin. */
 export type PluginFileViewerPanelKind = "file-viewer" | "custom-panel";
@@ -135,6 +137,8 @@ export interface PluginContributes {
   readonly canvasNodes?: readonly PluginCanvasNodeContribution[];
   /** Contributed sandboxed workflow node definitions (`WorkflowNodeContribution`). */
   readonly workflowNodes?: readonly PluginWorkflowNodeContribution[];
+  /** Contributed sandboxed motion/generator node definitions (`MotionNodeContribution`). */
+  readonly motionNodes?: readonly PluginMotionNodeContribution[];
 }
 
 /** Serializable tool descriptor forwarded to plugin LLM providers. */

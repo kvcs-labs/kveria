@@ -463,6 +463,83 @@ export interface PluginHostWorkflowNodeContribution {
   readonly status?: "stable" | "preview" | "deprecated";
 }
 
+/** JSON-compatible config value in plugin motion node contributions. */
+export type PluginHostMotionJsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly PluginHostMotionJsonValue[]
+  | { readonly [key: string]: PluginHostMotionJsonValue };
+
+/** Plugin motion node role (`generator`, `behavior`, or both). */
+export type PluginHostMotionNodeRole = "generator" | "behavior" | "both";
+
+/** Declarative config field contribution for a plugin motion node. */
+export interface PluginHostMotionNodeConfigFieldContribution {
+  readonly key: string;
+  readonly kind:
+    "string" | "text" | "number" | "integer" | "boolean" | "select" | "json";
+  readonly label: string;
+  readonly description?: string;
+  readonly required?: boolean;
+  readonly defaultValue?: PluginHostMotionJsonValue;
+  readonly options?: readonly {
+    readonly value: string;
+    readonly label: string;
+  }[];
+  readonly min?: number;
+  readonly max?: number;
+  readonly placeholder?: string;
+}
+
+/** Declarative config schema for a plugin motion node. */
+export interface PluginHostMotionNodeConfigSchemaContribution {
+  readonly fields: readonly PluginHostMotionNodeConfigFieldContribution[];
+}
+
+/** Bounded JSON-RPC executor descriptor for a plugin motion node. */
+export interface PluginHostMotionNodeExecutorContribution {
+  readonly method: string;
+  readonly timeoutMs?: number;
+  readonly maxConcurrency?: number;
+  readonly maxPayloadBytes?: number;
+  readonly maxCallsPerSecond?: number;
+  readonly cancelMethod?: string;
+}
+
+/** Declared output export capability for a plugin motion node. */
+export interface PluginHostMotionNodeExportCapabilityContribution {
+  readonly format: "markdown" | "svg" | "json";
+  readonly kind?: "semantic" | "static-frame" | "snapshot";
+  readonly serializer?: string;
+}
+
+/** Agent tool metadata for a plugin motion node. */
+export interface PluginHostMotionNodeAgentToolMetadata {
+  readonly description?: string;
+  readonly callable?: boolean;
+  readonly readOnly?: boolean;
+}
+
+/** Motion node contribution declared in `contributes.motionNodes`. */
+export interface PluginHostMotionNodeContribution {
+  readonly type: string;
+  readonly typeVersion: number;
+  readonly label: string;
+  readonly description?: string;
+  readonly category?: string;
+  readonly icon?: string;
+  readonly configSchema: PluginHostMotionNodeConfigSchemaContribution;
+  readonly defaultConfig?: Readonly<Record<string, PluginHostMotionJsonValue>>;
+  readonly requiredCapabilities: readonly PluginHostCapabilityName[];
+  readonly role?: PluginHostMotionNodeRole;
+  readonly executor: PluginHostMotionNodeExecutorContribution;
+  readonly exportCapabilities?: readonly PluginHostMotionNodeExportCapabilityContribution[];
+  readonly agentTool?: PluginHostMotionNodeAgentToolMetadata;
+  readonly status?: "stable" | "preview" | "deprecated";
+}
+
 /** Optional v0.1.0 extension point contributions declared by a plugin manifest. */
 export interface PluginHostContributes {
   /** Contributed custom LLM providers (`LlmProvider`). */
@@ -483,6 +560,8 @@ export interface PluginHostContributes {
   readonly canvasNodes?: readonly PluginHostCanvasNodeContribution[];
   /** Contributed sandboxed workflow node definitions. */
   readonly workflowNodes?: readonly PluginHostWorkflowNodeContribution[];
+  /** Contributed sandboxed motion/generator node definitions. */
+  readonly motionNodes?: readonly PluginHostMotionNodeContribution[];
 }
 
 /**

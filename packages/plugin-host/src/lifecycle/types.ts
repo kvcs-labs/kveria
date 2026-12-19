@@ -21,6 +21,7 @@ import type {
   PluginHostManifest,
   PluginHostToolContribution,
   PluginHostWorkflowNodeContribution,
+  PluginHostMotionNodeContribution,
   PluginRuntimeHealth,
   PluginRuntimeKind,
 } from "../host/types.ts";
@@ -459,6 +460,24 @@ export interface ActivePluginWorkflowNodeEntry {
   readonly allowedSourceRefIds?: readonly string[];
 }
 
+/** Active motion/generator node definition contribution bound to a running `"active"` plugin. */
+export interface ActivePluginMotionNodeEntry {
+  /** Owning reverse-DNS plugin identifier. */
+  readonly pluginId: string;
+  /** Human-readable plugin name. */
+  readonly pluginName: string;
+  /** Active semantic version of the owning plugin. */
+  readonly pluginVersion: string;
+  /** Isolated runtime kind executing the plugin. */
+  readonly runtime: PluginRuntimeKind;
+  /** Contributed motion node definition descriptor. */
+  readonly node: PluginHostMotionNodeContribution;
+  /** Capability names currently granted `"allow"` under the intersected policy. */
+  readonly grantedCapabilities: readonly string[];
+  /** Effective `SourceRef` allowlist confining Vault reads (`undefined` means unrestricted). */
+  readonly allowedSourceRefIds?: readonly string[];
+}
+
 /** Active validated Graph/Canvas style and layout defaults contributed by one plugin. */
 export interface ActivePluginGraphDefaultsEntry {
   /** Owning reverse-DNS plugin identifier. */
@@ -484,6 +503,7 @@ export interface ActivePluginContributionsCatalog {
   readonly graphDefaults: readonly ActivePluginGraphDefaultsEntry[];
   readonly canvasNodes: readonly ActivePluginCanvasNodeEntry[];
   readonly workflowNodes: readonly ActivePluginWorkflowNodeEntry[];
+  readonly motionNodes: readonly ActivePluginMotionNodeEntry[];
 }
 
 /** Hint describing an installed but currently unavailable file-viewer plugin for an extension. */
@@ -564,6 +584,20 @@ export interface PluginToolInvokeContext {
   readonly sourceRefId?: string;
   readonly approvedCapabilities?: readonly string[];
   readonly timeoutMs?: number;
+}
+
+/** Motion node invocation mode (`generator` or `behavior`). */
+export type PluginMotionNodeMode = "generator" | "behavior";
+
+/** Execution context forwarded to `PluginLifecycleManager.invokePluginMotionNode`. */
+export interface PluginMotionNodeInvokeContext {
+  readonly vaultId?: string;
+  readonly sessionId?: string;
+  readonly sourceRefId?: string;
+  readonly approvedCapabilities?: readonly string[];
+  readonly timeoutMs?: number;
+  /** Requested execution mode (defaults to `"generator"`). */
+  readonly mode?: PluginMotionNodeMode;
 }
 
 /** Execution context forwarded to `PluginLifecycleManager.invokePluginWorkflowNode`. */

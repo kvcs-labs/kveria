@@ -65,12 +65,18 @@ import {
   upsertCanvasMotionKeyframe,
   CanvasMotionPlayer,
   buildCanvasSelectionSummary,
+  findCanvasPluginMotionNode,
+  invokeCanvasPluginMotionNode,
+  pluginMotionDescriptorAllowsMode,
   getDefaultCanvasNodeRegistry,
   type CanvasAgentSelectionSummary,
   type CanvasCommand,
   type CanvasMotionPlayerState,
   type CanvasMotionTimelineErrorCode,
   type CanvasNodeRegistry,
+  type CanvasPluginMotionHost,
+  type CanvasPluginMotionInvokeRequest,
+  type CanvasPluginMotionNodeDescriptor,
 } from "./core.ts";
 import { decodeCanvasSavedGraphViewMetadata } from "./graph-view.ts";
 import { CANVAS_FLOW_EDGE_TYPES, type CanvasFlowEdgeData } from "./edges.tsx";
@@ -214,6 +220,8 @@ export interface CanvasPanelProps {
   readonly nodeRegistry?: CanvasNodeRegistry;
   /** Host-mediated sandbox renderer resolver and callbacks. */
   readonly sandboxHost?: CanvasSandboxHostOptions;
+  /** Optional host hook for sandboxed plugin motion/generator node discovery and execution. */
+  readonly motionHost?: CanvasPluginMotionHost;
   /** Host-mediated resolver for safe local `kveria-media://` images. */
   readonly resolveMediaUrl?: (value: string, node: CanvasNode) => string | null;
   /** Enable React Flow viewport culling (`onlyRenderVisibleElements`). */
@@ -742,6 +750,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     onRefreshSavedGraphView,
     nodeRegistry,
     sandboxHost,
+    motionHost,
     resolveMediaUrl,
     onlyRenderVisibleElements = true,
     lodThreshold = 0.35,
@@ -1049,6 +1058,24 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     };
   }, [playerState.playing, motionPlayer]);
 
+  const [pluginOutputs, setPluginOutputs] = useState<Record<string, unknown>>(
+    {},
+  );
+  const [pluginMotionErrors, setPluginMotionErrors] = useState<
+    Record<string, string>
+  >({});
+  const [pluginMotionRevision, setPluginMotionRevision] = useState(0);
+  const pluginMotionCacheRef = useRef(new Map<string, unknown>());
+  const pluginMotionInFlightRef = useRef(new Set<string>());
+  const pluginMotionLastStartRef = useRef(new Map<string, number>());
+  const pluginMotionFailureCacheRef = useRef(new Map<string, string>());
+  const pluginMotionHostRef = useRef<CanvasPluginMotionHost | undefined>(
+    undefined,
+  );
+  const pluginMotionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+
   const hasTimeline = document.timeline !== undefined;
   const hasGenerator = useMemo(
     () => document.nodes.some((node) => node.type === "generator"),
@@ -1060,19 +1087,26 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       return null;
     }
     try {
-      return evaluateCanvasMotion(document, playerState.timeMs);
+      return evaluateCanvasMotion(document, playerState.timeMs, {
+        pluginOutputs,
+      });
     } catch {
       return null;
     }
-  }, [document, hasMotion, playerState.timeMs]);
+  }, [document, hasMotion, playerState.timeMs, pluginOutputs]);
   const renderableDocument = motionFrame?.document ?? document;
   const generatorErrorCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const error of motionFrame?.generatorErrors ?? []) {
       counts.set(error.nodeId, (counts.get(error.nodeId) ?? 0) + 1);
     }
+    for (const nodeId of Object.keys(pluginMotionErrors)) {
+      if (pluginMotionErrors[nodeId] !== undefined) {
+        counts.set(nodeId, (counts.get(nodeId) ?? 0) + 1);
+      }
+    }
     return counts;
-  }, [motionFrame]);
+  }, [motionFrame, pluginMotionErrors]);
   useEffect(() => {
     runtime.setMotionFrame(motionFrame);
   }, [motionFrame, runtime]);
@@ -1165,6 +1199,276 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
   const [generatorProgramDraft, setGeneratorProgramDraft] = useState("");
   const [generatorSeedDraft, setGeneratorSeedDraft] = useState("1");
 
+  useEffect(
+    () => () => {
+      if (pluginMotionTimerRef.current !== null) {
+        clearTimeout(pluginMotionTimerRef.current);
+        pluginMotionTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (pluginMotionHostRef.current !== motionHost) {
+      pluginMotionHostRef.current = motionHost;
+      pluginMotionCacheRef.current.clear();
+      pluginMotionFailureCacheRef.current.clear();
+      pluginMotionLastStartRef.current.clear();
+      setPluginOutputs((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+      setPluginMotionErrors((prev) =>
+        Object.keys(prev).length === 0 ? prev : {},
+      );
+    }
+    const doc = runtime.getDocument();
+    const livePluginNodes = doc.nodes.filter((node) => {
+      if (node.type !== "generator") {
+        return false;
+      }
+      const data = node.data as unknown as CanvasGeneratorData;
+      return data.engine === "plugin" && data.mode === "live";
+    });
+    const activeIds = new Set(livePluginNodes.map((node) => node.id));
+    setPluginOutputs((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const id of Object.keys(next)) {
+        if (!activeIds.has(id)) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+    setPluginMotionErrors((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const id of Object.keys(next)) {
+        if (!activeIds.has(id)) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+    for (const id of [...pluginMotionInFlightRef.current]) {
+      if (!activeIds.has(id)) {
+        pluginMotionInFlightRef.current.delete(id);
+      }
+    }
+    if (livePluginNodes.length === 0) {
+      return;
+    }
+    if (motionHost === undefined) {
+      setPluginOutputs((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+      return;
+    }
+    const fps = doc.timeline?.fps ?? 30;
+    const durationMs = doc.timeline?.durationMs ?? 0;
+    const timeMs = Math.min(durationMs, Math.max(0, playerState.timeMs));
+    const frame = Math.floor((timeMs * fps) / 1000 + 1e-9);
+    const setPluginError = (nodeId: string, message: string): void => {
+      setPluginMotionErrors((prev) =>
+        prev[nodeId] === message ? prev : { ...prev, [nodeId]: message },
+      );
+      setPluginOutputs((prev) => {
+        if (!(nodeId in prev)) {
+          return prev;
+        }
+        const next = { ...prev };
+        delete next[nodeId];
+        return next;
+      });
+    };
+    const clearPluginError = (nodeId: string): void => {
+      setPluginMotionErrors((prev) => {
+        if (!(nodeId in prev)) {
+          return prev;
+        }
+        const next = { ...prev };
+        delete next[nodeId];
+        return next;
+      });
+    };
+    for (const node of livePluginNodes) {
+      const data = node.data as unknown as CanvasGeneratorData;
+      const pluginId = typeof data.pluginId === "string" ? data.pluginId : "";
+      const nodeType = typeof data.nodeType === "string" ? data.nodeType : "";
+      const typeVersion =
+        typeof data.typeVersion === "number" ? data.typeVersion : 1;
+      const descriptor = findCanvasPluginMotionNode(
+        motionHost,
+        pluginId,
+        nodeType,
+        typeVersion,
+      );
+      if (descriptor === undefined) {
+        setPluginError(node.id, t.canvasGeneratorPluginNotFound);
+        continue;
+      }
+      if (!pluginMotionDescriptorAllowsMode(descriptor, "generator")) {
+        setPluginError(node.id, t.canvasGeneratorPluginRoleDenied);
+        continue;
+      }
+      if (pluginMotionInFlightRef.current.has(node.id)) {
+        continue;
+      }
+      const seed =
+        typeof data.seed === "number" && Number.isFinite(data.seed)
+          ? data.seed
+          : 1;
+      const config =
+        typeof data.config === "object" &&
+        data.config !== null &&
+        !Array.isArray(data.config)
+          ? (data.config as Readonly<Record<string, unknown>>)
+          : {};
+      let configKey: string;
+      try {
+        configKey = JSON.stringify(config);
+      } catch {
+        configKey = "{}";
+      }
+      const identityKey = `${pluginId}|${nodeType}|${typeVersion}|${seed}|${configKey}`;
+      const requestKey = `${identityKey}|${fps}|${durationMs}|${timeMs}`;
+      if (pluginMotionCacheRef.current.has(requestKey)) {
+        const cached = pluginMotionCacheRef.current.get(requestKey);
+        setPluginOutputs((prev) =>
+          prev[node.id] === cached ? prev : { ...prev, [node.id]: cached },
+        );
+        clearPluginError(node.id);
+        continue;
+      }
+      const cachedFailure = pluginMotionFailureCacheRef.current.get(requestKey);
+      if (cachedFailure !== undefined) {
+        setPluginError(node.id, cachedFailure);
+        continue;
+      }
+      const maxCalls =
+        typeof descriptor.executor?.maxCallsPerSecond === "number" &&
+        descriptor.executor.maxCallsPerSecond > 0
+          ? descriptor.executor.maxCallsPerSecond
+          : 30;
+      const minInterval = Math.ceil(1005 / maxCalls);
+      const last = pluginMotionLastStartRef.current.get(node.id) ?? 0;
+      const now = Date.now();
+      if (now - last < minInterval) {
+        if (pluginMotionTimerRef.current === null) {
+          pluginMotionTimerRef.current = setTimeout(
+            () => {
+              pluginMotionTimerRef.current = null;
+              setPluginMotionRevision((value) => value + 1);
+            },
+            Math.max(1, minInterval - (now - last)),
+          );
+        }
+        continue;
+      }
+      pluginMotionLastStartRef.current.set(node.id, now);
+      pluginMotionInFlightRef.current.add(node.id);
+      const request: CanvasPluginMotionInvokeRequest = {
+        pluginId,
+        nodeType,
+        typeVersion,
+        mode: "generator",
+        nodeId: node.id,
+        timeMs,
+        frame,
+        fps,
+        durationMs,
+        seed,
+        config,
+      };
+      void (async () => {
+        const saveOutput = (output: unknown): void => {
+          if (pluginMotionCacheRef.current.size >= 128) {
+            const firstKey = pluginMotionCacheRef.current.keys().next().value;
+            if (firstKey !== undefined) {
+              pluginMotionCacheRef.current.delete(firstKey);
+            }
+          }
+          pluginMotionCacheRef.current.set(requestKey, output);
+          setPluginOutputs((prev) =>
+            prev[node.id] === output ? prev : { ...prev, [node.id]: output },
+          );
+          clearPluginError(node.id);
+        };
+        const stillMatchesCurrentNode = (): boolean => {
+          const currentDoc = runtime.getDocument();
+          const currentNode = currentDoc.nodes.find(
+            (item) => item.id === node.id,
+          );
+          if (currentNode?.type !== "generator") {
+            return false;
+          }
+          const currentData =
+            currentNode.data as unknown as CanvasGeneratorData;
+          if (
+            currentData.engine !== "plugin" ||
+            currentData.mode !== "live" ||
+            currentData.pluginId !== pluginId ||
+            currentData.nodeType !== nodeType ||
+            (currentData.typeVersion ?? 1) !== typeVersion ||
+            currentData.seed !== data.seed
+          ) {
+            return false;
+          }
+          try {
+            return JSON.stringify(currentData.config ?? {}) === configKey;
+          } catch {
+            return false;
+          }
+        };
+        try {
+          const result = await invokeCanvasPluginMotionNode(
+            motionHost,
+            request,
+          );
+          pluginMotionInFlightRef.current.delete(node.id);
+          if (!stillMatchesCurrentNode()) {
+            return;
+          }
+          if (
+            result.output === undefined ||
+            typeof result.output !== "object" ||
+            result.output === null ||
+            Array.isArray(result.output)
+          ) {
+            const message = t.canvasGeneratorPluginInvokeFailed;
+            pluginMotionFailureCacheRef.current.set(requestKey, message);
+            setPluginError(node.id, message);
+            return;
+          }
+          saveOutput(result.output);
+        } catch (error: unknown) {
+          pluginMotionInFlightRef.current.delete(node.id);
+          if (!stillMatchesCurrentNode()) {
+            return;
+          }
+          const detail =
+            error instanceof Error && error.message.length > 0
+              ? error.message
+              : undefined;
+          const message =
+            detail !== undefined
+              ? `${t.canvasGeneratorPluginInvokeFailed}: ${detail}`
+              : t.canvasGeneratorPluginInvokeFailed;
+          pluginMotionFailureCacheRef.current.set(requestKey, message);
+          setPluginError(node.id, message);
+        } finally {
+          setPluginMotionRevision((value) => value + 1);
+        }
+      })();
+    }
+  }, [
+    document,
+    playerState.timeMs,
+    motionHost,
+    pluginMotionRevision,
+    runtime,
+    t,
+  ]);
+
   const selectedGeneratorNode = useMemo(() => {
     if (selectedNodeIds.size !== 1) {
       return undefined;
@@ -1180,6 +1484,26 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     selectedGeneratorNode !== undefined
       ? (selectedGeneratorNode.data as unknown as CanvasGeneratorData)
       : undefined;
+  const selectedGeneratorPluginDescriptor = useMemo<
+    CanvasPluginMotionNodeDescriptor | undefined
+  >(() => {
+    if (
+      selectedGeneratorData?.engine !== "plugin" ||
+      typeof selectedGeneratorData.pluginId !== "string" ||
+      typeof selectedGeneratorData.nodeType !== "string"
+    ) {
+      return undefined;
+    }
+    return findCanvasPluginMotionNode(
+      motionHost,
+      selectedGeneratorData.pluginId,
+      selectedGeneratorData.nodeType,
+      typeof selectedGeneratorData.typeVersion === "number"
+        ? selectedGeneratorData.typeVersion
+        : 1,
+    );
+  }, [motionHost, selectedGeneratorData]);
+
   const selectedGeneratorProgram =
     typeof selectedGeneratorData?.program === "string"
       ? selectedGeneratorData.program
@@ -2657,7 +2981,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     updateGeneratorNodeData,
   ]);
 
-  const handleBakeGenerator = useCallback((): void => {
+  const handleBakeGenerator = useCallback(async (): Promise<void> => {
     if (readOnly) {
       return;
     }
@@ -2668,34 +2992,124 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       return;
     }
     const data = generatorNode.data as unknown as CanvasGeneratorData;
+    const documentForRun = runtime.getDocument();
+    const timeline = documentForRun.timeline;
+    const fps = timeline?.fps ?? 30;
+    const durationMs = timeline?.durationMs ?? 0;
+    const timeMs = Math.min(durationMs, Math.max(0, playerState.timeMs));
+    const frame = Math.floor((timeMs * fps) / 1000 + 1e-9);
+    let pluginOutput: unknown;
     if (data.engine === "plugin") {
-      const message = t.canvasGeneratorPluginUnavailable;
-      setGeneratorStatus(generatorNode.id, "error", message);
-      announce(message);
-      return;
-    }
-    if (data.engine !== "dsl") {
+      const pluginId = typeof data.pluginId === "string" ? data.pluginId : "";
+      const nodeType = typeof data.nodeType === "string" ? data.nodeType : "";
+      const typeVersion =
+        typeof data.typeVersion === "number" ? data.typeVersion : 1;
+      if (motionHost === undefined) {
+        const message = t.canvasGeneratorPluginUnavailable;
+        setGeneratorStatus(generatorNode.id, "error", message);
+        announce(message);
+        return;
+      }
+      const descriptor = findCanvasPluginMotionNode(
+        motionHost,
+        pluginId,
+        nodeType,
+        typeVersion,
+      );
+      if (descriptor === undefined) {
+        const message = t.canvasGeneratorPluginNotFound;
+        setGeneratorStatus(generatorNode.id, "error", message);
+        announce(message);
+        return;
+      }
+      if (!pluginMotionDescriptorAllowsMode(descriptor, "generator")) {
+        const message = t.canvasGeneratorPluginRoleDenied;
+        setGeneratorStatus(generatorNode.id, "error", message);
+        announce(message);
+        return;
+      }
+      const seed =
+        typeof data.seed === "number" && Number.isFinite(data.seed)
+          ? data.seed
+          : 1;
+      const config =
+        typeof data.config === "object" &&
+        data.config !== null &&
+        !Array.isArray(data.config)
+          ? (data.config as Readonly<Record<string, unknown>>)
+          : {};
+      try {
+        const response = await invokeCanvasPluginMotionNode(motionHost, {
+          pluginId,
+          nodeType,
+          typeVersion,
+          mode: "generator",
+          nodeId: generatorNode.id,
+          timeMs,
+          frame,
+          fps,
+          durationMs,
+          seed,
+          config,
+        });
+        const current = runtime
+          .getDocument()
+          .nodes.find((node) => node.id === generatorNode.id);
+        if (current === undefined || current.type !== "generator") {
+          return;
+        }
+        if (
+          response.output === undefined ||
+          typeof response.output !== "object" ||
+          response.output === null ||
+          Array.isArray(response.output)
+        ) {
+          const message = t.canvasGeneratorPluginInvokeFailed;
+          setGeneratorStatus(generatorNode.id, "error", message);
+          announce(message);
+          return;
+        }
+        pluginOutput = response.output;
+      } catch (error: unknown) {
+        const detail =
+          error instanceof Error && error.message.length > 0
+            ? error.message
+            : undefined;
+        const message =
+          detail !== undefined
+            ? `${t.canvasGeneratorPluginInvokeFailed}: ${detail}`
+            : t.canvasGeneratorPluginInvokeFailed;
+        setGeneratorStatus(generatorNode.id, "error", message);
+        announce(message);
+        return;
+      }
+    } else if (data.engine !== "dsl") {
       const message = t.canvasGeneratorBakeError;
       setGeneratorStatus(generatorNode.id, "error", message);
       announce(message);
       return;
-    }
-    const canonicalProgram =
-      typeof data.program === "string" ? data.program : "";
-    if (generatorProgramDraft !== canonicalProgram) {
-      const updated = updateGeneratorNodeData(
-        generatorNode.id,
-        { program: generatorProgramDraft },
-        "Update generator program",
-      );
-      if (!updated) {
-        return;
+    } else {
+      const canonicalProgram =
+        typeof data.program === "string" ? data.program : "";
+      if (generatorProgramDraft !== canonicalProgram) {
+        const updated = updateGeneratorNodeData(
+          generatorNode.id,
+          { program: generatorProgramDraft },
+          "Update generator program",
+        );
+        if (!updated) {
+          return;
+        }
       }
     }
-    const documentForRun = runtime.getDocument();
-    const result = runCanvasGeneratorNode(documentForRun, generatorNode.id, {
-      timeMs: playerState.timeMs,
-    });
+    const result = runCanvasGeneratorNode(
+      runtime.getDocument(),
+      generatorNode.id,
+      {
+        timeMs,
+        ...(pluginOutput !== undefined ? { pluginOutput } : {}),
+      },
+    );
     if (
       !result.ok ||
       result.command === undefined ||
@@ -2731,6 +3145,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
   }, [
     announce,
     generatorProgramDraft,
+    motionHost,
     playerState.timeMs,
     readOnly,
     runtime,
@@ -3667,6 +4082,10 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     selectedGeneratorNode !== undefined
       ? generatorStatuses[selectedGeneratorNode.id]
       : undefined;
+  const selectedGeneratorPluginError =
+    selectedGeneratorNode !== undefined
+      ? pluginMotionErrors[selectedGeneratorNode.id]
+      : undefined;
   const selectedGeneratorEngine =
     selectedGeneratorData?.engine === "plugin" ? "plugin" : "dsl";
   const selectedGeneratorMode =
@@ -3675,7 +4094,9 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     selectedGeneratorLocalStatus !== undefined
       ? selectedGeneratorLocalStatus.kind
       : selectedGeneratorErrors.length > 0 ||
-          selectedGeneratorEngine === "plugin"
+          selectedGeneratorPluginError !== undefined ||
+          (selectedGeneratorEngine === "plugin" &&
+            selectedGeneratorPluginDescriptor === undefined)
         ? "error"
         : selectedGeneratorMode === "bake"
           ? "success"
@@ -3688,11 +4109,16 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
           ? `${t.canvasGeneratorStatusError}: ${selectedGeneratorErrors
               .map((error) => error.message)
               .join(" | ")}`
-          : selectedGeneratorEngine === "plugin"
-            ? t.canvasGeneratorPluginUnavailable
-            : selectedGeneratorMode === "bake"
-              ? t.canvasGeneratorStatusBaked
-              : t.canvasGeneratorStatusLive));
+          : (selectedGeneratorPluginError ??
+            (selectedGeneratorEngine === "plugin"
+              ? selectedGeneratorPluginDescriptor !== undefined
+                ? selectedGeneratorMode === "bake"
+                  ? t.canvasGeneratorStatusBaked
+                  : t.canvasGeneratorStatusLive
+                : t.canvasGeneratorPluginUnavailable
+              : selectedGeneratorMode === "bake"
+                ? t.canvasGeneratorStatusBaked
+                : t.canvasGeneratorStatusLive))));
   const selectedGeneratorTitle =
     typeof selectedGeneratorData?.title === "string" &&
     selectedGeneratorData.title.length > 0
@@ -5325,6 +5751,301 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
                   {t.canvasGeneratorTypeVersionLabel}:{" "}
                   {String(selectedGeneratorData.typeVersion ?? 1)}
                 </span>
+                {selectedGeneratorPluginDescriptor !== undefined ? (
+                  <div
+                    data-testid="kveria-canvas-generator-plugin-resolved"
+                    className="flex w-full flex-col gap-1"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        data-testid="kveria-canvas-generator-plugin-label"
+                        className="font-medium"
+                        style={{ color: "var(--text-primary)" }}
+                      >
+                        {selectedGeneratorPluginDescriptor.label}
+                      </span>
+                      {selectedGeneratorPluginDescriptor.description !==
+                      undefined ? (
+                        <span data-testid="kveria-canvas-generator-plugin-description">
+                          {selectedGeneratorPluginDescriptor.description}
+                        </span>
+                      ) : null}
+                      <span data-testid="kveria-canvas-generator-plugin-status-label">
+                        {t.canvasGeneratorPluginStatusLabel}:{" "}
+                        {selectedGeneratorPluginDescriptor.status ?? "stable"}
+                      </span>
+                      {selectedGeneratorPluginDescriptor.pluginVersion !==
+                      undefined ? (
+                        <span>
+                          {selectedGeneratorPluginDescriptor.pluginVersion}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div
+                      data-testid="kveria-canvas-generator-plugin-fields"
+                      className="flex flex-col gap-1"
+                    >
+                      <span>{t.canvasGeneratorPluginFieldsLabel}</span>
+                      {selectedGeneratorPluginDescriptor.configSchema.fields
+                        .length === 0 ? (
+                        <span>{t.canvasGeneratorPluginSchemaEmpty}</span>
+                      ) : (
+                        selectedGeneratorPluginDescriptor.configSchema.fields.map(
+                          (field) => {
+                            const configObject =
+                              typeof selectedGeneratorData.config ===
+                                "object" &&
+                              selectedGeneratorData.config !== null &&
+                              !Array.isArray(selectedGeneratorData.config)
+                                ? (selectedGeneratorData.config as Readonly<
+                                    Record<string, unknown>
+                                  >)
+                                : {};
+                            const currentValue =
+                              field.key in configObject
+                                ? configObject[field.key]
+                                : field.defaultValue;
+                            const commitFieldValue = (value: unknown): void => {
+                              updateGeneratorNodeData(
+                                selectedGeneratorNode.id,
+                                {
+                                  config: {
+                                    ...configObject,
+                                    [field.key]: value,
+                                  },
+                                },
+                                "Update generator config",
+                              );
+                            };
+                            const commonClass =
+                              "nodrag nowheel nopan min-h-6 rounded border px-1 py-0.5 text-[11px]";
+                            const commonStyle = {
+                              backgroundColor: "var(--surface-canvas)",
+                              borderColor: "var(--border-subtle)",
+                              color: "var(--text-primary)",
+                            };
+                            if (field.kind === "boolean") {
+                              return (
+                                <label
+                                  key={field.key}
+                                  className="inline-flex items-center gap-1"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    data-testid={`kveria-canvas-generator-field-${field.key}`}
+                                    aria-label={field.label}
+                                    checked={currentValue === true}
+                                    disabled={readOnly}
+                                    onChange={(event) =>
+                                      commitFieldValue(event.target.checked)
+                                    }
+                                    className="nodrag nowheel nopan"
+                                  />
+                                  <span>{field.label}</span>
+                                </label>
+                              );
+                            }
+                            if (field.kind === "select") {
+                              return (
+                                <label
+                                  key={field.key}
+                                  className="inline-flex items-center gap-1"
+                                >
+                                  <span>{field.label}</span>
+                                  <select
+                                    data-testid={`kveria-canvas-generator-field-${field.key}`}
+                                    aria-label={field.label}
+                                    value={
+                                      typeof currentValue === "string" ||
+                                      typeof currentValue === "number" ||
+                                      typeof currentValue === "boolean"
+                                        ? String(currentValue)
+                                        : ""
+                                    }
+                                    disabled={readOnly}
+                                    onChange={(event) =>
+                                      commitFieldValue(event.target.value)
+                                    }
+                                    className={`${commonClass} nodrag nowheel nopan`}
+                                    style={commonStyle}
+                                  >
+                                    {(field.options ?? []).map((option) => (
+                                      <option
+                                        key={option.value}
+                                        value={option.value}
+                                      >
+                                        {option.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+                              );
+                            }
+                            if (
+                              field.kind === "number" ||
+                              field.kind === "integer"
+                            ) {
+                              return (
+                                <label
+                                  key={field.key}
+                                  className="flex flex-col gap-0.5"
+                                >
+                                  <span>
+                                    {field.label}
+                                    {field.required === true ? " *" : ""}
+                                  </span>
+                                  <input
+                                    type="number"
+                                    data-testid={`kveria-canvas-generator-field-${field.key}`}
+                                    aria-label={field.label}
+                                    defaultValue={
+                                      typeof currentValue === "number" ||
+                                      typeof currentValue === "string"
+                                        ? String(currentValue)
+                                        : ""
+                                    }
+                                    min={field.min}
+                                    max={field.max}
+                                    step={field.kind === "integer" ? 1 : "any"}
+                                    disabled={readOnly}
+                                    onBlur={(event) => {
+                                      const raw =
+                                        event.currentTarget.value.trim();
+                                      const parsed = Number(raw);
+                                      if (
+                                        raw.length === 0 ||
+                                        !Number.isFinite(parsed) ||
+                                        (field.kind === "integer" &&
+                                          !Number.isInteger(parsed)) ||
+                                        (field.min !== undefined &&
+                                          parsed < field.min) ||
+                                        (field.max !== undefined &&
+                                          parsed > field.max)
+                                      ) {
+                                        setGeneratorStatus(
+                                          selectedGeneratorNode.id,
+                                          "error",
+                                          t.canvasGeneratorPluginFieldInvalid,
+                                        );
+                                        return;
+                                      }
+                                      commitFieldValue(parsed);
+                                    }}
+                                    onKeyDown={(event) => {
+                                      if (event.key !== "Escape") {
+                                        event.stopPropagation();
+                                      }
+                                    }}
+                                    className={`${commonClass} nodrag nowheel nopan`}
+                                    style={commonStyle}
+                                  />
+                                </label>
+                              );
+                            }
+                            if (
+                              field.kind === "json" ||
+                              field.kind === "text"
+                            ) {
+                              return (
+                                <label
+                                  key={field.key}
+                                  className="flex flex-col gap-0.5"
+                                >
+                                  <span>
+                                    {field.label}
+                                    {field.required === true ? " *" : ""}
+                                  </span>
+                                  <textarea
+                                    data-testid={`kveria-canvas-generator-field-${field.key}`}
+                                    aria-label={field.label}
+                                    defaultValue={
+                                      field.kind === "json"
+                                        ? JSON.stringify(
+                                            currentValue ?? null,
+                                            null,
+                                            2,
+                                          )
+                                        : typeof currentValue === "string"
+                                          ? currentValue
+                                          : currentValue !== undefined
+                                            ? String(currentValue)
+                                            : ""
+                                    }
+                                    rows={field.kind === "json" ? 3 : 2}
+                                    spellCheck={false}
+                                    disabled={readOnly}
+                                    onBlur={(event) => {
+                                      const raw = event.currentTarget.value;
+                                      if (field.kind === "text") {
+                                        commitFieldValue(raw);
+                                        return;
+                                      }
+                                      try {
+                                        commitFieldValue(JSON.parse(raw));
+                                      } catch {
+                                        setGeneratorStatus(
+                                          selectedGeneratorNode.id,
+                                          "error",
+                                          t.canvasGeneratorPluginJsonInvalid,
+                                        );
+                                      }
+                                    }}
+                                    onKeyDown={(event) => {
+                                      if (event.key !== "Escape") {
+                                        event.stopPropagation();
+                                      }
+                                    }}
+                                    className={`${commonClass} nodrag nowheel nopan min-h-12 w-full resize-y p-1 font-mono`}
+                                    style={commonStyle}
+                                  />
+                                </label>
+                              );
+                            }
+                            return (
+                              <label
+                                key={field.key}
+                                className="flex flex-col gap-0.5"
+                              >
+                                <span>
+                                  {field.label}
+                                  {field.required === true ? " *" : ""}
+                                </span>
+                                <input
+                                  type="text"
+                                  data-testid={`kveria-canvas-generator-field-${field.key}`}
+                                  aria-label={field.label}
+                                  defaultValue={
+                                    typeof currentValue === "string"
+                                      ? currentValue
+                                      : currentValue !== undefined
+                                        ? String(currentValue)
+                                        : ""
+                                  }
+                                  placeholder={field.placeholder}
+                                  disabled={readOnly}
+                                  onBlur={(event) =>
+                                    commitFieldValue(event.currentTarget.value)
+                                  }
+                                  onKeyDown={(event) => {
+                                    if (event.key !== "Escape") {
+                                      event.stopPropagation();
+                                    }
+                                  }}
+                                  className={`${commonClass} nodrag nowheel nopan`}
+                                  style={commonStyle}
+                                />
+                              </label>
+                            );
+                          },
+                        )
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <span data-testid="kveria-canvas-generator-plugin-unavailable">
+                    {t.canvasGeneratorPluginUnavailable}
+                  </span>
+                )}
                 <div className="min-w-40 flex-1">
                   <span>{t.canvasGeneratorConfigLabel}</span>
                   <pre

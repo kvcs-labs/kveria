@@ -83,6 +83,7 @@ import {
 } from "@kveria/ebook-parser";
 import {
   createPluginLifecycleManager,
+  createPluginMotionNodeExecutorBridge,
   createPluginWorkflowNodeExecutorBridge,
   describeCapabilityPlainLanguage,
   KvpkgError,
@@ -93,6 +94,7 @@ import {
   type PluginHostDispatcher,
   type PluginHostDispatcherOptions,
   type PluginLifecycleManager,
+  type PluginMotionNodeExecutorBridge,
   type PluginWorkflowNodeExecutorBridge,
   type PluginRuntimeBindingOptions,
   type ProfilePluginPolicyConfig,
@@ -206,6 +208,8 @@ import {
   validatePluginRetryRequest,
   validatePluginGetContributionsRequest,
   validatePluginRenderFileViewerRequest,
+  validatePluginInvokeMotionNodeRequest,
+  validatePluginInvokeMotionNodeResult,
   validateProfileGetRequest,
   validateProfileUpdateRequest,
   validatePtyCloseRequest,
@@ -298,6 +302,7 @@ import {
   type PluginRetryResult,
   type PluginGetContributionsResult,
   type PluginRenderFileViewerResult,
+  type PluginInvokeMotionNodeResult,
   type PopoutPanelKind,
   type ProfileGetResult,
   type ProfileUpdateResult,
@@ -1883,6 +1888,7 @@ export function createKveriaMainHost(
   let workflowRuntime: WorkflowRuntime | null = options.workflowRuntime ?? null;
   let workflowRuntimePromise: Promise<WorkflowRuntime> | null = null;
   let pluginWorkflowBridge: PluginWorkflowNodeExecutorBridge | null = null;
+  let pluginMotionBridge: PluginMotionNodeExecutorBridge | null = null;
   let unsubscribeWorkflowEvents: (() => void) | undefined;
   const watcherEnabled = options.watcherOptions?.enabled !== false;
 
@@ -2064,6 +2070,15 @@ export function createKveriaMainHost(
     onHandshake: options.pluginOptions?.onHandshake,
     nowIso,
   });
+
+  const ensurePluginMotionBridge = (): PluginMotionNodeExecutorBridge => {
+    if (pluginMotionBridge === null) {
+      pluginMotionBridge = createPluginMotionNodeExecutorBridge({
+        manager: pluginManager,
+      });
+    }
+    return pluginMotionBridge;
+  };
 
   let pluginReconcileContextKey: string | null = null;
 
@@ -2730,6 +2745,8 @@ export function createKveriaMainHost(
     }
     pluginWorkflowBridge?.dispose();
     pluginWorkflowBridge = null;
+    pluginMotionBridge?.dispose();
+    pluginMotionBridge = null;
     const pendingRuntime = workflowRuntimePromise;
     workflowRuntimePromise = null;
     if (pendingRuntime !== null) {
@@ -8456,6 +8473,83 @@ export function createKveriaMainHost(
     }
   };
 
+  const handlePluginInvokeMotionNode = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<PluginInvokeMotionNodeResult> => {
+    const channel = IPC_CHANNELS.pluginInvokeMotionNode;
+    const req = validatePluginInvokeMotionNodeRequest(payload);
+    if (
+      req.vaultId !== undefined &&
+      activeVaultManifest !== null &&
+      req.vaultId !== activeVaultManifest.id
+    ) {
+      throw new IpcProtocolError(
+        "VAULT_SCOPE_VIOLATION",
+        `Requested Vault "${req.vaultId}" violates active Vault scope "${activeVaultManifest.id}".`,
+        channel,
+      );
+    }
+    await ensurePluginsReconciled("default");
+    const bridge = ensurePluginMotionBridge();
+    try {
+      const result = await bridge.execute({
+        pluginId: req.pluginId,
+        nodeType: req.nodeType,
+        typeVersion: req.typeVersion,
+        nodeId: req.nodeId,
+        timeMs: req.timeMs,
+        frame: req.frame,
+        fps: req.fps,
+        durationMs: req.durationMs,
+        ...(req.mode !== undefined ? { mode: req.mode } : {}),
+        ...(req.seed !== undefined ? { seed: req.seed } : {}),
+        ...(req.config !== undefined ? { config: req.config } : {}),
+        ...(req.dtMs !== undefined ? { dtMs: req.dtMs } : {}),
+        ...(req.actor !== undefined ? { actor: req.actor } : {}),
+        ...(req.world !== undefined ? { world: req.world } : {}),
+        ...(req.events !== undefined ? { events: req.events } : {}),
+        ...(req.vaultId !== undefined ? { vaultId: req.vaultId } : {}),
+        ...(req.sessionId !== undefined ? { sessionId: req.sessionId } : {}),
+        ...(req.sourceRefId !== undefined
+          ? { sourceRefId: req.sourceRefId }
+          : {}),
+        ...(req.approvedCapabilities !== undefined
+          ? { approvedCapabilities: req.approvedCapabilities }
+          : {}),
+        ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
+      });
+      return validatePluginInvokeMotionNodeResult(result);
+    } catch (error: unknown) {
+      if (error instanceof PluginHostError) {
+        const mapCode = (code: PluginHostError["code"]): IpcErrorCode => {
+          switch (code) {
+            case "PLUGIN_NOT_FOUND":
+              return "PLUGIN_NOT_FOUND";
+            case "CAPABILITY_DENIED":
+            case "CAPABILITY_APPROVAL_REQUIRED":
+              return "CAPABILITY_DENIED";
+            case "NETWORK_NOT_ALLOWED":
+              return "AIR_GAP_BLOCKED";
+            case "PAYLOAD_TOO_LARGE":
+            case "LIMIT_EXCEEDED":
+              return "LIMIT_EXCEEDED";
+            case "RUNTIME_TIMEOUT":
+              return "TIMEOUT";
+            case "CANCELLED":
+              return "CANCELLED";
+            case "INVALID_PLUGIN_CONFIG":
+              return "INVALID_PAYLOAD";
+            default:
+              return "INTERNAL_ERROR";
+          }
+        };
+        throw new IpcProtocolError(mapCode(error.code), error.message, channel);
+      }
+      throw error;
+    }
+  };
+
   const handleDialogOpenPath = async (
     _event: IpcMainInvokeEventLike,
     payload?: unknown,
@@ -9303,6 +9397,7 @@ export function createKveriaMainHost(
     [IPC_CHANNELS.pluginRetry]: handlePluginRetry,
     [IPC_CHANNELS.pluginGetContributions]: handlePluginGetContributions,
     [IPC_CHANNELS.pluginRenderFileViewer]: handlePluginRenderFileViewer,
+    [IPC_CHANNELS.pluginInvokeMotionNode]: handlePluginInvokeMotionNode,
     [IPC_CHANNELS.dialogOpenPath]: handleDialogOpenPath,
     [IPC_CHANNELS.profileGet]: handleProfileGet,
     [IPC_CHANNELS.profileUpdate]: handleProfileUpdate,

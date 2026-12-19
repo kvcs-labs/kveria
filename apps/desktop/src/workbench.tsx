@@ -32,7 +32,9 @@ import {
 } from "@kveria/editor";
 import {
   createEmptyCanvasDocument,
+  normalizeCanvasPluginMotionDescriptors,
   serializeCanvasDocument,
+  type CanvasPluginMotionHost,
 } from "@kveria/canvas/core";
 import {
   createEmptyWorkflowDocument,
@@ -170,6 +172,19 @@ function CanvasWorkbenchSurface({
     filePath !== null
       ? findExplorerNodeByPath(state.explorerSources, filePath)
       : null;
+  const motionHost = useMemo<CanvasPluginMotionHost>(() => {
+    const entries = state.activePluginContributions.motionNodes ?? [];
+    return {
+      nodes: normalizeCanvasPluginMotionDescriptors(entries),
+      invoke: async (request) => {
+        const bridge = getKveriaBridge();
+        if (bridge?.invokePluginMotionNode === undefined) {
+          throw new Error("Plugin motion host is unavailable.");
+        }
+        return await bridge.invokePluginMotionNode(request);
+      },
+    };
+  }, [state.activePluginContributions.motionNodes]);
   return (
     <CanvasPanel
       filePath={filePath}
@@ -178,6 +193,7 @@ function CanvasWorkbenchSurface({
       locale={state.locale}
       canvasConfig={state.appearance.canvas}
       graphConfig={state.appearance.graph}
+      motionHost={motionHost}
       status={status}
       statusMessage={entry?.error ?? null}
       readOnly={

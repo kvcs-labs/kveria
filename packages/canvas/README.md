@@ -89,10 +89,32 @@ closed.
   derived frame.
 - Selecting a `generator` node opens an inspector for title/engine/mode/seed,
   DSL program editing, `Run & Bake` (`generator/bake`), `Clear Output`
-  (`generator/clear`) and status/diagnostics. Plugin-engine generators show a
-  read-only descriptor/config summary and fail closed with a clear diagnostic
-  until a plugin motion host is wired in (KVR-0107). Adding a generator creates
-  a deterministic default timeline when none exists.
+  (`generator/clear`) and status/diagnostics. Adding a generator creates a
+  deterministic default timeline when none exists.
+- Optional `CanvasPanel` prop `motionHost: CanvasPluginMotionHost`
+  (`packages/canvas/src/plugin-motion-host.ts`, exported from
+  `@kveria/canvas/core`) supplies flat plugin motion descriptors
+  (`normalizeCanvasPluginMotionDescriptors` accepts catalog entries too) and a
+  bounded `invoke`/`invokePluginMotionNode` callback. Live plugin generators
+  (`engine: "plugin"`, `mode: "live"`) resolve descriptors by
+  `(pluginId, nodeType, typeVersion)` and role, request outputs
+  asynchronously with per-node single in-flight coalescing, cache by
+  node/config/seed/time signature, throttle to `maxCallsPerSecond`, ignore
+  stale responses after config/node/plugin changes, and feed validated outputs
+  to `evaluateCanvasMotion(..., { pluginOutputs })`. Missing descriptors,
+  role mismatches, denied/invalid/timed-out calls remove live output and
+  surface generator diagnostics without crashing the panel/playback.
+- Plugin-engine `Run & Bake` invokes the sandboxed host once at the current
+  playhead, normalizes/bakes through `generator/bake` with `plugin` provenance,
+  and `Clear Output` removes baked/live generated elements. The inspector shows
+  the resolved descriptor label/description/status and renders schema-driven
+  bounded config fields (text/textarea/number/integer/boolean/select/JSON)
+  that update `node.data.config` through undoable `node/update` commands; when
+  no host/descriptor is available it fails closed with a localized status.
+  All plugin errors/status/field labels and validation hints ship in `en` and
+  `zh-CN`. Desktop workbench wiring passes `motionHost` from
+  `activePluginContributions.motionNodes` through the validated
+  `kveria:plugin:invokeMotionNode` IPC/preload bridge.
 - Timeline/generator labels, tooltips, status and validation errors ship in
   both `en` and `zh-CN` dictionaries in `packages/canvas/src/i18n.ts`.
 

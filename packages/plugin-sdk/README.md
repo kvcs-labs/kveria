@@ -52,3 +52,66 @@ Executors run only inside the plugin host's isolated runtime through the
 validated bridge; manifests are parsed with parity in `.kvpkg`/lifecycle
 integrity checks, and untrusted/unsigned packs remain subject to the same
 consent/checksum/registry verification as other plugin contributions.
+
+## Motion / generator node contributions
+
+`PluginManifest.contributes.motionNodes` (and the `extensions.motionNodes`
+alias) declares sandboxed Canvas motion/generator and behavior nodes validated
+by `validatePluginMotionNodesContribution()`:
+
+- `type`/`typeVersion` with reserved types (`generator`, `control`, `actor`)
+  and prefixes (`core.`, `kveria.`, `canvas.`, `plugin.`, `motion.`) rejected;
+  at most 128 contributions per manifest.
+- Bounded `label`/`description`/`category`/`icon`, declarative
+  `configSchema.fields` (`string`, `text`, `number`, `integer`, `boolean`,
+  `select`, `json`) with min/max/options/defaults, and `defaultConfig` keys
+  validated against declared fields (required fields need a default).
+- `requiredCapabilities` must already be declared in
+  `manifest.capabilities`; `network:outbound` additionally requires a non-empty
+  `networkAllow` allowlist and is blocked in offline/Air-Gapped mode.
+- `role`: `"generator"` (default), `"behavior"`, or `"both"` (behavior mode
+  receives bounded actor/world/event context and returns
+  `{ state?, action?, actions?, events? }`).
+- `executor`: JSON-RPC `method` (default `motion.node.execute`),
+  `timeoutMs` (default 1000, max 30000), `maxConcurrency` (default 4, max 8),
+  `maxPayloadBytes` (default 262144, max 1048576), `maxCallsPerSecond`
+  (default 30, max 120), optional `cancelMethod`.
+- Optional `exportCapabilities` (`markdown`/`svg`/`json`), `agentTool`, and
+  lifecycle `status`. No `requiresApproval` flag exists in v1: motion nodes
+  are pure bounded computation and still require capability grants/policy.
+
+### Authoring & security contract
+
+Plugin executors run only inside the isolated `@kveria/plugin-host` runtime
+through `PluginLifecycleManager.invokePluginMotionNode` and the bounded
+`PluginMotionNodeExecutorBridge` (per-node concurrency, per-second rate limit,
+payload/output byte ceilings, timeout/cancel propagation, hot teardown on
+disable/revoke/uninstall). The runtime receives a bounded request:
+
+```json
+{
+  "executionId": "mnode-...",
+  "nodeType": "com.example.motion.particles",
+  "typeVersion": 1,
+  "mode": "generator",
+  "nodeId": "gen-1",
+  "timeMs": 500,
+  "frame": 15,
+  "fps": 30,
+  "durationMs": 5000,
+  "seed": 3,
+  "config": { "count": 4, "label": "Particle" }
+}
+```
+
+Generator mode must return `{ "output": { "nodes": [], "edges": [], "strokes": [], "tracks": [] }, "usage": { "steps": 1 } }`;
+outputs are structurally bounded by the host (max 256 nodes / 512 edges /
+128 strokes / 256 tracks / 2 MiB) and semantically normalized by
+`@kveria/canvas` core (deterministic `generator/bake` provenance). Behavior
+mode returns `{ "state"?: object, "action"?: object, "actions"?: object[],
+"events"?: [{ "name": "token", "payload"?: json }] }` with 64-entry caps.
+Executors are stateless/deterministic and have no DOM, Node, filesystem, IPC,
+or network access beyond declared mediated capabilities.
+
+See `tests/fixtures/plugin-motion-example.ts` for a complete manifest
+contribution and pure executor demonstrating the request/response contract.

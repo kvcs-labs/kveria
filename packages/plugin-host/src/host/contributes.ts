@@ -98,6 +98,10 @@ export function resolvePluginHostContributes(
     ...(primary?.workflowNodes ?? []),
     ...(legacy?.workflowNodes ?? []),
   ];
+  const motionNodes = [
+    ...(primary?.motionNodes ?? []),
+    ...(legacy?.motionNodes ?? []),
+  ];
   const nodeStyleDefaults = {
     ...(legacy?.nodeStyleDefaults ?? {}),
     ...(primary?.nodeStyleDefaults ?? {}),
@@ -114,6 +118,7 @@ export function resolvePluginHostContributes(
     ...(tools.length > 0 ? { tools } : {}),
     ...(canvasNodes.length > 0 ? { canvasNodes } : {}),
     ...(workflowNodes.length > 0 ? { workflowNodes } : {}),
+    ...(motionNodes.length > 0 ? { motionNodes } : {}),
     ...(Object.keys(nodeStyleDefaults).length > 0 ? { nodeStyleDefaults } : {}),
     ...(Object.keys(layoutHints).length > 0 ? { layoutHints } : {}),
   };
