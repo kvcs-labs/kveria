@@ -32,7 +32,10 @@ export type PluginHostErrorCode =
   | "RUNTIME_TIMEOUT"
   | "INVALID_PLUGIN_CONFIG"
   | "NETWORK_NOT_ALLOWED"
-  | "UNSAFE_ENTRYPOINT";
+  | "UNSAFE_ENTRYPOINT"
+  | "CANCELLED"
+  | "LIMIT_EXCEEDED"
+  | "PAYLOAD_TOO_LARGE";
 
 /**
  * Optional diagnostic metadata attached to a `PluginHostError`.
@@ -350,6 +353,116 @@ export interface PluginHostCanvasNodeContribution {
   readonly status?: "stable" | "preview" | "deprecated";
 }
 
+/** JSON-compatible config value in plugin workflow node contributions. */
+export type PluginHostWorkflowJsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly PluginHostWorkflowJsonValue[]
+  | { readonly [key: string]: PluginHostWorkflowJsonValue };
+
+/** Typed workflow node port contribution. */
+export interface PluginHostWorkflowNodePortContribution {
+  readonly id: string;
+  readonly direction: "input" | "output";
+  readonly dataType: string;
+  readonly label?: string;
+  readonly required?: boolean;
+  readonly multiple?: boolean;
+  readonly description?: string;
+}
+
+/** Config field contribution for a plugin workflow node. */
+export interface PluginHostWorkflowConfigFieldContribution {
+  readonly key: string;
+  readonly kind:
+    "string" | "text" | "number" | "integer" | "boolean" | "select" | "json";
+  readonly label: string;
+  readonly description?: string;
+  readonly required?: boolean;
+  readonly defaultValue?: PluginHostWorkflowJsonValue;
+  readonly options?: readonly {
+    readonly value: string;
+    readonly label: string;
+  }[];
+  readonly min?: number;
+  readonly max?: number;
+  readonly placeholder?: string;
+}
+
+/** Declarative config schema for a plugin workflow node. */
+export interface PluginHostWorkflowNodeConfigSchemaContribution {
+  readonly fields: readonly PluginHostWorkflowConfigFieldContribution[];
+}
+
+/** Bounded JSON-RPC executor descriptor for a plugin workflow node. */
+export interface PluginHostWorkflowNodeExecutorContribution {
+  readonly method: string;
+  readonly timeoutMs?: number;
+  readonly maxConcurrency?: number;
+  readonly maxPayloadBytes?: number;
+  readonly maxCallsPerRun?: number;
+  readonly cancelMethod?: string;
+}
+
+/** Optional plugin workflow node UI trust descriptor. */
+export type PluginHostWorkflowNodeUiContribution =
+  | { readonly tier: "declarative"; readonly readOnly?: boolean }
+  | {
+      readonly tier: "sandboxed";
+      readonly entry: string;
+      readonly sha256: string;
+      readonly timeoutMs?: number;
+      readonly maxPayloadBytes?: number;
+      readonly maxMessagesPerSecond?: number;
+    };
+
+/** Declared output export capability for a plugin workflow node. */
+export interface PluginHostWorkflowNodeExportCapabilityContribution {
+  readonly format: "markdown" | "text" | "json" | "svg" | "canvas";
+  readonly kind: "semantic" | "artifact";
+  readonly serializer?: string;
+}
+
+/** Agent tool metadata for a plugin workflow node. */
+export interface PluginHostWorkflowNodeAgentToolMetadata {
+  readonly description?: string;
+  readonly callable?: boolean;
+  readonly readOnly?: boolean;
+}
+
+/** Basic trigger lanes for a plugin workflow node. */
+export interface PluginHostWorkflowNodeTriggersContribution {
+  readonly manual?: boolean;
+  readonly agent?: boolean;
+  readonly mcp?: boolean;
+  readonly cli?: boolean;
+}
+
+/** Workflow node contribution declared in `contributes.workflowNodes`. */
+export interface PluginHostWorkflowNodeContribution {
+  readonly type: string;
+  readonly typeVersion: number;
+  readonly label: string;
+  readonly description?: string;
+  readonly category?: string;
+  readonly icon?: string;
+  readonly ports: readonly PluginHostWorkflowNodePortContribution[];
+  readonly configSchema: PluginHostWorkflowNodeConfigSchemaContribution;
+  readonly defaultConfig?: Readonly<
+    Record<string, PluginHostWorkflowJsonValue>
+  >;
+  readonly requiredCapabilities: readonly PluginHostCapabilityName[];
+  readonly requiresApproval?: boolean;
+  readonly executor: PluginHostWorkflowNodeExecutorContribution;
+  readonly ui?: PluginHostWorkflowNodeUiContribution;
+  readonly exportCapabilities: readonly PluginHostWorkflowNodeExportCapabilityContribution[];
+  readonly agentTool?: PluginHostWorkflowNodeAgentToolMetadata;
+  readonly triggers?: PluginHostWorkflowNodeTriggersContribution;
+  readonly status?: "stable" | "preview" | "deprecated";
+}
+
 /** Optional v0.1.0 extension point contributions declared by a plugin manifest. */
 export interface PluginHostContributes {
   /** Contributed custom LLM providers (`LlmProvider`). */
@@ -368,6 +481,8 @@ export interface PluginHostContributes {
   readonly layoutHints?: Readonly<Record<string, PluginGraphLayoutHint>>;
   /** Contributed Canvas node type definitions (`CanvasNodeContribution`). */
   readonly canvasNodes?: readonly PluginHostCanvasNodeContribution[];
+  /** Contributed sandboxed workflow node definitions. */
+  readonly workflowNodes?: readonly PluginHostWorkflowNodeContribution[];
 }
 
 /**

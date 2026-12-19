@@ -2,6 +2,7 @@ import type { IngestedEvidenceSpan } from "./ingestor.ts";
 import type { CapabilityName } from "./capabilities.ts";
 import type { ProviderMessage } from "./provider.ts";
 import type { PluginCanvasNodeContribution } from "./canvas-nodes.ts";
+import type { PluginWorkflowNodeContribution } from "./workflow-nodes.ts";
 import type {
   PluginGraphLayoutHint,
   PluginGraphNodeStyleDefault,
@@ -12,6 +13,7 @@ export type {
   PluginGraphNodeStyleDefault,
 } from "@kveria/core";
 export type { PluginCanvasNodeContribution } from "./canvas-nodes.ts";
+export type { PluginWorkflowNodeContribution } from "./workflow-nodes.ts";
 
 /** Panel presentation mode advertised by a custom file-viewer plugin. */
 export type PluginFileViewerPanelKind = "file-viewer" | "custom-panel";
@@ -131,6 +133,8 @@ export interface PluginContributes {
   readonly layoutHints?: Readonly<Record<string, PluginGraphLayoutHint>>;
   /** Contributed Canvas node type definitions (`CanvasNodeContribution`). */
   readonly canvasNodes?: readonly PluginCanvasNodeContribution[];
+  /** Contributed sandboxed workflow node definitions (`WorkflowNodeContribution`). */
+  readonly workflowNodes?: readonly PluginWorkflowNodeContribution[];
 }
 
 /** Serializable tool descriptor forwarded to plugin LLM providers. */

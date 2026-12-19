@@ -83,6 +83,7 @@ import {
 } from "@kveria/ebook-parser";
 import {
   createPluginLifecycleManager,
+  createPluginWorkflowNodeExecutorBridge,
   describeCapabilityPlainLanguage,
   KvpkgError,
   PluginHostError,
@@ -92,6 +93,7 @@ import {
   type PluginHostDispatcher,
   type PluginHostDispatcherOptions,
   type PluginLifecycleManager,
+  type PluginWorkflowNodeExecutorBridge,
   type PluginRuntimeBindingOptions,
   type ProfilePluginPolicyConfig,
   type VaultPluginPolicyConfig,
@@ -151,6 +153,7 @@ import {
   type VisualAnchorRecord,
 } from "@kveria/storage";
 import {
+  createAgentWorkflowExecutionHost,
   createOpenAiL1DocumentExtractor,
   type AgentFetchFn,
 } from "@kveria/agent";
@@ -366,11 +369,16 @@ import {
 } from "@kveria/desktop-ipc";
 import {
   createEmptyWorkflowDocument,
+  createPluginWorkflowNodeRegistrations,
   createWorkflowRuntime,
   parseWorkflowDocument,
   serializeWorkflowDocument,
   WorkflowError,
+  type WorkflowNodeHostApprovalRequest,
+  type WorkflowNodeHostApprovalResult,
   type WorkflowRuntime,
+  type WorkflowToolApprovalHandler,
+  type WorkflowToolBudgetOverride,
 } from "@kveria/workflow";
 import {
   registerMediaProtocol,
@@ -797,6 +805,16 @@ export interface KveriaMainHostOptions {
   readonly scopedFetchTransport?: ScopedFetchTransport;
   /** Optional pre-created workflow runtime override for host tests. */
   readonly workflowRuntime?: WorkflowRuntime;
+  /** Optional explicit approval handler for workflow human.approval nodes. */
+  readonly workflowApprovalHandler?: (
+    request: WorkflowNodeHostApprovalRequest,
+  ) => Promise<WorkflowNodeHostApprovalResult> | WorkflowNodeHostApprovalResult;
+  /** Optional host-allowed workflow capabilities override. */
+  readonly workflowCapabilities?: readonly string[];
+  /** Optional host-level workflow budget caps. */
+  readonly workflowHostBudgetCaps?: WorkflowToolBudgetOverride;
+  /** Optional user-selected/published workflow id filter for Agent tools. */
+  readonly selectedWorkflowIds?: readonly string[];
 }
 
 /** Resolver returning the sender `BrowserWindow` for window control IPC handlers. */
@@ -1624,7 +1642,15 @@ function mapWorkflowErrorToIpc(
     return error;
   }
   if (error instanceof WorkflowError) {
-    return new IpcProtocolError(error.code, error.message, channel);
+    const mappedCode: IpcErrorCode =
+      error.code === "APPROVAL_REQUIRED" || error.code === "APPROVAL_DENIED"
+        ? "CAPABILITY_DENIED"
+        : error.code === "WORKFLOW_NOT_FOUND"
+          ? "FILE_NOT_FOUND"
+          : error.code === "CONFLICT"
+            ? "SAVE_CONFLICT"
+            : error.code;
+    return new IpcProtocolError(mappedCode, error.message, channel);
   }
   const message =
     error instanceof Error ? error.message : "Workflow operation failed.";
@@ -1856,6 +1882,7 @@ export function createKveriaMainHost(
   let hostDisposed = false;
   let workflowRuntime: WorkflowRuntime | null = options.workflowRuntime ?? null;
   let workflowRuntimePromise: Promise<WorkflowRuntime> | null = null;
+  let pluginWorkflowBridge: PluginWorkflowNodeExecutorBridge | null = null;
   let unsubscribeWorkflowEvents: (() => void) | undefined;
   const watcherEnabled = options.watcherOptions?.enabled !== false;
 
@@ -2135,6 +2162,24 @@ export function createKveriaMainHost(
           : null,
       getActiveProfile: () => store.readProfile("default"),
       fetchFn: credentialAwareFetch,
+      getWorkflowRuntime: () => ensureWorkflowRuntime(),
+      workflowCapabilities: options.workflowCapabilities ?? [
+        "vault.read",
+        "vault.write",
+        "qcce.query",
+        "canvas.write",
+        "agent",
+        "agent.acp",
+        "llm",
+        "mcp.tool",
+        "plugin.tool",
+      ],
+      ...(options.workflowHostBudgetCaps !== undefined
+        ? { workflowHostBudgetCaps: options.workflowHostBudgetCaps }
+        : {}),
+      ...(options.selectedWorkflowIds !== undefined
+        ? { selectedWorkflowIds: options.selectedWorkflowIds }
+        : {}),
       reconcileVaultForAgent: async ({ vault, targetedManifest }) => {
         await ensurePluginsReconciled("default");
         const vaultBaseDir =
@@ -2525,7 +2570,7 @@ export function createKveriaMainHost(
     pushToWebContents(IPC_EVENT_CHANNELS.agentEvent, event);
   });
 
-  const ensureWorkflowRuntime = async (): Promise<WorkflowRuntime> => {
+  async function ensureWorkflowRuntime(): Promise<WorkflowRuntime> {
     if (hostDisposed) {
       throw new IpcProtocolError(
         "INVALID_STATE",
@@ -2546,10 +2591,74 @@ export function createKveriaMainHost(
       return attachWorkflowSubscription(workflowRuntime);
     }
     if (workflowRuntimePromise === null) {
-      workflowRuntimePromise = createWorkflowRuntime({
-        env,
-        ...(nowIso !== undefined ? { nowIso } : {}),
-      })
+      workflowRuntimePromise = (async () => {
+        try {
+          await ensurePluginsReconciled("default");
+        } catch {
+          // Plugin faults remain isolated; workflow runtime still starts.
+        }
+        const bridge = createPluginWorkflowNodeExecutorBridge({
+          manager: pluginManager,
+        });
+        const pluginEntries = bridge.listActiveNodes();
+        const host = createAgentWorkflowExecutionHost({
+          env,
+          getActiveVault: () =>
+            activeVaultManifest !== null
+              ? { manifest: activeVaultManifest, manifestPath: activeVaultPath }
+              : null,
+          getActiveProfile: () => readSafeProfileForPlugins("default"),
+          getAgentRunner: () => agentRunner,
+          pluginManager,
+          fetchFn: credentialAwareFetch,
+          hostScopedFetch,
+          attachCredential: (input) => {
+            if (
+              input.credentialRef === undefined ||
+              input.credentialRef.trim().length === 0
+            ) {
+              return undefined;
+            }
+            try {
+              return credentialVault.createCredentialHandle(
+                input.credentialRef.trim(),
+                { profileId: input.profileId ?? "default" },
+              );
+            } catch {
+              return undefined;
+            }
+          },
+          isAirGapped: () =>
+            readSafeProfileForPlugins("default")?.airGapped === true,
+          ...(options.workflowApprovalHandler !== undefined
+            ? { requestApproval: options.workflowApprovalHandler }
+            : {}),
+        });
+        pluginWorkflowBridge = bridge;
+        return await createWorkflowRuntime({
+          env,
+          ...(nowIso !== undefined ? { nowIso } : {}),
+          capabilities: [
+            "vault.read",
+            "vault.write",
+            "qcce.query",
+            "canvas.write",
+            "agent",
+            "agent.acp",
+            "llm",
+            "mcp.tool",
+            "plugin.tool",
+            "network.outbound",
+            "process.spawn",
+            "ui.panel",
+          ],
+          nodeTypes: createPluginWorkflowNodeRegistrations(
+            pluginEntries,
+            (request) => bridge.execute(request),
+          ),
+          host,
+        });
+      })()
         .then((runtime) => {
           if (hostDisposed) {
             runtime.dispose();
@@ -2567,7 +2676,7 @@ export function createKveriaMainHost(
         });
     }
     return await workflowRuntimePromise;
-  };
+  }
 
   const attachWebContents = (
     webContents: ElectronWebContentsLike | null,
@@ -2619,6 +2728,8 @@ export function createKveriaMainHost(
       workflowRuntime.dispose();
       workflowRuntime = null;
     }
+    pluginWorkflowBridge?.dispose();
+    pluginWorkflowBridge = null;
     const pendingRuntime = workflowRuntimePromise;
     workflowRuntimePromise = null;
     if (pendingRuntime !== null) {

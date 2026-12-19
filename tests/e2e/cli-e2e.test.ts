@@ -641,6 +641,11 @@ describe("@kveria/cli Subprocess E2E", () => {
       "canvas_export",
       "canvas_annotate",
       "canvas_add_strokes",
+      "workflow_list",
+      "workflow_validate",
+      "workflow_run",
+      "workflow_get_run",
+      "workflow_cancel",
     ]);
   });
 

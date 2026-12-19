@@ -223,6 +223,7 @@ await bundleEntry(
     "@kveria/storage",
     "@kveria/retrieval",
     "@kveria/plugin-host",
+    "@kveria/workflow",
     "@agentclientprotocol/sdk",
   ],
 );
@@ -235,6 +236,7 @@ await bundleEntry(
     "@kveria/core",
     "@kveria/storage",
     "@kveria/retrieval",
+    "@kveria/workflow",
     "@modelcontextprotocol/sdk",
     "zod",
   ],

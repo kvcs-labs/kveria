@@ -351,13 +351,21 @@ export function parseInstalledPluginManifest(
     platforms = [...parsed.platforms];
   }
 
+  const contributesContext = {
+    declaredCapabilities: parsed.capabilities,
+    ...(parsed.networkAllow !== undefined
+      ? { networkAllow: parsed.networkAllow }
+      : {}),
+  };
   const contributes = parsePluginContributesField(
     parsed.contributes,
     "contributes",
+    contributesContext,
   );
   const extensions = parsePluginContributesField(
     parsed.extensions,
     "extensions",
+    contributesContext,
   );
 
   return {

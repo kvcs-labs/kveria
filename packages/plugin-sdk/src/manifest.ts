@@ -2,6 +2,7 @@ import { ALL_CAPABILITY_NAMES, type CapabilityName } from "./capabilities.ts";
 import type { PluginContributes } from "./extensions.ts";
 import { validatePluginGraphDefaults } from "@kveria/core";
 import { validatePluginCanvasNodesContribution } from "./canvas-nodes.ts";
+import { validatePluginWorkflowNodesContribution } from "./workflow-nodes.ts";
 
 /** Supported plugin runtime roles within Kveria. */
 export type PluginKind =
@@ -151,6 +152,10 @@ export function resolvePluginContributes(
     ...(primary?.canvasNodes ?? []),
     ...(legacy?.canvasNodes ?? []),
   ];
+  const workflowNodes = [
+    ...(primary?.workflowNodes ?? []),
+    ...(legacy?.workflowNodes ?? []),
+  ];
   const nodeStyleDefaults = {
     ...(legacy?.nodeStyleDefaults ?? {}),
     ...(primary?.nodeStyleDefaults ?? {}),
@@ -166,6 +171,7 @@ export function resolvePluginContributes(
     ...(ingestors.length > 0 ? { ingestors } : {}),
     ...(tools.length > 0 ? { tools } : {}),
     ...(canvasNodes.length > 0 ? { canvasNodes } : {}),
+    ...(workflowNodes.length > 0 ? { workflowNodes } : {}),
     ...(Object.keys(nodeStyleDefaults).length > 0 ? { nodeStyleDefaults } : {}),
     ...(Object.keys(layoutHints).length > 0 ? { layoutHints } : {}),
   };
@@ -458,6 +464,7 @@ function validateContributesSection(
   contributes: PluginContributes | undefined,
   fieldName: "contributes" | "extensions",
   declaredCapabilities: ReadonlySet<string>,
+  networkAllow: readonly string[] | undefined,
   errors: string[],
 ): void {
   if (contributes === undefined) {
@@ -742,6 +749,17 @@ function validateContributesSection(
       errors.push(error);
     }
   }
+  if (contributes.workflowNodes !== undefined) {
+    const workflowNodesReport = validatePluginWorkflowNodesContribution(
+      contributes.workflowNodes,
+      fieldName,
+      declaredCapabilities,
+      { ...(networkAllow !== undefined ? { networkAllow } : {}) },
+    );
+    for (const error of workflowNodesReport.errors) {
+      errors.push(error);
+    }
+  }
   if (contributes.nodeStyleDefaults !== undefined) {
     const rawDefaults: unknown = contributes.nodeStyleDefaults;
     if (
@@ -878,12 +896,14 @@ export function validatePluginManifest(
     manifest.contributes,
     "contributes",
     declaredCapabilities,
+    manifest.networkAllow,
     errors,
   );
   validateContributesSection(
     manifest.extensions,
     "extensions",
     declaredCapabilities,
+    manifest.networkAllow,
     errors,
   );
 
@@ -927,6 +947,18 @@ export function validatePluginManifest(
         if (seenNodes.has(key)) {
           errors.push(
             `Duplicate canvasNodes definition "${key}" across contributes and extensions.`,
+          );
+        }
+        seenNodes.add(key);
+      }
+    }
+    if (merged.workflowNodes !== undefined) {
+      const seenNodes = new Set<string>();
+      for (const node of merged.workflowNodes) {
+        const key = `${node.type}@${node.typeVersion}`;
+        if (seenNodes.has(key)) {
+          errors.push(
+            `Duplicate workflowNodes definition "${key}" across contributes and extensions.`,
           );
         }
         seenNodes.add(key);

@@ -20,6 +20,7 @@ import type {
   PluginHostLlmProviderContribution,
   PluginHostManifest,
   PluginHostToolContribution,
+  PluginHostWorkflowNodeContribution,
   PluginRuntimeHealth,
   PluginRuntimeKind,
 } from "../host/types.ts";
@@ -440,6 +441,24 @@ export interface ActivePluginCanvasNodeEntry {
   readonly allowedSourceRefIds?: readonly string[];
 }
 
+/** Active workflow node type definition contribution bound to a running `"active"` plugin. */
+export interface ActivePluginWorkflowNodeEntry {
+  /** Owning reverse-DNS plugin identifier. */
+  readonly pluginId: string;
+  /** Human-readable plugin name. */
+  readonly pluginName: string;
+  /** Active semantic version of the owning plugin. */
+  readonly pluginVersion: string;
+  /** Isolated runtime kind executing the plugin. */
+  readonly runtime: PluginRuntimeKind;
+  /** Contributed workflow node definition descriptor. */
+  readonly node: PluginHostWorkflowNodeContribution;
+  /** Capability names currently granted `"allow"` under the intersected policy. */
+  readonly grantedCapabilities: readonly string[];
+  /** Effective `SourceRef` allowlist confining Vault reads (`undefined` means unrestricted). */
+  readonly allowedSourceRefIds?: readonly string[];
+}
+
 /** Active validated Graph/Canvas style and layout defaults contributed by one plugin. */
 export interface ActivePluginGraphDefaultsEntry {
   /** Owning reverse-DNS plugin identifier. */
@@ -464,6 +483,7 @@ export interface ActivePluginContributionsCatalog {
   readonly tools: readonly ActivePluginToolEntry[];
   readonly graphDefaults: readonly ActivePluginGraphDefaultsEntry[];
   readonly canvasNodes: readonly ActivePluginCanvasNodeEntry[];
+  readonly workflowNodes: readonly ActivePluginWorkflowNodeEntry[];
 }
 
 /** Hint describing an installed but currently unavailable file-viewer plugin for an extension. */
@@ -543,5 +563,16 @@ export interface PluginToolInvokeContext {
   readonly sessionId?: string;
   readonly sourceRefId?: string;
   readonly approvedCapabilities?: readonly string[];
+  readonly timeoutMs?: number;
+}
+
+/** Execution context forwarded to `PluginLifecycleManager.invokePluginWorkflowNode`. */
+export interface PluginWorkflowNodeInvokeContext {
+  readonly vaultId?: string;
+  readonly sessionId?: string;
+  readonly sourceRefId?: string;
+  readonly approvedCapabilities?: readonly string[];
+  /** Explicit host approval for nodes declaring `requiresApproval`. */
+  readonly approvalGranted?: boolean;
   readonly timeoutMs?: number;
 }

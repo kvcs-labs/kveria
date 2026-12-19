@@ -22,6 +22,10 @@ import {
   executeVaultReadSpan,
 } from "./tools.ts";
 import { KveriaMcpError, type KveriaMcpServerOptions } from "./types.ts";
+import {
+  createMcpWorkflowToolController,
+  MCP_WORKFLOW_TOOL_NAMES,
+} from "./workflow-tools.ts";
 
 /** Handle returned by `createKveriaMcpServer`. */
 export interface KveriaMcpServerHandle {
@@ -380,6 +384,164 @@ export function createKveriaMcpServer(
     );
   }
 
+  const workflowTools = createMcpWorkflowToolController({
+    manifest: options.manifest,
+    vaultDir: options.vaultDir,
+    ...(options.env !== undefined ? { env: options.env } : {}),
+    acl: options.acl,
+    ...(options.enableWorkflowTools !== undefined
+      ? { enableWorkflowTools: options.enableWorkflowTools }
+      : {}),
+    ...(options.workflowRuntime !== undefined
+      ? { workflowRuntime: options.workflowRuntime }
+      : {}),
+    ...(options.workflowRuntimeFactory !== undefined
+      ? { workflowRuntimeFactory: options.workflowRuntimeFactory }
+      : {}),
+    ...(options.onWorkflowApproval !== undefined
+      ? { onWorkflowApproval: options.onWorkflowApproval }
+      : {}),
+    ...(options.workflowCapabilities !== undefined
+      ? { workflowCapabilities: options.workflowCapabilities }
+      : {}),
+    ...(options.workflowBudgetCaps !== undefined
+      ? { workflowBudgetCaps: options.workflowBudgetCaps }
+      : {}),
+    database: options.database,
+    ledger: options.ledger,
+  });
+
+  if (workflowTools.enabled) {
+    server.registerTool(
+      "workflow_list",
+      {
+        description:
+          "List validated .kvflow workflows discovered in the active Vault catalog with schema-derived input variables, side-effect flags, and required capabilities. Read-only. Trust boundary: Vault-Confined MCP Tool (workflow.read).",
+        inputSchema: {},
+        annotations: {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      () => runMcpTool(() => workflowTools.execute("workflow_list", {})),
+    );
+    server.registerTool(
+      "workflow_validate",
+      {
+        description:
+          "Validate a .kvflow workflow by workflowId/workflowPath or inline document, optionally checking run variable inputs. Read-only. Trust boundary: Vault-Confined MCP Tool (workflow.read).",
+        inputSchema: {
+          workflowId: z.string().min(1).optional(),
+          workflowPath: z.string().min(1).optional(),
+          document: z.unknown().optional(),
+          inputs: z.record(z.string(), z.unknown()).optional(),
+        },
+        annotations: {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      (args) =>
+        runMcpTool(() =>
+          workflowTools.execute(
+            "workflow_validate",
+            args as Record<string, unknown>,
+          ),
+        ),
+    );
+    server.registerTool(
+      "workflow_run",
+      {
+        description:
+          "Run a .kvflow workflow from the active Vault catalog or inline document with schema-validated variables, ACL-derived capabilities, clamped budgets, and mandatory host approval for side effects (Local MCP cannot self-approve). Poll with workflow_get_run or cancel with workflow_cancel. Trust boundary: Vault-Confined MCP Tool (workflow.execute).",
+        inputSchema: {
+          workflowId: z.string().min(1).optional(),
+          workflowPath: z.string().min(1).optional(),
+          document: z.unknown().optional(),
+          inputs: z.record(z.string(), z.unknown()).optional(),
+          budget: z
+            .object({
+              maxCostUsd: z.number().nonnegative().optional(),
+              maxTokens: z.number().int().nonnegative().optional(),
+              maxDurationMs: z.number().int().positive().optional(),
+            })
+            .strict()
+            .optional(),
+          wait: z.boolean().optional(),
+          waitMs: z.number().int().min(1).max(120_000).optional(),
+          useCache: z.boolean().optional(),
+        },
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: false,
+        },
+      },
+      (args) =>
+        runMcpTool(() =>
+          workflowTools.execute(
+            "workflow_run",
+            args as Record<string, unknown>,
+          ),
+        ),
+    );
+    server.registerTool(
+      "workflow_get_run",
+      {
+        description:
+          "Poll a workflow run by runId for status, bounded output/artifacts, cost/tokens, trace summary, and redacted logs. Long-poll with waitMs up to 120000. Trust boundary: Vault-Confined MCP Tool (workflow.read).",
+        inputSchema: {
+          runId: z.string().min(1),
+          logLimit: z.number().int().min(1).max(100).optional(),
+          traceLimit: z.number().int().min(1).max(200).optional(),
+          waitMs: z.number().int().min(1).max(120_000).optional(),
+        },
+        annotations: {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      (args) =>
+        runMcpTool(() =>
+          workflowTools.execute(
+            "workflow_get_run",
+            args as Record<string, unknown>,
+          ),
+        ),
+    );
+    server.registerTool(
+      "workflow_cancel",
+      {
+        description:
+          "Cooperatively cancel a running/paused workflow run by runId. Trust boundary: Vault-Confined MCP Tool (workflow.execute).",
+        inputSchema: {
+          runId: z.string().min(1),
+        },
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: false,
+        },
+      },
+      (args) =>
+        runMcpTool(() =>
+          workflowTools.execute(
+            "workflow_cancel",
+            args as Record<string, unknown>,
+          ),
+        ),
+    );
+    void MCP_WORKFLOW_TOOL_NAMES;
+  }
+
   if (options.enableCanvasTools !== false) {
     for (const descriptor of CANVAS_AGENT_TOOL_DESCRIPTORS) {
       if (
@@ -422,7 +584,11 @@ export function createKveriaMcpServer(
   return {
     server,
     async close(): Promise<void> {
-      await server.close();
+      try {
+        await workflowTools.close();
+      } finally {
+        await server.close();
+      }
     },
   };
 }

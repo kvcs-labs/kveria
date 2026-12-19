@@ -49,6 +49,10 @@ export type KveriaMcpErrorCode =
   | "EXPORT_FAILED"
   | "UNSUPPORTED_TOOL"
   | "PERSISTENCE_FAILED"
+  | "APPROVAL_DENIED"
+  | "CANCELLED"
+  | "TIMEOUT"
+  | "BUDGET_EXCEEDED"
   | "INTERNAL_ERROR";
 
 /** Structured error thrown when an MCP request fails capability, grounding, or path checks. */
@@ -551,6 +555,20 @@ export interface KveriaMcpServerOptions {
   readonly onCanvasWriteApproval?: McpCanvasWriteApprovalHandler;
   /** Locale used for localized canvas approval summaries/errors (default `"en"`). */
   readonly canvasLocale?: LocaleId;
+  /** Expose workflow list/validate/run/get/cancel tools over Local MCP (default `true`). */
+  readonly enableWorkflowTools?: boolean;
+  /** Optional pre-created durable workflow runtime for workflow MCP tools. */
+  readonly workflowRuntime?: import("@kveria/workflow").WorkflowRuntime;
+  /** Optional lazy workflow runtime factory. */
+  readonly workflowRuntimeFactory?: () =>
+    | Promise<import("@kveria/workflow").WorkflowRuntime>
+    | import("@kveria/workflow").WorkflowRuntime;
+  /** Host approval callback required for side-effectful workflow runs; absent fails closed. */
+  readonly onWorkflowApproval?: import("./workflow-tools.ts").McpWorkflowApprovalHandler;
+  /** Optional explicit host workflow capability allowlist override. */
+  readonly workflowCapabilities?: readonly string[];
+  /** Optional host-level workflow budget caps that overrides cannot exceed. */
+  readonly workflowBudgetCaps?: import("@kveria/workflow").WorkflowToolBudgetOverride;
   /** Optional explicit bounded active canvas selection context for in-process hosts. */
   readonly canvasContext?: {
     readonly sourceRefId?: string;

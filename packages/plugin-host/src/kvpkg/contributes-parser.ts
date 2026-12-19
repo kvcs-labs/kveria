@@ -1,5 +1,6 @@
 import { KvpkgError } from "./errors.ts";
 import { parseCanvasNodesField } from "./canvas-nodes-parser.ts";
+import { parseWorkflowNodesField } from "./workflow-nodes-parser.ts";
 import type {
   PluginHostCapabilityName,
   PluginHostContributes,
@@ -413,6 +414,10 @@ function parseGraphDefaultsField(
 export function parsePluginContributesField(
   raw: unknown,
   fieldName: "contributes" | "extensions",
+  context?: {
+    readonly declaredCapabilities?: readonly string[];
+    readonly networkAllow?: readonly string[];
+  },
 ): PluginHostContributes | undefined {
   if (raw === undefined) {
     return undefined;
@@ -736,6 +741,11 @@ export function parsePluginContributesField(
   }
 
   const canvasNodes = parseCanvasNodesField(raw.canvasNodes, fieldName);
+  const workflowNodes = parseWorkflowNodesField(
+    raw.workflowNodes,
+    fieldName,
+    context,
+  );
   const parsedGraphDefaults = parseGraphDefaultsField(raw, fieldName);
   const nodeStyleDefaults = parsedGraphDefaults.nodeStyleDefaults;
   const layoutHints = parsedGraphDefaults.layoutHints;
@@ -746,6 +756,7 @@ export function parsePluginContributesField(
     ...(ingestors !== undefined ? { ingestors } : {}),
     ...(tools !== undefined ? { tools } : {}),
     ...(canvasNodes !== undefined ? { canvasNodes } : {}),
+    ...(workflowNodes !== undefined ? { workflowNodes } : {}),
     ...(nodeStyleDefaults !== undefined ? { nodeStyleDefaults } : {}),
     ...(layoutHints !== undefined ? { layoutHints } : {}),
   };

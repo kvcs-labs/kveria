@@ -17,6 +17,7 @@ export * from "./registry.ts";
 export * from "./builtins.ts";
 export * from "./core-nodes.ts";
 export * from "./default-registry.ts";
+export * from "./plugin-nodes.ts";
 export * from "./validation.ts";
 export * from "./migrations.ts";
 export * from "./history.ts";

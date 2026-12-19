@@ -42,6 +42,10 @@ const EN_MESSAGES: Readonly<Record<WorkflowErrorCode, string>> = {
   INVALID_STATE: "Workflow operation is not allowed in the current state.",
   UNSUPPORTED_OPERATION: "Unsupported workflow operation.",
   INTERNAL_ERROR: "Internal workflow error.",
+  APPROVAL_REQUIRED: "Workflow approval is required.",
+  APPROVAL_DENIED: "Workflow approval was denied.",
+  WORKFLOW_NOT_FOUND: "Workflow was not found.",
+  CONFLICT: "Workflow persistence conflict.",
 };
 
 const ZH_CN_MESSAGES: Readonly<Record<WorkflowErrorCode, string>> = {
@@ -83,6 +87,10 @@ const ZH_CN_MESSAGES: Readonly<Record<WorkflowErrorCode, string>> = {
   INVALID_STATE: "当前状态不允许此工作流操作。",
   UNSUPPORTED_OPERATION: "不支持的工作流操作。",
   INTERNAL_ERROR: "工作流内部错误。",
+  APPROVAL_REQUIRED: "需要工作流审批。",
+  APPROVAL_DENIED: "工作流审批被拒绝。",
+  WORKFLOW_NOT_FOUND: "未找到工作流。",
+  CONFLICT: "工作流保存冲突。",
 };
 
 /**
