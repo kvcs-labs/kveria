@@ -14,7 +14,13 @@ import {
   type EnvMap,
   type VaultManifest,
 } from "@kveria/core";
-import { executeCanvasAgentTool } from "@kveria/canvas/core";
+import {
+  applyCanvasCommand,
+  executeCanvasAgentTool,
+  exportCanvasDocument,
+  runCanvasGeneratorNode,
+  type CanvasGeneratorData,
+} from "@kveria/canvas/core";
 import { grepVaultSources, runKvcsQcceQuery } from "@kveria/retrieval";
 import {
   assertSourceRefWritable,
@@ -554,6 +560,285 @@ function buildMcpWorkflowHost(
           sha256: receipt.sha256,
         },
       };
+    },
+    async generateCanvasNodes(request) {
+      if (!writeAllowed) {
+        throw denied(request.nodeId, "canvas.write");
+      }
+      if (request.signal.aborted) {
+        const error = new Error(
+          `Workflow node "${request.nodeId}" was cancelled.`,
+        ) as Error & { code: string; nodeId: string };
+        error.code = "CANCELLED";
+        error.nodeId = request.nodeId;
+        throw error;
+      }
+      const mapError = (error: unknown, fallbackMessage: string): Error => {
+        const rawCode =
+          typeof error === "object" && error !== null
+            ? (error as { readonly code?: unknown }).code
+            : undefined;
+        const direct = new Set([
+          "CAPABILITY_DENIED",
+          "INVALID_INPUT",
+          "INVALID_OUTPUT",
+          "INVALID_STATE",
+          "LIMIT_EXCEEDED",
+          "UNSAFE_CONTENT",
+          "CONFLICT",
+          "WORKFLOW_NOT_FOUND",
+          "NODE_FAILED",
+          "CANCELLED",
+          "TIMEOUT",
+        ]);
+        let code = "NODE_FAILED";
+        if (typeof rawCode === "string" && direct.has(rawCode)) {
+          code = rawCode;
+        } else if (rawCode === "NOT_FOUND") {
+          code = "WORKFLOW_NOT_FOUND";
+        } else if (
+          rawCode === "PATH_TRAVERSAL" ||
+          rawCode === "INVALID_CANVAS_PATH" ||
+          rawCode === "INVALID_ARGUMENT" ||
+          rawCode === "INVALID_CANVAS" ||
+          rawCode === "UNKNOWN_NODE_TYPE" ||
+          rawCode === "INVALID_NODE_DATA" ||
+          rawCode === "DUPLICATE_ID" ||
+          rawCode === "MISSING_REFERENCE" ||
+          rawCode === "INVALID_COMMAND" ||
+          rawCode === "INVALID_DOCUMENT" ||
+          rawCode === "UNSUPPORTED_EXPORT_FORMAT" ||
+          rawCode === "RASTER_UNAVAILABLE" ||
+          rawCode === "INVALID_COLOR"
+        ) {
+          code = "INVALID_INPUT";
+        } else if (
+          rawCode === "SOURCE_READ_ONLY" ||
+          rawCode === "SYMLINK_ESCAPE" ||
+          rawCode === "CAPABILITY_DENIED"
+        ) {
+          code = "CAPABILITY_DENIED";
+        } else if (
+          rawCode === "LIMIT_EXCEEDED" ||
+          rawCode === "FILE_TOO_LARGE" ||
+          rawCode === "EXPORT_TOO_LARGE"
+        ) {
+          code = "LIMIT_EXCEEDED";
+        } else if (rawCode === "CONFLICT") {
+          code = "CONFLICT";
+        }
+        const message =
+          error instanceof Error ? error.message : fallbackMessage;
+        const mapped = new Error(message) as Error & {
+          code: string;
+          nodeId: string;
+        };
+        mapped.code = code;
+        mapped.nodeId = request.nodeId;
+        return mapped;
+      };
+      try {
+        const store = createVaultCanvasAgentStore({
+          manifest,
+          vaultDir: options.vaultDir,
+          env,
+          ...(acl.allowedSourceRefIds !== undefined
+            ? { allowedSourceRefIds: acl.allowedSourceRefIds }
+            : {}),
+        });
+        const resolved = await store.resolveTarget(
+          { canvasPath: request.canvasPath },
+          {
+            write: true,
+            ...(request.expectedSha256 !== undefined
+              ? { expectedSha256: request.expectedSha256 }
+              : {}),
+          },
+        );
+        const node = resolved.document.nodes.find(
+          (item) => item.id === request.sourceNodeId,
+        );
+        if (node === undefined) {
+          throw Object.assign(
+            new Error(
+              `Generator node "${request.sourceNodeId}" does not exist in "${request.canvasPath}".`,
+            ),
+            { code: "INVALID_INPUT" },
+          );
+        }
+        if (node.type !== "generator") {
+          throw Object.assign(
+            new Error(
+              `Node "${request.sourceNodeId}" is not a built-in generator node.`,
+            ),
+            { code: "INVALID_INPUT" },
+          );
+        }
+        const data = node.data as unknown as CanvasGeneratorData;
+        if (data.engine === "plugin") {
+          throw Object.assign(
+            new Error(
+              "Plugin motion host is not configured for MCP workflow runtime.",
+            ),
+            { code: "CAPABILITY_DENIED" },
+          );
+        }
+        if (data.engine !== "dsl") {
+          throw Object.assign(
+            new Error(
+              `Generator node "${request.sourceNodeId}" has an unsupported engine.`,
+            ),
+            { code: "INVALID_INPUT" },
+          );
+        }
+        const run = runCanvasGeneratorNode(
+          resolved.document,
+          request.sourceNodeId,
+          {
+            ...(request.timeMs !== undefined ? { timeMs: request.timeMs } : {}),
+          },
+        );
+        if (
+          !run.ok ||
+          run.command === undefined ||
+          run.command.type !== "generator/bake"
+        ) {
+          const diagnostics = run.execution.diagnostics;
+          const first = diagnostics[0];
+          const code = diagnostics.some(
+            (item) => item.code === "LIMIT_EXCEEDED",
+          )
+            ? "LIMIT_EXCEEDED"
+            : "INVALID_INPUT";
+          throw Object.assign(
+            new Error(
+              `Canvas generator "${request.sourceNodeId}" failed: ${
+                first !== undefined
+                  ? `${first.code}: ${first.message}`
+                  : "execution failed"
+              }`,
+            ),
+            { code },
+          );
+        }
+        const command = run.command;
+        const nextDocument = applyCanvasCommand(resolved.document, command);
+        const receipt = await store.persist(
+          { ...resolved, document: nextDocument },
+          nextDocument,
+          request.expectedSha256 ?? resolved.sha256,
+        );
+        const warnings: string[] = [];
+        if (
+          request.timeMs !== undefined &&
+          request.timeMs > run.execution.timeMs + 1e-9
+        ) {
+          warnings.push(`Bake time was clamped to ${run.execution.timeMs} ms.`);
+        }
+        return {
+          output: {
+            ok: true,
+            canvasPath: receipt.relativePath,
+            sourceRefId: receipt.sourceRefId,
+            sha256: receipt.sha256,
+            generatorNodeId: request.sourceNodeId,
+            addedNodes: command.output.nodes.length,
+            addedEdges: command.output.edges.length,
+            addedStrokes: command.output.strokes.length,
+            addedTracks: command.output.tracks.length,
+            warnings,
+          },
+        };
+      } catch (error: unknown) {
+        throw mapError(error, "Canvas generator baking failed.");
+      }
+    },
+    async renderCanvasMotion(request) {
+      if (!readAllowed) {
+        throw denied(request.nodeId, "vault.read");
+      }
+      if (request.format !== "svg" && request.format !== "animated-svg") {
+        const error = new Error(
+          'Canvas motion render format must be "svg" or "animated-svg".',
+        ) as Error & { code: string; nodeId: string };
+        error.code = "INVALID_INPUT";
+        error.nodeId = request.nodeId;
+        throw error;
+      }
+      try {
+        const store = createVaultCanvasAgentStore({
+          manifest,
+          vaultDir: options.vaultDir,
+          env,
+          ...(acl.allowedSourceRefIds !== undefined
+            ? { allowedSourceRefIds: acl.allowedSourceRefIds }
+            : {}),
+        });
+        const resolved = await store.resolveTarget(
+          { canvasPath: request.canvasPath },
+          {},
+        );
+        const result = await exportCanvasDocument(resolved.document, {
+          format: request.format,
+          ...(request.timeMs !== undefined ? { timeMs: request.timeMs } : {}),
+          ...(request.frameRate !== undefined
+            ? { frameRate: request.frameRate }
+            : {}),
+          ...(request.durationMs !== undefined
+            ? { durationMs: request.durationMs }
+            : {}),
+          ...(request.theme !== undefined ? { theme: request.theme } : {}),
+        });
+        return {
+          output: {
+            format: result.format,
+            mimeType: result.mimeType,
+            byteLength: result.byteLength,
+            content: result.content,
+            warnings: [...result.warnings],
+          },
+        };
+      } catch (error: unknown) {
+        const rawCode =
+          typeof error === "object" && error !== null
+            ? (error as { readonly code?: unknown }).code
+            : undefined;
+        let code = "NODE_FAILED";
+        if (rawCode === "NOT_FOUND") {
+          code = "WORKFLOW_NOT_FOUND";
+        } else if (
+          rawCode === "SOURCE_READ_ONLY" ||
+          rawCode === "SYMLINK_ESCAPE"
+        ) {
+          code = "CAPABILITY_DENIED";
+        } else if (
+          rawCode === "PATH_TRAVERSAL" ||
+          rawCode === "INVALID_CANVAS_PATH" ||
+          rawCode === "INVALID_ARGUMENT" ||
+          rawCode === "INVALID_CANVAS" ||
+          rawCode === "UNKNOWN_NODE_TYPE" ||
+          rawCode === "INVALID_NODE_DATA" ||
+          rawCode === "UNSUPPORTED_EXPORT_FORMAT" ||
+          rawCode === "RASTER_UNAVAILABLE" ||
+          rawCode === "EMPTY_CANVAS"
+        ) {
+          code = "INVALID_INPUT";
+        } else if (
+          rawCode === "LIMIT_EXCEEDED" ||
+          rawCode === "FILE_TOO_LARGE" ||
+          rawCode === "EXPORT_TOO_LARGE"
+        ) {
+          code = "LIMIT_EXCEEDED";
+        }
+        const mapped = new Error(
+          error instanceof Error
+            ? error.message
+            : "Canvas motion rendering failed.",
+        ) as Error & { code: string; nodeId: string };
+        mapped.code = code;
+        mapped.nodeId = request.nodeId;
+        throw mapped;
+      }
     },
   };
 }

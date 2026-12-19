@@ -1175,6 +1175,78 @@ function validateCorePackConfig(
       );
       break;
     }
+    case "canvas.generate_nodes": {
+      validateRelativeVaultPathField(
+        config,
+        "canvasPath",
+        configPath,
+        context,
+        true,
+      );
+      const canvasPath = config.canvasPath;
+      if (
+        typeof canvasPath === "string" &&
+        canvasPath.length > 0 &&
+        !canvasPath.toLowerCase().endsWith(".kvcanvas")
+      ) {
+        addIssue(
+          context,
+          `${configPath}.canvasPath`,
+          "INVALID_CONFIG",
+          "must reference a .kvcanvas file.",
+        );
+      }
+      const sourceNodeId = config.sourceNodeId;
+      if (
+        sourceNodeId !== undefined &&
+        (typeof sourceNodeId !== "string" ||
+          !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(sourceNodeId))
+      ) {
+        addIssue(
+          context,
+          `${configPath}.sourceNodeId`,
+          "INVALID_CONFIG",
+          "must be a valid Canvas node identifier.",
+        );
+      }
+      const expectedSha256 = config.expectedSha256;
+      if (
+        expectedSha256 !== undefined &&
+        (typeof expectedSha256 !== "string" ||
+          !/^[0-9a-fA-F]{64}$/.test(expectedSha256))
+      ) {
+        addIssue(
+          context,
+          `${configPath}.expectedSha256`,
+          "INVALID_CONFIG",
+          "must be a 64-character hex SHA-256 digest.",
+        );
+      }
+      break;
+    }
+    case "canvas.render_motion": {
+      validateRelativeVaultPathField(
+        config,
+        "canvasPath",
+        configPath,
+        context,
+        true,
+      );
+      const canvasPath = config.canvasPath;
+      if (
+        typeof canvasPath === "string" &&
+        canvasPath.length > 0 &&
+        !canvasPath.toLowerCase().endsWith(".kvcanvas")
+      ) {
+        addIssue(
+          context,
+          `${configPath}.canvasPath`,
+          "INVALID_CONFIG",
+          "must reference a .kvcanvas file.",
+        );
+      }
+      break;
+    }
     case "llm.complete": {
       for (const forbidden of [
         "apiKey",

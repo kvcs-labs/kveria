@@ -20,8 +20,18 @@ import {
   type ProfileConfig,
   type VaultManifest,
 } from "@kveria/core";
-import { executeCanvasAgentTool } from "@kveria/canvas/core";
-import type { PluginLifecycleManager } from "@kveria/plugin-host";
+import {
+  applyCanvasCommand,
+  executeCanvasAgentTool,
+  exportCanvasDocument,
+  runCanvasGeneratorNode,
+  type CanvasGeneratorData,
+} from "@kveria/canvas/core";
+import {
+  createPluginMotionNodeExecutorBridge,
+  type PluginLifecycleManager,
+  type PluginMotionNodeExecutorBridge,
+} from "@kveria/plugin-host";
 import { grepVaultSources, runKvcsQcceQuery } from "@kveria/retrieval";
 import {
   assertSourceRefWritable,
@@ -43,6 +53,8 @@ import type {
   WorkflowNodeHostApprovalRequest,
   WorkflowNodeHostApprovalResult,
   WorkflowNodeHostCanvasEvidenceRequest,
+  WorkflowNodeHostCanvasGenerateRequest,
+  WorkflowNodeHostCanvasRenderRequest,
   WorkflowNodeHostLlmRequest,
   WorkflowNodeHostSearchRequest,
   WorkflowNodeHostToolRequest,
@@ -76,6 +88,12 @@ export interface AgentWorkflowExecutionHostOptions {
     typeof invokeOpenAiCompatibleChat
   >[0]["hostScopedFetch"];
   readonly pluginManager?: PluginLifecycleManager;
+  /** Optional shared plugin motion node bridge for Canvas generator baking. */
+  readonly pluginMotionBridge?: Pick<PluginMotionNodeExecutorBridge, "execute">;
+  /** Optional callback resolving approved capabilities for plugin motion nodes. */
+  readonly getPluginMotionApprovedCapabilities?: (
+    request: WorkflowNodeHostCanvasGenerateRequest,
+  ) => readonly string[] | undefined;
   readonly callMcpTool?: (request: {
     readonly server?: string;
     readonly tool: string;
@@ -417,6 +435,119 @@ export function createAgentWorkflowExecutionHost(
   const env = options.env ?? process.env;
   const knownSecrets = options.knownSecrets ?? [];
   const redact = (text: string): string => redactTextK10(text, knownSecrets);
+
+  const DIRECT_WORKFLOW_ERROR_CODES: ReadonlySet<string> = new Set([
+    "CAPABILITY_DENIED",
+    "APPROVAL_REQUIRED",
+    "APPROVAL_DENIED",
+    "INVALID_INPUT",
+    "INVALID_OUTPUT",
+    "INVALID_CONFIG",
+    "INVALID_STATE",
+    "LIMIT_EXCEEDED",
+    "UNSAFE_CONTENT",
+    "CONFLICT",
+    "WORKFLOW_NOT_FOUND",
+    "NODE_FAILED",
+    "CANCELLED",
+    "TIMEOUT",
+    "BUDGET_EXCEEDED",
+  ]);
+
+  const mapHostErrorCode = (rawCode: string | undefined): WorkflowErrorCode => {
+    if (rawCode !== undefined && DIRECT_WORKFLOW_ERROR_CODES.has(rawCode)) {
+      return rawCode as WorkflowErrorCode;
+    }
+    switch (rawCode) {
+      case "ABORTED":
+      case "CANCELLED":
+        return "CANCELLED";
+      case "RUNTIME_TIMEOUT":
+      case "TIMEOUT":
+        return "TIMEOUT";
+      case "PATH_TRAVERSAL":
+      case "INVALID_CANVAS_PATH":
+      case "INVALID_ARGUMENT":
+      case "INVALID_CANVAS":
+      case "UNKNOWN_NODE_TYPE":
+      case "INVALID_NODE_DATA":
+      case "INVALID_PORT":
+      case "UNSUPPORTED_TOOL":
+      case "EXPORT_FAILED":
+      case "INVALID_ID":
+      case "INVALID_PLUGIN_CONFIG":
+      case "DUPLICATE_ID":
+      case "MISSING_REFERENCE":
+      case "INVALID_COMMAND":
+      case "INVALID_DOCUMENT":
+      case "UNSUPPORTED_EXPORT_FORMAT":
+      case "RASTER_UNAVAILABLE":
+      case "EMPTY_CANVAS":
+      case "EMPTY_SELECTION":
+      case "INVALID_COLOR":
+        return "INVALID_INPUT";
+      case "SYMLINK_ESCAPE":
+      case "SOURCE_READ_ONLY":
+      case "CAPABILITY_DENIED":
+      case "CAPABILITY_APPROVAL_REQUIRED":
+      case "NETWORK_NOT_ALLOWED":
+      case "PLUGIN_NOT_FOUND":
+      case "HOST_DISPOSED":
+        return "CAPABILITY_DENIED";
+      case "NOT_FOUND":
+        return "WORKFLOW_NOT_FOUND";
+      case "LIMIT_EXCEEDED":
+      case "PAYLOAD_TOO_LARGE":
+      case "FILE_TOO_LARGE":
+      case "EXPORT_TOO_LARGE":
+        return "LIMIT_EXCEEDED";
+      case "UNSAFE_CONTENT":
+      case "PROTOTYPE_POLLUTION":
+        return "UNSAFE_CONTENT";
+      case "CONFLICT":
+        return "CONFLICT";
+      default:
+        return "NODE_FAILED";
+    }
+  };
+
+  const toHostError = (error: unknown, nodeId: string): Error => {
+    const rawCode =
+      typeof error === "object" && error !== null
+        ? (error as { readonly code?: unknown }).code
+        : undefined;
+    const code = mapHostErrorCode(
+      typeof rawCode === "string" ? rawCode : undefined,
+    );
+    if (code === "CANCELLED") {
+      return abortError(nodeId);
+    }
+    const message =
+      error instanceof Error
+        ? error.message
+        : typeof error === "string"
+          ? error
+          : "Canvas workflow host operation failed.";
+    return workflowError(code, redact(message), nodeId);
+  };
+
+  let fallbackPluginMotionBridge:
+    Pick<PluginMotionNodeExecutorBridge, "execute"> | undefined;
+  const getPluginMotionBridge = ():
+    Pick<PluginMotionNodeExecutorBridge, "execute"> | undefined => {
+    if (options.pluginMotionBridge !== undefined) {
+      return options.pluginMotionBridge;
+    }
+    if (options.pluginManager === undefined) {
+      return undefined;
+    }
+    if (fallbackPluginMotionBridge === undefined) {
+      fallbackPluginMotionBridge = createPluginMotionNodeExecutorBridge({
+        manager: options.pluginManager,
+      });
+    }
+    return fallbackPluginMotionBridge;
+  };
 
   const getVault = async (): Promise<ActiveVaultDescriptor> => {
     const vault = await options.getActiveVault();
@@ -1073,6 +1204,249 @@ export function createAgentWorkflowExecutionHost(
           redact(error instanceof Error ? error.message : String(error)),
           request.nodeId,
         );
+      }
+    },
+
+    async generateCanvasNodes(request: WorkflowNodeHostCanvasGenerateRequest) {
+      if (request.signal.aborted) {
+        throw abortError(request.nodeId);
+      }
+      const vault = await getVault();
+      const { vaultBaseDir } = resolveRoots(vault, env);
+      try {
+        const store = createVaultCanvasAgentStore({
+          manifest: vault.manifest,
+          vaultDir: vaultBaseDir,
+          env,
+        });
+        const resolved = await store.resolveTarget(
+          { canvasPath: request.canvasPath },
+          {
+            write: true,
+            ...(request.expectedSha256 !== undefined
+              ? { expectedSha256: request.expectedSha256 }
+              : {}),
+          },
+        );
+        const node = resolved.document.nodes.find(
+          (item) => item.id === request.sourceNodeId,
+        );
+        if (node === undefined) {
+          throw workflowError(
+            "INVALID_INPUT",
+            `Generator node "${request.sourceNodeId}" does not exist in "${request.canvasPath}".`,
+            request.nodeId,
+          );
+        }
+        if (node.type !== "generator") {
+          throw workflowError(
+            "INVALID_INPUT",
+            `Node "${request.sourceNodeId}" is not a built-in generator node.`,
+            request.nodeId,
+          );
+        }
+        const data = node.data as unknown as CanvasGeneratorData;
+        if (data.engine !== "dsl" && data.engine !== "plugin") {
+          throw workflowError(
+            "INVALID_INPUT",
+            `Generator node "${request.sourceNodeId}" has an unsupported engine.`,
+            request.nodeId,
+          );
+        }
+        let pluginOutput: unknown;
+        if (data.engine === "plugin") {
+          if (
+            typeof data.pluginId !== "string" ||
+            typeof data.nodeType !== "string" ||
+            typeof data.typeVersion !== "number" ||
+            !Number.isInteger(data.typeVersion) ||
+            data.typeVersion < 1
+          ) {
+            throw workflowError(
+              "INVALID_INPUT",
+              `Plugin generator node "${request.sourceNodeId}" is missing pluginId, nodeType or typeVersion.`,
+              request.nodeId,
+            );
+          }
+          const bridge = getPluginMotionBridge();
+          if (bridge === undefined) {
+            throw workflowError(
+              "CAPABILITY_DENIED",
+              "Plugin motion host is not configured for workflow runtime.",
+              request.nodeId,
+            );
+          }
+          const timeline = resolved.document.timeline;
+          const fps = timeline?.fps ?? 30;
+          const durationMs = timeline?.durationMs ?? 0;
+          const requestedTime = request.timeMs;
+          const timeMs =
+            typeof requestedTime === "number" && Number.isFinite(requestedTime)
+              ? Math.min(durationMs, Math.max(0, requestedTime))
+              : 0;
+          const frame = Math.floor((timeMs * fps) / 1000 + 1e-9);
+          const rawSeed =
+            typeof data.seed === "number" && Number.isFinite(data.seed)
+              ? data.seed
+              : 1;
+          const seed = Math.max(
+            0,
+            Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(rawSeed)),
+          );
+          const approvedCapabilities =
+            options.getPluginMotionApprovedCapabilities?.(request) ?? [];
+          let response: unknown;
+          try {
+            response = await withAbort(
+              Promise.resolve(
+                bridge.execute({
+                  pluginId: data.pluginId,
+                  nodeType: data.nodeType,
+                  typeVersion: data.typeVersion,
+                  mode: "generator",
+                  nodeId: request.sourceNodeId,
+                  timeMs,
+                  frame,
+                  fps,
+                  durationMs,
+                  seed,
+                  config: data.config ?? {},
+                  signal: request.signal,
+                  vaultId: vault.manifest.id,
+                  sourceRefId: resolved.sourceRefId,
+                  approvedCapabilities,
+                }),
+              ),
+              request.signal,
+              request.nodeId,
+            );
+          } catch (error: unknown) {
+            throw toHostError(error, request.nodeId);
+          }
+          if (request.signal.aborted) {
+            throw abortError(request.nodeId);
+          }
+          const record =
+            typeof response === "object" &&
+            response !== null &&
+            !Array.isArray(response)
+              ? (response as Record<string, unknown>)
+              : {};
+          pluginOutput = record.output;
+        }
+        const run = runCanvasGeneratorNode(
+          resolved.document,
+          request.sourceNodeId,
+          {
+            ...(request.timeMs !== undefined ? { timeMs: request.timeMs } : {}),
+            ...(data.engine === "plugin" ? { pluginOutput } : {}),
+          },
+        );
+        if (
+          !run.ok ||
+          run.command === undefined ||
+          run.command.type !== "generator/bake"
+        ) {
+          const diagnostics = run.execution.diagnostics;
+          const first = diagnostics[0];
+          const code: WorkflowErrorCode = diagnostics.some(
+            (item) => item.code === "LIMIT_EXCEEDED",
+          )
+            ? "LIMIT_EXCEEDED"
+            : first?.code === "PLUGIN_OUTPUT_MISSING"
+              ? "INVALID_OUTPUT"
+              : "INVALID_INPUT";
+          throw workflowError(
+            code,
+            `Canvas generator "${request.sourceNodeId}" failed: ${
+              first !== undefined
+                ? `${first.code}: ${first.message}`
+                : "execution failed"
+            }`,
+            request.nodeId,
+          );
+        }
+        const command = run.command;
+        const nextDocument = applyCanvasCommand(resolved.document, command);
+        const receipt = await store.persist(
+          { ...resolved, document: nextDocument },
+          nextDocument,
+          request.expectedSha256 ?? resolved.sha256,
+        );
+        const warnings: string[] = [];
+        if (
+          request.timeMs !== undefined &&
+          request.timeMs > run.execution.timeMs + 1e-9
+        ) {
+          warnings.push(`Bake time was clamped to ${run.execution.timeMs} ms.`);
+        }
+        return {
+          output: {
+            ok: true,
+            canvasPath: receipt.relativePath,
+            sourceRefId: receipt.sourceRefId,
+            sha256: receipt.sha256,
+            generatorNodeId: request.sourceNodeId,
+            addedNodes: command.output.nodes.length,
+            addedEdges: command.output.edges.length,
+            addedStrokes: command.output.strokes.length,
+            addedTracks: command.output.tracks.length,
+            warnings,
+          },
+        };
+      } catch (error: unknown) {
+        throw toHostError(error, request.nodeId);
+      }
+    },
+
+    async renderCanvasMotion(request: WorkflowNodeHostCanvasRenderRequest) {
+      if (request.signal.aborted) {
+        throw abortError(request.nodeId);
+      }
+      if (request.format !== "svg" && request.format !== "animated-svg") {
+        throw workflowError(
+          "INVALID_INPUT",
+          'Canvas motion render format must be "svg" or "animated-svg".',
+          request.nodeId,
+        );
+      }
+      const vault = await getVault();
+      const { vaultBaseDir } = resolveRoots(vault, env);
+      try {
+        const store = createVaultCanvasAgentStore({
+          manifest: vault.manifest,
+          vaultDir: vaultBaseDir,
+          env,
+        });
+        const resolved = await store.resolveTarget(
+          { canvasPath: request.canvasPath },
+          {},
+        );
+        const result = await exportCanvasDocument(resolved.document, {
+          format: request.format,
+          ...(request.timeMs !== undefined ? { timeMs: request.timeMs } : {}),
+          ...(request.frameRate !== undefined
+            ? { frameRate: request.frameRate }
+            : {}),
+          ...(request.durationMs !== undefined
+            ? { durationMs: request.durationMs }
+            : {}),
+          ...(request.theme !== undefined ? { theme: request.theme } : {}),
+        });
+        if (request.signal.aborted) {
+          throw abortError(request.nodeId);
+        }
+        return {
+          output: {
+            format: result.format,
+            mimeType: result.mimeType,
+            byteLength: result.byteLength,
+            content: result.content,
+            warnings: result.warnings.map((warning) => redact(warning)),
+          },
+        };
+      } catch (error: unknown) {
+        throw toHostError(error, request.nodeId);
       }
     },
 

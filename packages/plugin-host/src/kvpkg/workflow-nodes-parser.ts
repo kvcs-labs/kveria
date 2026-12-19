@@ -39,6 +39,8 @@ const RESERVED_TYPES: ReadonlySet<string> = new Set([
   "vault.read_note",
   "vault.write_note",
   "canvas.add_evidence",
+  "canvas.generate_nodes",
+  "canvas.render_motion",
   "mcp.tool",
   "plugin.tool",
   "data.template",

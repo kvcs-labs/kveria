@@ -62,9 +62,23 @@ config schemas, and bounded executors for:
 - AI/data/integration: `agent.builtin`, `agent.acp`, `llm.complete`
   (credential refs, token/cost caps), `qcce.query`, `vault.search`,
   `vault.read_note`, `vault.write_note` (approval-gated, Vault-relative path
-  confinement), `canvas.add_evidence` (`.kvcanvas` host write), `mcp.tool`,
-  `plugin.tool`, `data.template`, `data.transform`, `data.table`,
-  `export.markdown`, `export.svg` (reusing `@kveria/canvas` exporters).
+  confinement), `canvas.add_evidence` (`.kvcanvas` host write),
+  `canvas.generate_nodes` (`canvas.write`, side-effectful, non-cacheable
+  generator bake into a confined `.kvcanvas` with optional `expectedSha256`
+  conflict check), `canvas.render_motion` (`vault.read`, read-only, cacheable
+  sanitized `svg`/`animated-svg` motion render with `timeMs`/`frameRate`/
+  `durationMs`/`theme`), `mcp.tool`, `plugin.tool`, `data.template`,
+  `data.transform`, `data.table`, `export.markdown`, `export.svg` (reusing
+  `@kveria/canvas` exporters).
+
+`canvas.add_evidence` and `canvas.generate_nodes` are capability-gated
+(`canvas.write`) side-effectful nodes that follow the same workflow-tool
+approval behavior as other side-effectful Canvas writes: direct headless runs
+enforce capabilities and writable SourceRef confinement, while workflow tool
+runs require explicit host approval before execution. `canvas.render_motion`
+never mutates Vault files; raster/video formats are rejected because the
+main-process Canvas2D renderer is unavailable in headless workflow execution,
+and live plugin generators without host outputs fail closed with warnings.
 
 Provider-backed/side-effectful nodes require explicit engine capabilities and an
 injected `WorkflowNodeExecutionHost`; without one they fail closed with
@@ -170,8 +184,14 @@ and `buildWorkflowAgentTools()`:
 - `vault.search` / `qcce.query` / `vault.read_note` / `vault.write_note` reuse
   confined Vault mounts, source writability, KVCS/QCCE retrieval, and
   redaction; `canvas.add_evidence` reuses validated Canvas Agent commands and
-  atomic `expectedSha256` persistence; `mcp.tool` / `plugin.tool` delegate to
-  injected MCP/plugin host boundaries and fail closed when unconfigured.
+  atomic `expectedSha256` persistence; `canvas.generate_nodes` resolves the
+  confined writable `.kvcanvas`, runs DSL generators through `@kveria/canvas`
+  core (or plugin generators through the injected plugin motion bridge) and
+  applies a single `generator/bake` command atomically with conflict detection;
+  `canvas.render_motion` reads a confined `.kvcanvas` (including read-only
+  SourceRefs), validates/migrates it and exports sanitized SVG or animated SVG
+  text with bounded warnings; `mcp.tool` / `plugin.tool` delegate to injected
+  MCP/plugin host boundaries and fail closed when unconfigured.
 
 ## Plugin Workflow Node Packs
 

@@ -463,6 +463,127 @@ describe("Built-in Agent Canvas tool loop", () => {
       error: { code: "SYMLINK_ESCAPE" },
     });
   });
+
+  test("exposes motion read/write tools with persisted timeline and generator bake", async () => {
+    const fixture = createVaultFixture();
+    const motionPath = "boards/motion.kvcanvas";
+    const motionDoc = validateCanvasDocument({
+      ...createEmptyCanvasDocument({ id: "motion-runtime" }),
+      nodes: [
+        createCanvasNode("note", {
+          id: "note-1",
+          title: "Initial",
+          text: "Initial text",
+        }),
+        createCanvasNode("generator", {
+          id: "gen-1",
+          title: "Generator",
+          generator: {
+            title: "Generator",
+            engine: "dsl",
+            mode: "live",
+            seed: 3,
+            program:
+              'emit.node({ id: "a", x: 20, y: 20, width: 120, height: 80, title: "Gen", text: "Generated" });',
+          },
+        }),
+      ],
+    });
+    if (!motionDoc.valid || motionDoc.document === null) {
+      throw new Error(motionDoc.errors.join("; "));
+    }
+    writeFileSync(
+      join(fixture.mainDir, motionPath),
+      serializeCanvasDocument(motionDoc.document),
+      "utf8",
+    );
+    const tools = createCanvasTools(fixture);
+    const timelineTool = tools.find(
+      (tool) => tool.name === "canvas_get_timeline",
+    )!;
+    expect(timelineTool.requiresApproval).toBe(false);
+    expect(timelineTool.capability).toBe("vault:read");
+    const timeline = await timelineTool.execute({
+      sourceRefId: "src-main",
+      canvasPath: motionPath,
+    });
+    expect(timeline).toMatchObject({
+      ok: true,
+      data: {
+        present: false,
+        generatorCount: 1,
+        generators: [{ id: "gen-1", status: "ready", engine: "dsl" }],
+      },
+    });
+
+    const addTool = tools.find((tool) => tool.name === "canvas_add_keyframe")!;
+    expect(addTool.requiresApproval).toBe(true);
+    expect(addTool.capability).toBe("vault:write");
+    const approval = addTool.describeApproval?.(
+      {
+        canvasPath: motionPath,
+        sourceRefId: "src-main",
+        target: { kind: "node", id: "note-1" },
+        property: "opacity",
+        timeMs: 1000,
+        value: 0.5,
+        easing: { type: "easeIn" },
+      },
+      { locale: "en" },
+    );
+    expect(approval?.summary).toContain("Add canvas keyframe");
+    expect(approval?.preview?.updated).toBe(1);
+    const added = await addTool.execute({
+      sourceRefId: "src-main",
+      canvasPath: motionPath,
+      target: { kind: "node", id: "note-1" },
+      property: "opacity",
+      timeMs: 1000,
+      value: 0.5,
+      easing: { type: "easeIn" },
+    });
+    expect(added).toMatchObject({
+      ok: true,
+      undoable: true,
+      data: {
+        persisted: true,
+        trackId: expect.any(String),
+        createdTimeline: true,
+      },
+    });
+    const afterKeyframe = parseCanvasDocument(
+      readFileSync(join(fixture.mainDir, motionPath), "utf8"),
+    );
+    expect(afterKeyframe.document?.timeline?.tracks).toHaveLength(1);
+    expect(afterKeyframe.document?.timeline?.durationMs).toBe(5000);
+
+    const bakeTool = tools.find(
+      (tool) => tool.name === "canvas_bake_generator",
+    )!;
+    expect(bakeTool.requiresApproval).toBe(true);
+    const baked = await bakeTool.execute({
+      sourceRefId: "src-main",
+      canvasPath: motionPath,
+      generatorNodeId: "gen-1",
+      timeMs: 1000,
+    });
+    expect(baked).toMatchObject({
+      ok: true,
+      undoable: true,
+      data: {
+        persisted: true,
+        generatorNodeId: "gen-1",
+        addedNodes: 1,
+        addedTracks: 0,
+      },
+    });
+    const afterBake = parseCanvasDocument(
+      readFileSync(join(fixture.mainDir, motionPath), "utf8"),
+    );
+    expect(
+      afterBake.document?.nodes.some((node) => node.id === "gen-1:a"),
+    ).toBe(true);
+  });
 });
 
 function makeMcpAcl(
@@ -746,5 +867,181 @@ describe("ACP / Kveria Local MCP Canvas parity", () => {
     });
     expect(injection.name).toBe("kveria-local-mcp");
     expect("args" in injection && injection.args).toContain("--read-only");
+  });
+
+  test("Local MCP exposes motion timeline and generator tools with write approval parity", async () => {
+    const fixture = createVaultFixture();
+    const motionPath = "boards/motion-mcp.kvcanvas";
+    const motionDoc = validateCanvasDocument({
+      ...createEmptyCanvasDocument({ id: "motion-mcp" }),
+      nodes: [
+        createCanvasNode("note", {
+          id: "note-1",
+          title: "Initial",
+          text: "Initial text",
+        }),
+        createCanvasNode("generator", {
+          id: "gen-1",
+          title: "Generator",
+          generator: {
+            title: "Generator",
+            engine: "dsl",
+            mode: "live",
+            seed: 2,
+            program:
+              'emit.node({ id: "a", x: 30, y: 40, width: 120, height: 80, title: "Gen", text: "MCP Generated" });',
+          },
+        }),
+      ],
+    });
+    if (!motionDoc.valid || motionDoc.document === null) {
+      throw new Error(motionDoc.errors.join("; "));
+    }
+    writeFileSync(
+      join(fixture.mainDir, motionPath),
+      serializeCanvasDocument(motionDoc.document),
+      "utf8",
+    );
+    const database = await openVaultDatabase({ filename: ":memory:" });
+    const ledger = await openKvcsVaultLedger({
+      repoId: fixture.manifest.id,
+      database,
+    });
+    const approvals: Array<{ toolName: string; summary?: string }> = [];
+    const mcp = createKveriaMcpServer({
+      manifest: fixture.manifest,
+      vaultDir: fixture.rootDir,
+      database,
+      ledger,
+      acl: makeMcpAcl(fixture),
+      env: fixture.env,
+      onCanvasWriteApproval: (request) => {
+        approvals.push({
+          toolName: request.toolName,
+          ...(request.summary !== undefined
+            ? { summary: request.summary }
+            : {}),
+        });
+        return true;
+      },
+    });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    const client = new Client({
+      name: "canvas-mcp-motion",
+      version: "0.0.1",
+    });
+    try {
+      await Promise.all([mcp.server.connect(st), client.connect(ct)]);
+      const listed = await client.listTools();
+      const byName = new Map(listed.tools.map((tool) => [tool.name, tool]));
+      expect(byName.get("canvas_get_timeline")?.annotations?.readOnlyHint).toBe(
+        true,
+      );
+      expect(byName.get("canvas_add_keyframe")?.annotations?.readOnlyHint).toBe(
+        false,
+      );
+      expect(
+        byName.get("canvas_bake_generator")?.annotations?.readOnlyHint,
+      ).toBe(false);
+      expect(
+        byName.get("canvas_bake_generator")?.annotations?.idempotentHint,
+      ).toBe(true);
+
+      const timelineRes = await client.callTool({
+        name: "canvas_get_timeline",
+        arguments: { sourceRefId: "src-main", canvasPath: motionPath },
+      });
+      expect(timelineRes.isError).toBeUndefined();
+      const timelinePayload = parseMcpToolJson<{
+        readonly ok: boolean;
+        readonly data: {
+          readonly present: boolean;
+          readonly generatorCount: number;
+          readonly generators: Array<{ readonly id: string }>;
+        };
+      }>(timelineRes);
+      expect(timelinePayload.ok).toBe(true);
+      expect(timelinePayload.data.present).toBe(false);
+      expect(timelinePayload.data.generatorCount).toBe(1);
+      expect(timelinePayload.data.generators[0]?.id).toBe("gen-1");
+
+      const addRes = await client.callTool({
+        name: "canvas_add_keyframe",
+        arguments: {
+          sourceRefId: "src-main",
+          canvasPath: motionPath,
+          target: { kind: "node", id: "note-1" },
+          property: "opacity",
+          timeMs: 1200,
+          value: 0.25,
+          easing: { type: "easeOut" },
+        },
+      });
+      expect(addRes.isError).toBeUndefined();
+      const addPayload = parseMcpToolJson<{
+        readonly ok: boolean;
+        readonly undoable: boolean;
+        readonly data: {
+          readonly persisted: boolean;
+          readonly keyframeId: string;
+          readonly createdTimeline: boolean;
+        };
+      }>(addRes);
+      expect(addPayload.ok).toBe(true);
+      expect(addPayload.undoable).toBe(true);
+      expect(addPayload.data.persisted).toBe(true);
+      expect(addPayload.data.createdTimeline).toBe(true);
+
+      const bakeRes = await client.callTool({
+        name: "canvas_bake_generator",
+        arguments: {
+          sourceRefId: "src-main",
+          canvasPath: motionPath,
+          generatorNodeId: "gen-1",
+          timeMs: 600,
+        },
+      });
+      expect(bakeRes.isError).toBeUndefined();
+      const bakePayload = parseMcpToolJson<{
+        readonly ok: boolean;
+        readonly undoable: boolean;
+        readonly data: {
+          readonly persisted: boolean;
+          readonly generatorNodeId: string;
+          readonly addedNodes: number;
+        };
+      }>(bakeRes);
+      expect(bakePayload.ok).toBe(true);
+      expect(bakePayload.undoable).toBe(true);
+      expect(bakePayload.data.persisted).toBe(true);
+      expect(bakePayload.data.generatorNodeId).toBe("gen-1");
+      expect(bakePayload.data.addedNodes).toBe(1);
+
+      const persisted = parseCanvasDocument(
+        readFileSync(join(fixture.mainDir, motionPath), "utf8"),
+      );
+      expect(persisted.document?.timeline?.tracks).toHaveLength(1);
+      expect(
+        persisted.document?.timeline?.tracks[0]?.keyframes[0],
+      ).toMatchObject({
+        timeMs: 1200,
+        value: 0.25,
+        easing: { type: "easeOut" },
+      });
+      expect(
+        persisted.document?.nodes.some((node) => node.id === "gen-1:a"),
+      ).toBe(true);
+      expect(approvals.map((item) => item.toolName)).toEqual([
+        "canvas_add_keyframe",
+        "canvas_bake_generator",
+      ]);
+      expect(approvals[0]?.summary).toContain("Add canvas keyframe");
+      expect(approvals[1]?.summary).toContain("Bake canvas generator");
+    } finally {
+      await client.close();
+      await mcp.close();
+      ledger.close();
+      database.close();
+    }
   });
 });

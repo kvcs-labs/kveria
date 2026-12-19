@@ -323,14 +323,24 @@ MCP for external ACP agents.
   `canvas_get_summary`, `canvas_list_nodes` (bounded pagination,
   type/layer/search filters), `canvas_get_selection` (explicit host-supplied
   selection context only; never DOM/host state), `canvas_get_node_details`,
-  `canvas_find_path`.
+  `canvas_find_path`, `canvas_get_timeline` (bounded fps/duration/loop/markers,
+  bounded track/keyframe previews, generator node metadata with DSL parse
+  diagnostics and plugin descriptors; never returns full generator programs).
 - **Write (`vault:write` + inline approval)**: `canvas_add_nodes`,
   `canvas_update_node`, `canvas_add_edges`, `canvas_remove_nodes`,
   `canvas_remove_edges`, `canvas_group_nodes`, `canvas_auto_layout`,
   `canvas_from_evidence`, `canvas_export`, `canvas_annotate`
-  (`highlight|circle|arrow|underline|box` targeting node/edge/region) and
+  (`highlight|circle|arrow|underline|box` targeting node/edge/region),
   bounded `canvas_add_strokes` (max 16 strokes, 512 points/stroke, 2048 total
-  points, allowlisted colors/widths/opacity).
+  points, allowlisted colors/widths/opacity), `canvas_add_keyframe` (validated
+  target/property/time/value/easing through core timeline helpers; creates a
+  deterministic 30fps timeline with `durationMs = max(5000, ceil(timeMs))` when
+  absent, rejects times outside an existing timeline duration, and applies a
+  single undoable `timeline/replace` command) and `canvas_bake_generator`
+  (deterministic DSL generator execution returning a single `generator/bake`
+  command; plugin generator engines fail closed with `CAPABILITY_DENIED` in
+  the core Agent tool path because host plugin bridges are not accessible from
+  core tools).
 - Every tool validates strict JSON arguments (64 KiB, depth/entry caps, no
   prototype-pollution keys), finite coordinates, registered node types and
   data fields, port compatibility, safe Vault-relative resource/ref paths
@@ -338,9 +348,12 @@ MCP for external ACP agents.
   payloads, arbitrary HTML/JS and `javascript:` URLs), and returns structured
   error codes plus bounded EN/zh-CN localized approval summaries and
   preview/diff counts.
-- Writes compile to a single undoable `batch` command through
-  `CanvasCommandHistory` and return changed node/edge/stroke IDs, undo command
-  IDs, SHA-256 metadata, warnings and preview counts. The shared Vault store
+- Writes compile to a single undoable `batch` or command (including
+  `timeline/replace` and `generator/bake`) through `CanvasCommandHistory` and
+  return changed node/edge/stroke IDs, undo command IDs, SHA-256 metadata,
+  warnings and preview counts. Top-level timeline-only updates are reported as
+  undoable updates even when the structural node/edge diff is empty. The shared
+  Vault store
   (`createVaultCanvasAgentStore` in `@kveria/storage`) enforces SourceRef
   confinement, symlink/traversal rejection, read-only source refusal, atomic
   writes, and optimistic `expectedSha256` conflict handling.

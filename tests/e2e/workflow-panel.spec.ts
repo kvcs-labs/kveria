@@ -1147,6 +1147,39 @@ async function connectHandles(
 test.describe("React Flow Workflow Authoring E2E", () => {
   test.setTimeout(180_000);
 
+  test("exposes Canvas motion generation and rendering nodes in the workflow palette", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installWorkflowBridge(page, { locale: "en", theme: "light" });
+    await page.goto("/");
+    await expect(
+      page.getByTestId("kveria-explorer-vault-switcher"),
+    ).toContainText("Workflow Vault");
+    await page.getByTestId("kveria-toggle-sidebar").click();
+    await page.getByTestId("kveria-ribbon-workflow").click();
+    const panel = page.getByTestId("kveria-workflow-panel");
+    await expect(panel).toBeVisible();
+    const generateButton = panel.getByTestId(
+      "kveria-workflow-palette-canvas.generate_nodes",
+    );
+    const renderButton = panel.getByTestId(
+      "kveria-workflow-palette-canvas.render_motion",
+    );
+    await expect(generateButton).toBeVisible();
+    await expect(renderButton).toBeVisible();
+    await generateButton.click();
+    await expect(
+      page.getByTestId("kveria-workflow-node-canvas-generate-nodes-1"),
+    ).toBeVisible();
+    await renderButton.click();
+    await expect(
+      page.getByTestId("kveria-workflow-node-canvas-render-motion-1"),
+    ).toBeVisible();
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
+
   test("creates, edits, saves, reopens .kvflow, connects typed ports, runs, inspects traces, cancels/retries, imports DSL, and loads templates with zero CSP/console errors", async ({
     page,
   }) => {

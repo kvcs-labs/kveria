@@ -12,7 +12,9 @@ import { join } from "node:path";
 import type { EnvMap, ProfileConfig, VaultManifest } from "@kveria/core";
 import {
   createCanvasNode,
+  createCanvasTimeline,
   createEmptyCanvasDocument,
+  parseCanvasDocument,
   serializeCanvasDocument,
   validateCanvasDocument,
 } from "@kveria/canvas/core";
@@ -111,6 +113,108 @@ function makeFixture() {
     serializeCanvasDocument(canvasValidated.document),
     "utf8",
   );
+
+  const generatorProgram = `
+    emit.node({ id: "a", x: 100, y: 120, width: 120, height: 80, title: "A", text: "gen" });
+    emit.track({
+      id: "t",
+      targetKind: "node",
+      target: "a",
+      property: "opacity",
+      keyframes: [
+        { timeMs: 0, value: 0 },
+        { timeMs: 1000, value: 1 }
+      ]
+    });
+  `;
+  const motionBase = createEmptyCanvasDocument({
+    id: "motion-canvas",
+    title: "Motion Board",
+  });
+  const motionValidated = validateCanvasDocument({
+    ...motionBase,
+    nodes: [
+      createCanvasNode("note", {
+        id: "note-1",
+        position: { x: 20, y: 20 },
+        title: "Animated Note",
+        text: "Hello motion",
+      }),
+      createCanvasNode("generator", {
+        id: "gen-1",
+        title: "DSL Generator",
+        generator: {
+          title: "DSL Generator",
+          engine: "dsl",
+          mode: "live",
+          seed: 7,
+          program: generatorProgram,
+        },
+      }),
+    ],
+    timeline: createCanvasTimeline({
+      fps: 30,
+      durationMs: 2000,
+      loop: false,
+      tracks: [
+        {
+          id: "note-opacity",
+          target: { kind: "node", id: "note-1" },
+          property: "opacity",
+          keyframes: [
+            { id: "kf-0", timeMs: 0, value: 0 },
+            { id: "kf-1", timeMs: 1000, value: 1 },
+          ],
+        },
+      ],
+    }),
+  });
+  if (!motionValidated.valid || motionValidated.document === null) {
+    throw new Error("motion canvas fixture invalid");
+  }
+  writeFileSync(
+    join(notesDir, "motion.kvcanvas"),
+    serializeCanvasDocument(motionValidated.document),
+    "utf8",
+  );
+
+  const pluginBase = createEmptyCanvasDocument({
+    id: "plugin-motion-canvas",
+    title: "Plugin Motion Board",
+  });
+  const pluginValidated = validateCanvasDocument({
+    ...pluginBase,
+    nodes: [
+      createCanvasNode("generator", {
+        id: "gen-plugin",
+        title: "Plugin Generator",
+        generator: {
+          title: "Plugin Generator",
+          engine: "plugin",
+          mode: "live",
+          seed: 3,
+          pluginId: "org.kveria.motion",
+          nodeType: "org.kveria.motion.particles",
+          typeVersion: 1,
+          config: { count: 2 },
+        },
+      }),
+    ],
+    timeline: createCanvasTimeline({
+      fps: 10,
+      durationMs: 1000,
+      loop: false,
+      tracks: [],
+    }),
+  });
+  if (!pluginValidated.valid || pluginValidated.document === null) {
+    throw new Error("plugin motion canvas fixture invalid");
+  }
+  writeFileSync(
+    join(notesDir, "plugin-motion.kvcanvas"),
+    serializeCanvasDocument(pluginValidated.document),
+    "utf8",
+  );
   const manifest: VaultManifest = {
     schemaVersion: 1,
     id: "host-vault",
@@ -130,7 +234,14 @@ function makeFixture() {
   };
   const manifestPath = join(root, "host-vault.vault.jsonc");
   writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
-  return { root, notesDir, env: makeEnv(root), manifest, manifestPath };
+  return {
+    root,
+    notesDir,
+    env: makeEnv(root),
+    manifest,
+    manifestPath,
+    generatorProgram,
+  };
 }
 
 const baseRequest = {
@@ -462,5 +573,304 @@ describe("live workflow node execution host adapter", () => {
       host.requestApproval?.({ ...baseRequest, prompt: "Approve?" }),
     ).rejects.toMatchObject({ code: "CAPABILITY_DENIED" });
     expect(existsSync(join(fixture.notesDir, "nothing"))).toBe(false);
+  });
+
+  test("bakes Canvas DSL generators and renders motion atomically with confinement and conflict checks", async () => {
+    const fixture = makeFixture();
+    const host = createAgentWorkflowExecutionHost({
+      env: fixture.env,
+      getActiveVault: () => ({
+        manifest: fixture.manifest,
+        manifestPath: fixture.manifestPath,
+      }),
+      getActiveProfile: () => makeProfile(false),
+      pluginManager: {
+        async invokePluginTool() {
+          return {};
+        },
+      } as unknown as PluginLifecycleManager,
+    });
+    const baked = await host.generateCanvasNodes?.({
+      ...baseRequest,
+      canvasPath: "motion.kvcanvas",
+      sourceNodeId: "gen-1",
+      timeMs: 500,
+    });
+    expect(baked?.output).toMatchObject({
+      ok: true,
+      canvasPath: "motion.kvcanvas",
+      sourceRefId: "notes",
+      generatorNodeId: "gen-1",
+      addedNodes: 1,
+      addedEdges: 0,
+      addedStrokes: 0,
+      addedTracks: 1,
+      warnings: [],
+    });
+    const bakedSha = (baked?.output as { sha256: string }).sha256;
+    expect(bakedSha).toMatch(/^[0-9a-f]{64}$/);
+    const persisted = parseCanvasDocument(
+      readFileSync(join(fixture.notesDir, "motion.kvcanvas"), "utf8"),
+    );
+    expect(
+      persisted.document?.nodes.some((node) => node.id === "gen-1:a"),
+    ).toBe(true);
+    expect(persisted.document?.timeline?.tracks.length).toBe(2);
+    const generatedNode = persisted.document?.nodes.find(
+      (node) => node.id === "gen-1:a",
+    );
+    expect(generatedNode?.extensions?.["kveria.generated"]).toMatchObject({
+      generatorNodeId: "gen-1",
+      engine: "dsl",
+      mode: "bake",
+      seed: 7,
+      timeMs: 500,
+    });
+
+    const beforeConflict = readFileSync(
+      join(fixture.notesDir, "motion.kvcanvas"),
+      "utf8",
+    );
+    await expect(
+      host.generateCanvasNodes?.({
+        ...baseRequest,
+        canvasPath: "motion.kvcanvas",
+        sourceNodeId: "gen-1",
+        expectedSha256: "0".repeat(64),
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(
+      readFileSync(join(fixture.notesDir, "motion.kvcanvas"), "utf8"),
+    ).toBe(beforeConflict);
+
+    await expect(
+      host.generateCanvasNodes?.({
+        ...baseRequest,
+        canvasPath: "motion.kvcanvas",
+        sourceNodeId: "note-1",
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(
+      host.generateCanvasNodes?.({
+        ...baseRequest,
+        canvasPath: "motion.kvcanvas",
+        sourceNodeId: "missing-node",
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(
+      host.generateCanvasNodes?.({
+        ...baseRequest,
+        canvasPath: "missing.kvcanvas",
+        sourceNodeId: "gen-1",
+      }),
+    ).rejects.toMatchObject({ code: "WORKFLOW_NOT_FOUND" });
+    const clampedWarnings = await host.generateCanvasNodes?.({
+      ...baseRequest,
+      canvasPath: "motion.kvcanvas",
+      sourceNodeId: "gen-1",
+      timeMs: 10_000,
+    });
+    expect(
+      (clampedWarnings?.output as { warnings: string[] }).warnings[0],
+    ).toContain("clamped");
+
+    const rendered = await host.renderCanvasMotion?.({
+      ...baseRequest,
+      canvasPath: "motion.kvcanvas",
+      format: "svg",
+      timeMs: 500,
+      theme: "dark",
+    });
+    expect(rendered?.output).toMatchObject({
+      format: "svg",
+      mimeType: "image/svg+xml",
+    });
+    const renderedOutput = rendered?.output as {
+      content: string;
+      byteLength: number;
+    };
+    expect(renderedOutput.content).toContain("<svg");
+    expect(renderedOutput.byteLength).toBeGreaterThan(0);
+
+    const animated = await host.renderCanvasMotion?.({
+      ...baseRequest,
+      canvasPath: "motion.kvcanvas",
+      format: "animated-svg",
+      frameRate: 5,
+      durationMs: 400,
+      theme: "light",
+    });
+    expect(animated?.output).toMatchObject({
+      format: "animated-svg",
+      mimeType: "image/svg+xml",
+    });
+    expect((animated?.output as { content: string }).content).toContain(
+      'data-export-animated="true"',
+    );
+
+    await expect(
+      host.renderCanvasMotion?.({
+        ...baseRequest,
+        canvasPath: "motion.kvcanvas",
+        format: "video" as never,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(
+      host.renderCanvasMotion?.({
+        ...baseRequest,
+        canvasPath: "../escape.kvcanvas",
+        format: "svg",
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+
+    const readOnlyManifest: VaultManifest = {
+      ...fixture.manifest,
+      sources: fixture.manifest.sources.map((source) => ({
+        ...source,
+        access: "read-only" as const,
+      })),
+    };
+    const readOnlyHost = createAgentWorkflowExecutionHost({
+      env: fixture.env,
+      getActiveVault: () => ({
+        manifest: readOnlyManifest,
+        manifestPath: fixture.manifestPath,
+      }),
+    });
+    await expect(
+      readOnlyHost.generateCanvasNodes?.({
+        ...baseRequest,
+        canvasPath: "motion.kvcanvas",
+        sourceNodeId: "gen-1",
+      }),
+    ).rejects.toMatchObject({ code: "CAPABILITY_DENIED" });
+    const readOnlyRender = await readOnlyHost.renderCanvasMotion?.({
+      ...baseRequest,
+      canvasPath: "motion.kvcanvas",
+      format: "svg",
+    });
+    expect(readOnlyRender?.output).toMatchObject({
+      format: "svg",
+      mimeType: "image/svg+xml",
+    });
+  });
+
+  test("bakes plugin Canvas generators through the injected motion bridge and fails closed otherwise", async () => {
+    const fixture = makeFixture();
+    const calls: Array<Record<string, unknown>> = [];
+    const noBridgeHost = createAgentWorkflowExecutionHost({
+      env: fixture.env,
+      getActiveVault: () => ({
+        manifest: fixture.manifest,
+        manifestPath: fixture.manifestPath,
+      }),
+    });
+    const liveRender = await noBridgeHost.renderCanvasMotion?.({
+      ...baseRequest,
+      canvasPath: "plugin-motion.kvcanvas",
+      format: "svg",
+    });
+    expect(
+      (liveRender?.output as { warnings: string[] }).warnings.some((warning) =>
+        warning.includes("plugin output"),
+      ),
+    ).toBe(true);
+    await expect(
+      noBridgeHost.generateCanvasNodes?.({
+        ...baseRequest,
+        canvasPath: "plugin-motion.kvcanvas",
+        sourceNodeId: "gen-plugin",
+      }),
+    ).rejects.toMatchObject({ code: "CAPABILITY_DENIED" });
+    const pluginOutput = {
+      output: {
+        nodes: [
+          {
+            id: "pn",
+            x: 500,
+            y: 200,
+            width: 60,
+            height: 60,
+            title: "Plugin Node",
+            text: "from plugin",
+          },
+        ],
+        edges: [],
+        strokes: [],
+        tracks: [],
+      },
+    };
+    const host = createAgentWorkflowExecutionHost({
+      env: fixture.env,
+      getActiveVault: () => ({
+        manifest: fixture.manifest,
+        manifestPath: fixture.manifestPath,
+      }),
+      pluginMotionBridge: {
+        async execute(request) {
+          calls.push(request as unknown as Record<string, unknown>);
+          return pluginOutput as never;
+        },
+      },
+      getPluginMotionApprovedCapabilities: () => ["vault:read"],
+    });
+    const result = await host.generateCanvasNodes?.({
+      ...baseRequest,
+      canvasPath: "plugin-motion.kvcanvas",
+      sourceNodeId: "gen-plugin",
+      timeMs: 500,
+    });
+    expect(result?.output).toMatchObject({
+      ok: true,
+      canvasPath: "plugin-motion.kvcanvas",
+      generatorNodeId: "gen-plugin",
+      addedNodes: 1,
+      addedEdges: 0,
+      addedStrokes: 0,
+      addedTracks: 0,
+      warnings: [],
+    });
+    expect(calls[0]).toMatchObject({
+      pluginId: "org.kveria.motion",
+      nodeType: "org.kveria.motion.particles",
+      typeVersion: 1,
+      mode: "generator",
+      nodeId: "gen-plugin",
+      timeMs: 500,
+      frame: 5,
+      fps: 10,
+      durationMs: 1000,
+      seed: 3,
+      sourceRefId: "notes",
+      approvedCapabilities: ["vault:read"],
+    });
+    const persisted = parseCanvasDocument(
+      readFileSync(join(fixture.notesDir, "plugin-motion.kvcanvas"), "utf8"),
+    );
+    expect(
+      persisted.document?.nodes.some((node) => node.id === "gen-plugin:pn"),
+    ).toBe(true);
+
+    const failingHost = createAgentWorkflowExecutionHost({
+      env: fixture.env,
+      getActiveVault: () => ({
+        manifest: fixture.manifest,
+        manifestPath: fixture.manifestPath,
+      }),
+      pluginMotionBridge: {
+        async execute() {
+          throw Object.assign(new Error("Plugin capability denied."), {
+            code: "CAPABILITY_APPROVAL_REQUIRED",
+          });
+        },
+      },
+    });
+    await expect(
+      failingHost.generateCanvasNodes?.({
+        ...baseRequest,
+        canvasPath: "plugin-motion.kvcanvas",
+        sourceNodeId: "gen-plugin",
+      }),
+    ).rejects.toMatchObject({ code: "CAPABILITY_DENIED" });
   });
 });

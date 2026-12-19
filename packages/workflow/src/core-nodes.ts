@@ -1,4 +1,6 @@
 import {
+  CANVAS_EXPORT_LIMITS,
+  CANVAS_MOTION_LIMITS,
   CanvasDocumentError,
   getDefaultCanvasNodeRegistry,
   normalizeCanvasExportOptions,
@@ -8,7 +10,7 @@ import {
   type CanvasExportAdapterContext,
   type CanvasDocument,
 } from "@kveria/canvas/core";
-import { WorkflowError } from "./errors.ts";
+import { WorkflowError, type WorkflowErrorCode } from "./errors.ts";
 import { isPlainWorkflowRecord, workflowJsonEquals } from "./json.ts";
 import { WORKFLOW_LIMITS } from "./limits.ts";
 import type {
@@ -353,6 +355,24 @@ function getHostMethod<
   >;
 }
 
+const PRESERVED_HOST_ERROR_CODES: ReadonlySet<WorkflowErrorCode> = new Set([
+  "CAPABILITY_DENIED",
+  "APPROVAL_REQUIRED",
+  "APPROVAL_DENIED",
+  "INVALID_INPUT",
+  "INVALID_OUTPUT",
+  "INVALID_CONFIG",
+  "INVALID_STATE",
+  "LIMIT_EXCEEDED",
+  "UNSAFE_CONTENT",
+  "CONFLICT",
+  "WORKFLOW_NOT_FOUND",
+  "NODE_FAILED",
+  "CANCELLED",
+  "TIMEOUT",
+  "BUDGET_EXCEEDED",
+]);
+
 function normalizeHostResult(
   result: WorkflowNodeHostResult,
   nodeId: string,
@@ -370,6 +390,31 @@ function normalizeHostResult(
     maxBytes: WORKFLOW_LIMITS.maxArtifactBytes,
   });
   return result;
+}
+
+function normalizeHostFailure(error: unknown, nodeId: string): WorkflowError {
+  if (error instanceof WorkflowError) {
+    return error;
+  }
+  const rawCode =
+    typeof error === "object" && error !== null
+      ? (error as { readonly code?: unknown }).code
+      : undefined;
+  const code: WorkflowErrorCode =
+    typeof rawCode === "string" &&
+    PRESERVED_HOST_ERROR_CODES.has(rawCode as WorkflowErrorCode)
+      ? (rawCode as WorkflowErrorCode)
+      : "NODE_FAILED";
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : "Host adapter failed.";
+  return new WorkflowError(code, message, [], {
+    nodeId,
+    retryable: false,
+  });
 }
 
 /** Checks whether a Vault-relative path is confined and free of traversal. */
@@ -1226,6 +1271,147 @@ const executeCanvasEvidence: WorkflowNodeExecutor = async (context) => {
   return { outputs: { out: normalized.output } };
 };
 
+const executeCanvasGenerateNodes: WorkflowNodeExecutor = async (context) => {
+  const canvasPath = requireVaultPath(
+    context.config,
+    "canvasPath",
+    context.nodeId,
+  );
+  if (!canvasPath.toLowerCase().endsWith(".kvcanvas")) {
+    throw validationError(
+      "canvasPath must reference a .kvcanvas file.",
+      context.nodeId,
+    );
+  }
+  const sourceNodeId = requireStringConfig(
+    context.config,
+    "sourceNodeId",
+    context.nodeId,
+  );
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(sourceNodeId)) {
+    throw validationError(
+      "sourceNodeId must be a valid Canvas node identifier.",
+      context.nodeId,
+    );
+  }
+  const timeMs = getNumberConfig(context.config, "timeMs", context.nodeId, {
+    min: 0,
+    max: CANVAS_MOTION_LIMITS.maxDurationMs,
+  });
+  const expectedSha256 = getStringConfig(
+    context.config,
+    "expectedSha256",
+    context.nodeId,
+  );
+  if (
+    expectedSha256 !== undefined &&
+    !/^[0-9a-fA-F]{64}$/.test(expectedSha256)
+  ) {
+    throw validationError(
+      "expectedSha256 must be a 64-character hex SHA-256 digest.",
+      context.nodeId,
+    );
+  }
+  const generateCanvasNodes = getHostMethod(context, "generateCanvasNodes");
+  let result: WorkflowNodeHostResult;
+  try {
+    result = await generateCanvasNodes({
+      runId: context.runId,
+      nodeId: context.nodeId,
+      config: context.config,
+      inputs: context.inputs,
+      variables: context.variables,
+      signal: context.signal,
+      canvasPath,
+      sourceNodeId,
+      ...(timeMs !== undefined ? { timeMs } : {}),
+      ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
+    });
+  } catch (error: unknown) {
+    throw normalizeHostFailure(error, context.nodeId);
+  }
+  const normalized = normalizeHostResult(result, context.nodeId);
+  return { outputs: { out: normalized.output } };
+};
+
+const executeCanvasRenderMotion: WorkflowNodeExecutor = async (context) => {
+  const canvasPath = requireVaultPath(
+    context.config,
+    "canvasPath",
+    context.nodeId,
+  );
+  if (!canvasPath.toLowerCase().endsWith(".kvcanvas")) {
+    throw validationError(
+      "canvasPath must reference a .kvcanvas file.",
+      context.nodeId,
+    );
+  }
+  const format = requireStringConfig(context.config, "format", context.nodeId);
+  if (format !== "svg" && format !== "animated-svg") {
+    throw validationError(
+      'format must be "svg" or "animated-svg"; raster and video formats require the main-process Canvas2D renderer and are unavailable in workflow rendering.',
+      context.nodeId,
+    );
+  }
+  const timeMs = getNumberConfig(context.config, "timeMs", context.nodeId, {
+    min: 0,
+    max: CANVAS_MOTION_LIMITS.maxDurationMs,
+  });
+  const frameRate = getNumberConfig(
+    context.config,
+    "frameRate",
+    context.nodeId,
+    {
+      integer: true,
+      min: 1,
+      max: CANVAS_EXPORT_LIMITS.maxVideoFps,
+    },
+  );
+  const durationMs = getNumberConfig(
+    context.config,
+    "durationMs",
+    context.nodeId,
+    {
+      min: 1,
+      max: CANVAS_EXPORT_LIMITS.maxVideoDurationMs,
+    },
+  );
+  const theme = getStringConfig(context.config, "theme", context.nodeId);
+  if (
+    theme !== undefined &&
+    theme !== "light" &&
+    theme !== "dark" &&
+    theme !== "auto"
+  ) {
+    throw validationError(
+      'theme must be "light", "dark" or "auto".',
+      context.nodeId,
+    );
+  }
+  const renderCanvasMotion = getHostMethod(context, "renderCanvasMotion");
+  let result: WorkflowNodeHostResult;
+  try {
+    result = await renderCanvasMotion({
+      runId: context.runId,
+      nodeId: context.nodeId,
+      config: context.config,
+      inputs: context.inputs,
+      variables: context.variables,
+      signal: context.signal,
+      canvasPath,
+      format,
+      ...(timeMs !== undefined ? { timeMs } : {}),
+      ...(frameRate !== undefined ? { frameRate } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      ...(theme !== undefined ? { theme } : {}),
+    });
+  } catch (error: unknown) {
+    throw normalizeHostFailure(error, context.nodeId);
+  }
+  const normalized = normalizeHostResult(result, context.nodeId);
+  return { outputs: { out: normalized.output } };
+};
+
 const executeTool: WorkflowNodeExecutor = async (context) => {
   const tool = requireStringConfig(context.config, "tool", context.nodeId);
   const rawArgs =
@@ -1962,6 +2148,94 @@ export const CORE_WORKFLOW_NODE_TYPES: readonly WorkflowNodeTypeRegistration[] =
       cacheable: false,
       sideEffectful: true,
       requiredCapabilities: ["canvas.write"],
+    },
+    {
+      type: "canvas.generate_nodes",
+      typeVersion: 1,
+      label: "Generate Canvas Nodes",
+      description:
+        "Bakes a Canvas generator node's output into a .kvcanvas file.",
+      category: "canvas",
+      icon: "palette",
+      ports: [inputPort("in", "any"), ANY_OUT],
+      configSchema: schema(
+        field("canvasPath", "string", "Canvas path", "画布路径", {
+          required: true,
+          placeholder: "boards/animation.kvcanvas",
+        }),
+        field("sourceNodeId", "string", "Generator node id", "生成器节点 ID", {
+          required: true,
+          placeholder: "gen-1",
+        }),
+        field("timeMs", "number", "Bake time (ms)", "烘焙时间（毫秒）", {
+          defaultValue: 0,
+          min: 0,
+          max: CANVAS_MOTION_LIMITS.maxDurationMs,
+        }),
+        field("expectedSha256", "string", "Expected SHA-256", "预期 SHA-256", {
+          description:
+            "Optional optimistic concurrency digest of the target canvas.",
+          descriptionZhCn: "可选的目标画布乐观并发摘要。",
+          placeholder: "64-character hex digest",
+        }),
+      ),
+      execute: executeCanvasGenerateNodes,
+      cacheable: false,
+      sideEffectful: true,
+      requiredCapabilities: ["canvas.write"],
+    },
+    {
+      type: "canvas.render_motion",
+      typeVersion: 1,
+      label: "Render Canvas Motion",
+      description:
+        "Renders a .kvcanvas motion timeline as sanitized SVG or animated SVG.",
+      category: "canvas",
+      icon: "image",
+      ports: [inputPort("in", "any"), ANY_OUT],
+      configSchema: schema(
+        field("canvasPath", "string", "Canvas path", "画布路径", {
+          required: true,
+          placeholder: "boards/animation.kvcanvas",
+        }),
+        field("format", "select", "Format", "格式", {
+          required: true,
+          defaultValue: "svg",
+          options: [
+            { value: "svg", label: "SVG", labelZhCn: "SVG" },
+            {
+              value: "animated-svg",
+              label: "Animated SVG",
+              labelZhCn: "动画 SVG",
+            },
+          ],
+        }),
+        field("timeMs", "number", "Time (ms)", "时间（毫秒）", {
+          defaultValue: 0,
+          min: 0,
+          max: CANVAS_MOTION_LIMITS.maxDurationMs,
+        }),
+        field("frameRate", "integer", "Frame rate (fps)", "帧率（FPS）", {
+          min: 1,
+          max: CANVAS_EXPORT_LIMITS.maxVideoFps,
+        }),
+        field("durationMs", "number", "Duration (ms)", "时长（毫秒）", {
+          min: 1,
+          max: CANVAS_EXPORT_LIMITS.maxVideoDurationMs,
+        }),
+        field("theme", "select", "Theme", "主题", {
+          defaultValue: "light",
+          options: [
+            { value: "light", label: "Light", labelZhCn: "浅色" },
+            { value: "dark", label: "Dark", labelZhCn: "深色" },
+            { value: "auto", label: "Auto", labelZhCn: "自动" },
+          ],
+        }),
+      ),
+      execute: executeCanvasRenderMotion,
+      cacheable: true,
+      sideEffectful: false,
+      requiredCapabilities: ["vault.read"],
     },
     {
       type: "mcp.tool",
