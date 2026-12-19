@@ -38,3 +38,11 @@ export {
   type CanvasPanelProps,
   type CanvasPanelStatus,
 } from "@kveria/canvas";
+export {
+  WorkflowPanel,
+  getWorkflowUiTranslations,
+  type WorkflowPanelConflict,
+  type WorkflowPanelHistory,
+  type WorkflowPanelProps,
+  type WorkflowPanelStatus,
+} from "@kveria/workflow/ui";

@@ -22,7 +22,7 @@ import {
 } from "../migrations.ts";
 import { resolveWorkflowRunPolicy } from "../policy.ts";
 import { mergeWorkflowNodeTypeRegistries } from "../registry.ts";
-import { BUILTIN_WORKFLOW_REGISTRY } from "../builtins.ts";
+import { DEFAULT_WORKFLOW_REGISTRY } from "../default-registry.ts";
 import type {
   WorkflowArtifactReference,
   WorkflowCacheAdapter,
@@ -32,6 +32,7 @@ import type {
   WorkflowJsonValue,
   WorkflowLogRecord,
   WorkflowNodeTrace,
+  WorkflowNodeExecutionHost,
   WorkflowNodeTypeRegistration,
   WorkflowNodeTypeRegistry,
   WorkflowResumeRunRequest,
@@ -85,6 +86,7 @@ export interface WorkflowRuntimeOptions {
   readonly sqliteDriver?: SqliteDriverKind;
   readonly nodeTypes?: readonly WorkflowNodeTypeRegistration[];
   readonly capabilities?: readonly string[];
+  readonly host?: WorkflowNodeExecutionHost;
   readonly knownSecrets?: readonly string[];
   readonly maxArtifactBytes?: number;
   readonly maxInlineOutputBytes?: number;
@@ -256,10 +258,10 @@ export async function createWorkflowRuntime(
   const registry =
     options.nodeTypes !== undefined && options.nodeTypes.length > 0
       ? mergeWorkflowNodeTypeRegistries(
-          BUILTIN_WORKFLOW_REGISTRY,
+          DEFAULT_WORKFLOW_REGISTRY,
           options.nodeTypes,
         )
-      : BUILTIN_WORKFLOW_REGISTRY;
+      : DEFAULT_WORKFLOW_REGISTRY;
   const store = await openWorkflowStore({
     filename: paths.databaseFile,
     ...(options.sqliteDriver !== undefined
@@ -716,6 +718,7 @@ export async function createWorkflowRuntime(
         nowIso,
         nowMs,
         capabilities,
+        ...(options.host !== undefined ? { host: options.host } : {}),
         useCache,
         documentSha256: persistedDocumentSha256,
         ...(initialCheckpoint !== undefined ? { initialCheckpoint } : {}),

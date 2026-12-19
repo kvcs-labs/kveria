@@ -67,6 +67,19 @@ import type {
   CompactionLogRecord,
   RedactedContextSnapshot,
 } from "@kveria/storage";
+import type {
+  WorkflowCancelRunResult,
+  WorkflowDocument,
+  WorkflowJsonValue,
+  WorkflowListRunsResult,
+  WorkflowPauseRunResult,
+  WorkflowResumeRunResult,
+  WorkflowRunRecord,
+  WorkflowRuntimeEvent,
+  WorkflowStartRunResult,
+  WorkflowValidateRequest,
+  WorkflowValidateResult,
+} from "@kveria/workflow/core";
 
 export type {
   ContextInspectPromptRevisionItem,
@@ -1942,6 +1955,7 @@ export interface KveriaRendererBridge {
       | "agents"
       | "inspector"
       | "canvas"
+      | "workflow"
       | "terminal";
     readonly title: string;
     readonly notePath?: string;
@@ -1963,6 +1977,7 @@ export interface KveriaRendererBridge {
       | "agents"
       | "inspector"
       | "canvas"
+      | "workflow"
       | "terminal";
     readonly title: string;
     readonly notePath?: string;
@@ -2232,6 +2247,98 @@ export interface KveriaRendererBridge {
   readonly rollbackPromptRevision?: (
     request: ContextRollbackRevisionRequest,
   ) => Promise<ContextRollbackRevisionResult>;
+  readonly readWorkflow?: (request: {
+    readonly vaultId?: string;
+    readonly filePath: string;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly filePath: string;
+    readonly content: string;
+    readonly byteSize: number;
+    readonly mtimeMs: number;
+    readonly sha256: string;
+    readonly readOnly: boolean;
+    readonly sourceRefId: string;
+  }>;
+  readonly saveWorkflow?: (request: {
+    readonly vaultId?: string;
+    readonly filePath: string;
+    readonly content: string;
+    readonly expectedSha256?: string;
+    readonly reconcile?: boolean;
+  }) => Promise<{
+    readonly ok?: boolean;
+    readonly conflict?: boolean;
+    readonly code?: "SAVE_CONFLICT";
+    readonly reason?: "hash_mismatch" | "file_missing";
+    readonly vaultId: string;
+    readonly filePath: string;
+    readonly byteSize?: number;
+    readonly sha256?: string;
+    readonly currentSha256?: string | null;
+    readonly diskExists?: boolean;
+    readonly reconciled?: boolean;
+  }>;
+  readonly createWorkflow?: (request: {
+    readonly vaultId?: string;
+    readonly parentDir?: string;
+    readonly sourceRefId?: string;
+    readonly activePath?: string;
+    readonly activeSourceRefId?: string;
+    readonly viewKind?: VaultCreationViewKindUi;
+    readonly placement?: VaultNewFilePlacement;
+    readonly fileName: string;
+    readonly content?: string;
+    readonly overwrite?: boolean;
+    readonly autoRenameOnCollision?: boolean;
+  }) => Promise<{
+    readonly vaultId: string;
+    readonly filePath: string;
+    readonly sourceRefId: string;
+    readonly relativePath: string;
+    readonly hiddenByGlob?: boolean;
+    readonly globWarning?: string;
+    readonly fellBackToDefault?: boolean;
+    readonly fallbackReason?: VaultTargetFallbackReasonUi;
+  }>;
+  readonly validateWorkflow?: (
+    request: WorkflowValidateRequest,
+  ) => Promise<WorkflowValidateResult>;
+  readonly createWorkflowDocument?: (request: {
+    readonly document: unknown;
+  }) => Promise<{ readonly document: WorkflowDocument }>;
+  readonly runWorkflow?: (request: {
+    readonly document: unknown;
+    readonly inputs?: Readonly<Record<string, WorkflowJsonValue>>;
+    readonly seed?: number;
+    readonly invalidateNodeIds?: readonly string[];
+    readonly useCache?: boolean;
+    readonly documentSha256?: string;
+  }) => Promise<WorkflowStartRunResult>;
+  readonly cancelWorkflowRun?: (request: {
+    readonly runId: string;
+  }) => Promise<WorkflowCancelRunResult>;
+  readonly pauseWorkflowRun?: (request: {
+    readonly runId: string;
+  }) => Promise<WorkflowPauseRunResult>;
+  readonly resumeWorkflowRun?: (request: {
+    readonly runId: string;
+    readonly fromFailedNode?: boolean;
+    readonly invalidateNodeIds?: readonly string[];
+    readonly document?: unknown;
+  }) => Promise<WorkflowResumeRunResult>;
+  readonly getWorkflowRun?: (request: {
+    readonly runId: string;
+    readonly logLimit?: number;
+    readonly traceLimit?: number;
+  }) => Promise<{ readonly run: WorkflowRunRecord | null }>;
+  readonly listWorkflowRuns?: (request?: {
+    readonly workflowId?: string;
+    readonly limit?: number;
+  }) => Promise<WorkflowListRunsResult>;
+  readonly onWorkflowEvent?: (
+    listener: (event: WorkflowRuntimeEvent) => void,
+  ) => () => void;
   readonly onAgentEvent?: (
     listener: (event: AgentRunnerStreamEventUi) => void,
   ) => () => void;
@@ -2260,6 +2367,7 @@ export interface KveriaRendererBridge {
         | "agents"
         | "inspector"
         | "canvas"
+        | "workflow"
         | "terminal";
       readonly title: string;
       readonly notePath?: string;

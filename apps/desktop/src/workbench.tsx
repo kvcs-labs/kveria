@@ -35,6 +35,10 @@ import {
   serializeCanvasDocument,
 } from "@kveria/canvas/core";
 import {
+  createEmptyWorkflowDocument,
+  WORKFLOW_TEMPLATES,
+} from "@kveria/workflow/core";
+import {
   ResizeDivider,
   WorkspaceCompositor,
   formatLeafTabDisplayTitle,
@@ -78,6 +82,7 @@ import {
   IconWindowMaximize,
   IconWindowMinimize,
   IconWindowRestore,
+  IconWorkflow,
   L1ExtractionConsentDialog,
   LinkUpdateToastBanner,
   MapFoldersDialog,
@@ -90,10 +95,12 @@ import {
   VaultFileOpsDialogs,
   VaultGraphView,
   VaultGrepDialog,
+  WorkflowPanel,
   computeNoteStatistics,
   dispatchDroppedFiles,
   getCanvasTranslations,
   getKveriaBridge,
+  getWorkflowUiTranslations,
   getVaultGraphTranslations,
   getWorkbenchTranslations,
   openExternalUrlSafely,
@@ -330,6 +337,191 @@ function CanvasWorkbenchSurface({
   );
 }
 
+/** Props accepted by the portable hybrid `WorkflowWorkbenchSurface`. */
+interface WorkflowWorkbenchSurfaceProps {
+  readonly state: WorkbenchState;
+  readonly filePath: string | null;
+  readonly title: string;
+}
+
+function resolveWorkflowWorkbenchStatus(
+  entry: WorkbenchState["workflowDocumentsByPath"][string] | undefined,
+): "loading" | "ready" | "error" | "unsupported" {
+  if (entry === undefined) {
+    return "loading";
+  }
+  return entry.status;
+}
+
+/**
+ * Desktop composition wrapper binding the portable React Flow `WorkflowPanel`
+ * to workbench-state `.kvflow` persistence, canonical history, run controls,
+ * trace state, and conflict recovery.
+ */
+function WorkflowWorkbenchSurface({
+  state,
+  filePath,
+  title,
+}: WorkflowWorkbenchSurfaceProps): ReactNode {
+  const entry =
+    filePath !== null ? state.workflowDocumentsByPath[filePath] : undefined;
+  const openWorkflowFile = state.openWorkflowFile;
+  useEffect(() => {
+    if (filePath === null || entry !== undefined) {
+      return;
+    }
+    if (state.hydrated && state.activeVault !== null) {
+      void openWorkflowFile(filePath);
+    }
+  }, [filePath, entry, state.hydrated, state.activeVault, openWorkflowFile]);
+  useEffect(() => {
+    if (
+      filePath !== null &&
+      entry !== undefined &&
+      entry.status === "ready" &&
+      state.activeVault !== null
+    ) {
+      void state.refreshWorkflowRuns(filePath);
+    }
+    // Refresh persisted runs whenever the opened workflow document changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filePath, entry?.document.id, state.activeVault?.id]);
+  const document =
+    entry?.document ??
+    createEmptyWorkflowDocument({
+      id: "workflow-pending",
+      name: title,
+    });
+  const explorerNode =
+    filePath !== null
+      ? findExplorerNodeByPath(state.explorerSources, filePath)
+      : null;
+  return (
+    <WorkflowPanel
+      filePath={filePath}
+      title={title}
+      document={document}
+      locale={state.locale}
+      status={resolveWorkflowWorkbenchStatus(entry)}
+      statusMessage={entry?.error ?? null}
+      readOnly={
+        entry?.readOnly === true || explorerNode?.access === "read-only"
+      }
+      dirty={entry?.dirty === true}
+      saving={entry?.saving === true}
+      conflict={entry?.conflict ?? null}
+      deletedOnDisk={entry?.deletedOnDisk === true}
+      saveError={
+        entry?.error !== null &&
+        entry?.error !== undefined &&
+        entry.status === "ready"
+          ? entry.error
+          : null
+      }
+      actionError={
+        filePath !== null
+          ? (state.workflowActionErrorByPath[filePath] ?? null)
+          : null
+      }
+      history={
+        filePath !== null ? state.workflowHistoryByPath[filePath] : undefined
+      }
+      runs={filePath !== null ? (state.workflowRunsByPath[filePath] ?? []) : []}
+      activeRunId={
+        filePath !== null
+          ? (state.workflowActiveRunIdByPath[filePath] ?? null)
+          : null
+      }
+      runEventsById={state.workflowRunEventsById}
+      onApplyCommand={(command, label) =>
+        filePath !== null
+          ? state.applyWorkflowCommand(filePath, command, label)
+          : false
+      }
+      onUndo={() =>
+        filePath !== null ? state.undoWorkflowCommand(filePath) : false
+      }
+      onRedo={() =>
+        filePath !== null ? state.redoWorkflowCommand(filePath) : false
+      }
+      onSave={async (nextDocument) => {
+        if (filePath !== null) {
+          await state.saveWorkflowFile(filePath, nextDocument);
+        }
+      }}
+      onImportDsl={(source) =>
+        filePath !== null
+          ? state.applyWorkflowDsl(filePath, source)
+          : {
+              ok: false,
+              document: null,
+              canonicalJson: null,
+              errors: [
+                {
+                  code: "DSL_VALIDATION_ERROR",
+                  message: "Workflow file path is unavailable.",
+                  line: 1,
+                  column: 1,
+                },
+              ],
+              warnings: [],
+            }
+      }
+      onReloadFromDisk={() => {
+        if (filePath !== null) {
+          void state.resolveWorkflowConflictReloadFromDisk(filePath);
+        }
+      }}
+      onOverwriteDisk={async () => {
+        if (filePath !== null) {
+          await state.resolveWorkflowConflictOverwriteDisk(filePath);
+        }
+      }}
+      onSaveAsCopy={async () => {
+        if (filePath !== null) {
+          await state.resolveWorkflowConflictSaveAsCopy(filePath);
+        }
+      }}
+      onSaveDeletedBack={async () => {
+        if (filePath !== null) {
+          await state.saveDeletedWorkflowBackToDisk(filePath);
+        }
+      }}
+      onDismissConflict={() => {
+        if (filePath !== null) {
+          state.dismissWorkflowConflict(filePath);
+        }
+      }}
+      onRun={async (inputs) =>
+        filePath !== null
+          ? await state.startWorkflowRun(filePath, inputs)
+          : null
+      }
+      onCancelRun={async (runId) => await state.cancelWorkflowRun(runId)}
+      onPauseRun={async (runId) => await state.pauseWorkflowRun(runId)}
+      onResumeRun={async (runId) => await state.resumeWorkflowRun(runId)}
+      onRetryNode={async (runId, nodeId) =>
+        filePath !== null
+          ? await state.retryWorkflowNode(filePath, runId, nodeId)
+          : false
+      }
+      onRunFromHere={async (nodeId) =>
+        filePath !== null
+          ? await state.runWorkflowFromHere(filePath, nodeId)
+          : null
+      }
+      onClearCache={(nodeIds) => {
+        if (filePath !== null) {
+          state.clearWorkflowCache(filePath, nodeIds);
+        }
+      }}
+      onRefreshRuns={async () =>
+        filePath !== null ? await state.refreshWorkflowRuns(filePath) : false
+      }
+    />
+  );
+}
+
 /** Props accepted by `WorkbenchShell`. */
 export interface WorkbenchShellProps {
   readonly state: WorkbenchState;
@@ -535,6 +727,8 @@ function renderPanelKindIcon(kind: PanelKind): ReactNode {
       return <IconNetwork size={13} />;
     case "canvas":
       return <IconPalette size={13} />;
+    case "workflow":
+      return <IconWorkflow size={13} />;
     case "reader":
       return <IconBookOpen size={13} />;
     case "evidence":
@@ -651,6 +845,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
   const t = createTranslator(state.locale);
   const uxT = getWorkbenchTranslations(state.locale);
   const canvasT = getCanvasTranslations(state.locale);
+  const workflowT = getWorkflowUiTranslations(state.locale);
   const graphT = getVaultGraphTranslations(state.locale);
   const edT = getEditorTranslations(state.locale);
   const dropImportActions = {
@@ -856,6 +1051,9 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
     const unsubVaultExternalChange = bridge.onVaultExternalChange?.((event) => {
       void stateActionsRef.current.handleVaultExternalChange(event);
     });
+    const unsubWorkflowEvent = bridge.onWorkflowEvent?.((event) => {
+      stateActionsRef.current.handleWorkflowEvent(event);
+    });
     const unsubDockBack = bridge.onPanelDockedBack?.((event) => {
       const current = stateActionsRef.current;
       if (event.restoreToLayout) {
@@ -892,6 +1090,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
       unsubAgentEvent?.();
       unsubVaultExternalChange?.();
       unsubDockBack?.();
+      unsubWorkflowEvent?.();
     };
   }, []);
 
@@ -1117,6 +1316,14 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
           void current.saveCanvasFile(activeTabForSave.notePath);
           return;
         }
+        if (
+          activeTabForSave?.kind === "workflow" &&
+          activeTabForSave.notePath !== undefined
+        ) {
+          event.preventDefault();
+          void current.saveWorkflowFile(activeTabForSave.notePath);
+          return;
+        }
         if (current.activeVault !== null) {
           event.preventDefault();
           void current.saveActiveNote();
@@ -1173,6 +1380,35 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
           void state.openCanvasPanel();
         },
       },
+      {
+        id: "cmd-tab-workflow",
+        label: workflowT.workflowPanelLabel,
+        category: "tab",
+        keywords: "workflow kvflow react flow editor authoring",
+        onExecute: () => {
+          void state.openWorkflowPanel();
+        },
+      },
+      {
+        id: "cmd-new-workflow",
+        label: `${state.locale === "zh-CN" ? "新建工作流" : "New Workflow"}`,
+        category: "action",
+        keywords: "create workflow kvflow editor automate",
+        onExecute: () => {
+          void state.createNewWorkflow("Untitled.kvflow");
+        },
+      },
+      ...WORKFLOW_TEMPLATES.map((template) => ({
+        id: `cmd-workflow-template-${template.id}`,
+        label: `${workflowT.workflowTemplates}: ${
+          state.locale === "zh-CN" ? template.nameZhCn : template.name
+        }`,
+        category: "action" as const,
+        keywords: `workflow template kvflow ${template.category} ${template.id}`,
+        onExecute: () => {
+          void state.createWorkflowFromTemplate(template.id);
+        },
+      })),
       {
         id: "cmd-new-canvas",
         label: `${state.locale === "zh-CN" ? "新建画布" : "New Canvas"}`,
@@ -1643,6 +1879,10 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                     (tab.kind === "canvas" &&
                       tab.notePath !== undefined &&
                       state.canvasDocumentsByPath[tab.notePath]?.dirty ===
+                        true) ||
+                    (tab.kind === "workflow" &&
+                      tab.notePath !== undefined &&
+                      state.workflowDocumentsByPath[tab.notePath]?.dirty ===
                         true);
                   const canClose =
                     focusedLeaf.tabs.length > 1 && tab.closable !== false;
@@ -1924,6 +2164,26 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                 className="kveria-ribbon-btn"
               >
                 <IconPalette size={16} />
+              </button>
+
+              <button
+                type="button"
+                data-testid="kveria-ribbon-workflow"
+                aria-label={workflowT.workflowPanelLabel}
+                data-active={
+                  focusedLeaf?.tabs.find(
+                    (tab) => tab.key === focusedLeaf.activeTabKey,
+                  )?.kind === "workflow"
+                    ? "true"
+                    : "false"
+                }
+                title={workflowT.workflowPanelLabel}
+                onClick={() => {
+                  void state.openWorkflowPanel();
+                }}
+                className="kveria-ribbon-btn"
+              >
+                <IconWorkflow size={16} />
               </button>
 
               <button
@@ -2639,6 +2899,20 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                       <>
                         <h1 className="sr-only">{canvasT.canvasPanelLabel}</h1>
                         <CanvasWorkbenchSurface
+                          state={state}
+                          filePath={tab.notePath ?? null}
+                          title={tab.title}
+                        />
+                      </>
+                    );
+                  }
+                  if (tab.kind === "workflow") {
+                    return (
+                      <>
+                        <h1 className="sr-only">
+                          {workflowT.workflowPanelLabel}
+                        </h1>
+                        <WorkflowWorkbenchSurface
                           state={state}
                           filePath={tab.notePath ?? null}
                           title={tab.title}
@@ -3699,14 +3973,23 @@ export function FloatingWindowShell({
           })
         : undefined;
     const unsubExternal =
-      params.panel === "notes" || params.panel === "canvas"
+      params.panel === "notes" ||
+      params.panel === "canvas" ||
+      params.panel === "workflow"
         ? bridge.onVaultExternalChange?.((event) => {
             void floatingStateRef.current.handleVaultExternalChange(event);
+          })
+        : undefined;
+    const unsubWorkflow =
+      params.panel === "workflow"
+        ? bridge.onWorkflowEvent?.((event) => {
+            floatingStateRef.current.handleWorkflowEvent(event);
           })
         : undefined;
     return () => {
       unsubAgent?.();
       unsubExternal?.();
+      unsubWorkflow?.();
     };
   }, [params.panel]);
 
@@ -3824,6 +4107,7 @@ export function FloatingWindowShell({
           params.panel === "agents" ||
           params.panel === "graph" ||
           params.panel === "canvas" ||
+          params.panel === "workflow" ||
           floatingReaderFullscreenActive
             ? "flex min-h-0 flex-1 flex-col overflow-hidden"
             : "flex min-h-0 flex-1 flex-col p-4"
@@ -4000,6 +4284,13 @@ export function FloatingWindowShell({
         )}
         {params.panel === "canvas" && (
           <CanvasWorkbenchSurface
+            state={state}
+            filePath={params.notePath ?? null}
+            title={params.title}
+          />
+        )}
+        {params.panel === "workflow" && (
+          <WorkflowWorkbenchSurface
             state={state}
             filePath={params.notePath ?? null}
             title={params.title}

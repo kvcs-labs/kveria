@@ -90,6 +90,7 @@ export const IPC_CHANNELS = {
   workflowPauseRun: "kveria:workflow:pauseRun",
   workflowResumeRun: "kveria:workflow:resumeRun",
   workflowGetRun: "kveria:workflow:getRun",
+  workflowListRuns: "kveria:workflow:listRuns",
 } as const;
 
 /** Union of all valid Kveria IPC channel strings. */

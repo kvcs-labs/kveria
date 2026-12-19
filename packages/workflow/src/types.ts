@@ -232,6 +232,176 @@ export type WorkflowSubgraphRunner = (
 /** Log severity level emitted by workflow node executors. */
 export type WorkflowLogLevel = "debug" | "info" | "warn" | "error";
 
+/** Supported workflow node categories used by authoring palettes and inspectors. */
+export type WorkflowNodeCategory =
+  | "control"
+  | "ai"
+  | "data"
+  | "vault"
+  | "canvas"
+  | "integration"
+  | "export"
+  | "test"
+  | "custom";
+
+/** Supported schema-driven node configuration field kinds. */
+export type WorkflowNodeConfigFieldKind =
+  | "string"
+  | "text"
+  | "number"
+  | "integer"
+  | "boolean"
+  | "select"
+  | "json"
+  | "variable";
+
+/** Select option metadata rendered by schema-driven config forms. */
+export interface WorkflowNodeConfigOption {
+  readonly value: string;
+  readonly label: string;
+  readonly labelZhCn?: string;
+}
+
+/** Declarative configuration field description for schema-driven inspectors. */
+export interface WorkflowNodeConfigField {
+  readonly key: string;
+  readonly kind: WorkflowNodeConfigFieldKind;
+  readonly label: string;
+  readonly labelZhCn?: string;
+  readonly description?: string;
+  readonly descriptionZhCn?: string;
+  readonly required?: boolean;
+  readonly defaultValue?: WorkflowJsonValue;
+  readonly options?: readonly WorkflowNodeConfigOption[];
+  readonly min?: number;
+  readonly max?: number;
+  readonly step?: number;
+  readonly placeholder?: string;
+}
+
+/** Declarative node configuration schema used by the editor inspector. */
+export interface WorkflowNodeConfigSchema {
+  readonly fields: readonly WorkflowNodeConfigField[];
+}
+
+/** Host approval prompt handed to a workflow node execution adapter. */
+export interface WorkflowNodeHostApprovalRequest {
+  readonly runId: string;
+  readonly nodeId: string;
+  readonly prompt: string;
+  readonly signal: AbortSignal;
+}
+
+/** Resolved host approval decision. */
+export interface WorkflowNodeHostApprovalResult {
+  readonly decision: "approved" | "rejected" | "denied";
+  readonly reason?: string;
+}
+
+/** Shared host request envelope for provider-backed workflow nodes. */
+export interface WorkflowNodeHostRequestBase {
+  readonly runId: string;
+  readonly nodeId: string;
+  readonly config: WorkflowJsonObject;
+  readonly inputs: Readonly<Record<string, WorkflowJsonValue>>;
+  readonly variables: Readonly<Record<string, WorkflowJsonValue>>;
+  readonly signal: AbortSignal;
+}
+
+/** Host request for `agent.builtin` and `agent.acp` node execution. */
+export interface WorkflowNodeHostAgentRequest extends WorkflowNodeHostRequestBase {
+  readonly kind: "agent.builtin" | "agent.acp";
+  readonly prompt: string;
+  readonly sessionId?: string;
+  readonly agentId?: string;
+}
+
+/** Host request for `llm.complete` provider execution with credential references. */
+export interface WorkflowNodeHostLlmRequest extends WorkflowNodeHostRequestBase {
+  readonly prompt: string;
+  readonly system?: string;
+  readonly providerId?: string;
+  readonly model?: string;
+  readonly credentialRef?: string;
+  readonly maxTokens?: number;
+  readonly maxCostUsd?: number;
+}
+
+/** Host request for QCCE and Vault retrieval nodes. */
+export interface WorkflowNodeHostSearchRequest extends WorkflowNodeHostRequestBase {
+  readonly query: string;
+  readonly limit?: number;
+}
+
+/** Host request for Vault note reads and approval-gated writes. */
+export interface WorkflowNodeHostVaultNoteRequest extends WorkflowNodeHostRequestBase {
+  readonly path: string;
+  readonly content?: string;
+  readonly approval?: WorkflowJsonValue;
+}
+
+/** Host request for writing canvas evidence through validated canvas commands. */
+export interface WorkflowNodeHostCanvasEvidenceRequest extends WorkflowNodeHostRequestBase {
+  readonly canvasPath: string;
+  readonly title: string;
+  readonly text: string;
+  readonly citation?: string;
+  readonly sourcePath?: string;
+}
+
+/** Host request for capability-gated MCP and plugin tool calls. */
+export interface WorkflowNodeHostToolRequest extends WorkflowNodeHostRequestBase {
+  readonly kind: "mcp.tool" | "plugin.tool";
+  readonly server?: string;
+  readonly pluginId?: string;
+  readonly tool: string;
+  readonly args: WorkflowJsonObject;
+}
+
+/** Host response from a provider-backed workflow node execution. */
+export interface WorkflowNodeHostResult {
+  readonly output: WorkflowJsonValue;
+  readonly usage?: Partial<WorkflowUsage>;
+}
+
+/**
+ * Optional execution host adapter injected into the headless engine for
+ * provider-backed and side-effectful core workflow nodes. Without an adapter,
+ * such nodes fail closed with structured capability errors.
+ */
+export interface WorkflowNodeExecutionHost {
+  readonly requestApproval?: (
+    request: WorkflowNodeHostApprovalRequest,
+  ) => Promise<WorkflowNodeHostApprovalResult> | WorkflowNodeHostApprovalResult;
+  readonly runAgent?: (
+    request: WorkflowNodeHostAgentRequest,
+  ) => Promise<WorkflowNodeHostResult> | WorkflowNodeHostResult;
+  readonly completeLlm?: (
+    request: WorkflowNodeHostLlmRequest,
+  ) => Promise<WorkflowNodeHostResult> | WorkflowNodeHostResult;
+  readonly queryQcce?: (
+    request: WorkflowNodeHostSearchRequest,
+  ) => Promise<WorkflowNodeHostResult> | WorkflowNodeHostResult;
+  readonly searchVault?: (
+    request: WorkflowNodeHostSearchRequest,
+  ) => Promise<WorkflowNodeHostResult> | WorkflowNodeHostResult;
+  readonly readNote?: (
+    request: WorkflowNodeHostVaultNoteRequest,
+  ) => Promise<WorkflowNodeHostResult> | WorkflowNodeHostResult;
+  readonly writeNote?: (
+    request: WorkflowNodeHostVaultNoteRequest,
+  ) => Promise<WorkflowNodeHostResult> | WorkflowNodeHostResult;
+  readonly addCanvasEvidence?: (
+    request: WorkflowNodeHostCanvasEvidenceRequest,
+  ) => Promise<WorkflowNodeHostResult> | WorkflowNodeHostResult;
+  readonly callMcpTool?: (
+    request: WorkflowNodeHostToolRequest,
+  ) => Promise<WorkflowNodeHostResult> | WorkflowNodeHostResult;
+  readonly callPluginTool?: (
+    request: WorkflowNodeHostToolRequest,
+  ) => Promise<WorkflowNodeHostResult> | WorkflowNodeHostResult;
+}
+
 /** Execution context passed to a registered node executor. */
 export interface WorkflowNodeExecutorContext {
   readonly runId: string;
@@ -252,6 +422,7 @@ export interface WorkflowNodeExecutorContext {
   readonly subgraphIteration?: number;
   readonly subgraphAccumulator?: WorkflowJsonValue;
   readonly runSubgraph: WorkflowSubgraphRunner;
+  readonly host?: WorkflowNodeExecutionHost;
   readonly log: (
     level: WorkflowLogLevel,
     message: string,
@@ -275,6 +446,9 @@ export interface WorkflowNodeTypeRegistration {
   readonly execute: WorkflowNodeExecutor;
   readonly label?: string;
   readonly description?: string;
+  readonly category?: WorkflowNodeCategory;
+  readonly icon?: string;
+  readonly configSchema?: WorkflowNodeConfigSchema;
   readonly cacheable?: boolean;
   readonly sideEffectful?: boolean;
   readonly isLoop?: boolean;
@@ -420,6 +594,7 @@ export interface WorkflowNodeTrace {
   readonly finishedAt: string;
   readonly durationMs: number;
   readonly usage: WorkflowUsage;
+  readonly inputPreview?: string;
   readonly outputPreview: string;
   readonly artifacts: readonly WorkflowArtifactReference[];
   readonly error?: WorkflowStructuredError;
@@ -603,6 +778,7 @@ export interface WorkflowExecutionOptions {
   readonly bypassCacheNodeIds?: ReadonlySet<string>;
   readonly useCache?: boolean;
   readonly capabilities?: ReadonlySet<string>;
+  readonly host?: WorkflowNodeExecutionHost;
   readonly redactText?: (text: string) => string;
   readonly sanitizeArtifactValue?: (
     value: WorkflowJsonValue,
@@ -728,6 +904,17 @@ export interface WorkflowResumeRunResult {
   readonly status: "running";
   readonly resumedFromFailedNode: boolean;
   readonly startedAt: string;
+}
+
+/** Request payload accepted when listing workflow runs. */
+export interface WorkflowListRunsRequest {
+  readonly workflowId?: string;
+  readonly limit?: number;
+}
+
+/** Result returned when listing workflow runs. */
+export interface WorkflowListRunsResult {
+  readonly runs: readonly WorkflowRunRecord[];
 }
 
 /** Request payload accepted when reading a run record. */

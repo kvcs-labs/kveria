@@ -1,4 +1,4 @@
-import { BUILTIN_WORKFLOW_REGISTRY } from "./builtins.ts";
+import { DEFAULT_WORKFLOW_REGISTRY } from "./default-registry.ts";
 import { WorkflowDocumentError, type WorkflowErrorCode } from "./errors.ts";
 import {
   KVFLOW_EXTENSION,
@@ -22,6 +22,7 @@ import type {
   WorkflowJsonObject,
   WorkflowJsonValue,
   WorkflowNode,
+  WorkflowNodeConfigSchema,
   WorkflowNodeTypeRegistration,
   WorkflowNodeTypeRegistry,
   WorkflowPortDefinition,
@@ -964,6 +965,284 @@ function validateCacheField(
   } as { readonly enabled?: boolean; readonly ttlMs?: number };
 }
 
+function validateConfigSchemaValues(
+  schema: WorkflowNodeConfigSchema,
+  config: WorkflowJsonObject,
+  path: string,
+  context: ValidationContext,
+): void {
+  for (const field of schema.fields) {
+    const value = config[field.key];
+    const fieldPath = `${path}.${field.key}`;
+    if (value === undefined) {
+      if (field.required === true) {
+        addIssue(context, fieldPath, "INVALID_CONFIG", "is required.");
+      }
+      continue;
+    }
+    switch (field.kind) {
+      case "string":
+      case "text":
+        if (typeof value !== "string") {
+          addIssue(context, fieldPath, "INVALID_CONFIG", "must be a string.");
+        }
+        break;
+      case "variable":
+        if (typeof value !== "string" || !isValidWorkflowId(value)) {
+          addIssue(
+            context,
+            fieldPath,
+            "INVALID_ID",
+            "must be a valid variable identifier.",
+          );
+        } else if (!context.variableNames.has(value)) {
+          addIssue(
+            context,
+            fieldPath,
+            "MISSING_REFERENCE",
+            `references undeclared variable "${value}".`,
+          );
+        }
+        break;
+      case "integer":
+      case "number": {
+        const integer = field.kind === "integer";
+        if (
+          typeof value !== "number" ||
+          !Number.isFinite(value) ||
+          (integer && !Number.isInteger(value)) ||
+          (field.min !== undefined && value < field.min) ||
+          (field.max !== undefined && value > field.max)
+        ) {
+          addIssue(
+            context,
+            fieldPath,
+            "INVALID_CONFIG",
+            `must be a finite ${integer ? "integer" : "number"} within bounds.`,
+          );
+        }
+        break;
+      }
+      case "boolean":
+        if (typeof value !== "boolean") {
+          addIssue(context, fieldPath, "INVALID_CONFIG", "must be a boolean.");
+        }
+        break;
+      case "select": {
+        const allowed = (field.options ?? []).map((option) => option.value);
+        if (typeof value !== "string" || !allowed.includes(value)) {
+          addIssue(
+            context,
+            fieldPath,
+            "INVALID_CONFIG",
+            allowed.length > 0
+              ? `must be one of: ${allowed.join(", ")}.`
+              : "must be a string.",
+          );
+        }
+        break;
+      }
+      case "json":
+        break;
+    }
+  }
+}
+
+function validateRelativeVaultPathField(
+  config: WorkflowJsonObject,
+  field: string,
+  configPath: string,
+  context: ValidationContext,
+  required: boolean,
+): void {
+  const value = config[field];
+  if (value === undefined) {
+    if (required) {
+      addIssue(
+        context,
+        `${configPath}.${field}`,
+        "INVALID_CONFIG",
+        "is required.",
+      );
+    }
+    return;
+  }
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    value.length > 1024 ||
+    value.startsWith("/") ||
+    value.includes("\\") ||
+    /^[A-Za-z]:/.test(value) ||
+    /[\u0000-\u001f\u007f]/.test(value) ||
+    value
+      .split("/")
+      .some(
+        (segment) =>
+          segment.length === 0 || segment === "." || segment === "..",
+      )
+  ) {
+    addIssue(
+      context,
+      `${configPath}.${field}`,
+      "INVALID_CONFIG",
+      "must be a confined Vault-relative path without traversal.",
+    );
+  }
+}
+
+function validateCorePackConfig(
+  type: string,
+  config: WorkflowJsonObject,
+  normalized: Record<string, WorkflowJsonValue>,
+  configPath: string,
+  context: ValidationContext,
+  state: GraphValidationState,
+): void {
+  switch (type) {
+    case "flow.loop":
+    case "flow.foreach":
+    case "flow.parallel":
+    case "flow.subflow":
+      validateEmbeddedBody(config, normalized, configPath, context, state);
+      break;
+    case "flow.fanout": {
+      const branches = config.branches;
+      if (!Array.isArray(branches) || branches.length === 0) {
+        addIssue(
+          context,
+          `${configPath}.branches`,
+          "INVALID_CONFIG",
+          "must be a non-empty array of embedded graphs.",
+        );
+      } else if (branches.length > WORKFLOW_LIMITS.maxFanoutBranches) {
+        addIssue(
+          context,
+          `${configPath}.branches`,
+          "LIMIT_EXCEEDED",
+          `must not exceed ${WORKFLOW_LIMITS.maxFanoutBranches} branches.`,
+        );
+      } else {
+        const normalizedBranches: WorkflowJsonValue[] = [];
+        for (let index = 0; index < branches.length; index += 1) {
+          const normalizedGraph = validateGraphObject(
+            branches[index],
+            `${configPath}.branches[${index}]`,
+            context,
+            { depth: state.depth + 1 },
+          );
+          if (normalizedGraph !== null) {
+            normalizedBranches.push(
+              normalizedGraph as unknown as WorkflowJsonValue,
+            );
+          }
+        }
+        normalized.branches = normalizedBranches;
+      }
+      break;
+    }
+    case "vault.read_note":
+    case "vault.write_note":
+      validateRelativeVaultPathField(config, "path", configPath, context, true);
+      break;
+    case "canvas.add_evidence": {
+      validateRelativeVaultPathField(
+        config,
+        "canvasPath",
+        configPath,
+        context,
+        true,
+      );
+      const canvasPath = config.canvasPath;
+      if (
+        typeof canvasPath === "string" &&
+        canvasPath.length > 0 &&
+        !canvasPath.toLowerCase().endsWith(".kvcanvas")
+      ) {
+        addIssue(
+          context,
+          `${configPath}.canvasPath`,
+          "INVALID_CONFIG",
+          "must reference a .kvcanvas file.",
+        );
+      }
+      validateRelativeVaultPathField(
+        config,
+        "sourcePath",
+        configPath,
+        context,
+        false,
+      );
+      break;
+    }
+    case "llm.complete": {
+      for (const forbidden of [
+        "apiKey",
+        "secret",
+        "password",
+        "accessToken",
+        "authToken",
+        "secretKey",
+      ]) {
+        if (config[forbidden] !== undefined) {
+          addIssue(
+            context,
+            `${configPath}.${forbidden}`,
+            "UNSAFE_CONTENT",
+            "raw secret material is forbidden; use credentialRef instead.",
+          );
+        }
+      }
+      const credentialRef = config.credentialRef;
+      if (
+        credentialRef !== undefined &&
+        (typeof credentialRef !== "string" ||
+          !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(credentialRef))
+      ) {
+        addIssue(
+          context,
+          `${configPath}.credentialRef`,
+          "UNSAFE_CONTENT",
+          "must be a bounded credential reference token, never raw secret material.",
+        );
+      }
+      break;
+    }
+    case "mcp.tool":
+    case "plugin.tool": {
+      const args = config.args;
+      if (args !== undefined && !isPlainObjectStrict(args)) {
+        addIssue(
+          context,
+          `${configPath}.args`,
+          "INVALID_CONFIG",
+          "must be a plain JSON object.",
+        );
+      }
+      break;
+    }
+    case "data.table": {
+      const columns = config.columns;
+      if (
+        columns !== undefined &&
+        (!Array.isArray(columns) ||
+          columns.length > 128 ||
+          columns.some(
+            (column) => typeof column !== "string" || column.length === 0,
+          ))
+      ) {
+        addIssue(
+          context,
+          `${configPath}.columns`,
+          "INVALID_CONFIG",
+          "must be an array of column names.",
+        );
+      }
+      break;
+    }
+  }
+}
+
 function validateBuiltinConfig(
   type: string,
   typeVersion: number,
@@ -1344,6 +1623,22 @@ function validateNode(
       typeVersion,
       config,
       path,
+      context,
+      state,
+    );
+    if (registration.configSchema !== undefined) {
+      validateConfigSchemaValues(
+        registration.configSchema,
+        config,
+        `${path}.config`,
+        context,
+      );
+    }
+    validateCorePackConfig(
+      type,
+      config,
+      normalizedConfig as Record<string, WorkflowJsonValue>,
+      `${path}.config`,
       context,
       state,
     );
@@ -1958,7 +2253,7 @@ export function validateWorkflowDocument(
     errors: [],
     issues: [],
     warnings: [...(options.warnings ?? [])],
-    registry: options.registry ?? BUILTIN_WORKFLOW_REGISTRY,
+    registry: options.registry ?? DEFAULT_WORKFLOW_REGISTRY,
     requireRegisteredNodeTypes: options.requireRegisteredNodeTypes === true,
     totalNodes: 0,
     variableNames: new Set<string>(),

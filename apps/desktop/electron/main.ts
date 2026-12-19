@@ -260,6 +260,7 @@ import {
   validateWorkflowPauseRunRequest,
   validateWorkflowResumeRunRequest,
   validateWorkflowGetRunRequest,
+  validateWorkflowListRunsRequest,
   validateVaultReadWorkflowRequest,
   validateVaultSaveWorkflowRequest,
   validateVaultCreateWorkflowRequest,
@@ -357,6 +358,7 @@ import {
   type WorkflowCancelRunResult,
   type WorkflowCreateResult,
   type WorkflowGetRunResult,
+  type WorkflowListRunsResult,
   type WorkflowPauseRunResult,
   type WorkflowResumeRunResult,
   type WorkflowStartRunResult,
@@ -9037,6 +9039,26 @@ export function createKveriaMainHost(
     }
   };
 
+  const handleWorkflowListRuns = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<WorkflowListRunsResult> => {
+    const channel = IPC_CHANNELS.workflowListRuns;
+    const req = validateWorkflowListRunsRequest(payload);
+    try {
+      const runtime = await ensureWorkflowRuntime();
+      const runs = runtime.listRuns(req.limit ?? 100);
+      return {
+        runs:
+          req.workflowId !== undefined
+            ? runs.filter((run) => run.workflowId === req.workflowId)
+            : runs,
+      };
+    } catch (error: unknown) {
+      throw mapWorkflowErrorToIpc(error, channel);
+    }
+  };
+
   const handlers: Readonly<Record<IpcChannelName, IpcMainInvokeHandler>> = {
     [IPC_CHANNELS.pathsResolve]: handlePathsResolve,
     [IPC_CHANNELS.onboardingComplete]: handleOnboardingComplete,
@@ -9130,6 +9152,7 @@ export function createKveriaMainHost(
     [IPC_CHANNELS.workflowPauseRun]: handleWorkflowPauseRun,
     [IPC_CHANNELS.workflowResumeRun]: handleWorkflowResumeRun,
     [IPC_CHANNELS.workflowGetRun]: handleWorkflowGetRun,
+    [IPC_CHANNELS.workflowListRuns]: handleWorkflowListRuns,
   };
 
   return {

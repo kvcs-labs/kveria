@@ -50,6 +50,17 @@ export function KveriaApp({
         });
       return;
     }
+    if (floatingParams?.panel === "workflow") {
+      void stateApi
+        .hydrateFromBridge(undefined, floatingParams.agentSessionId)
+        .then(() => {
+          if (floatingParams.notePath !== undefined) {
+            return store.getState().openWorkflowFile(floatingParams.notePath);
+          }
+          return undefined;
+        });
+      return;
+    }
     void stateApi.hydrateFromBridge(
       floatingParams?.notePath,
       floatingParams?.agentSessionId,

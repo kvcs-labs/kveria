@@ -7,6 +7,7 @@ import { createProfileWorkspaceSlice } from "./slices/profile-workspace.ts";
 import { createOnboardingSlice } from "./slices/onboarding.ts";
 import { createNotesSlice } from "./slices/notes.ts";
 import { createCanvasSlice } from "./slices/canvas.ts";
+import { createWorkflowSlice } from "./slices/workflow.ts";
 import { createVaultSlice } from "./slices/vault.ts";
 import { createUiSlice } from "./slices/ui.ts";
 import { createQuerySlice } from "./slices/query.ts";
@@ -46,6 +47,7 @@ export function createWorkbenchStore(
       ...createOnboardingSlice(ctx),
       ...createNotesSlice(ctx),
       ...createCanvasSlice(ctx),
+      ...createWorkflowSlice(ctx),
       ...createVaultSlice(ctx),
       ...createUiSlice(ctx),
       ...createQuerySlice(ctx),

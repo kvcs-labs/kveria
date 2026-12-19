@@ -24,6 +24,7 @@
     "@kveria/terminal": "workspace:*",
     "@kveria/vault-graph": "workspace:*",
     "react": "19.3.1",
-    "zustand": "5.1.0"
+    "zustand": "5.1.0",
+    "@kveria/workflow": "workspace:*"
   }
 }

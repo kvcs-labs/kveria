@@ -785,6 +785,9 @@ export function createVaultSlice(ctx: WorkbenchSliceContext): VaultSlice {
       if (fileName.trim().toLowerCase().endsWith(".kvcanvas")) {
         return await get().createNewCanvas(fileName, parentDir, sourceRefId);
       }
+      if (fileName.trim().toLowerCase().endsWith(".kvflow")) {
+        return await get().createNewWorkflow(fileName, parentDir, sourceRefId);
+      }
       return await get().createNewNote(fileName, parentDir, sourceRefId, {
         ...options,
         genericFile: true,

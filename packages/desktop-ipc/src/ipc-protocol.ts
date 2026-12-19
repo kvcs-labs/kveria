@@ -157,6 +157,8 @@ import {
   type WorkflowDocument,
   type WorkflowGetRunRequest,
   type WorkflowGetRunResult,
+  type WorkflowListRunsRequest,
+  type WorkflowListRunsResult,
   type WorkflowPauseRunRequest,
   type WorkflowPauseRunResult,
   type WorkflowResumeRunRequest,
@@ -1246,6 +1248,7 @@ export type PopoutPanelKind =
   | "notes"
   | "graph"
   | "canvas"
+  | "workflow"
   | "reader"
   | "evidence"
   | "agents"
@@ -1721,6 +1724,8 @@ export type {
   WorkflowDocument,
   WorkflowGetRunRequest,
   WorkflowGetRunResult,
+  WorkflowListRunsRequest,
+  WorkflowListRunsResult,
   WorkflowPauseRunRequest,
   WorkflowPauseRunResult,
   WorkflowResumeRunRequest,
@@ -5845,6 +5850,7 @@ const VALID_POPOUT_PANELS: ReadonlySet<string> = new Set([
   "notes",
   "graph",
   "canvas",
+  "workflow",
   "reader",
   "evidence",
   "agents",
@@ -8676,6 +8682,63 @@ export function validateWorkflowGetRunRequest(
     runId,
     ...(logLimit !== undefined ? { logLimit } : {}),
     ...(traceLimit !== undefined ? { traceLimit } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:workflow:listRuns`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated list-runs request with optional workflow filter and limit.
+ * @throws {IpcProtocolError} On invalid workflowId or limit values.
+ */
+export function validateWorkflowListRunsRequest(
+  payload?: unknown,
+): WorkflowListRunsRequest {
+  const channel = IPC_CHANNELS.workflowListRuns;
+  const record =
+    payload === undefined ? {} : assertPlainObject(payload, channel);
+  let workflowId: string | undefined;
+  if (record.workflowId !== undefined) {
+    if (typeof record.workflowId !== "string") {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "workflowId must be a string.",
+        channel,
+      );
+    }
+    const trimmed = record.workflowId.trim();
+    if (
+      trimmed.length > 128 ||
+      !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(trimmed)
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_IDENTIFIER",
+        "workflowId must be a valid workflow document identifier.",
+        channel,
+      );
+    }
+    workflowId = trimmed;
+  }
+  let limit: number | undefined;
+  if (record.limit !== undefined) {
+    if (
+      typeof record.limit !== "number" ||
+      !Number.isInteger(record.limit) ||
+      record.limit <= 0 ||
+      record.limit > WORKFLOW_LIMITS.maxStoredRuns
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `limit must be a positive integer <= ${WORKFLOW_LIMITS.maxStoredRuns}.`,
+        channel,
+      );
+    }
+    limit = record.limit;
+  }
+  return {
+    ...(workflowId !== undefined ? { workflowId } : {}),
+    ...(limit !== undefined ? { limit } : {}),
   };
 }
 
