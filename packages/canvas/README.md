@@ -35,7 +35,10 @@ strokes, points per stroke, total stroke points/bytes, IDs, coordinates, text
 sizes, colors, safe Vault-relative resource paths, and extension JSON shapes.
 `CANVAS_MOTION_LIMITS` bounds timeline tracks/keyframes/markers, generator
 counts, DSL program size/steps/depth/loop iterations and generator output
-counts/bytes.
+counts/bytes. `CANVAS_ACTOR_LIMITS` bounds actor controls/tags, behavior DSL
+program/steps/depth/loops, actor state/world/event/patch bytes, per-tick
+action/event caps, sequence depth/total actions, external action log capacity,
+simulation ticks, pending effects and retained diagnostics.
 Prototype-pollution keys, control characters, arbitrary HTML/scripts,
 `javascript:` URLs, absolute host paths, traversal, and symlink escapes fail
 closed.
@@ -149,6 +152,61 @@ closed.
   element, 64 MiB binary/base64 bounds); workbench export preserves source
   `.kvcanvas` files and collision-safe naming.
 
+## Actor / Entity Layer
+
+- No schema bump: `extensions["kveria.actorWorld"]` (`CanvasActorWorldConfig`,
+  `schemaVersion: 1`: `tickRate` 1..60, `variables`, `maxActionsPerTick`,
+  `maxEventsPerTick`) and node `extensions["kveria.actor"]`
+  (`CanvasActorConfig`, `schemaVersion: 1`: `enabled`, `tags`, bounded `state`,
+  `lifecycle: { spawnAtMs?, despawnAtMs? }`, `behavior` DSL/plugin descriptor,
+  `controls: { id, label, kind?, action, stateVariable? }[]`) are strictly
+  validated on load/save while preserving unknown fields; documents without
+  actor extensions stay unchanged. Actor configs never persist runtime state.
+- Closed declarative `CanvasActorAction` union (no code/document mutations):
+  `node.show/hide/toggle/setProperty/setData/clearOverride`,
+  `group.expand/collapse/toggle`, `timeline.play/pause/toggle/seek/gotoFrame`,
+  `world.set/toggle/increment`, `event.emit`, `generator.rerun`,
+  `camera.focus`, and bounded `sequence` (depth 4, length 16, 512 total).
+  `validateCanvasActorAction`/`normalizeCanvasActorAction` enforce closed
+  fields, property/value bounds, safe names/JSON payloads and target references
+  (`"self"` or existing node/group/generator ids).
+- `kveria-behavior-dsl` v1 (`actor-behavior-dsl.ts`) reuses the shared bounded
+  safe-script engine (`script-engine.ts`) with predeclared read-only `self`
+  (`{ id, type, typeVersion, x, y, width, height, data, state, tags }`),
+  read-only `world`/`events`, mutable bounded `state`, `timeMs`, `timeSec`,
+  `frame`, `fps`, `durationMs`, `dtMs`, `seed`, `PI`, `TAU`, pure
+  math/color/seeded PRNG/noise/string builtins, and `emit.action(action)` /
+  `emit.event(name, payload?)`. Exports `parseCanvasBehaviorProgram`,
+  `executeCanvasBehaviorProgram` and `normalizeCanvasBehaviorResult` with
+  structured `ACTOR_*` diagnostics, deterministic usage counters and fail-closed
+  state/action/event bounds.
+- Browser-safe deterministic `CanvasActorWorld` / `createCanvasActorWorld`
+  (exported from `@kveria/canvas/core`) simulates fixed quantized ticks
+  (`1000/tickRate`), deterministic actor id order, lifecycle/enabled hidden
+  gating, base `evaluateCanvasMotion` frames, plugin generator/behavior output
+  maps (missing/invalid plugin outputs fail closed with diagnostics), per-actor
+  state/world variables, event inbox delivered next tick, bounded FIFO action
+  processing (per-tick caps including nested sequences), persistent runtime
+  node/group/data/visibility/rotation/scale/style overrides, external action
+  log and timeline/camera/generator host effects. Methods:
+  `step()`, `advanceTo(timeMs)` (backward seeks reset and replay ticks + logged
+  actions deterministically), `evaluateFrame()` (`CanvasActorFrame` extending
+  `CanvasMotionFrame` with `actorDiagnostics`/`actorEffects`),
+  `dispatchAction(action, { sourceNodeId?, source?, atTimeMs? })` (atomic
+  structured `{ ok, applied, appliedCount, effects, error? }`),
+  `drainEffects()`, `reset()`, `getStateSnapshot()`, `subscribe(listener)`,
+  `dispose()`. Runtime state is ephemeral; the canonical document is never
+  mutated and no wall clock/random/host I/O is used in simulation.
+- Undoable commands `actor/set { nodeId, actor: CanvasActorConfig | null }` and
+  `actor-world/set { config: CanvasActorWorldConfig | null }` validate and diff
+  through `CanvasCommandHistory`; builders create configs/behaviors/controls.
+  `kveria.canvas.bridge.v1` adds capability/method `action.dispatch` accepting
+  only validated declarative action payloads and returning a bounded host
+  result summary (host callback `dispatchAction(action)`).
+- Exports `CANVAS_ACTOR_LIMITS` (`@kveria/canvas/core`), actor extension keys
+  and behavior DSL constants (`CANVAS_BEHAVIOR_DSL_LANGUAGE` =
+  `"kveria-behavior-dsl"`, v1).
+
 ## Node Extension SDK
 
 ### Typed definition contract
@@ -212,10 +270,12 @@ closed.
      keys
    - enforces per-method capability grants (`node.read`, `node.write`,
      `vault.read`, `vault.write`, `media.read`, `approval.request`,
-     `export.request`); denied requests never reach host callbacks
+     `export.request`, `action.dispatch`); denied requests never reach host
+     callbacks
    - host-mediated `node.get`, `node.update`, `vault.read` (safe Vault-relative
      paths only; host callback decides scope), `media.resolve` (must return a
-     scoped `kveria-media://` URL), `approval.request`, and `export.request`
+     scoped `kveria-media://` URL), `approval.request`, `export.request`, and
+     bounded `action.dispatch` (validated declarative actor actions only)
    - per-request timeout, handler error sanitization, renderer error/ready
      events, reload fallback, and disposal/lifecycle teardown
    - cannot access parent DOM, `window.kveria`, `ipcRenderer`, Node/Electron

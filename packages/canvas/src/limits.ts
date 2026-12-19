@@ -125,6 +125,86 @@ export const CANVAS_MOTION_LIMITS = {
   outputBytes: 2 * 1024 * 1024,
 } as const;
 
+/** Top-level document extension key storing actor world configuration. */
+export const CANVAS_ACTOR_WORLD_EXTENSION_KEY = "kveria.actorWorld" as const;
+
+/** Node extension key storing per-node actor configuration. */
+export const CANVAS_ACTOR_EXTENSION_KEY = "kveria.actor" as const;
+
+/** Canonical actor behavior DSL language identifier. */
+export const CANVAS_BEHAVIOR_DSL_LANGUAGE = "kveria-behavior-dsl" as const;
+
+/** Canonical actor behavior DSL language version. */
+export const CANVAS_BEHAVIOR_DSL_VERSION = 1 as const;
+
+/** Hard runtime bounds applied to Canvas actors, behaviors, actions and world simulation. */
+export const CANVAS_ACTOR_LIMITS = {
+  /** Minimum actor world tick rate in ticks per second. */
+  minTickRate: 1,
+  /** Maximum actor world tick rate in ticks per second. */
+  maxTickRate: 60,
+  /** Default actor world tick rate when no timeline/config rate is set. */
+  defaultTickRate: 30,
+  /** Maximum controls attached to one actor node. */
+  maxControlsPerNode: 32,
+  /** Maximum tags attached to one actor node. */
+  maxTagsPerNode: 16,
+  /** Maximum behavior DSL program length in characters. */
+  maxBehaviorProgramChars: 32768,
+  /** Maximum interpreter steps per behavior execution. */
+  maxSteps: 100000,
+  /** Maximum interpreter nesting/call depth. */
+  maxDepth: 32,
+  /** Maximum aggregate loop iterations per behavior execution. */
+  maxLoopIterations: 20000,
+  /** Maximum serialized UTF-8 bytes of one actor state object. */
+  maxStateBytes: 64 * 1024,
+  /** Maximum serialized UTF-8 bytes of world variables. */
+  maxWorldBytes: 256 * 1024,
+  /** Maximum serialized UTF-8 bytes of one event payload. */
+  maxEventPayloadBytes: 16 * 1024,
+  /** Maximum serialized UTF-8 bytes of one node data patch. */
+  maxDataPatchBytes: 32 * 1024,
+  /** Maximum serialized UTF-8 bytes of plugin behavior config. */
+  maxPluginConfigBytes: 64 * 1024,
+  /** Maximum actions emitted by one behavior execution. */
+  maxActionsPerExecution: 64,
+  /** Maximum events emitted by one behavior execution. */
+  maxEventsPerExecution: 64,
+  /** Default maximum actions processed per simulation tick. */
+  defaultMaxActionsPerTick: 32,
+  /** Maximum actions processed per simulation tick. */
+  maxActionsPerTick: 128,
+  /** Default maximum events delivered per simulation tick. */
+  defaultMaxEventsPerTick: 32,
+  /** Maximum events delivered per simulation tick. */
+  maxEventsPerTick: 128,
+  /** Maximum nested sequence depth inside one declarative action. */
+  maxActionSequenceDepth: 4,
+  /** Maximum direct children of one sequence action. */
+  maxActionSequenceLength: 16,
+  /** Maximum total actions in one expanded sequence tree. */
+  maxSequenceActions: 512,
+  /** Maximum retained external action log entries. */
+  maxActionLogEntries: 1024,
+  /** Maximum simulation ticks before limit errors are returned. */
+  maxSimulationTicks: 18000,
+  /** Maximum pending host effects retained before draining. */
+  maxPendingEffects: 512,
+  /** Maximum actor diagnostics retained in memory. */
+  maxDiagnostics: 256,
+  /** Maximum absolute world variable number magnitude. */
+  maxWorldNumberMagnitude: 1_000_000_000_000,
+  /** Maximum timeline seek/focus/lifecycle time in milliseconds. */
+  maxTimelineSeekMs: 3_600_000,
+  /** Maximum timeline frame index accepted by `timeline.gotoFrame`. */
+  maxFrameIndex: 100_000_000,
+  /** Maximum label characters for actor controls. */
+  maxLabelChars: 128,
+  /** Maximum variable/tag/event token length. */
+  maxTokenChars: 64,
+} as const;
+
 /** Stable layer identifiers created for new documents. */
 export const CANVAS_DEFAULT_LAYER_IDS = {
   background: "layer-background",

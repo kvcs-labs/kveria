@@ -3,7 +3,11 @@ import {
   CANVAS_NODE_EXPORT_FORMATS,
   type CanvasSandboxCapability,
 } from "./node-registry.ts";
-import { isSafeRelativeVaultPath } from "./validation.ts";
+import {
+  isSafeRelativeVaultPath,
+  validateCanvasActorAction,
+} from "./validation.ts";
+import type { CanvasActorAction } from "./types.ts";
 
 /** Scoped postMessage protocol channel for sandboxed Canvas UI renderers. */
 export const CANVAS_SANDBOX_CHANNEL = "kveria.canvas.bridge.v1" as const;
@@ -16,6 +20,7 @@ export const CANVAS_SANDBOX_METHODS = [
   "media.resolve",
   "approval.request",
   "export.request",
+  "action.dispatch",
 ] as const;
 
 /** Host-mediated sandbox RPC method name. */
@@ -85,6 +90,9 @@ export interface CanvasSandboxHostHandlers {
   readonly requestExport?: (request: {
     readonly format?: string;
   }) => unknown | Promise<unknown>;
+  readonly dispatchAction?: (
+    action: CanvasActorAction,
+  ) => unknown | Promise<unknown>;
   readonly onRendererError?: (message: string) => void;
   readonly onRendererReady?: () => void;
 }
@@ -132,6 +140,7 @@ const FORBIDDEN_KEYS: ReadonlySet<string> = new Set([
 const MAX_PARAM_DEPTH = 16;
 const MAX_PARAM_ENTRIES = 1024;
 const DEFAULT_ALLOWED_ORIGINS: readonly string[] = ["null"];
+const MAX_ACTION_DISPATCH_RESULT_BYTES = 16 * 1024;
 
 const METHOD_CAPABILITIES: Readonly<
   Record<CanvasSandboxMethod, CanvasSandboxCapability>
@@ -142,6 +151,7 @@ const METHOD_CAPABILITIES: Readonly<
   "media.resolve": "media.read",
   "approval.request": "approval.request",
   "export.request": "export.request",
+  "action.dispatch": "action.dispatch",
 };
 
 let fallbackSessionCounter = 0;
@@ -763,6 +773,81 @@ export class CanvasSandboxBridge {
         return await this.handlers.requestExport({
           ...(typeof format === "string" ? { format } : {}),
         });
+      }
+      case "action.dispatch": {
+        if (this.handlers.dispatchAction === undefined) {
+          throw new SandboxMethodError(
+            "METHOD_UNAVAILABLE",
+            "action.dispatch unavailable.",
+          );
+        }
+        for (const key of Object.keys(envelope.params)) {
+          if (key !== "action") {
+            throw new SandboxMethodError(
+              "INVALID_PARAMS",
+              `action.dispatch does not accept param "${key}".`,
+            );
+          }
+        }
+        if (envelope.params.action === undefined) {
+          throw new SandboxMethodError(
+            "INVALID_PARAMS",
+            "action.dispatch requires an action object.",
+          );
+        }
+        const validated = validateCanvasActorAction(envelope.params.action, {
+          allowSelf: true,
+          path: "action.dispatch.action",
+        });
+        if (!validated.valid || validated.action === null) {
+          throw new SandboxMethodError(
+            "INVALID_PARAMS",
+            validated.errors[0] ?? "Invalid actor action.",
+          );
+        }
+        const outcome = await this.handlers.dispatchAction(validated.action);
+        if (outcome === undefined) {
+          return { ok: true };
+        }
+        if (!isPlainRecord(outcome)) {
+          throw new SandboxMethodError(
+            "HANDLER_ERROR",
+            "action.dispatch handler must return a result summary object.",
+          );
+        }
+        if (outcome.ok !== true) {
+          const rawError = outcome.error;
+          const message =
+            typeof rawError === "string"
+              ? rawError
+              : isPlainRecord(rawError) && typeof rawError.message === "string"
+                ? rawError.message
+                : "Action dispatch rejected.";
+          throw new SandboxMethodError("HANDLER_ERROR", message.slice(0, 512));
+        }
+        const summary: Record<string, unknown> = { ok: true };
+        if (typeof outcome.applied === "boolean") {
+          summary.applied = outcome.applied;
+        }
+        if (
+          typeof outcome.appliedCount === "number" &&
+          Number.isFinite(outcome.appliedCount)
+        ) {
+          summary.appliedCount = outcome.appliedCount;
+        }
+        if (outcome.effects !== undefined) {
+          summary.effects = outcome.effects;
+        }
+        if (
+          !isSafeJsonValue(summary) ||
+          utf8ByteLength(summary) > MAX_ACTION_DISPATCH_RESULT_BYTES
+        ) {
+          throw new SandboxMethodError(
+            "HANDLER_ERROR",
+            "action.dispatch result summary exceeds bounds.",
+          );
+        }
+        return summary;
       }
     }
   }

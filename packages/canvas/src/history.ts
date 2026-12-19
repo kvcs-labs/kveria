@@ -1,6 +1,13 @@
-import { CANVAS_LIMITS, CANVAS_MOTION_LIMITS } from "./limits.ts";
+import {
+  CANVAS_ACTOR_EXTENSION_KEY,
+  CANVAS_ACTOR_WORLD_EXTENSION_KEY,
+  CANVAS_LIMITS,
+  CANVAS_MOTION_LIMITS,
+} from "./limits.ts";
 import { translateStrokePoints } from "./ink-geometry.ts";
 import type {
+  CanvasActorConfig,
+  CanvasActorWorldConfig,
   CanvasDocument,
   CanvasEdge,
   CanvasGeneratedProvenance,
@@ -20,6 +27,8 @@ import {
   assertValidCanvasDocument,
   createDefaultCanvasLayers,
   isValidCanvasId,
+  validateCanvasActorConfig,
+  validateCanvasActorWorldConfig,
 } from "./validation.ts";
 import {
   CANVAS_GENERATED_EXTENSION_KEY,
@@ -166,6 +175,15 @@ export type CanvasCommand =
       readonly provenance?: CanvasGeneratorBakeProvenanceInput;
     }
   | { readonly type: "generator/clear"; readonly sourceNodeId: string }
+  | {
+      readonly type: "actor/set";
+      readonly nodeId: string;
+      readonly actor: CanvasActorConfig | null;
+    }
+  | {
+      readonly type: "actor-world/set";
+      readonly config: CanvasActorWorldConfig | null;
+    }
   | {
       readonly type: "batch";
       readonly label?: string;
@@ -1074,6 +1092,102 @@ export function applyCanvasCommand(
     case "generator/clear": {
       requireGeneratorSourceNode(document, command.sourceNodeId);
       next = stripGeneratorOutputs(document, command.sourceNodeId);
+      break;
+    }
+    case "actor/set": {
+      const index = document.nodes.findIndex(
+        (node) => node.id === command.nodeId,
+      );
+      if (index < 0) {
+        throw new CanvasDocumentError(
+          "MISSING_REFERENCE",
+          `Node "${command.nodeId}" does not exist.`,
+        );
+      }
+      let actor: CanvasActorConfig | null = command.actor;
+      if (actor !== null) {
+        const validation = validateCanvasActorConfig(actor, { document });
+        if (!validation.valid || validation.config === null) {
+          throw new CanvasDocumentError(
+            "INVALID_COMMAND",
+            `Invalid actor config: ${validation.errors[0] ?? "invalid config"}`,
+            validation.errors,
+          );
+        }
+        actor = validation.config;
+      }
+      next = {
+        ...document,
+        nodes: document.nodes.map((node, nodeIndex) => {
+          if (nodeIndex !== index) {
+            return node;
+          }
+          const extensions: Record<string, unknown> =
+            node.extensions !== undefined ? { ...node.extensions } : {};
+          if (actor === null) {
+            if (
+              !Object.prototype.hasOwnProperty.call(
+                extensions,
+                CANVAS_ACTOR_EXTENSION_KEY,
+              )
+            ) {
+              return node;
+            }
+            delete extensions[CANVAS_ACTOR_EXTENSION_KEY];
+          } else {
+            extensions[CANVAS_ACTOR_EXTENSION_KEY] = actor;
+          }
+          if (Object.keys(extensions).length === 0) {
+            const { extensions: _removed, ...rest } = node;
+            void _removed;
+            return rest as CanvasNode;
+          }
+          return {
+            ...node,
+            extensions: extensions as CanvasNode["extensions"],
+          };
+        }),
+      };
+      break;
+    }
+    case "actor-world/set": {
+      let config: CanvasActorWorldConfig | null = command.config;
+      if (config !== null) {
+        const validation = validateCanvasActorWorldConfig(config);
+        if (!validation.valid || validation.config === null) {
+          throw new CanvasDocumentError(
+            "INVALID_COMMAND",
+            `Invalid actor world config: ${validation.errors[0] ?? "invalid config"}`,
+            validation.errors,
+          );
+        }
+        config = validation.config;
+      }
+      const extensions: Record<string, unknown> =
+        document.extensions !== undefined ? { ...document.extensions } : {};
+      if (config === null) {
+        if (
+          !Object.prototype.hasOwnProperty.call(
+            extensions,
+            CANVAS_ACTOR_WORLD_EXTENSION_KEY,
+          )
+        ) {
+          return document;
+        }
+        delete extensions[CANVAS_ACTOR_WORLD_EXTENSION_KEY];
+      } else {
+        extensions[CANVAS_ACTOR_WORLD_EXTENSION_KEY] = config;
+      }
+      if (Object.keys(extensions).length === 0) {
+        const { extensions: _removed, ...rest } = document;
+        void _removed;
+        next = rest as CanvasDocument;
+      } else {
+        next = {
+          ...document,
+          extensions: extensions as CanvasDocument["extensions"],
+        };
+      }
       break;
     }
     case "batch": {

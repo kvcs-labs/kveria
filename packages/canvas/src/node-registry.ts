@@ -61,6 +61,7 @@ export const CANVAS_SANDBOX_CAPABILITIES = [
   "media.read",
   "approval.request",
   "export.request",
+  "action.dispatch",
 ] as const;
 
 /** Sandboxed renderer bridge capability name. */

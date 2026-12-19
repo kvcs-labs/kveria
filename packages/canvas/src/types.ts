@@ -308,6 +308,163 @@ export interface CanvasGeneratorError {
   readonly message: string;
 }
 
+/** Persisted top-level actor world configuration (`extensions["kveria.actorWorld"]`). */
+export interface CanvasActorWorldConfig {
+  /** Schema version (must equal 1). */
+  readonly schemaVersion: 1;
+  /** Fixed simulation tick rate within `1..60` (defaults to timeline fps clamped, else 30). */
+  readonly tickRate?: number;
+  /** Initial safe JSON world variables keyed by safe identifier names. */
+  readonly variables?: Readonly<Record<string, CanvasJsonValue>>;
+  /** Maximum actions processed per tick (defaults to 32, max 128). */
+  readonly maxActionsPerTick?: number;
+  /** Maximum events delivered per tick (defaults to 32, max 128). */
+  readonly maxEventsPerTick?: number;
+}
+
+/** Deterministic active time window for an actor node. */
+export interface CanvasActorLifecycle {
+  /** Inclusive activation timestamp in milliseconds. */
+  readonly spawnAtMs?: number;
+  /** Exclusive deactivation timestamp in milliseconds. */
+  readonly despawnAtMs?: number;
+}
+
+/** DSL-authored actor behavior descriptor (`kveria-behavior-dsl` v1). */
+export interface CanvasActorDslBehavior {
+  /** Behavior execution engine. */
+  readonly engine: "dsl";
+  /** Optional DSL language identifier (must equal `kveria-behavior-dsl`). */
+  readonly language?: "kveria-behavior-dsl";
+  /** Bounded behavior DSL source program. */
+  readonly program: string;
+  /** Optional deterministic PRNG seed (defaults to 1). */
+  readonly seed?: number;
+}
+
+/** Plugin-authored actor behavior descriptor executed by the host plugin bridge. */
+export interface CanvasActorPluginBehavior {
+  /** Behavior execution engine. */
+  readonly engine: "plugin";
+  /** Safe plugin identifier. */
+  readonly pluginId: string;
+  /** Safe plugin motion node type token. */
+  readonly nodeType: string;
+  /** Positive plugin motion node type version. */
+  readonly typeVersion: number;
+  /** Optional bounded safe JSON plugin config object. */
+  readonly config?: Readonly<Record<string, CanvasJsonValue>>;
+  /** Optional deterministic PRNG seed (defaults to 1). */
+  readonly seed?: number;
+}
+
+/** Actor behavior descriptor (DSL or sandboxed plugin). */
+export type CanvasActorBehavior =
+  CanvasActorDslBehavior | CanvasActorPluginBehavior;
+
+/** Node properties assignable by `node.setProperty` actor actions. */
+export type CanvasActorNodeProperty =
+  | "position.x"
+  | "position.y"
+  | "rotation"
+  | "scale"
+  | "opacity"
+  | "visible"
+  | "fill"
+  | "stroke"
+  | "textColor"
+  | "width"
+  | "height"
+  | "fontSize";
+
+/** Typed primitive value accepted by `node.setProperty`. */
+export type CanvasActorNodePropertyValue = number | string | boolean;
+
+/** Closed declarative actor action union (no code or document mutations). */
+export type CanvasActorAction =
+  | {
+      readonly type: "node.show" | "node.hide" | "node.toggle";
+      readonly target: string;
+    }
+  | {
+      readonly type: "node.setProperty";
+      readonly target: string;
+      readonly property: CanvasActorNodeProperty;
+      readonly value: CanvasActorNodePropertyValue;
+    }
+  | {
+      readonly type: "node.setData";
+      readonly target: string;
+      readonly patch: Readonly<Record<string, CanvasJsonValue>>;
+    }
+  | { readonly type: "node.clearOverride"; readonly target: string }
+  | {
+      readonly type: "group.expand" | "group.collapse" | "group.toggle";
+      readonly target: string;
+    }
+  | { readonly type: "timeline.play" | "timeline.pause" | "timeline.toggle" }
+  | { readonly type: "timeline.seek"; readonly timeMs: number }
+  | { readonly type: "timeline.gotoFrame"; readonly frame: number }
+  | {
+      readonly type: "world.set";
+      readonly name: string;
+      readonly value: CanvasJsonValue;
+    }
+  | { readonly type: "world.toggle"; readonly name: string }
+  | {
+      readonly type: "world.increment";
+      readonly name: string;
+      readonly delta: number;
+    }
+  | {
+      readonly type: "event.emit";
+      readonly name: string;
+      readonly payload?: CanvasJsonValue;
+    }
+  | { readonly type: "generator.rerun"; readonly target: string }
+  | {
+      readonly type: "camera.focus";
+      readonly target: string;
+      readonly zoom?: number;
+      readonly durationMs?: number;
+    }
+  | {
+      readonly type: "sequence";
+      readonly actions: readonly CanvasActorAction[];
+    };
+
+/** Interactive control descriptor attached to an actor node. */
+export interface CanvasActorControl {
+  /** Unique control identifier within the node. */
+  readonly id: string;
+  /** Bounded safe display label. */
+  readonly label: string;
+  /** Control presentation kind (defaults to `"button"`). */
+  readonly kind?: "button" | "toggle";
+  /** Declarative action dispatched when the control is activated. */
+  readonly action: CanvasActorAction;
+  /** Optional world variable name reflecting toggle active state. */
+  readonly stateVariable?: string;
+}
+
+/** Persisted per-node actor configuration (`extensions["kveria.actor"]`). */
+export interface CanvasActorConfig {
+  /** Schema version (must equal 1). */
+  readonly schemaVersion: 1;
+  /** Whether the actor is enabled (defaults to true). */
+  readonly enabled?: boolean;
+  /** Up to 16 safe actor tags. */
+  readonly tags?: readonly string[];
+  /** Bounded initial safe JSON per-actor state object. */
+  readonly state?: Readonly<Record<string, CanvasJsonValue>>;
+  /** Deterministic activation window in milliseconds. */
+  readonly lifecycle?: CanvasActorLifecycle;
+  /** Optional behavior DSL/plugin descriptor. */
+  readonly behavior?: CanvasActorBehavior;
+  /** Up to 32 interactive control descriptors. */
+  readonly controls?: readonly CanvasActorControl[];
+}
+
 /** Camera overrides resolved from camera motion tracks. */
 export interface CanvasMotionFrameCamera {
   readonly panX?: number;

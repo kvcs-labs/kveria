@@ -1,5 +1,9 @@
 import { GRAPH_COLOR_TOKEN_ROLES } from "@kveria/core";
 import {
+  CANVAS_ACTOR_EXTENSION_KEY,
+  CANVAS_ACTOR_LIMITS,
+  CANVAS_ACTOR_WORLD_EXTENSION_KEY,
+  CANVAS_BEHAVIOR_DSL_LANGUAGE,
   CANVAS_DEFAULT_LAYER_IDS,
   CANVAS_EDGE_TYPES,
   CANVAS_FORMAT,
@@ -10,6 +14,13 @@ import {
   CANVAS_STROKE_TOOLS,
 } from "./limits.ts";
 import type {
+  CanvasActorAction,
+  CanvasActorBehavior,
+  CanvasActorConfig,
+  CanvasActorControl,
+  CanvasActorNodeProperty,
+  CanvasActorNodePropertyValue,
+  CanvasActorWorldConfig,
   CanvasBounds,
   CanvasDocument,
   CanvasEdge,
@@ -774,6 +785,1547 @@ function validateExtensionObject(
     return undefined;
   }
   return cloned as CanvasExtensionBag;
+}
+
+/** Options accepted by bounded actor JSON validation. */
+export interface CanvasActorJsonValidationOptions {
+  /** Diagnostic path prefix. */
+  readonly path?: string;
+  /** Maximum serialized UTF-8 bytes. */
+  readonly maxBytes?: number;
+  /** Maximum JSON nesting depth. */
+  readonly maxDepth?: number;
+  /** Maximum array/object entries per container. */
+  readonly maxEntries?: number;
+  /** Maximum string length in characters. */
+  readonly maxStringChars?: number;
+  /** Whether the root value must be a non-array JSON object. */
+  readonly requireObject?: boolean;
+  /** Whether top-level object keys must be safe identifiers. */
+  readonly requireIdentifierKeys?: boolean;
+}
+
+/** Result of validating/cloning one bounded actor JSON value. */
+export interface CanvasActorJsonValidationResult {
+  readonly valid: boolean;
+  readonly errors: readonly string[];
+  readonly value: CanvasJsonValue | null;
+  readonly bytes: number;
+}
+
+/** Reference and bound options accepted by actor action validation. */
+export interface CanvasActorActionValidationOptions {
+  /** Existing canonical node ids for target/reference checks. */
+  readonly nodeIds?: readonly string[] | ReadonlySet<string>;
+  /** Existing canonical group node ids for group target checks. */
+  readonly groupIds?: readonly string[] | ReadonlySet<string>;
+  /** Existing canonical generator node ids for rerun target checks. */
+  readonly generatorIds?: readonly string[] | ReadonlySet<string>;
+  /** Validated document whose node/group/generator ids seed reference checks. */
+  readonly document?: CanvasDocument;
+  /** Whether `"self"` targets are allowed (defaults to true). */
+  readonly allowSelf?: boolean;
+  /** Maximum nested sequence depth (default 4). */
+  readonly maxSequenceDepth?: number;
+  /** Maximum direct children per sequence (default 16). */
+  readonly maxSequenceLength?: number;
+  /** Maximum total actions in one expanded sequence tree (default 512). */
+  readonly maxSequenceActions?: number;
+  /** Diagnostic path prefix for public validator calls. */
+  readonly path?: string;
+}
+
+/** Result of validating/normalizing one declarative actor action. */
+export interface CanvasActorActionValidationResult {
+  readonly valid: boolean;
+  readonly errors: readonly string[];
+  readonly action: CanvasActorAction | null;
+}
+
+/** Options accepted by {@link validateCanvasActorConfig}. */
+export type CanvasActorConfigValidationOptions =
+  CanvasActorActionValidationOptions;
+
+/** Result of validating/normalizing a node actor extension config. */
+export interface CanvasActorConfigValidationResult {
+  readonly valid: boolean;
+  readonly errors: readonly string[];
+  readonly config: CanvasActorConfig | null;
+}
+
+/** Result of validating/normalizing a top-level actor world extension config. */
+export interface CanvasActorWorldConfigValidationResult {
+  readonly valid: boolean;
+  readonly errors: readonly string[];
+  readonly config: CanvasActorWorldConfig | null;
+}
+
+const SAFE_ACTOR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+
+const ACTOR_ACTION_KEYS: Readonly<Record<string, ReadonlySet<string>>> = {
+  "node.show": new Set(["type", "target"]),
+  "node.hide": new Set(["type", "target"]),
+  "node.toggle": new Set(["type", "target"]),
+  "node.setProperty": new Set(["type", "target", "property", "value"]),
+  "node.setData": new Set(["type", "target", "patch"]),
+  "node.clearOverride": new Set(["type", "target"]),
+  "group.expand": new Set(["type", "target"]),
+  "group.collapse": new Set(["type", "target"]),
+  "group.toggle": new Set(["type", "target"]),
+  "timeline.play": new Set(["type"]),
+  "timeline.pause": new Set(["type"]),
+  "timeline.toggle": new Set(["type"]),
+  "timeline.seek": new Set(["type", "timeMs"]),
+  "timeline.gotoFrame": new Set(["type", "frame"]),
+  "world.set": new Set(["type", "name", "value"]),
+  "world.toggle": new Set(["type", "name"]),
+  "world.increment": new Set(["type", "name", "delta"]),
+  "event.emit": new Set(["type", "name", "payload"]),
+  "generator.rerun": new Set(["type", "target"]),
+  "camera.focus": new Set(["type", "target", "zoom", "durationMs"]),
+  sequence: new Set(["type", "actions"]),
+};
+
+const ACTOR_BEHAVIOR_KNOWN_KEYS: ReadonlySet<string> = new Set([
+  "engine",
+  "language",
+  "program",
+  "pluginId",
+  "nodeType",
+  "typeVersion",
+  "config",
+  "seed",
+]);
+
+const ACTOR_CONTROL_KNOWN_KEYS: ReadonlySet<string> = new Set([
+  "id",
+  "label",
+  "kind",
+  "action",
+  "stateVariable",
+]);
+
+const ACTOR_LIFECYCLE_KNOWN_KEYS: ReadonlySet<string> = new Set([
+  "spawnAtMs",
+  "despawnAtMs",
+]);
+
+const ACTOR_CONFIG_KNOWN_KEYS: ReadonlySet<string> = new Set([
+  "schemaVersion",
+  "enabled",
+  "tags",
+  "state",
+  "lifecycle",
+  "behavior",
+  "controls",
+]);
+
+const ACTOR_WORLD_KNOWN_KEYS: ReadonlySet<string> = new Set([
+  "schemaVersion",
+  "tickRate",
+  "variables",
+  "maxActionsPerTick",
+  "maxEventsPerTick",
+]);
+
+function hasOwnKey(record: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(record, key);
+}
+
+function isSafeCanvasActorName(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    SAFE_ACTOR_NAME_RE.test(value) &&
+    !FORBIDDEN_KEYS.has(value)
+  );
+}
+
+function isSafeCanvasActorToken(value: unknown): value is string {
+  return typeof value === "string" && SAFE_TOKEN_RE.test(value);
+}
+
+interface ResolvedActorActionValidationOptions {
+  readonly nodeIds: ReadonlySet<string> | undefined;
+  readonly groupIds: ReadonlySet<string> | undefined;
+  readonly generatorIds: ReadonlySet<string> | undefined;
+  readonly allowSelf: boolean;
+  readonly maxSequenceDepth: number;
+  readonly maxSequenceLength: number;
+  readonly maxSequenceActions: number;
+}
+
+function toReadonlyIdSet(
+  value: readonly string[] | ReadonlySet<string> | undefined,
+): ReadonlySet<string> | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof (value as ReadonlySet<string>).has === "function") {
+    return value as ReadonlySet<string>;
+  }
+  return new Set(value as readonly string[]);
+}
+
+function clampPositiveLimit(value: number | undefined, hard: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return hard;
+  }
+  return Math.min(hard, Math.floor(value));
+}
+
+function resolveActorActionValidationOptions(
+  options: CanvasActorActionValidationOptions = {},
+): ResolvedActorActionValidationOptions {
+  const document = options.document;
+  const nodeIds =
+    toReadonlyIdSet(options.nodeIds) ??
+    (document !== undefined
+      ? new Set(document.nodes.map((node) => node.id))
+      : undefined);
+  const groupIds =
+    toReadonlyIdSet(options.groupIds) ??
+    (document !== undefined
+      ? new Set(
+          document.nodes
+            .filter((node) => node.type === "group")
+            .map((node) => node.id),
+        )
+      : undefined);
+  const generatorIds =
+    toReadonlyIdSet(options.generatorIds) ??
+    (document !== undefined
+      ? new Set(
+          document.nodes
+            .filter((node) => node.type === "generator")
+            .map((node) => node.id),
+        )
+      : undefined);
+  return {
+    nodeIds,
+    groupIds,
+    generatorIds,
+    allowSelf: options.allowSelf !== false,
+    maxSequenceDepth: clampPositiveLimit(
+      options.maxSequenceDepth,
+      CANVAS_ACTOR_LIMITS.maxActionSequenceDepth,
+    ),
+    maxSequenceLength: clampPositiveLimit(
+      options.maxSequenceLength,
+      CANVAS_ACTOR_LIMITS.maxActionSequenceLength,
+    ),
+    maxSequenceActions: clampPositiveLimit(
+      options.maxSequenceActions,
+      CANVAS_ACTOR_LIMITS.maxSequenceActions,
+    ),
+  };
+}
+
+/**
+ * Validates and clones a bounded safe JSON value for actor state, variables,
+ * patches, payloads and declarative action values.
+ *
+ * @param raw Candidate value.
+ * @param options Bounds/flags for the target field.
+ * @returns Validation result with cloned value and serialized byte length.
+ */
+export function validateCanvasActorJsonValue(
+  raw: unknown,
+  options: CanvasActorJsonValidationOptions = {},
+): CanvasActorJsonValidationResult {
+  const errors: string[] = [];
+  const path = options.path ?? "value";
+  const maxDepth = options.maxDepth ?? CANVAS_LIMITS.maxJsonDepth;
+  const maxEntries = options.maxEntries ?? CANVAS_LIMITS.maxJsonEntries;
+  const maxStringChars = options.maxStringChars ?? CANVAS_LIMITS.maxTextChars;
+  const active = new WeakSet<object>();
+  const cloneValue = (
+    value: unknown,
+    depth: number,
+    currentPath: string,
+  ): CanvasJsonValue | null => {
+    if (depth > maxDepth) {
+      addError(
+        errors,
+        currentPath,
+        `exceeds maximum JSON nesting depth (${maxDepth}).`,
+      );
+      return null;
+    }
+    if (value === null || typeof value === "boolean") {
+      return value;
+    }
+    if (typeof value === "number") {
+      if (!Number.isFinite(value)) {
+        addError(errors, currentPath, "must be a finite number.");
+        return null;
+      }
+      return value;
+    }
+    if (typeof value === "string") {
+      if (value.length > maxStringChars) {
+        addError(
+          errors,
+          currentPath,
+          `must not exceed ${maxStringChars} characters.`,
+        );
+        return null;
+      }
+      if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value)) {
+        addError(errors, currentPath, "must not contain control characters.");
+        return null;
+      }
+      if (containsUnsafeMarkup(value)) {
+        addError(
+          errors,
+          currentPath,
+          "must not contain HTML/scripts or javascript: URLs.",
+        );
+        return null;
+      }
+      return value;
+    }
+    if (typeof value !== "object") {
+      addError(errors, currentPath, "must be a JSON value.");
+      return null;
+    }
+    if (active.has(value)) {
+      addError(errors, currentPath, "contains a cyclic reference.");
+      return null;
+    }
+    active.add(value);
+    try {
+      if (Array.isArray(value)) {
+        if (value.length > maxEntries) {
+          addError(
+            errors,
+            currentPath,
+            `must not exceed ${maxEntries} entries.`,
+          );
+        }
+        const out: CanvasJsonValue[] = [];
+        const length = Math.min(value.length, maxEntries);
+        for (let index = 0; index < length; index += 1) {
+          const item = value[index];
+          const child = cloneValue(item, depth + 1, `${currentPath}[${index}]`);
+          if (child !== null || item === null) {
+            out.push(child as CanvasJsonValue);
+          }
+        }
+        return out;
+      }
+      if (!isPlainRecord(value)) {
+        addError(errors, currentPath, "must be a plain JSON object.");
+        return null;
+      }
+      const keys = Object.getOwnPropertyNames(value);
+      if (keys.length > maxEntries) {
+        addError(errors, currentPath, `must not exceed ${maxEntries} entries.`);
+      }
+      const out: Record<string, CanvasJsonValue> = {};
+      for (const key of keys.slice(0, maxEntries)) {
+        if (FORBIDDEN_KEYS.has(key)) {
+          addError(errors, currentPath, `contains forbidden key "${key}".`);
+          continue;
+        }
+        if (key.length === 0 || key.length > 128) {
+          addError(errors, currentPath, "contains an invalid key length.");
+          continue;
+        }
+        if (/[\u0000-\u001f\u007f]/.test(key)) {
+          addError(
+            errors,
+            currentPath,
+            "contains a control character in a key.",
+          );
+          continue;
+        }
+        if (
+          depth === 0 &&
+          options.requireIdentifierKeys === true &&
+          (!SAFE_ACTOR_NAME_RE.test(key) || FORBIDDEN_KEYS.has(key))
+        ) {
+          addError(
+            errors,
+            currentPath,
+            `key "${key}" must be a safe identifier.`,
+          );
+          continue;
+        }
+        const item = value[key];
+        const child = cloneValue(item, depth + 1, `${currentPath}.${key}`);
+        if (child !== null || item === null) {
+          out[key] = child as CanvasJsonValue;
+        }
+      }
+      return out;
+    } finally {
+      active.delete(value);
+    }
+  };
+  const cloned = cloneValue(raw, 0, path);
+  let bytes = 0;
+  if (cloned !== null) {
+    try {
+      bytes = canvasUtf8ByteLength(JSON.stringify(cloned));
+    } catch {
+      addError(errors, path, "is not JSON-serializable.");
+    }
+  }
+  if (options.maxBytes !== undefined && bytes > options.maxBytes) {
+    addError(errors, path, `exceeds ${options.maxBytes} bytes.`);
+  }
+  if (
+    options.requireObject === true &&
+    (cloned === null || typeof cloned !== "object" || Array.isArray(cloned))
+  ) {
+    if (errors.length === 0) {
+      addError(errors, path, "must be a JSON object.");
+    }
+  }
+  const valid = errors.length === 0;
+  return {
+    valid,
+    errors,
+    value: valid ? cloned : null,
+    bytes,
+  };
+}
+
+function validateActorJsonRecord(
+  raw: unknown,
+  path: string,
+  errors: string[],
+  options: Omit<
+    CanvasActorJsonValidationOptions,
+    "path" | "requireObject"
+  > = {},
+): Record<string, CanvasJsonValue> | null {
+  const result = validateCanvasActorJsonValue(raw, {
+    ...options,
+    path,
+    requireObject: true,
+  });
+  errors.push(...result.errors);
+  if (
+    !result.valid ||
+    result.value === null ||
+    typeof result.value !== "object" ||
+    Array.isArray(result.value)
+  ) {
+    return null;
+  }
+  return result.value as Record<string, CanvasJsonValue>;
+}
+
+function validateActorActionTarget(
+  rawTarget: unknown,
+  path: string,
+  errors: string[],
+  kind: "node" | "group" | "generator",
+  options: ResolvedActorActionValidationOptions,
+): string | null {
+  if (typeof rawTarget !== "string") {
+    addError(errors, path, 'must be a target id or "self".');
+    return null;
+  }
+  if (rawTarget === "self") {
+    if (!options.allowSelf) {
+      addError(errors, path, 'must not use "self" in this context.');
+      return null;
+    }
+    return "self";
+  }
+  if (!isValidCanvasId(rawTarget)) {
+    addError(errors, path, 'must be a valid target id or "self".');
+    return null;
+  }
+  const refs =
+    kind === "node"
+      ? options.nodeIds
+      : kind === "group"
+        ? options.groupIds
+        : options.generatorIds;
+  if (refs !== undefined && !refs.has(rawTarget)) {
+    addError(errors, path, `references missing ${kind} "${rawTarget}".`);
+    return null;
+  }
+  return rawTarget;
+}
+
+function validateCanvasActorActionAt(
+  raw: unknown,
+  path: string,
+  errors: string[],
+  options: ResolvedActorActionValidationOptions,
+  depth: number,
+  counter: { total: number },
+): CanvasActorAction | null {
+  const before = errors.length;
+  if (!isPlainRecord(raw)) {
+    addError(errors, path, "must be a plain object.");
+    return null;
+  }
+  counter.total += 1;
+  if (counter.total > options.maxSequenceActions) {
+    addError(
+      errors,
+      path,
+      `sequence tree exceeds ${options.maxSequenceActions} total actions.`,
+    );
+    return null;
+  }
+  const typeRaw = raw.type;
+  if (typeof typeRaw !== "string" || !hasOwnKey(ACTOR_ACTION_KEYS, typeRaw)) {
+    addError(errors, `${path}.type`, "must be a supported actor action type.");
+    return null;
+  }
+  const allowedKeys = ACTOR_ACTION_KEYS[typeRaw];
+  if (allowedKeys !== undefined) {
+    for (const key of Object.getOwnPropertyNames(raw)) {
+      if (FORBIDDEN_KEYS.has(key)) {
+        addError(errors, path, `contains forbidden key "${key}".`);
+        continue;
+      }
+      if (!allowedKeys.has(key)) {
+        addError(
+          errors,
+          path,
+          `action "${typeRaw}" does not accept field "${key}".`,
+        );
+      }
+    }
+  }
+  let action: CanvasActorAction | null = null;
+  switch (typeRaw) {
+    case "node.show":
+    case "node.hide":
+    case "node.toggle": {
+      const target = validateActorActionTarget(
+        raw.target,
+        `${path}.target`,
+        errors,
+        "node",
+        options,
+      );
+      if (target !== null) {
+        action = { type: typeRaw, target };
+      }
+      break;
+    }
+    case "node.setProperty": {
+      const target = validateActorActionTarget(
+        raw.target,
+        `${path}.target`,
+        errors,
+        "node",
+        options,
+      );
+      const property = raw.property;
+      let propertyValid = false;
+      if (
+        typeof property !== "string" ||
+        !(CANVAS_NODE_MOTION_PROPERTIES as readonly string[]).includes(property)
+      ) {
+        addError(
+          errors,
+          `${path}.property`,
+          "must be a supported node actor property.",
+        );
+      } else {
+        propertyValid = true;
+      }
+      if (
+        propertyValid &&
+        !isValidCanvasMotionPropertyValue("node", property, raw.value)
+      ) {
+        addError(
+          errors,
+          `${path}.value`,
+          `is not a valid value for node property "${String(property)}".`,
+        );
+        propertyValid = false;
+      }
+      if (propertyValid && target !== null) {
+        action = {
+          type: typeRaw,
+          target,
+          property: property as CanvasActorNodeProperty,
+          value: raw.value as CanvasActorNodePropertyValue,
+        };
+      }
+      break;
+    }
+    case "node.setData": {
+      const target = validateActorActionTarget(
+        raw.target,
+        `${path}.target`,
+        errors,
+        "node",
+        options,
+      );
+      const patch = validateActorJsonRecord(
+        raw.patch,
+        `${path}.patch`,
+        errors,
+        { maxBytes: CANVAS_ACTOR_LIMITS.maxDataPatchBytes },
+      );
+      if (target !== null && patch !== null) {
+        action = { type: typeRaw, target, patch };
+      }
+      break;
+    }
+    case "node.clearOverride": {
+      const target = validateActorActionTarget(
+        raw.target,
+        `${path}.target`,
+        errors,
+        "node",
+        options,
+      );
+      if (target !== null) {
+        action = { type: typeRaw, target };
+      }
+      break;
+    }
+    case "group.expand":
+    case "group.collapse":
+    case "group.toggle": {
+      const target = validateActorActionTarget(
+        raw.target,
+        `${path}.target`,
+        errors,
+        "group",
+        options,
+      );
+      if (target !== null) {
+        action = { type: typeRaw, target };
+      }
+      break;
+    }
+    case "timeline.play":
+    case "timeline.pause":
+    case "timeline.toggle": {
+      action = { type: typeRaw };
+      break;
+    }
+    case "timeline.seek": {
+      const timeMs = validateFiniteNumber(
+        raw.timeMs,
+        `${path}.timeMs`,
+        errors,
+        { min: 0, max: CANVAS_ACTOR_LIMITS.maxTimelineSeekMs },
+      );
+      if (timeMs !== null) {
+        action = { type: typeRaw, timeMs };
+      }
+      break;
+    }
+    case "timeline.gotoFrame": {
+      const frame = validateFiniteNumber(raw.frame, `${path}.frame`, errors, {
+        min: 0,
+        max: CANVAS_ACTOR_LIMITS.maxFrameIndex,
+        integer: true,
+      });
+      if (frame !== null) {
+        action = { type: typeRaw, frame };
+      }
+      break;
+    }
+    case "world.set": {
+      if (!isSafeCanvasActorName(raw.name)) {
+        addError(errors, `${path}.name`, "must be a safe world variable name.");
+        break;
+      }
+      if (!hasOwnKey(raw, "value")) {
+        addError(errors, `${path}.value`, "is required.");
+        break;
+      }
+      const result = validateCanvasActorJsonValue(raw.value, {
+        path: `${path}.value`,
+        maxBytes: CANVAS_ACTOR_LIMITS.maxWorldBytes,
+      });
+      if (!result.valid) {
+        errors.push(...result.errors);
+        break;
+      }
+      action = {
+        type: typeRaw,
+        name: raw.name,
+        value: result.value as CanvasJsonValue,
+      };
+      break;
+    }
+    case "world.toggle": {
+      if (!isSafeCanvasActorName(raw.name)) {
+        addError(errors, `${path}.name`, "must be a safe world variable name.");
+        break;
+      }
+      action = { type: typeRaw, name: raw.name };
+      break;
+    }
+    case "world.increment": {
+      if (!isSafeCanvasActorName(raw.name)) {
+        addError(errors, `${path}.name`, "must be a safe world variable name.");
+        break;
+      }
+      const delta = validateFiniteNumber(raw.delta, `${path}.delta`, errors, {
+        min: -CANVAS_ACTOR_LIMITS.maxWorldNumberMagnitude,
+        max: CANVAS_ACTOR_LIMITS.maxWorldNumberMagnitude,
+      });
+      if (delta !== null) {
+        action = { type: typeRaw, name: raw.name, delta };
+      }
+      break;
+    }
+    case "event.emit": {
+      if (!isSafeCanvasActorToken(raw.name)) {
+        addError(errors, `${path}.name`, "must be a safe event token.");
+        break;
+      }
+      let payload: CanvasJsonValue | undefined;
+      if (raw.payload !== undefined) {
+        const result = validateCanvasActorJsonValue(raw.payload, {
+          path: `${path}.payload`,
+          maxBytes: CANVAS_ACTOR_LIMITS.maxEventPayloadBytes,
+        });
+        if (!result.valid) {
+          errors.push(...result.errors);
+          break;
+        }
+        payload = result.value as CanvasJsonValue;
+      }
+      action = {
+        type: typeRaw,
+        name: raw.name,
+        ...(raw.payload !== undefined ? { payload } : {}),
+      };
+      break;
+    }
+    case "generator.rerun": {
+      const target = validateActorActionTarget(
+        raw.target,
+        `${path}.target`,
+        errors,
+        "generator",
+        options,
+      );
+      if (target !== null) {
+        action = { type: typeRaw, target };
+      }
+      break;
+    }
+    case "camera.focus": {
+      const target = validateActorActionTarget(
+        raw.target,
+        `${path}.target`,
+        errors,
+        "node",
+        options,
+      );
+      let zoom: number | undefined;
+      if (raw.zoom !== undefined) {
+        const validated = validateFiniteNumber(
+          raw.zoom,
+          `${path}.zoom`,
+          errors,
+          {
+            min: CANVAS_MOTION_LIMITS.minCameraZoom,
+            max: CANVAS_MOTION_LIMITS.maxCameraZoom,
+          },
+        );
+        if (validated !== null) {
+          zoom = validated;
+        }
+      }
+      let durationMs: number | undefined;
+      if (raw.durationMs !== undefined) {
+        const validated = validateFiniteNumber(
+          raw.durationMs,
+          `${path}.durationMs`,
+          errors,
+          { min: 0, max: CANVAS_ACTOR_LIMITS.maxTimelineSeekMs },
+        );
+        if (validated !== null) {
+          durationMs = validated;
+        }
+      }
+      if (target !== null && errors.length === before) {
+        action = {
+          type: typeRaw,
+          target,
+          ...(zoom !== undefined ? { zoom } : {}),
+          ...(durationMs !== undefined ? { durationMs } : {}),
+        };
+      }
+      break;
+    }
+    case "sequence": {
+      if (depth + 1 > options.maxSequenceDepth) {
+        addError(
+          errors,
+          path,
+          `sequence nesting exceeds depth ${options.maxSequenceDepth}.`,
+        );
+        break;
+      }
+      if (!Array.isArray(raw.actions)) {
+        addError(errors, `${path}.actions`, "must be an array of actions.");
+        break;
+      }
+      if (raw.actions.length > options.maxSequenceLength) {
+        addError(
+          errors,
+          `${path}.actions`,
+          `must not exceed ${options.maxSequenceLength} actions.`,
+        );
+      }
+      const nested: CanvasActorAction[] = [];
+      let nestedValid = true;
+      for (let index = 0; index < raw.actions.length; index += 1) {
+        const child = validateCanvasActorActionAt(
+          raw.actions[index],
+          `${path}.actions[${index}]`,
+          errors,
+          options,
+          depth + 1,
+          counter,
+        );
+        if (child === null) {
+          nestedValid = false;
+        } else {
+          nested.push(child);
+        }
+      }
+      if (nestedValid && errors.length === before) {
+        action = { type: typeRaw, actions: nested };
+      }
+      break;
+    }
+    default:
+      break;
+  }
+  if (errors.length > before) {
+    return null;
+  }
+  return action;
+}
+
+/**
+ * Strictly validates and normalizes one closed declarative Canvas actor action.
+ *
+ * @param raw Candidate action object.
+ * @param options Reference sets and sequence bounds.
+ * @returns Validation result with normalized action when valid.
+ */
+export function validateCanvasActorAction(
+  raw: unknown,
+  options: CanvasActorActionValidationOptions = {},
+): CanvasActorActionValidationResult {
+  const resolved = resolveActorActionValidationOptions(options);
+  const errors: string[] = [];
+  const path = options.path ?? "action";
+  const action = validateCanvasActorActionAt(raw, path, errors, resolved, 0, {
+    total: 0,
+  });
+  const valid = errors.length === 0 && action !== null;
+  return { valid, errors, action: valid ? action : null };
+}
+
+/**
+ * Validates and returns one normalized declarative actor action or throws.
+ *
+ * @param raw Candidate action object.
+ * @param options Reference sets and sequence bounds.
+ * @returns Normalized declarative action.
+ * @throws {CanvasDocumentError} When the action is invalid.
+ */
+export function normalizeCanvasActorAction(
+  raw: unknown,
+  options: CanvasActorActionValidationOptions = {},
+): CanvasActorAction {
+  const result = validateCanvasActorAction(raw, options);
+  if (!result.valid || result.action === null) {
+    throw new CanvasDocumentError(
+      "INVALID_COMMAND",
+      `Invalid Canvas actor action: ${result.errors[0] ?? "invalid action"}`,
+      result.errors,
+    );
+  }
+  return result.action;
+}
+
+function validateCanvasActorBehaviorAt(
+  raw: unknown,
+  path: string,
+  errors: string[],
+  active: WeakSet<object>,
+): CanvasActorBehavior | null {
+  const before = errors.length;
+  if (!isPlainRecord(raw)) {
+    addError(errors, path, "must be a plain object.");
+    return null;
+  }
+  const unknown = cloneUnknownFields(
+    raw,
+    ACTOR_BEHAVIOR_KNOWN_KEYS,
+    path,
+    errors,
+    0,
+    active,
+  );
+  const engine = raw.engine;
+  if (engine !== "dsl" && engine !== "plugin") {
+    addError(errors, `${path}.engine`, "must equal dsl or plugin.");
+  }
+  let seed: number | undefined;
+  if (raw.seed !== undefined) {
+    const validated = validateFiniteNumber(raw.seed, `${path}.seed`, errors, {
+      min: 0,
+      max: Number.MAX_SAFE_INTEGER,
+      integer: true,
+    });
+    if (validated !== null) {
+      seed = validated;
+    }
+  }
+  if (engine === "dsl") {
+    for (const field of ["pluginId", "nodeType", "typeVersion", "config"]) {
+      if (raw[field] !== undefined) {
+        addError(
+          errors,
+          `${path}.${field}`,
+          "must not be set for the dsl engine.",
+        );
+      }
+    }
+    let language: "kveria-behavior-dsl" | undefined;
+    if (raw.language !== undefined) {
+      if (raw.language !== CANVAS_BEHAVIOR_DSL_LANGUAGE) {
+        addError(
+          errors,
+          `${path}.language`,
+          `must equal "${CANVAS_BEHAVIOR_DSL_LANGUAGE}".`,
+        );
+      } else {
+        language = CANVAS_BEHAVIOR_DSL_LANGUAGE;
+      }
+    }
+    let program: string | undefined;
+    if (raw.program === undefined) {
+      addError(errors, `${path}.program`, "is required for the dsl engine.");
+    } else {
+      const validated = validateStringValue(
+        raw.program,
+        `${path}.program`,
+        errors,
+        {
+          allowEmpty: true,
+          allowNewlines: true,
+          maxChars: CANVAS_ACTOR_LIMITS.maxBehaviorProgramChars,
+        },
+      );
+      if (validated !== null) {
+        program = validated;
+      }
+    }
+    if (errors.length > before || program === undefined) {
+      return null;
+    }
+    return {
+      ...unknown,
+      engine: "dsl",
+      ...(language !== undefined ? { language } : {}),
+      program,
+      ...(seed !== undefined ? { seed } : {}),
+    } as unknown as CanvasActorBehavior;
+  }
+  if (engine === "plugin") {
+    for (const field of ["language", "program"]) {
+      if (raw[field] !== undefined) {
+        addError(
+          errors,
+          `${path}.${field}`,
+          "must not be set for the plugin engine.",
+        );
+      }
+    }
+    let pluginId: string | undefined;
+    if (!isSafeCanvasActorToken(raw.pluginId)) {
+      addError(errors, `${path}.pluginId`, "must be a safe plugin identifier.");
+    } else {
+      pluginId = raw.pluginId;
+    }
+    let nodeType: string | undefined;
+    if (!isSafeCanvasActorToken(raw.nodeType)) {
+      addError(
+        errors,
+        `${path}.nodeType`,
+        "must be a safe plugin motion node type token.",
+      );
+    } else {
+      nodeType = raw.nodeType;
+    }
+    const typeVersion = validateFiniteNumber(
+      raw.typeVersion,
+      `${path}.typeVersion`,
+      errors,
+      { min: 1, max: 100000, integer: true },
+    );
+    let config: Record<string, CanvasJsonValue> | undefined;
+    if (raw.config !== undefined) {
+      const validated = validateActorJsonRecord(
+        raw.config,
+        `${path}.config`,
+        errors,
+        { maxBytes: CANVAS_ACTOR_LIMITS.maxPluginConfigBytes },
+      );
+      if (validated !== null) {
+        config = validated;
+      }
+    }
+    if (
+      errors.length > before ||
+      pluginId === undefined ||
+      nodeType === undefined ||
+      typeVersion === null
+    ) {
+      return null;
+    }
+    return {
+      ...unknown,
+      engine: "plugin",
+      pluginId,
+      nodeType,
+      typeVersion,
+      ...(config !== undefined ? { config } : {}),
+      ...(seed !== undefined ? { seed } : {}),
+    } as unknown as CanvasActorBehavior;
+  }
+  return null;
+}
+
+function validateCanvasActorControlAt(
+  raw: unknown,
+  path: string,
+  errors: string[],
+  active: WeakSet<object>,
+  actionOptions: ResolvedActorActionValidationOptions,
+): CanvasActorControl | null {
+  const before = errors.length;
+  if (!isPlainRecord(raw)) {
+    addError(errors, path, "must be a plain object.");
+    return null;
+  }
+  const unknown = cloneUnknownFields(
+    raw,
+    ACTOR_CONTROL_KNOWN_KEYS,
+    path,
+    errors,
+    0,
+    active,
+  );
+  let id: string | undefined;
+  if (!isValidCanvasId(raw.id)) {
+    addError(errors, `${path}.id`, "must be a valid control id.");
+  } else {
+    id = raw.id;
+  }
+  let label: string | undefined;
+  if (raw.label === undefined) {
+    addError(errors, `${path}.label`, "is required.");
+  } else {
+    const validated = validateStringValue(raw.label, `${path}.label`, errors, {
+      maxChars: CANVAS_ACTOR_LIMITS.maxLabelChars,
+    });
+    if (validated !== null) {
+      label = validated;
+    }
+  }
+  let kind: "button" | "toggle" | undefined;
+  if (raw.kind !== undefined) {
+    if (raw.kind !== "button" && raw.kind !== "toggle") {
+      addError(errors, `${path}.kind`, "must equal button or toggle.");
+    } else {
+      kind = raw.kind;
+    }
+  }
+  let action: CanvasActorAction | undefined;
+  if (raw.action === undefined) {
+    addError(errors, `${path}.action`, "is required.");
+  } else {
+    const validated = validateCanvasActorActionAt(
+      raw.action,
+      `${path}.action`,
+      errors,
+      actionOptions,
+      0,
+      { total: 0 },
+    );
+    if (validated !== null) {
+      action = validated;
+    }
+  }
+  let stateVariable: string | undefined;
+  if (raw.stateVariable !== undefined) {
+    if (!isSafeCanvasActorName(raw.stateVariable)) {
+      addError(
+        errors,
+        `${path}.stateVariable`,
+        "must be a safe world variable name.",
+      );
+    } else {
+      stateVariable = raw.stateVariable;
+    }
+  }
+  if (
+    errors.length > before ||
+    id === undefined ||
+    label === undefined ||
+    action === undefined
+  ) {
+    return null;
+  }
+  return {
+    ...unknown,
+    id,
+    label,
+    ...(kind !== undefined ? { kind } : {}),
+    action,
+    ...(stateVariable !== undefined ? { stateVariable } : {}),
+  } as unknown as CanvasActorControl;
+}
+
+function validateCanvasActorConfigAt(
+  raw: unknown,
+  path: string,
+  errors: string[],
+  active: WeakSet<object>,
+  actionOptions: ResolvedActorActionValidationOptions,
+): CanvasActorConfig | null {
+  const before = errors.length;
+  if (!isPlainRecord(raw)) {
+    addError(errors, path, "must be a plain object.");
+    return null;
+  }
+  const unknown = cloneUnknownFields(
+    raw,
+    ACTOR_CONFIG_KNOWN_KEYS,
+    path,
+    errors,
+    0,
+    active,
+  );
+  if (raw.schemaVersion !== 1) {
+    addError(errors, `${path}.schemaVersion`, "must equal 1.");
+  }
+  let enabled: boolean | undefined;
+  if (raw.enabled !== undefined) {
+    if (typeof raw.enabled !== "boolean") {
+      addError(errors, `${path}.enabled`, "must be a boolean.");
+    } else {
+      enabled = raw.enabled;
+    }
+  }
+  let tags: string[] | undefined;
+  if (raw.tags !== undefined) {
+    if (!Array.isArray(raw.tags)) {
+      addError(errors, `${path}.tags`, "must be an array of safe tokens.");
+    } else {
+      if (raw.tags.length > CANVAS_ACTOR_LIMITS.maxTagsPerNode) {
+        addError(
+          errors,
+          `${path}.tags`,
+          `must not exceed ${CANVAS_ACTOR_LIMITS.maxTagsPerNode} tags.`,
+        );
+      }
+      tags = [];
+      for (let index = 0; index < raw.tags.length; index += 1) {
+        const tag = raw.tags[index];
+        if (!isSafeCanvasActorToken(tag)) {
+          addError(
+            errors,
+            `${path}.tags[${index}]`,
+            "must be a safe actor tag token.",
+          );
+          continue;
+        }
+        tags.push(tag);
+      }
+    }
+  }
+  let state: Record<string, CanvasJsonValue> | undefined;
+  if (raw.state !== undefined) {
+    const validated = validateActorJsonRecord(
+      raw.state,
+      `${path}.state`,
+      errors,
+      { maxBytes: CANVAS_ACTOR_LIMITS.maxStateBytes },
+    );
+    if (validated !== null) {
+      state = validated;
+    }
+  }
+  let lifecycle: CanvasActorConfig["lifecycle"];
+  if (raw.lifecycle !== undefined) {
+    if (!isPlainRecord(raw.lifecycle)) {
+      addError(errors, `${path}.lifecycle`, "must be a plain object.");
+    } else {
+      const lifecycleBefore = errors.length;
+      const lifecycleUnknown = cloneUnknownFields(
+        raw.lifecycle,
+        ACTOR_LIFECYCLE_KNOWN_KEYS,
+        `${path}.lifecycle`,
+        errors,
+        0,
+        active,
+      );
+      let spawnAtMs: number | undefined;
+      if (raw.lifecycle.spawnAtMs !== undefined) {
+        const validated = validateFiniteNumber(
+          raw.lifecycle.spawnAtMs,
+          `${path}.lifecycle.spawnAtMs`,
+          errors,
+          { min: 0, max: CANVAS_ACTOR_LIMITS.maxTimelineSeekMs },
+        );
+        if (validated !== null) {
+          spawnAtMs = validated;
+        }
+      }
+      let despawnAtMs: number | undefined;
+      if (raw.lifecycle.despawnAtMs !== undefined) {
+        const validated = validateFiniteNumber(
+          raw.lifecycle.despawnAtMs,
+          `${path}.lifecycle.despawnAtMs`,
+          errors,
+          { min: 0, max: CANVAS_ACTOR_LIMITS.maxTimelineSeekMs },
+        );
+        if (validated !== null) {
+          despawnAtMs = validated;
+        }
+      }
+      if (
+        spawnAtMs !== undefined &&
+        despawnAtMs !== undefined &&
+        spawnAtMs >= despawnAtMs
+      ) {
+        addError(
+          errors,
+          `${path}.lifecycle.spawnAtMs`,
+          "must be less than despawnAtMs.",
+        );
+      }
+      if (errors.length === lifecycleBefore) {
+        lifecycle = {
+          ...lifecycleUnknown,
+          ...(spawnAtMs !== undefined ? { spawnAtMs } : {}),
+          ...(despawnAtMs !== undefined ? { despawnAtMs } : {}),
+        } as unknown as CanvasActorConfig["lifecycle"];
+      }
+    }
+  }
+  let behavior: CanvasActorBehavior | undefined;
+  if (raw.behavior !== undefined) {
+    const validated = validateCanvasActorBehaviorAt(
+      raw.behavior,
+      `${path}.behavior`,
+      errors,
+      active,
+    );
+    if (validated !== null) {
+      behavior = validated;
+    }
+  }
+  let controls: CanvasActorControl[] | undefined;
+  if (raw.controls !== undefined) {
+    if (!Array.isArray(raw.controls)) {
+      addError(errors, `${path}.controls`, "must be an array.");
+    } else {
+      if (raw.controls.length > CANVAS_ACTOR_LIMITS.maxControlsPerNode) {
+        addError(
+          errors,
+          `${path}.controls`,
+          `must not exceed ${CANVAS_ACTOR_LIMITS.maxControlsPerNode} controls.`,
+        );
+      }
+      controls = [];
+      const seenIds = new Set<string>();
+      for (let index = 0; index < raw.controls.length; index += 1) {
+        const control = validateCanvasActorControlAt(
+          raw.controls[index],
+          `${path}.controls[${index}]`,
+          errors,
+          active,
+          actionOptions,
+        );
+        if (control === null) {
+          continue;
+        }
+        if (seenIds.has(control.id)) {
+          addError(
+            errors,
+            `${path}.controls[${index}].id`,
+            `duplicate control id "${control.id}".`,
+          );
+          continue;
+        }
+        seenIds.add(control.id);
+        controls.push(control);
+      }
+    }
+  }
+  if (errors.length > before) {
+    return null;
+  }
+  return {
+    ...unknown,
+    schemaVersion: 1,
+    ...(enabled !== undefined ? { enabled } : {}),
+    ...(tags !== undefined ? { tags } : {}),
+    ...(state !== undefined ? { state } : {}),
+    ...(lifecycle !== undefined ? { lifecycle } : {}),
+    ...(behavior !== undefined ? { behavior } : {}),
+    ...(controls !== undefined ? { controls } : {}),
+  } as unknown as CanvasActorConfig;
+}
+
+function validateCanvasActorWorldConfigAt(
+  raw: unknown,
+  path: string,
+  errors: string[],
+  active: WeakSet<object>,
+): CanvasActorWorldConfig | null {
+  const before = errors.length;
+  if (!isPlainRecord(raw)) {
+    addError(errors, path, "must be a plain object.");
+    return null;
+  }
+  const unknown = cloneUnknownFields(
+    raw,
+    ACTOR_WORLD_KNOWN_KEYS,
+    path,
+    errors,
+    0,
+    active,
+  );
+  if (raw.schemaVersion !== 1) {
+    addError(errors, `${path}.schemaVersion`, "must equal 1.");
+  }
+  let tickRate: number | undefined;
+  if (raw.tickRate !== undefined) {
+    const validated = validateFiniteNumber(
+      raw.tickRate,
+      `${path}.tickRate`,
+      errors,
+      {
+        min: CANVAS_ACTOR_LIMITS.minTickRate,
+        max: CANVAS_ACTOR_LIMITS.maxTickRate,
+        integer: true,
+      },
+    );
+    if (validated !== null) {
+      tickRate = validated;
+    }
+  }
+  let variables: Record<string, CanvasJsonValue> | undefined;
+  if (raw.variables !== undefined) {
+    const validated = validateActorJsonRecord(
+      raw.variables,
+      `${path}.variables`,
+      errors,
+      {
+        maxBytes: CANVAS_ACTOR_LIMITS.maxWorldBytes,
+        requireIdentifierKeys: true,
+      },
+    );
+    if (validated !== null) {
+      variables = validated;
+    }
+  }
+  let maxActionsPerTick: number | undefined;
+  if (raw.maxActionsPerTick !== undefined) {
+    const validated = validateFiniteNumber(
+      raw.maxActionsPerTick,
+      `${path}.maxActionsPerTick`,
+      errors,
+      { min: 1, max: CANVAS_ACTOR_LIMITS.maxActionsPerTick, integer: true },
+    );
+    if (validated !== null) {
+      maxActionsPerTick = validated;
+    }
+  }
+  let maxEventsPerTick: number | undefined;
+  if (raw.maxEventsPerTick !== undefined) {
+    const validated = validateFiniteNumber(
+      raw.maxEventsPerTick,
+      `${path}.maxEventsPerTick`,
+      errors,
+      { min: 1, max: CANVAS_ACTOR_LIMITS.maxEventsPerTick, integer: true },
+    );
+    if (validated !== null) {
+      maxEventsPerTick = validated;
+    }
+  }
+  if (errors.length > before) {
+    return null;
+  }
+  return {
+    ...unknown,
+    schemaVersion: 1,
+    ...(tickRate !== undefined ? { tickRate } : {}),
+    ...(variables !== undefined ? { variables } : {}),
+    ...(maxActionsPerTick !== undefined ? { maxActionsPerTick } : {}),
+    ...(maxEventsPerTick !== undefined ? { maxEventsPerTick } : {}),
+  } as unknown as CanvasActorWorldConfig;
+}
+
+/**
+ * Strictly validates and normalizes a node actor config extension value.
+ *
+ * @param raw Candidate `extensions["kveria.actor"]` value.
+ * @param options Action reference sets and optional path prefix.
+ * @returns Validation result with normalized config when valid.
+ */
+export function validateCanvasActorConfig(
+  raw: unknown,
+  options: CanvasActorConfigValidationOptions = {},
+): CanvasActorConfigValidationResult {
+  const path = options.path ?? `extensions.${CANVAS_ACTOR_EXTENSION_KEY}`;
+  const errors: string[] = [];
+  const active = new WeakSet<object>();
+  const actionOptions = resolveActorActionValidationOptions(options);
+  const config = validateCanvasActorConfigAt(
+    raw,
+    path,
+    errors,
+    active,
+    actionOptions,
+  );
+  const valid = errors.length === 0 && config !== null;
+  return { valid, errors, config: valid ? config : null };
+}
+
+/**
+ * Strictly validates and normalizes a top-level actor world config extension.
+ *
+ * @param raw Candidate `extensions["kveria.actorWorld"]` value.
+ * @param options Optional diagnostic path prefix.
+ * @returns Validation result with normalized config when valid.
+ */
+export function validateCanvasActorWorldConfig(
+  raw: unknown,
+  options: { readonly path?: string } = {},
+): CanvasActorWorldConfigValidationResult {
+  const path = options.path ?? `extensions.${CANVAS_ACTOR_WORLD_EXTENSION_KEY}`;
+  const errors: string[] = [];
+  const active = new WeakSet<object>();
+  const config = validateCanvasActorWorldConfigAt(raw, path, errors, active);
+  const valid = errors.length === 0 && config !== null;
+  return { valid, errors, config: valid ? config : null };
+}
+
+interface CanvasActorReferenceSets {
+  readonly nodeIds: ReadonlySet<string>;
+  readonly groupIds: ReadonlySet<string>;
+  readonly generatorIds: ReadonlySet<string>;
+}
+
+function appendCanvasActorTargetReferenceErrors(
+  target: string,
+  path: string,
+  errors: string[],
+  kind: "node" | "group" | "generator",
+  refs: CanvasActorReferenceSets,
+): void {
+  if (target === "self") {
+    return;
+  }
+  if (kind === "node") {
+    if (!refs.nodeIds.has(target)) {
+      addError(errors, path, `references missing node "${target}".`);
+    }
+    return;
+  }
+  if (kind === "group") {
+    if (!refs.groupIds.has(target)) {
+      addError(
+        errors,
+        path,
+        refs.nodeIds.has(target)
+          ? `target node "${target}" is not a group node.`
+          : `references missing group node "${target}".`,
+      );
+    }
+    return;
+  }
+  if (!refs.generatorIds.has(target)) {
+    addError(
+      errors,
+      path,
+      refs.nodeIds.has(target)
+        ? `target node "${target}" is not a generator node.`
+        : `references missing generator node "${target}".`,
+    );
+  }
+}
+
+function appendCanvasActorActionReferenceErrors(
+  action: CanvasActorAction,
+  path: string,
+  errors: string[],
+  refs: CanvasActorReferenceSets,
+): void {
+  switch (action.type) {
+    case "node.show":
+    case "node.hide":
+    case "node.toggle":
+    case "node.setProperty":
+    case "node.setData":
+    case "node.clearOverride":
+    case "camera.focus":
+      appendCanvasActorTargetReferenceErrors(
+        action.target,
+        `${path}.target`,
+        errors,
+        "node",
+        refs,
+      );
+      break;
+    case "group.expand":
+    case "group.collapse":
+    case "group.toggle":
+      appendCanvasActorTargetReferenceErrors(
+        action.target,
+        `${path}.target`,
+        errors,
+        "group",
+        refs,
+      );
+      break;
+    case "generator.rerun":
+      appendCanvasActorTargetReferenceErrors(
+        action.target,
+        `${path}.target`,
+        errors,
+        "generator",
+        refs,
+      );
+      break;
+    case "sequence":
+      for (let index = 0; index < action.actions.length; index += 1) {
+        const child = action.actions[index];
+        if (child !== undefined) {
+          appendCanvasActorActionReferenceErrors(
+            child,
+            `${path}.actions[${index}]`,
+            errors,
+            refs,
+          );
+        }
+      }
+      break;
+    default:
+      break;
+  }
 }
 
 function validateResourceRef(
@@ -1659,12 +3211,31 @@ function validateNode(
   const data = validateNodeData(type, raw.data, `${path}.data`, errors, active);
   const ports = validatePorts(raw.ports, `${path}.ports`, errors);
   const style = validateNodeStyle(raw.style, `${path}.style`, errors);
-  const extensions = validateExtensionObject(
+  let extensions = validateExtensionObject(
     raw.extensions,
     `${path}.extensions`,
     errors,
     active,
   );
+  if (
+    extensions !== undefined &&
+    hasOwnKey(extensions, CANVAS_ACTOR_EXTENSION_KEY)
+  ) {
+    const actorOptions = resolveActorActionValidationOptions({});
+    const actorConfig = validateCanvasActorConfigAt(
+      extensions[CANVAS_ACTOR_EXTENSION_KEY],
+      `${path}.extensions.${CANVAS_ACTOR_EXTENSION_KEY}`,
+      errors,
+      active,
+      actorOptions,
+    );
+    if (actorConfig !== null) {
+      extensions = {
+        ...extensions,
+        [CANVAS_ACTOR_EXTENSION_KEY]: actorConfig as unknown as CanvasJsonValue,
+      };
+    }
+  }
   const unknown = cloneUnknownFields(
     raw,
     NODE_KNOWN_KEYS,
@@ -3298,6 +4869,52 @@ export function validateCanvasDocument(
         `must not exceed ${CANVAS_MOTION_LIMITS.maxGenerators} generator nodes.`,
       );
     }
+    const actorRefs: CanvasActorReferenceSets = {
+      nodeIds: new Set(nodes.map((node) => node.id)),
+      groupIds: new Set(
+        nodes.filter((node) => node.type === "group").map((node) => node.id),
+      ),
+      generatorIds: new Set(
+        nodes
+          .filter((node) => node.type === "generator")
+          .map((node) => node.id),
+      ),
+    };
+    for (let index = 0; index < nodes.length; index += 1) {
+      const node = nodes[index];
+      if (node === undefined) {
+        continue;
+      }
+      const actorRaw = node.extensions?.[CANVAS_ACTOR_EXTENSION_KEY];
+      if (!isPlainRecord(actorRaw)) {
+        continue;
+      }
+      const controlsRaw = actorRaw.controls;
+      if (!Array.isArray(controlsRaw)) {
+        continue;
+      }
+      const actorPath = `document.nodes[${index}].extensions.${CANVAS_ACTOR_EXTENSION_KEY}`;
+      for (
+        let controlIndex = 0;
+        controlIndex < controlsRaw.length;
+        controlIndex += 1
+      ) {
+        const control = controlsRaw[controlIndex];
+        if (!isPlainRecord(control)) {
+          continue;
+        }
+        const actionRaw = control.action;
+        if (!isPlainRecord(actionRaw)) {
+          continue;
+        }
+        appendCanvasActorActionReferenceErrors(
+          actionRaw as unknown as CanvasActorAction,
+          `${actorPath}.controls[${controlIndex}].action`,
+          errors,
+          actorRefs,
+        );
+      }
+    }
   }
   const nodeById = new Map(nodes.map((node) => [node.id, node]));
 
@@ -3459,13 +5076,28 @@ export function validateCanvasDocument(
     }
   }
 
-  const extensions = validateExtensionObject(
+  let extensions = validateExtensionObject(
     raw.extensions,
     "document.extensions",
     errors,
     active,
   );
   if (extensions !== undefined) {
+    if (hasOwnKey(extensions, CANVAS_ACTOR_WORLD_EXTENSION_KEY)) {
+      const actorWorld = validateCanvasActorWorldConfigAt(
+        extensions[CANVAS_ACTOR_WORLD_EXTENSION_KEY],
+        `document.extensions.${CANVAS_ACTOR_WORLD_EXTENSION_KEY}`,
+        errors,
+        active,
+      );
+      if (actorWorld !== null) {
+        extensions = {
+          ...extensions,
+          [CANVAS_ACTOR_WORLD_EXTENSION_KEY]:
+            actorWorld as unknown as CanvasJsonValue,
+        };
+      }
+    }
     const savedGraphRaw = extensions[CANVAS_VAULT_GRAPH_VIEW_EXTENSION_KEY];
     if (isPlainGraphViewRecord(savedGraphRaw)) {
       const savedVersion = savedGraphRaw.schemaVersion;

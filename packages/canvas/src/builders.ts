@@ -1,8 +1,21 @@
-import { CANVAS_DEFAULT_LAYER_IDS, CANVAS_LIMITS } from "./limits.ts";
+import {
+  CANVAS_BEHAVIOR_DSL_LANGUAGE,
+  CANVAS_DEFAULT_LAYER_IDS,
+  CANVAS_LIMITS,
+} from "./limits.ts";
 import type {
+  CanvasActorAction,
+  CanvasActorBehavior,
+  CanvasActorConfig,
+  CanvasActorControl,
+  CanvasActorDslBehavior,
+  CanvasActorLifecycle,
+  CanvasActorPluginBehavior,
+  CanvasActorWorldConfig,
   CanvasEdge,
   CanvasExtensionBag,
   CanvasGeneratorData,
+  CanvasJsonValue,
   CanvasMotionTrack,
   CanvasNode,
   CanvasPortDefinition,
@@ -337,5 +350,175 @@ export function createCanvasGeneratorData(
     ...(options.nodeType !== undefined ? { nodeType: options.nodeType } : {}),
     typeVersion: options.typeVersion ?? 1,
     config: { ...(options.config ?? {}) },
+  };
+}
+
+/** Options accepted by {@link createCanvasActorWorldConfig}. */
+export interface CanvasCreateActorWorldConfigOptions {
+  /** Fixed tick rate (`1..60`). */
+  readonly tickRate?: number;
+  /** Initial world variables keyed by safe identifier names. */
+  readonly variables?: Readonly<Record<string, CanvasJsonValue>>;
+  /** Maximum actions processed per tick (`1..128`). */
+  readonly maxActionsPerTick?: number;
+  /** Maximum events delivered per tick (`1..128`). */
+  readonly maxEventsPerTick?: number;
+}
+
+/**
+ * Creates a top-level actor world extension config with optional fields.
+ *
+ * @param options Optional world settings.
+ * @returns Schema-v1 actor world config ready for `actor-world/set`.
+ */
+export function createCanvasActorWorldConfig(
+  options: CanvasCreateActorWorldConfigOptions = {},
+): CanvasActorWorldConfig {
+  return {
+    schemaVersion: 1,
+    ...(options.tickRate !== undefined ? { tickRate: options.tickRate } : {}),
+    ...(options.variables !== undefined
+      ? { variables: { ...options.variables } }
+      : {}),
+    ...(options.maxActionsPerTick !== undefined
+      ? { maxActionsPerTick: options.maxActionsPerTick }
+      : {}),
+    ...(options.maxEventsPerTick !== undefined
+      ? { maxEventsPerTick: options.maxEventsPerTick }
+      : {}),
+  };
+}
+
+/** Options accepted by {@link createCanvasActorDslBehavior}. */
+export interface CanvasCreateActorDslBehaviorOptions {
+  /** Optional explicit DSL language (defaults to `kveria-behavior-dsl`). */
+  readonly language?: typeof CANVAS_BEHAVIOR_DSL_LANGUAGE;
+  /** Optional deterministic PRNG seed. */
+  readonly seed?: number;
+}
+
+/**
+ * Creates a DSL actor behavior descriptor.
+ *
+ * @param program Behavior DSL source program.
+ * @param options Optional language/seed overrides.
+ * @returns DSL behavior descriptor.
+ */
+export function createCanvasActorDslBehavior(
+  program: string,
+  options: CanvasCreateActorDslBehaviorOptions = {},
+): CanvasActorDslBehavior {
+  return {
+    engine: "dsl",
+    language: options.language ?? CANVAS_BEHAVIOR_DSL_LANGUAGE,
+    program,
+    ...(options.seed !== undefined ? { seed: options.seed } : {}),
+  };
+}
+
+/** Options accepted by {@link createCanvasActorPluginBehavior}. */
+export interface CanvasCreateActorPluginBehaviorOptions {
+  /** Safe plugin identifier. */
+  readonly pluginId: string;
+  /** Safe plugin motion node type token. */
+  readonly nodeType: string;
+  /** Positive plugin motion node type version (defaults to 1). */
+  readonly typeVersion?: number;
+  /** Optional bounded safe JSON plugin config object. */
+  readonly config?: Readonly<Record<string, CanvasJsonValue>>;
+  /** Optional deterministic PRNG seed. */
+  readonly seed?: number;
+}
+
+/**
+ * Creates a plugin-backed actor behavior descriptor.
+ *
+ * @param options Plugin behavior descriptor fields.
+ * @returns Plugin behavior descriptor.
+ */
+export function createCanvasActorPluginBehavior(
+  options: CanvasCreateActorPluginBehaviorOptions,
+): CanvasActorPluginBehavior {
+  return {
+    engine: "plugin",
+    pluginId: options.pluginId,
+    nodeType: options.nodeType,
+    typeVersion: options.typeVersion ?? 1,
+    ...(options.config !== undefined ? { config: { ...options.config } } : {}),
+    ...(options.seed !== undefined ? { seed: options.seed } : {}),
+  };
+}
+
+/** Options accepted by {@link createCanvasActorControl}. */
+export interface CanvasCreateActorControlOptions {
+  /** Unique control identifier within the node. */
+  readonly id: string;
+  /** Bounded safe display label. */
+  readonly label: string;
+  /** Control presentation kind (defaults to `"button"`). */
+  readonly kind?: "button" | "toggle";
+  /** Declarative action dispatched by the control. */
+  readonly action: CanvasActorAction;
+  /** Optional world variable name reflecting toggle active state. */
+  readonly stateVariable?: string;
+}
+
+/**
+ * Creates an actor node control descriptor.
+ *
+ * @param options Control fields.
+ * @returns Control descriptor.
+ */
+export function createCanvasActorControl(
+  options: CanvasCreateActorControlOptions,
+): CanvasActorControl {
+  return {
+    id: options.id,
+    label: options.label,
+    ...(options.kind !== undefined ? { kind: options.kind } : {}),
+    action: options.action,
+    ...(options.stateVariable !== undefined
+      ? { stateVariable: options.stateVariable }
+      : {}),
+  };
+}
+
+/** Options accepted by {@link createCanvasActorConfig}. */
+export interface CanvasCreateActorConfigOptions {
+  /** Whether the actor is enabled (defaults to true when omitted). */
+  readonly enabled?: boolean;
+  /** Optional actor tags. */
+  readonly tags?: readonly string[];
+  /** Optional initial per-actor state object. */
+  readonly state?: Readonly<Record<string, CanvasJsonValue>>;
+  /** Optional deterministic lifecycle window. */
+  readonly lifecycle?: CanvasActorLifecycle;
+  /** Optional behavior descriptor. */
+  readonly behavior?: CanvasActorBehavior;
+  /** Optional interactive controls. */
+  readonly controls?: readonly CanvasActorControl[];
+}
+
+/**
+ * Creates a node actor config extension with optional fields.
+ *
+ * @param options Optional actor settings.
+ * @returns Schema-v1 actor config ready for `actor/set`.
+ */
+export function createCanvasActorConfig(
+  options: CanvasCreateActorConfigOptions = {},
+): CanvasActorConfig {
+  return {
+    schemaVersion: 1,
+    ...(options.enabled !== undefined ? { enabled: options.enabled } : {}),
+    ...(options.tags !== undefined ? { tags: [...options.tags] } : {}),
+    ...(options.state !== undefined ? { state: { ...options.state } } : {}),
+    ...(options.lifecycle !== undefined
+      ? { lifecycle: { ...options.lifecycle } }
+      : {}),
+    ...(options.behavior !== undefined ? { behavior: options.behavior } : {}),
+    ...(options.controls !== undefined
+      ? { controls: [...options.controls] }
+      : {}),
   };
 }
