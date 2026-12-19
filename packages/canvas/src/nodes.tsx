@@ -25,6 +25,7 @@ export type CanvasNodeLabels = Pick<
   | "canvasNodeVisualTitle"
   | "canvasNodeEvidenceTitle"
   | "canvasNodeGroupTitle"
+  | "canvasNodeGeneratorTitle"
   | "canvasNodeOpenReference"
   | "canvasNodePathLabel"
   | "canvasNodeTextPlaceholder"
@@ -96,6 +97,8 @@ function titleForType(node: CanvasNode, labels: CanvasNodeLabels): string {
       return labels.canvasNodeEvidenceTitle;
     case "group":
       return labels.canvasNodeGroupTitle;
+    case "generator":
+      return labels.canvasNodeGeneratorTitle;
     default:
       return labels.canvasNodeUnknownType;
   }
@@ -629,6 +632,50 @@ function CanvasFlowNodeCard({
             />
           </div>
         )
+      ) : node.type === "generator" ? (
+        <div
+          data-testid={`kveria-canvas-generator-card-${id}`}
+          className="flex min-h-0 flex-1 flex-col gap-1 overflow-hidden p-2"
+        >
+          <div className="flex items-center gap-1.5">
+            <NodeDragGrip nodeId={id} />
+            <span
+              className="rounded px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide"
+              style={{
+                backgroundColor: "var(--md-secondary-container)",
+                color: "var(--md-on-secondary-container)",
+              }}
+            >
+              {typeLabel}
+            </span>
+            <span
+              className="min-w-0 flex-1 truncate text-[11px] font-semibold"
+              style={{ color: "var(--text-primary)" }}
+            >
+              {readString(node.data, "title") || typeLabel}
+            </span>
+          </div>
+          <div
+            className="flex flex-wrap gap-1 text-[10px]"
+            style={{ color: "var(--text-muted)" }}
+          >
+            <span>{readString(node.data, "engine") || "dsl"}</span>
+            <span>{readString(node.data, "mode") || "live"}</span>
+          </div>
+          <pre
+            className="m-0 max-h-24 overflow-hidden whitespace-pre-wrap break-all rounded p-1 text-[10px]"
+            style={{
+              color: "var(--text-muted)",
+              backgroundColor: "var(--surface-canvas)",
+            }}
+          >
+            {(
+              readString(node.data, "program") ||
+              readString(node.data, "pluginId") ||
+              ""
+            ).slice(0, 240)}
+          </pre>
+        </div>
       ) : definition !== null &&
         definition.renderer.tier === "trusted" &&
         !builtinComponent ? (
@@ -672,6 +719,7 @@ export const CANVAS_FLOW_NODE_TYPES = {
   "visual-reference": CanvasFlowNodeCard,
   evidence: CanvasFlowNodeCard,
   group: CanvasFlowNodeCard,
+  generator: CanvasFlowNodeCard,
   unknown: CanvasFlowNodeCard,
   declarative: CanvasFlowNodeCard,
   sandboxed: CanvasFlowNodeCard,

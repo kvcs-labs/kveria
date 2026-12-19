@@ -1,6 +1,9 @@
 import { CANVAS_DEFAULT_LAYER_IDS, CANVAS_LIMITS } from "./limits.ts";
 import type {
   CanvasEdge,
+  CanvasExtensionBag,
+  CanvasGeneratorData,
+  CanvasMotionTrack,
   CanvasNode,
   CanvasPortDefinition,
   CanvasResourceRef,
@@ -8,8 +11,11 @@ import type {
   CanvasStrokeAnchor,
   CanvasStrokePoint,
   CanvasStrokeTarget,
+  CanvasTimeline,
+  CanvasTimelineMarker,
 } from "./types.ts";
 import { CANVAS_NODE_DEFINITIONS } from "./builtin-node-definitions.ts";
+import { CANVAS_MOTION_DSL_LANGUAGE } from "./generator-dsl.ts";
 
 let fallbackIdCounter = 0;
 
@@ -60,6 +66,7 @@ export interface CanvasCreateNodeOptions {
   readonly quote?: string;
   readonly citation?: string;
   readonly color?: string;
+  readonly generator?: CanvasCreateGeneratorDataOptions;
 }
 
 function defaultPortsForType(
@@ -144,6 +151,15 @@ export function createCanvasNode(
       if (options.color !== undefined) {
         data.color = options.color;
       }
+      break;
+    case "generator":
+      Object.assign(
+        data,
+        createCanvasGeneratorData({
+          ...(options.generator ?? {}),
+          ...(options.title !== undefined ? { title: options.title } : {}),
+        }),
+      );
       break;
   }
   return {
@@ -233,5 +249,93 @@ export function createCanvasStroke(
     ...(options.extensions !== undefined
       ? { extensions: options.extensions }
       : {}),
+  };
+}
+
+/** Options accepted by {@link createCanvasTimeline}. */
+export interface CanvasCreateTimelineOptions {
+  readonly fps?: number;
+  readonly durationMs?: number;
+  readonly loop?: boolean;
+  readonly width?: number;
+  readonly height?: number;
+  readonly background?: string;
+  readonly tracks?: readonly CanvasMotionTrack[];
+  readonly markers?: readonly CanvasTimelineMarker[];
+  readonly extensions?: CanvasExtensionBag;
+}
+
+/**
+ * Creates a schema-v1 Canvas motion timeline with deterministic defaults.
+ *
+ * @param options Optional timeline overrides.
+ * @returns Timeline descriptor ready for `timeline/replace` or document insertion.
+ */
+export function createCanvasTimeline(
+  options: CanvasCreateTimelineOptions = {},
+): CanvasTimeline {
+  return {
+    schemaVersion: 1,
+    fps: options.fps ?? 30,
+    durationMs: options.durationMs ?? 5000,
+    loop: options.loop ?? false,
+    ...(options.width !== undefined ? { width: options.width } : {}),
+    ...(options.height !== undefined ? { height: options.height } : {}),
+    ...(options.background !== undefined
+      ? { background: options.background }
+      : {}),
+    tracks: [...(options.tracks ?? [])],
+    ...(options.markers !== undefined ? { markers: [...options.markers] } : {}),
+    ...(options.extensions !== undefined
+      ? { extensions: options.extensions }
+      : {}),
+  };
+}
+
+/** Options accepted by {@link createCanvasGeneratorData}. */
+export interface CanvasCreateGeneratorDataOptions {
+  readonly title?: string;
+  readonly engine?: "dsl" | "plugin";
+  readonly language?: typeof CANVAS_MOTION_DSL_LANGUAGE;
+  readonly program?: string;
+  readonly mode?: "live" | "bake";
+  readonly seed?: number;
+  readonly pluginId?: string;
+  readonly nodeType?: string;
+  readonly typeVersion?: number;
+  readonly config?: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * Creates typed generator node data with deterministic defaults.
+ *
+ * @param options Optional generator data overrides.
+ * @returns Generator node data record.
+ */
+export function createCanvasGeneratorData(
+  options: CanvasCreateGeneratorDataOptions = {},
+): CanvasGeneratorData {
+  const engine = options.engine ?? "dsl";
+  const base = {
+    title: options.title ?? "Generator",
+    engine,
+    mode: options.mode ?? ("live" as const),
+    seed: options.seed ?? 1,
+  };
+  if (engine === "dsl") {
+    return {
+      ...base,
+      engine,
+      language: options.language ?? CANVAS_MOTION_DSL_LANGUAGE,
+      program: options.program ?? "",
+    };
+  }
+  return {
+    ...base,
+    engine,
+    ...(options.pluginId !== undefined ? { pluginId: options.pluginId } : {}),
+    ...(options.nodeType !== undefined ? { nodeType: options.nodeType } : {}),
+    typeVersion: options.typeVersion ?? 1,
+    config: { ...(options.config ?? {}) },
   };
 }

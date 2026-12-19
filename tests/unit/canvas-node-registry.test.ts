@@ -98,6 +98,7 @@ describe("@kveria/canvas typed node registry contract", () => {
     expect(list.map((item) => item.type)).toEqual([
       "evidence",
       "file",
+      "generator",
       "group",
       "image",
       "note",
@@ -110,10 +111,11 @@ describe("@kveria/canvas typed node registry contract", () => {
         (item) => item.renderer.tier === "trusted" && item.renderer.bundled,
       ),
     ).toBe(true);
-    expect(BUILTIN_CANVAS_NODE_DEFINITIONS).toHaveLength(7);
+    expect(BUILTIN_CANVAS_NODE_DEFINITIONS).toHaveLength(8);
     expect(Object.keys(CANVAS_NODE_DEFINITIONS).sort()).toEqual([
       "evidence",
       "file",
+      "generator",
       "group",
       "image",
       "note",
@@ -127,7 +129,7 @@ describe("@kveria/canvas typed node registry contract", () => {
     expect(resolveCanvasNodeDefaultPorts(note!).map((port) => port.id)).toEqual(
       ["in", "out"],
     );
-    expect(registry.getAgentCatalog("zh-CN")[4]?.label).toBe("笔记");
+    expect(registry.getAgentCatalog("zh-CN")[5]?.label).toBe("笔记");
   });
 
   test("validates definitions strictly and rejects malformed, unsafe or duplicate contracts", () => {

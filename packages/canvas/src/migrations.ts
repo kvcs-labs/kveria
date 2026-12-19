@@ -73,6 +73,15 @@ export const CANVAS_SCHEMA_MIGRATIONS: readonly CanvasSchemaMigration[] = [
       };
     },
   },
+  {
+    id: "v1-to-v2-motion-timeline",
+    fromVersion: 1,
+    toVersion: 2,
+    migrate: (raw) => ({
+      ...raw,
+      schemaVersion: 2,
+    }),
+  },
 ];
 
 /** Result of running the migration chain prior to validation. */

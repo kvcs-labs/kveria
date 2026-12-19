@@ -126,6 +126,22 @@ function renderNodeSection(
     }
     case "group":
       break;
+    case "generator": {
+      const engine = getCanvasNodeStringField(node, "engine") ?? "dsl";
+      const mode = getCanvasNodeStringField(node, "mode") ?? "live";
+      out.push(`- Engine: ${escapeCanvasMarkdownText(engine)}`);
+      out.push(`- Mode: ${escapeCanvasMarkdownText(mode)}`);
+      const program = getCanvasNodeStringField(node, "program");
+      if (program !== null) {
+        const summary = program.trim().replace(/\s+/g, " ").slice(0, 240);
+        out.push(`- Program summary: ${formatCanvasMarkdownCode(summary)}`);
+      }
+      const pluginId = getCanvasNodeStringField(node, "pluginId");
+      if (pluginId !== null) {
+        out.push(`- Plugin: ${escapeCanvasMarkdownText(pluginId)}`);
+      }
+      break;
+    }
     default: {
       for (const field of ["text", "excerpt", "quote", "alt", "citation"]) {
         if (getCanvasNodeStringField(node, field) !== null) {

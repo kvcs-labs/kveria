@@ -292,7 +292,7 @@ describe("Canvas Vault IPC & Electron host persistence", () => {
       await expectProtocolError(
         api.createCanvas({
           fileName: "bad-board.kvcanvas",
-          content: JSON.stringify({ format: "wrong", schemaVersion: 1 }),
+          content: JSON.stringify({ format: "wrong", schemaVersion: 2 }),
         }),
         "INVALID_PAYLOAD",
       );
@@ -662,7 +662,7 @@ describe("Canvas Vault IPC & Electron host persistence", () => {
         api.exportCanvas({
           format: "kvcanvas",
           fileName: "not-kvcanvas",
-          content: JSON.stringify({ format: "wrong", schemaVersion: 1 }),
+          content: JSON.stringify({ format: "wrong", schemaVersion: 2 }),
           encoding: "utf8",
           parentDir: vaultRoot,
         }),

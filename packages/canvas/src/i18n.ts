@@ -65,6 +65,7 @@ export interface CanvasTranslationCatalog {
   readonly canvasNodeVisualTitle: string;
   readonly canvasNodeEvidenceTitle: string;
   readonly canvasNodeGroupTitle: string;
+  readonly canvasNodeGeneratorTitle: string;
   readonly canvasNodeOpenReference: string;
   readonly canvasNodePathLabel: string;
   readonly canvasNodeTextPlaceholder: string;
@@ -315,6 +316,7 @@ const EN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasNodeVisualTitle: "Visual Reference",
   canvasNodeEvidenceTitle: "Evidence",
   canvasNodeGroupTitle: "Group",
+  canvasNodeGeneratorTitle: "Generator",
   canvasNodeOpenReference: "Open reference",
   canvasNodePathLabel: "Vault path",
   canvasNodeTextPlaceholder: "Write a note…",
@@ -511,6 +513,7 @@ const ZH_CN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasNodeVisualTitle: "视觉引用",
   canvasNodeEvidenceTitle: "证据",
   canvasNodeGroupTitle: "分组",
+  canvasNodeGeneratorTitle: "生成器",
   canvasNodeOpenReference: "打开引用",
   canvasNodePathLabel: "Vault 路径",
   canvasNodeTextPlaceholder: "写一条笔记…",

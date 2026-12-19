@@ -4,6 +4,7 @@ import {
   CANVAS_EDGE_TYPES,
   CANVAS_FORMAT,
   CANVAS_LIMITS,
+  CANVAS_MOTION_LIMITS,
   CANVAS_NODE_TYPES,
   CANVAS_SCHEMA_VERSION,
   CANVAS_STROKE_TOOLS,
@@ -16,6 +17,13 @@ import type {
   CanvasExtensionBag,
   CanvasJsonValue,
   CanvasLayer,
+  CanvasMotionEasing,
+  CanvasMotionKeyframe,
+  CanvasMotionProperty,
+  CanvasMotionTarget,
+  CanvasMotionTargetKind,
+  CanvasMotionTrack,
+  CanvasMotionValue,
   CanvasNode,
   CanvasNodeStyle,
   CanvasNormalizedBbox,
@@ -27,6 +35,8 @@ import type {
   CanvasStroke,
   CanvasStrokePoint,
   CanvasStrokeTarget,
+  CanvasTimeline,
+  CanvasTimelineMarker,
   CanvasValidationResult,
   CanvasVectorStrokeExport,
   CanvasVisualAnchorRef,
@@ -134,6 +144,287 @@ const STROKE_KNOWN_KEYS: ReadonlySet<string> = new Set([
   "anchor",
   "extensions",
 ]);
+const GENERATOR_DATA_KNOWN_KEYS: ReadonlySet<string> = new Set([
+  "title",
+  "engine",
+  "language",
+  "program",
+  "mode",
+  "seed",
+  "pluginId",
+  "nodeType",
+  "typeVersion",
+  "config",
+]);
+const TIMELINE_KNOWN_KEYS: ReadonlySet<string> = new Set([
+  "schemaVersion",
+  "fps",
+  "durationMs",
+  "loop",
+  "width",
+  "height",
+  "background",
+  "tracks",
+  "markers",
+  "extensions",
+]);
+const MOTION_TRACK_KNOWN_KEYS: ReadonlySet<string> = new Set([
+  "id",
+  "target",
+  "property",
+  "keyframes",
+  "extensions",
+]);
+const MOTION_TARGET_KNOWN_KEYS: ReadonlySet<string> = new Set(["kind", "id"]);
+const MOTION_KEYFRAME_KNOWN_KEYS: ReadonlySet<string> = new Set([
+  "id",
+  "timeMs",
+  "value",
+  "easing",
+]);
+const MOTION_EASING_KNOWN_KEYS: ReadonlySet<string> = new Set([
+  "type",
+  "bezier",
+]);
+const TIMELINE_MARKER_KNOWN_KEYS: ReadonlySet<string> = new Set([
+  "id",
+  "timeMs",
+  "label",
+]);
+
+/** Animatable node properties grouped by semantic element kind. */
+export const CANVAS_NODE_MOTION_PROPERTIES = [
+  "position.x",
+  "position.y",
+  "width",
+  "height",
+  "rotation",
+  "scale",
+  "opacity",
+  "fill",
+  "stroke",
+  "textColor",
+  "fontSize",
+  "visible",
+] as const;
+/** Animatable edge properties. */
+export const CANVAS_EDGE_MOTION_PROPERTIES = [
+  "opacity",
+  "stroke",
+  "strokeWidth",
+  "drawProgress",
+] as const;
+/** Animatable Ink stroke properties. */
+export const CANVAS_STROKE_MOTION_PROPERTIES = [
+  "opacity",
+  "drawProgress",
+  "width",
+] as const;
+/** Animatable layer properties. */
+export const CANVAS_LAYER_MOTION_PROPERTIES = ["opacity", "visible"] as const;
+/** Animatable camera properties. */
+export const CANVAS_CAMERA_MOTION_PROPERTIES = [
+  "panX",
+  "panY",
+  "zoom",
+] as const;
+const MOTION_EASING_TYPES: ReadonlySet<string> = new Set([
+  "linear",
+  "easeIn",
+  "easeOut",
+  "easeInOut",
+  "hold",
+  "cubicBezier",
+]);
+const MOTION_TARGET_KINDS: ReadonlySet<string> = new Set([
+  "node",
+  "edge",
+  "stroke",
+  "layer",
+  "camera",
+]);
+
+/**
+ * Checks whether a property name is animatable for a given target kind.
+ *
+ * @param kind Target element kind.
+ * @param property Candidate motion property.
+ * @returns True when the property belongs to the target kind.
+ */
+export function isCanvasMotionPropertyValidForTarget(
+  kind: unknown,
+  property: unknown,
+): property is CanvasMotionProperty {
+  if (typeof kind !== "string" || typeof property !== "string") {
+    return false;
+  }
+  switch (kind) {
+    case "node":
+      return (CANVAS_NODE_MOTION_PROPERTIES as readonly string[]).includes(
+        property,
+      );
+    case "edge":
+      return (CANVAS_EDGE_MOTION_PROPERTIES as readonly string[]).includes(
+        property,
+      );
+    case "stroke":
+      return (CANVAS_STROKE_MOTION_PROPERTIES as readonly string[]).includes(
+        property,
+      );
+    case "layer":
+      return (CANVAS_LAYER_MOTION_PROPERTIES as readonly string[]).includes(
+        property,
+      );
+    case "camera":
+      return (CANVAS_CAMERA_MOTION_PROPERTIES as readonly string[]).includes(
+        property,
+      );
+    default:
+      return false;
+  }
+}
+
+function isFiniteNumberInRange(
+  value: unknown,
+  min: number,
+  max: number,
+  exclusiveMin = false,
+): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    (exclusiveMin ? value > min : value >= min) &&
+    value <= max
+  );
+}
+
+/**
+ * Validates a keyframe value against its target kind and property bounds.
+ *
+ * @param kind Target element kind.
+ * @param property Motion property name.
+ * @param value Candidate keyframe value.
+ * @returns True when the value is valid for the property.
+ */
+export function isValidCanvasMotionPropertyValue(
+  kind: unknown,
+  property: unknown,
+  value: unknown,
+): value is CanvasMotionValue {
+  if (!isCanvasMotionPropertyValidForTarget(kind, property)) {
+    return false;
+  }
+  switch (property) {
+    case "position.x":
+    case "position.y":
+    case "panX":
+    case "panY":
+      return isFiniteNumberInRange(
+        value,
+        -CANVAS_LIMITS.maxCoordinate,
+        CANVAS_LIMITS.maxCoordinate,
+      );
+    case "width":
+      if (kind === "node") {
+        return isFiniteNumberInRange(value, 0, CANVAS_LIMITS.maxNodeSize, true);
+      }
+      return isFiniteNumberInRange(
+        value,
+        CANVAS_LIMITS.minStrokeWidth,
+        CANVAS_LIMITS.maxStrokeWidth,
+      );
+    case "height":
+      return isFiniteNumberInRange(value, 0, CANVAS_LIMITS.maxNodeSize, true);
+    case "rotation":
+      return isFiniteNumberInRange(
+        value,
+        -CANVAS_MOTION_LIMITS.maxRotation,
+        CANVAS_MOTION_LIMITS.maxRotation,
+      );
+    case "scale":
+      return isFiniteNumberInRange(
+        value,
+        CANVAS_MOTION_LIMITS.minScale,
+        CANVAS_MOTION_LIMITS.maxScale,
+      );
+    case "opacity":
+      return isFiniteNumberInRange(value, 0, 1);
+    case "drawProgress":
+      return (
+        (kind === "stroke" || kind === "edge") &&
+        isFiniteNumberInRange(value, 0, 1)
+      );
+    case "fill":
+    case "stroke":
+    case "textColor":
+      return isValidCanvasColor(value);
+    case "fontSize":
+      return isFiniteNumberInRange(
+        value,
+        CANVAS_MOTION_LIMITS.minFontSize,
+        CANVAS_MOTION_LIMITS.maxFontSize,
+      );
+    case "visible":
+      return typeof value === "boolean";
+    case "strokeWidth":
+      return isFiniteNumberInRange(
+        value,
+        CANVAS_LIMITS.minStrokeWidth,
+        CANVAS_LIMITS.maxStrokeWidth,
+      );
+    case "zoom":
+      return isFiniteNumberInRange(
+        value,
+        CANVAS_MOTION_LIMITS.minCameraZoom,
+        CANVAS_MOTION_LIMITS.maxCameraZoom,
+      );
+    default:
+      return false;
+  }
+}
+
+/**
+ * Validates a motion easing descriptor.
+ *
+ * @param value Candidate easing descriptor.
+ * @returns True when the easing descriptor is structurally valid.
+ */
+export function isValidCanvasMotionEasing(
+  value: unknown,
+): value is CanvasMotionEasing {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  if (typeof value.type !== "string" || !MOTION_EASING_TYPES.has(value.type)) {
+    return false;
+  }
+  if (value.type === "cubicBezier") {
+    const bezier = value.bezier;
+    if (!Array.isArray(bezier) || bezier.length !== 4) {
+      return false;
+    }
+    const [x1, y1, x2, y2] = bezier as unknown[];
+    return (
+      typeof x1 === "number" &&
+      Number.isFinite(x1) &&
+      x1 >= 0 &&
+      x1 <= 1 &&
+      typeof y1 === "number" &&
+      Number.isFinite(y1) &&
+      y1 >= -10 &&
+      y1 <= 10 &&
+      typeof x2 === "number" &&
+      Number.isFinite(x2) &&
+      x2 >= 0 &&
+      x2 <= 1 &&
+      typeof y2 === "number" &&
+      Number.isFinite(y2) &&
+      y2 >= -10 &&
+      y2 <= 10
+    );
+  }
+  return value.bezier === undefined;
+}
 
 /** Returns whether a value is a non-array object record. */
 function isPlainRecord(value: unknown): value is AnyRecord {
@@ -773,8 +1064,8 @@ function validateNodeStyle(
       `${path}.strokeWidth`,
       errors,
       {
-        min: 0,
-        max: 64,
+        min: CANVAS_LIMITS.minStrokeWidth,
+        max: CANVAS_LIMITS.maxStrokeWidth,
       },
     );
     if (strokeWidth !== null) {
@@ -787,8 +1078,8 @@ function validateNodeStyle(
       `${path}.fontSize`,
       errors,
       {
-        min: 6,
-        max: 200,
+        min: CANVAS_MOTION_LIMITS.minFontSize,
+        max: CANVAS_MOTION_LIMITS.maxFontSize,
       },
     );
     if (fontSize !== null) {
@@ -885,6 +1176,172 @@ function validatePorts(
   return ports;
 }
 
+/**
+ * Validates generator node data (`engine: "dsl" | "plugin"`).
+ *
+ * @param rawData Candidate generator node data record.
+ * @param path Diagnostic path prefix.
+ * @param errors Mutable validation error collector.
+ * @param active Cycle guard shared with document validation.
+ * @returns Normalized generator data record.
+ */
+export function validateCanvasGeneratorData(
+  rawData: unknown,
+  path: string,
+  errors: string[],
+  active: WeakSet<object> = new WeakSet<object>(),
+): Record<string, unknown> {
+  if (!isPlainRecord(rawData)) {
+    addError(errors, path, "must be an object.");
+    return {};
+  }
+  const out: Record<string, unknown> = {
+    ...cloneUnknownFields(
+      rawData,
+      GENERATOR_DATA_KNOWN_KEYS,
+      path,
+      errors,
+      0,
+      active,
+    ),
+  };
+  const title = validateStringValue(rawData.title, `${path}.title`, errors, {
+    allowEmpty: true,
+    maxChars: CANVAS_LIMITS.maxTitleChars,
+  });
+  if (title !== null) {
+    out.title = title;
+  }
+  const engineRaw = rawData.engine;
+  const engineValid = engineRaw === "dsl" || engineRaw === "plugin";
+  if (!engineValid) {
+    addError(errors, `${path}.engine`, "must equal dsl or plugin.");
+  }
+  const modeRaw = rawData.mode;
+  if (modeRaw !== "live" && modeRaw !== "bake") {
+    addError(errors, `${path}.mode`, "must equal live or bake.");
+  } else {
+    out.mode = modeRaw;
+  }
+  if (rawData.seed !== undefined) {
+    const seed = validateFiniteNumber(rawData.seed, `${path}.seed`, errors, {
+      min: 0,
+      max: Number.MAX_SAFE_INTEGER,
+      integer: true,
+    });
+    if (seed !== null) {
+      out.seed = seed;
+    }
+  }
+  if (rawData.language !== undefined) {
+    if (rawData.language !== "kveria-motion-dsl") {
+      addError(errors, `${path}.language`, 'must equal "kveria-motion-dsl".');
+    } else {
+      out.language = rawData.language;
+    }
+  }
+  if (engineValid) {
+    out.engine = engineRaw;
+  }
+  if (engineRaw === "dsl") {
+    if (rawData.program !== undefined) {
+      const program = validateStringValue(
+        rawData.program,
+        `${path}.program`,
+        errors,
+        {
+          allowEmpty: true,
+          allowNewlines: true,
+          maxChars: CANVAS_MOTION_LIMITS.maxProgramChars,
+        },
+      );
+      if (program !== null) {
+        out.program = program;
+      }
+    } else {
+      addError(errors, `${path}.program`, "is required for the dsl engine.");
+    }
+    for (const field of ["pluginId", "nodeType", "typeVersion", "config"]) {
+      if (rawData[field] !== undefined) {
+        addError(
+          errors,
+          `${path}.${field}`,
+          "must not be set for the dsl engine.",
+        );
+      }
+    }
+  } else if (engineRaw === "plugin") {
+    if (rawData.program !== undefined) {
+      addError(
+        errors,
+        `${path}.program`,
+        "must not be set for the plugin engine.",
+      );
+    }
+    const safeToken = /^[A-Za-z][A-Za-z0-9._:-]{0,63}$/;
+    if (
+      typeof rawData.pluginId !== "string" ||
+      !safeToken.test(rawData.pluginId)
+    ) {
+      addError(errors, `${path}.pluginId`, "must be a safe plugin identifier.");
+    } else {
+      out.pluginId = rawData.pluginId;
+    }
+    if (
+      typeof rawData.nodeType !== "string" ||
+      !safeToken.test(rawData.nodeType)
+    ) {
+      addError(
+        errors,
+        `${path}.nodeType`,
+        "must be a safe plugin motion node type token.",
+      );
+    } else {
+      out.nodeType = rawData.nodeType;
+    }
+    const typeVersion = validateFiniteNumber(
+      rawData.typeVersion,
+      `${path}.typeVersion`,
+      errors,
+      { min: 1, max: 100000, integer: true },
+    );
+    if (typeVersion !== null) {
+      out.typeVersion = typeVersion;
+    }
+    if (rawData.config === undefined) {
+      addError(
+        errors,
+        `${path}.config`,
+        "is required for the plugin engine and must be a JSON object.",
+      );
+    } else {
+      const config = validateSafeJsonValue(
+        rawData.config,
+        `${path}.config`,
+        errors,
+        0,
+        active,
+      );
+      if (
+        config !== null &&
+        typeof config === "object" &&
+        !Array.isArray(config)
+      ) {
+        out.config = config;
+      } else if (
+        config !== null ||
+        rawData.config === null ||
+        typeof rawData.config === "number" ||
+        typeof rawData.config === "string" ||
+        typeof rawData.config === "boolean"
+      ) {
+        addError(errors, `${path}.config`, "must be a JSON object.");
+      }
+    }
+  }
+  return out;
+}
+
 function validateNodeData(
   nodeType: string,
   rawData: unknown,
@@ -895,6 +1352,9 @@ function validateNodeData(
   if (!isPlainRecord(rawData)) {
     addError(errors, path, "must be an object.");
     return {};
+  }
+  if (nodeType === "generator") {
+    return validateCanvasGeneratorData(rawData, path, errors, active);
   }
   if (!NODE_TYPE_SET.has(nodeType)) {
     const cloned = validateSafeJsonValue(rawData, path, errors, 0, active);
@@ -2149,6 +2609,508 @@ export function validateCanvasSavedGraphViewMetadata(
   return raw as unknown as CanvasSavedGraphViewMetadata;
 }
 
+function validateMotionEasing(
+  raw: unknown,
+  path: string,
+  errors: string[],
+  active: WeakSet<object>,
+): CanvasMotionEasing | undefined {
+  if (!isPlainRecord(raw)) {
+    addError(errors, path, "must be an object.");
+    return undefined;
+  }
+  if (typeof raw.type !== "string" || !MOTION_EASING_TYPES.has(raw.type)) {
+    addError(
+      errors,
+      `${path}.type`,
+      "must be linear, easeIn, easeOut, easeInOut, hold or cubicBezier.",
+    );
+    return undefined;
+  }
+  let bezier: readonly [number, number, number, number] | undefined;
+  if (raw.type === "cubicBezier") {
+    if (!Array.isArray(raw.bezier) || raw.bezier.length !== 4) {
+      addError(
+        errors,
+        `${path}.bezier`,
+        "must be [x1, y1, x2, y2] for cubicBezier easing.",
+      );
+      return undefined;
+    }
+    const [x1, y1, x2, y2] = raw.bezier as unknown[];
+    if (typeof x1 !== "number" || !Number.isFinite(x1) || x1 < 0 || x1 > 1) {
+      addError(errors, `${path}.bezier[0]`, "must be a number in [0, 1].");
+      return undefined;
+    }
+    if (typeof x2 !== "number" || !Number.isFinite(x2) || x2 < 0 || x2 > 1) {
+      addError(errors, `${path}.bezier[2]`, "must be a number in [0, 1].");
+      return undefined;
+    }
+    if (typeof y1 !== "number" || !Number.isFinite(y1) || y1 < -10 || y1 > 10) {
+      addError(errors, `${path}.bezier[1]`, "must be a number in [-10, 10].");
+      return undefined;
+    }
+    if (typeof y2 !== "number" || !Number.isFinite(y2) || y2 < -10 || y2 > 10) {
+      addError(errors, `${path}.bezier[3]`, "must be a number in [-10, 10].");
+      return undefined;
+    }
+    bezier = [x1, y1, x2, y2];
+  } else if (raw.bezier !== undefined) {
+    addError(errors, `${path}.bezier`, "is only valid for cubicBezier easing.");
+  }
+  const unknown = cloneUnknownFields(
+    raw,
+    MOTION_EASING_KNOWN_KEYS,
+    path,
+    errors,
+    0,
+    active,
+  );
+  return {
+    ...unknown,
+    type: raw.type as CanvasMotionEasing["type"],
+    ...(bezier !== undefined ? { bezier } : {}),
+  } as CanvasMotionEasing;
+}
+
+interface CanvasTimelineReferences {
+  readonly nodeIds: ReadonlySet<string>;
+  readonly edgeIds: ReadonlySet<string>;
+  readonly strokeIds: ReadonlySet<string>;
+  readonly layerIds: ReadonlySet<string>;
+}
+
+function validateCanvasTimeline(
+  raw: unknown,
+  path: string,
+  errors: string[],
+  active: WeakSet<object>,
+  refs: CanvasTimelineReferences,
+): CanvasTimeline | null {
+  if (!isPlainRecord(raw)) {
+    addError(errors, path, "must be an object.");
+    return null;
+  }
+  const unknown = cloneUnknownFields(
+    raw,
+    TIMELINE_KNOWN_KEYS,
+    path,
+    errors,
+    0,
+    active,
+  );
+  if (raw.schemaVersion !== 1) {
+    addError(errors, `${path}.schemaVersion`, "must equal 1.");
+  }
+  const fps = validateFiniteNumber(raw.fps, `${path}.fps`, errors, {
+    min: CANVAS_MOTION_LIMITS.minFps,
+    max: CANVAS_MOTION_LIMITS.maxFps,
+    integer: true,
+  });
+  const durationMs = validateFiniteNumber(
+    raw.durationMs,
+    `${path}.durationMs`,
+    errors,
+    {
+      min: CANVAS_MOTION_LIMITS.minDurationMs,
+      max: CANVAS_MOTION_LIMITS.maxDurationMs,
+    },
+  );
+  const durationForChecks = durationMs ?? CANVAS_MOTION_LIMITS.maxDurationMs;
+  let loop: boolean | undefined;
+  if (raw.loop !== undefined) {
+    if (typeof raw.loop !== "boolean") {
+      addError(errors, `${path}.loop`, "must be a boolean.");
+    } else {
+      loop = raw.loop;
+    }
+  }
+  let width: number | undefined;
+  let height: number | undefined;
+  for (const key of ["width", "height"] as const) {
+    const value = raw[key];
+    if (value === undefined) {
+      continue;
+    }
+    const validated = validateFiniteNumber(value, `${path}.${key}`, errors, {
+      min: 1,
+      max: CANVAS_MOTION_LIMITS.maxTimelineDimension,
+      integer: true,
+    });
+    if (validated !== null) {
+      if (key === "width") {
+        width = validated;
+      } else {
+        height = validated;
+      }
+    }
+  }
+  let background: string | undefined;
+  if (raw.background !== undefined) {
+    if (
+      typeof raw.background !== "string" ||
+      (raw.background !== "transparent" && !isValidCanvasColor(raw.background))
+    ) {
+      addError(
+        errors,
+        `${path}.background`,
+        'must be "transparent" or a safe allowlisted color.',
+      );
+    } else {
+      background = raw.background;
+    }
+  }
+  const tracks: CanvasMotionTrack[] = [];
+  if (!Array.isArray(raw.tracks)) {
+    addError(errors, `${path}.tracks`, "must be an array.");
+  } else {
+    if (raw.tracks.length > CANVAS_MOTION_LIMITS.maxTracks) {
+      addError(
+        errors,
+        `${path}.tracks`,
+        `must not exceed ${CANVAS_MOTION_LIMITS.maxTracks} tracks.`,
+      );
+    }
+    const seenTrackIds = new Set<string>();
+    const seenKeyframeIds = new Set<string>();
+    const seenComposite = new Set<string>();
+    for (let index = 0; index < raw.tracks.length; index += 1) {
+      const trackRaw = raw.tracks[index];
+      const trackPath = `${path}.tracks[${index}]`;
+      if (!isPlainRecord(trackRaw)) {
+        addError(errors, trackPath, "must be an object.");
+        continue;
+      }
+      const trackUnknown = cloneUnknownFields(
+        trackRaw,
+        MOTION_TRACK_KNOWN_KEYS,
+        trackPath,
+        errors,
+        0,
+        active,
+      );
+      let trackId: string | undefined;
+      if (!isValidCanvasId(trackRaw.id)) {
+        addError(errors, `${trackPath}.id`, "must be a valid track id.");
+      } else if (seenTrackIds.has(trackRaw.id)) {
+        addError(
+          errors,
+          `${trackPath}.id`,
+          `duplicate track id "${trackRaw.id}".`,
+        );
+      } else {
+        seenTrackIds.add(trackRaw.id);
+        trackId = trackRaw.id;
+      }
+      let target: CanvasMotionTarget | undefined;
+      if (!isPlainRecord(trackRaw.target)) {
+        addError(errors, `${trackPath}.target`, "must be an object.");
+      } else {
+        const targetRaw = trackRaw.target;
+        const targetPath = `${trackPath}.target`;
+        const targetUnknown = cloneUnknownFields(
+          targetRaw,
+          MOTION_TARGET_KNOWN_KEYS,
+          targetPath,
+          errors,
+          0,
+          active,
+        );
+        if (
+          typeof targetRaw.kind !== "string" ||
+          !MOTION_TARGET_KINDS.has(targetRaw.kind)
+        ) {
+          addError(
+            errors,
+            `${targetPath}.kind`,
+            "must be node, edge, stroke, layer or camera.",
+          );
+        } else {
+          const kind = targetRaw.kind as CanvasMotionTargetKind;
+          if (kind === "camera") {
+            if (targetRaw.id !== undefined) {
+              addError(
+                errors,
+                `${targetPath}.id`,
+                "must not be set for camera targets.",
+              );
+            }
+            target = { ...targetUnknown, kind } as CanvasMotionTarget;
+          } else if (!isValidCanvasId(targetRaw.id)) {
+            addError(errors, `${targetPath}.id`, "must be a valid target id.");
+          } else {
+            const exists =
+              kind === "node"
+                ? refs.nodeIds.has(targetRaw.id)
+                : kind === "edge"
+                  ? refs.edgeIds.has(targetRaw.id)
+                  : kind === "stroke"
+                    ? refs.strokeIds.has(targetRaw.id)
+                    : refs.layerIds.has(targetRaw.id);
+            if (!exists) {
+              addError(
+                errors,
+                `${targetPath}.id`,
+                `references missing ${kind} "${targetRaw.id}".`,
+              );
+            }
+            target = {
+              ...targetUnknown,
+              kind,
+              id: targetRaw.id,
+            } as CanvasMotionTarget;
+          }
+        }
+      }
+      let property: CanvasMotionProperty | undefined;
+      if (
+        typeof trackRaw.property !== "string" ||
+        (target !== undefined &&
+          !isCanvasMotionPropertyValidForTarget(target.kind, trackRaw.property))
+      ) {
+        addError(
+          errors,
+          `${trackPath}.property`,
+          target !== undefined
+            ? `is not an animatable ${target.kind} property.`
+            : "must be a supported motion property.",
+        );
+      } else if (target !== undefined) {
+        property = trackRaw.property as CanvasMotionProperty;
+        if (property !== undefined) {
+          const composite = `${target.kind}\u0000${target.id ?? ""}\u0000${property}`;
+          if (seenComposite.has(composite)) {
+            addError(
+              errors,
+              `${trackPath}.property`,
+              `duplicates animation track for ${target.kind} "${target.id ?? "camera"}" property "${property}".`,
+            );
+          } else {
+            seenComposite.add(composite);
+          }
+        }
+      }
+      const keyframes: CanvasMotionKeyframe[] = [];
+      if (!Array.isArray(trackRaw.keyframes)) {
+        addError(errors, `${trackPath}.keyframes`, "must be an array.");
+      } else {
+        if (trackRaw.keyframes.length === 0) {
+          addError(
+            errors,
+            `${trackPath}.keyframes`,
+            "must contain at least one keyframe.",
+          );
+        }
+        if (
+          trackRaw.keyframes.length > CANVAS_MOTION_LIMITS.maxKeyframesPerTrack
+        ) {
+          addError(
+            errors,
+            `${trackPath}.keyframes`,
+            `must not exceed ${CANVAS_MOTION_LIMITS.maxKeyframesPerTrack} keyframes.`,
+          );
+        }
+        let previousTime: number | undefined;
+        for (
+          let kfIndex = 0;
+          kfIndex < trackRaw.keyframes.length;
+          kfIndex += 1
+        ) {
+          const kfRaw = trackRaw.keyframes[kfIndex];
+          const kfPath = `${trackPath}.keyframes[${kfIndex}]`;
+          if (!isPlainRecord(kfRaw)) {
+            addError(errors, kfPath, "must be an object.");
+            continue;
+          }
+          const kfUnknown = cloneUnknownFields(
+            kfRaw,
+            MOTION_KEYFRAME_KNOWN_KEYS,
+            kfPath,
+            errors,
+            0,
+            active,
+          );
+          let kfId: string | undefined;
+          if (!isValidCanvasId(kfRaw.id)) {
+            addError(errors, `${kfPath}.id`, "must be a valid keyframe id.");
+          } else if (seenKeyframeIds.has(kfRaw.id)) {
+            addError(
+              errors,
+              `${kfPath}.id`,
+              `duplicate keyframe id "${kfRaw.id}".`,
+            );
+          } else {
+            seenKeyframeIds.add(kfRaw.id);
+            kfId = kfRaw.id;
+          }
+          const timeMs = validateFiniteNumber(
+            kfRaw.timeMs,
+            `${kfPath}.timeMs`,
+            errors,
+            { min: 0, max: durationForChecks },
+          );
+          if (timeMs !== null) {
+            if (previousTime !== undefined && timeMs <= previousTime) {
+              addError(
+                errors,
+                `${kfPath}.timeMs`,
+                "keyframes must be sorted strictly ascending by timeMs.",
+              );
+            }
+            previousTime = timeMs;
+          }
+          let kfValue: CanvasMotionValue | undefined;
+          if (target !== undefined && property !== undefined) {
+            if (
+              !isValidCanvasMotionPropertyValue(
+                target.kind,
+                property,
+                kfRaw.value,
+              )
+            ) {
+              addError(
+                errors,
+                `${kfPath}.value`,
+                `is not a valid value for ${target.kind} property "${property}".`,
+              );
+            } else {
+              kfValue = kfRaw.value;
+            }
+          }
+          let easing: CanvasMotionEasing | undefined;
+          if (kfRaw.easing !== undefined) {
+            easing = validateMotionEasing(
+              kfRaw.easing,
+              `${kfPath}.easing`,
+              errors,
+              active,
+            );
+          }
+          if (kfId !== undefined && timeMs !== null && kfValue !== undefined) {
+            keyframes.push({
+              ...kfUnknown,
+              id: kfId,
+              timeMs,
+              value: kfValue,
+              ...(easing !== undefined ? { easing } : {}),
+            } as CanvasMotionKeyframe);
+          }
+        }
+      }
+      if (
+        trackId !== undefined &&
+        target !== undefined &&
+        property !== undefined
+      ) {
+        const extensions = validateExtensionObject(
+          trackRaw.extensions,
+          `${trackPath}.extensions`,
+          errors,
+          active,
+        );
+        tracks.push({
+          ...trackUnknown,
+          id: trackId,
+          target,
+          property,
+          keyframes,
+          ...(extensions !== undefined ? { extensions } : {}),
+        } as CanvasMotionTrack);
+      }
+    }
+  }
+  let markers: CanvasTimelineMarker[] | undefined;
+  if (raw.markers !== undefined) {
+    if (!Array.isArray(raw.markers)) {
+      addError(errors, `${path}.markers`, "must be an array.");
+    } else {
+      if (raw.markers.length > CANVAS_MOTION_LIMITS.maxMarkers) {
+        addError(
+          errors,
+          `${path}.markers`,
+          `must not exceed ${CANVAS_MOTION_LIMITS.maxMarkers} markers.`,
+        );
+      }
+      markers = [];
+      const seenMarkerIds = new Set<string>();
+      for (let index = 0; index < raw.markers.length; index += 1) {
+        const markerRaw = raw.markers[index];
+        const markerPath = `${path}.markers[${index}]`;
+        if (!isPlainRecord(markerRaw)) {
+          addError(errors, markerPath, "must be an object.");
+          continue;
+        }
+        const markerUnknown = cloneUnknownFields(
+          markerRaw,
+          TIMELINE_MARKER_KNOWN_KEYS,
+          markerPath,
+          errors,
+          0,
+          active,
+        );
+        let markerId: string | undefined;
+        if (!isValidCanvasId(markerRaw.id)) {
+          addError(errors, `${markerPath}.id`, "must be a valid marker id.");
+        } else if (seenMarkerIds.has(markerRaw.id)) {
+          addError(
+            errors,
+            `${markerPath}.id`,
+            `duplicate marker id "${markerRaw.id}".`,
+          );
+        } else {
+          seenMarkerIds.add(markerRaw.id);
+          markerId = markerRaw.id;
+        }
+        const timeMs = validateFiniteNumber(
+          markerRaw.timeMs,
+          `${markerPath}.timeMs`,
+          errors,
+          { min: 0, max: durationForChecks },
+        );
+        let label: string | undefined;
+        if (markerRaw.label !== undefined) {
+          const validated = validateStringValue(
+            markerRaw.label,
+            `${markerPath}.label`,
+            errors,
+            { allowEmpty: true, maxChars: CANVAS_LIMITS.maxTitleChars },
+          );
+          if (validated !== null) {
+            label = validated;
+          }
+        }
+        if (markerId !== undefined && timeMs !== null) {
+          markers.push({
+            ...markerUnknown,
+            id: markerId,
+            timeMs,
+            ...(label !== undefined ? { label } : {}),
+          } as CanvasTimelineMarker);
+        }
+      }
+    }
+  }
+  const extensions = validateExtensionObject(
+    raw.extensions,
+    `${path}.extensions`,
+    errors,
+    active,
+  );
+  return {
+    ...unknown,
+    schemaVersion: 1,
+    fps: fps ?? 30,
+    durationMs: durationMs ?? 5000,
+    ...(loop !== undefined ? { loop } : {}),
+    ...(width !== undefined ? { width } : {}),
+    ...(height !== undefined ? { height } : {}),
+    ...(background !== undefined ? { background } : {}),
+    tracks,
+    ...(markers !== undefined ? { markers } : {}),
+    ...(extensions !== undefined ? { extensions } : {}),
+  } as CanvasTimeline;
+}
+
 /**
  * Strictly validates and clones a `.kvcanvas` document, preserving unknown
  * node types, unknown fields and extension bags.
@@ -2214,6 +3176,7 @@ export function validateCanvasDocument(
       "layers",
       "resources",
       "strokes",
+      "timeline",
       "extensions",
     ]),
     "document",
@@ -2262,6 +3225,7 @@ export function validateCanvasDocument(
     : (layers[0]?.id ?? CANVAS_DEFAULT_LAYER_IDS.default);
 
   const nodes: CanvasNode[] = [];
+  let generatorNodeCount = 0;
   if (!Array.isArray(raw.nodes)) {
     addError(errors, "document.nodes", "must be an array.");
   } else {
@@ -2282,6 +3246,9 @@ export function validateCanvasDocument(
       );
       if (node === null) {
         continue;
+      }
+      if (node.type === "generator") {
+        generatorNodeCount += 1;
       }
       if (seen.has(node.id)) {
         addError(
@@ -2323,6 +3290,13 @@ export function validateCanvasDocument(
           );
         }
       }
+    }
+    if (generatorNodeCount > CANVAS_MOTION_LIMITS.maxGenerators) {
+      addError(
+        errors,
+        "document.nodes",
+        `must not exceed ${CANVAS_MOTION_LIMITS.maxGenerators} generator nodes.`,
+      );
     }
   }
   const nodeById = new Map(nodes.map((node) => [node.id, node]));
@@ -2466,6 +3440,25 @@ export function validateCanvasDocument(
     }
   }
 
+  let timeline: CanvasTimeline | undefined;
+  if (raw.timeline !== undefined) {
+    const validatedTimeline = validateCanvasTimeline(
+      raw.timeline,
+      "document.timeline",
+      errors,
+      active,
+      {
+        nodeIds: new Set(nodes.map((node) => node.id)),
+        edgeIds: new Set(edges.map((edge) => edge.id)),
+        strokeIds: new Set(strokes.map((stroke) => stroke.id)),
+        layerIds,
+      },
+    );
+    if (validatedTimeline !== null) {
+      timeline = validatedTimeline;
+    }
+  }
+
   const extensions = validateExtensionObject(
     raw.extensions,
     "document.extensions",
@@ -2516,6 +3509,7 @@ export function validateCanvasDocument(
     layers,
     resources,
     strokes,
+    ...(timeline !== undefined ? { timeline } : {}),
     ...(extensions !== undefined ? { extensions } : {}),
   } as CanvasDocument;
   return {

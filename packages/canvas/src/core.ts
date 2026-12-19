@@ -25,5 +25,7 @@ export * from "./export-json-canvas.ts";
 export * from "./export-svg.ts";
 export * from "./export-png.ts";
 export * from "./export.ts";
+export * from "./motion.ts";
+export * from "./generator-dsl.ts";
 export * from "./builders.ts";
 export * from "./agent-tools.ts";

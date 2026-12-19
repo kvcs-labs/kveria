@@ -296,6 +296,7 @@ function canvasNodeLabels(t: CanvasTranslationCatalog): CanvasNodeLabels {
     canvasNodeVisualTitle: t.canvasNodeVisualTitle,
     canvasNodeEvidenceTitle: t.canvasNodeEvidenceTitle,
     canvasNodeGroupTitle: t.canvasNodeGroupTitle,
+    canvasNodeGeneratorTitle: t.canvasNodeGeneratorTitle,
     canvasNodeOpenReference: t.canvasNodeOpenReference,
     canvasNodePathLabel: t.canvasNodePathLabel,
     canvasNodeTextPlaceholder: t.canvasNodeTextPlaceholder,
