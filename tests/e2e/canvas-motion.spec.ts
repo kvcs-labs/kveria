@@ -743,6 +743,211 @@ test.describe("Canvas motion timeline and generator E2E", () => {
     expect(tracker.pageErrors).toEqual([]);
   });
 
+  test("runs sandboxed plugin generator nodes live, edits schema fields, bakes/clears, and fails closed", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await page.goto("/canvas-motion-fixture.html");
+    await page.evaluate(() => {
+      const fixture = (
+        window as unknown as {
+          __kveriaCanvasMotionFixture?: {
+            setMotionHostMode?: (
+              mode: "ok" | "deny" | "invalid" | "stale" | null,
+            ) => void;
+            loadPluginGeneratorDocument?: () => void;
+          };
+        }
+      ).__kveriaCanvasMotionFixture;
+      fixture?.setMotionHostMode?.("ok");
+      fixture?.loadPluginGeneratorDocument?.();
+    });
+    await expect(
+      page.getByTestId("kveria-canvas-node-plugin-gen"),
+    ).toBeVisible();
+    await expect
+      .poll(
+        async () =>
+          (await getSnapshot(page)).runtime?.renderableDocument.nodes.filter(
+            (node) => node.id.startsWith("plugin-gen:p"),
+          ).length ?? 0,
+      )
+      .toBe(4);
+    const live = page.getByTestId("kveria-canvas-node-plugin-gen:p1");
+    await expect(live).toBeVisible();
+    await expect(live).toHaveAttribute("data-generated-live", "true");
+    await expect(live).toHaveAttribute("data-node-readonly", "true");
+
+    await page.getByTestId("kveria-canvas-node-plugin-gen").click();
+    await expect(
+      page.getByTestId("kveria-canvas-generator-plugin-resolved"),
+    ).toBeVisible();
+    await expect(
+      page.getByTestId("kveria-canvas-generator-plugin-label"),
+    ).toHaveText("Particles");
+    await expect(
+      page.getByTestId("kveria-canvas-generator-plugin-fields"),
+    ).toContainText("Count");
+    const countField = page.getByTestId("kveria-canvas-generator-field-count");
+    await expect(countField).toHaveValue("4");
+    await countField.fill("2");
+    await countField.blur();
+    await expect
+      .poll(async () => {
+        const doc = (await getFixtureDocument(page)).document;
+        return doc.nodes.find((node) => node.id === "plugin-gen")?.data.config;
+      })
+      .toMatchObject({ count: 2 });
+    await expect
+      .poll(
+        async () =>
+          (await getSnapshot(page)).runtime?.renderableDocument.nodes.filter(
+            (node) => node.id.startsWith("plugin-gen:p"),
+          ).length ?? 0,
+      )
+      .toBe(2);
+    const labelField = page.getByTestId("kveria-canvas-generator-field-label");
+    await labelField.fill("Spark");
+    await labelField.blur();
+    await expect
+      .poll(async () => {
+        const nodes = (await getSnapshot(page)).runtime?.renderableDocument
+          .nodes;
+        const node = nodes?.find((item) => item.id === "plugin-gen:p1") as
+          { readonly data?: { readonly title?: string } } | undefined;
+        return node?.data?.title;
+      })
+      .toBe("Spark 1");
+
+    // Timeline scrubbing updates live plugin generator output deterministically.
+    await page.getByTestId("kveria-canvas-timeline-init").click();
+    const beforeSnap = await getSnapshot(page);
+    const beforeX =
+      beforeSnap.runtime?.renderableDocument.nodes.find(
+        (node) => node.id === "plugin-gen:p1",
+      )?.position.x ?? 0;
+    await setRangeValue(page, "kveria-canvas-timeline-scrub", 500);
+    await expect
+      .poll(async () => {
+        const snap = await getSnapshot(page);
+        return (
+          snap.runtime?.renderableDocument.nodes.find(
+            (node) => node.id === "plugin-gen:p1",
+          )?.position.x ?? 0
+        );
+      })
+      .not.toBe(beforeX);
+
+    await page.getByTestId("kveria-canvas-generator-bake").click();
+    await expect
+      .poll(async () => {
+        const doc = (await getFixtureDocument(page)).document;
+        const baked = doc.nodes.find((node) => node.id === "plugin-gen:p1");
+        const provenance = baked?.extensions?.["kveria.generated"] as
+          { readonly engine?: string; readonly mode?: string } | undefined;
+        return `${provenance?.engine}:${provenance?.mode}`;
+      })
+      .toBe("plugin:bake");
+    await expect(
+      page.getByTestId("kveria-canvas-generator-status"),
+    ).toHaveAttribute("data-status-kind", "success");
+    await page.getByTestId("kveria-canvas-generator-clear").click();
+    await expect
+      .poll(async () =>
+        (await getFixtureDocument(page)).document.nodes.some(
+          (node) => node.id === "plugin-gen:p1",
+        ),
+      )
+      .toBe(false);
+
+    // Denied / invalid plugin responses fail closed into generator diagnostics.
+    await page.evaluate(() => {
+      const fixture = (
+        window as unknown as {
+          __kveriaCanvasMotionFixture?: {
+            setMotionHostMode?: (
+              mode: "ok" | "deny" | "invalid" | "stale" | null,
+            ) => void;
+          };
+        }
+      ).__kveriaCanvasMotionFixture;
+      fixture?.setMotionHostMode?.("deny");
+    });
+    await page.getByTestId("kveria-canvas-generator-mode").selectOption("live");
+    await expect
+      .poll(async () =>
+        page
+          .getByTestId("kveria-canvas-generator-status")
+          .getAttribute("data-status-kind"),
+      )
+      .toBe("error");
+    await expect(
+      page.getByTestId("kveria-canvas-generator-status"),
+    ).toContainText("Plugin motion node invocation failed");
+    await expect(
+      page.getByTestId("kveria-canvas-node-plugin-gen:p1"),
+    ).toHaveCount(0);
+
+    await page.evaluate(() => {
+      const fixture = (
+        window as unknown as {
+          __kveriaCanvasMotionFixture?: {
+            setMotionHostMode?: (
+              mode: "ok" | "deny" | "invalid" | "stale" | null,
+            ) => void;
+          };
+        }
+      ).__kveriaCanvasMotionFixture;
+      fixture?.setMotionHostMode?.("invalid");
+    });
+    await expect
+      .poll(async () =>
+        page
+          .getByTestId("kveria-canvas-generator-status")
+          .getAttribute("data-status-kind"),
+      )
+      .toBe("error");
+    await expect(
+      page.getByTestId("kveria-canvas-node-plugin-gen:p1"),
+    ).toHaveCount(0);
+
+    // Stale in-flight response ignored after config change; newer output wins.
+    await page.evaluate(() => {
+      const fixture = (
+        window as unknown as {
+          __kveriaCanvasMotionFixture?: {
+            setMotionHostMode?: (
+              mode: "ok" | "deny" | "invalid" | "stale" | null,
+            ) => void;
+            loadPluginGeneratorDocument?: () => void;
+          };
+        }
+      ).__kveriaCanvasMotionFixture;
+      fixture?.setMotionHostMode?.("stale");
+      fixture?.loadPluginGeneratorDocument?.();
+    });
+    await expect(
+      page.getByTestId("kveria-canvas-generator-field-count"),
+    ).toBeVisible();
+    const staleCount = page.getByTestId("kveria-canvas-generator-field-count");
+    await staleCount.fill("3");
+    await staleCount.blur();
+    await expect
+      .poll(
+        async () => {
+          const nodes = (await getSnapshot(page)).runtime?.renderableDocument
+            .nodes;
+          const node = nodes?.find((item) => item.id === "plugin-gen:p1") as
+            { readonly data?: { readonly title?: string } } | undefined;
+          return node?.data?.title;
+        },
+        { timeout: 5000 },
+      )
+      .toBe("Particle 1");
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
+
   test("exports animated SVG from the export dialog using timeline motion options and previews warnings", async ({
     page,
   }) => {

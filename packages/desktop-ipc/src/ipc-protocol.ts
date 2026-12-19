@@ -1639,6 +1639,48 @@ export interface PluginRenderFileViewerResult {
   readonly payload: PluginViewerRenderPayload;
 }
 
+/** Request payload accepted by `kveria:plugin:invokeMotionNode`. */
+export interface PluginInvokeMotionNodeRequest {
+  readonly pluginId: string;
+  readonly nodeType: string;
+  readonly typeVersion: number;
+  readonly mode?: "generator" | "behavior";
+  readonly nodeId: string;
+  readonly timeMs: number;
+  readonly frame: number;
+  readonly fps: number;
+  readonly durationMs: number;
+  readonly seed?: number;
+  readonly config?: Readonly<Record<string, unknown>>;
+  readonly dtMs?: number;
+  readonly actor?: Readonly<Record<string, unknown>>;
+  readonly world?: Readonly<Record<string, unknown>>;
+  readonly events?: readonly unknown[];
+  readonly vaultId?: string;
+  readonly sessionId?: string;
+  readonly sourceRefId?: string;
+  readonly approvedCapabilities?: readonly string[];
+  readonly timeoutMs?: number;
+}
+
+/** Bounded plugin motion node output envelope returned over IPC. */
+export interface PluginInvokeMotionNodeResult {
+  readonly output?: Readonly<{
+    readonly nodes: readonly unknown[];
+    readonly edges: readonly unknown[];
+    readonly strokes: readonly unknown[];
+    readonly tracks?: readonly unknown[];
+  }>;
+  readonly usage?: Readonly<Record<string, unknown>>;
+  readonly state?: Readonly<Record<string, unknown>>;
+  readonly action?: Readonly<Record<string, unknown>>;
+  readonly actions?: readonly Readonly<Record<string, unknown>>[];
+  readonly events?: readonly Readonly<{
+    readonly name: string;
+    readonly payload?: unknown;
+  }>[];
+}
+
 /** Response returned by `kveria:plugin:retry`. */
 export type PluginRetryResult = PluginLifecycleActionResult;
 
@@ -3018,6 +3060,415 @@ export function validatePluginRenderFileViewerRequest(
     ...(sourceRefId !== undefined ? { sourceRefId } : {}),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
   };
+}
+
+function requireFiniteNumber(
+  record: Record<string, unknown>,
+  field: string,
+  min: number,
+  max: number,
+  channel: string,
+): number {
+  const value = record[field];
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
+    value < min ||
+    value > max
+  ) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${field} must be a finite number between ${min} and ${max}.`,
+      channel,
+    );
+  }
+  return value;
+}
+
+const MOTION_NODE_TYPE_RE = /^[A-Za-z][A-Za-z0-9._:-]{0,63}$/;
+const MOTION_NODE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const MOTION_EVENT_NAME_RE = /^[A-Za-z][A-Za-z0-9._:-]{0,127}$/;
+const MAX_MOTION_IPC_CONFIG_BYTES = 262_144;
+const MAX_MOTION_IPC_OUTPUT_BYTES = 2_097_152;
+
+function validateMotionSafeJson(
+  value: unknown,
+  field: string,
+  channel: string,
+  depth = 0,
+): void {
+  if (depth > 16) {
+    throw new IpcProtocolError(
+      "LIMIT_EXCEEDED",
+      `${field} exceeds maximum JSON nesting depth (16).`,
+      channel,
+    );
+  }
+  if (
+    value === null ||
+    typeof value === "boolean" ||
+    (typeof value === "number" && Number.isFinite(value))
+  ) {
+    return;
+  }
+  if (typeof value === "string") {
+    if (value.length > 131_072) {
+      throw new IpcProtocolError(
+        "LIMIT_EXCEEDED",
+        `${field} string exceeds maximum length.`,
+        channel,
+      );
+    }
+    assertNoControlOrNul(value, field, channel, "multiline");
+    return;
+  }
+  if (Array.isArray(value)) {
+    if (value.length > 4096) {
+      throw new IpcProtocolError(
+        "LIMIT_EXCEEDED",
+        `${field} array exceeds maximum length (4096).`,
+        channel,
+      );
+    }
+    for (let index = 0; index < value.length; index += 1) {
+      validateMotionSafeJson(
+        value[index],
+        `${field}[${index}]`,
+        channel,
+        depth + 1,
+      );
+    }
+    return;
+  }
+  if (typeof value !== "object" || value === null) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${field} contains a non-JSON value.`,
+      channel,
+    );
+  }
+  const record = value as Record<string, unknown>;
+  const entries = Object.entries(record);
+  if (entries.length > 4096) {
+    throw new IpcProtocolError(
+      "LIMIT_EXCEEDED",
+      `${field} object exceeds maximum entries (4096).`,
+      channel,
+    );
+  }
+  for (const [key, child] of entries) {
+    if (key.length === 0 || key.length > 128 || FORBIDDEN_PROTO_KEYS.has(key)) {
+      throw new IpcProtocolError(
+        "PROTOTYPE_POLLUTION_REJECTED",
+        `${field} contains forbidden key "${key}".`,
+        channel,
+      );
+    }
+    assertNoControlOrNul(key, `${field} key`, channel);
+    validateMotionSafeJson(child, `${field}.${key}`, channel, depth + 1);
+  }
+}
+
+function validateMotionPayloadSize(
+  value: unknown,
+  field: string,
+  maxBytes: number,
+  channel: string,
+): void {
+  let bytes: number;
+  try {
+    bytes = Buffer.byteLength(JSON.stringify(value), "utf8");
+  } catch {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${field} is not JSON-serializable.`,
+      channel,
+    );
+  }
+  if (bytes > maxBytes) {
+    throw new IpcProtocolError(
+      "LIMIT_EXCEEDED",
+      `${field} exceeds ${maxBytes} bytes.`,
+      channel,
+    );
+  }
+}
+
+/**
+ * Validates payload for `kveria:plugin:invokeMotionNode`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `PluginInvokeMotionNodeRequest`.
+ * @throws {IpcProtocolError} On invalid ids, bounds, or unsafe JSON payloads.
+ */
+export function validatePluginInvokeMotionNodeRequest(
+  payload: unknown,
+): PluginInvokeMotionNodeRequest {
+  const channel = IPC_CHANNELS.pluginInvokeMotionNode;
+  const record = assertPlainObject(payload, channel);
+  const pluginId = requirePluginId(record, channel);
+  const nodeType = requireScopedIdentifier(
+    record,
+    "nodeType",
+    MOTION_NODE_TYPE_RE,
+    channel,
+  );
+  const typeVersion = requireBoundedInt(
+    record,
+    "typeVersion",
+    1,
+    100_000,
+    channel,
+  );
+  const modeRaw = record.mode;
+  if (
+    modeRaw !== undefined &&
+    modeRaw !== "generator" &&
+    modeRaw !== "behavior"
+  ) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      'mode must be "generator" or "behavior".',
+      channel,
+    );
+  }
+  const nodeId = requireScopedIdentifier(
+    record,
+    "nodeId",
+    MOTION_NODE_ID_RE,
+    channel,
+  );
+  const timeMs = requireFiniteNumber(record, "timeMs", 0, 3_600_000, channel);
+  const frame = requireBoundedInt(record, "frame", 0, 100_000_000, channel);
+  const fps = requireBoundedInt(record, "fps", 1, 120, channel);
+  const durationMs = requireFiniteNumber(
+    record,
+    "durationMs",
+    0,
+    3_600_000,
+    channel,
+  );
+  const seed = optionalBoundedInt(
+    record,
+    "seed",
+    0,
+    Number.MAX_SAFE_INTEGER,
+    channel,
+  );
+  let config: Record<string, unknown> | undefined;
+  if (record.config !== undefined) {
+    config = assertPlainObject(record.config, channel);
+    validateMotionSafeJson(config, "config", channel);
+    validateMotionPayloadSize(
+      config,
+      "config",
+      MAX_MOTION_IPC_CONFIG_BYTES,
+      channel,
+    );
+  }
+  const dtMs =
+    record.dtMs === undefined
+      ? undefined
+      : requireFiniteNumber(record, "dtMs", 0, 60_000, channel);
+  const actor =
+    record.actor === undefined
+      ? undefined
+      : assertPlainObject(record.actor, channel);
+  if (actor !== undefined) {
+    validateMotionSafeJson(actor, "actor", channel);
+  }
+  const world =
+    record.world === undefined
+      ? undefined
+      : assertPlainObject(record.world, channel);
+  if (world !== undefined) {
+    validateMotionSafeJson(world, "world", channel);
+  }
+  let events: readonly unknown[] | undefined;
+  if (record.events !== undefined) {
+    if (!Array.isArray(record.events) || record.events.length > 64) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "events must be an array of at most 64 entries.",
+        channel,
+      );
+    }
+    validateMotionSafeJson(record.events, "events", channel);
+    events = record.events;
+  }
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const sessionId = optionalNonEmptyString(record, "sessionId", channel);
+  const sourceRefId = optionalNonEmptyString(record, "sourceRefId", channel);
+  let approvedCapabilities: readonly string[] | undefined;
+  if (record.approvedCapabilities !== undefined) {
+    if (
+      !Array.isArray(record.approvedCapabilities) ||
+      record.approvedCapabilities.length > 32 ||
+      !record.approvedCapabilities.every(
+        (item) => typeof item === "string" && item.length <= 64,
+      )
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "approvedCapabilities must be an array of at most 32 strings.",
+        channel,
+      );
+    }
+    approvedCapabilities = record.approvedCapabilities as readonly string[];
+  }
+  const timeoutMs = optionalBoundedInt(
+    record,
+    "timeoutMs",
+    10,
+    30_000,
+    channel,
+  );
+  return {
+    pluginId,
+    nodeType,
+    typeVersion,
+    ...(modeRaw !== undefined ? { mode: modeRaw } : {}),
+    nodeId,
+    timeMs,
+    frame,
+    fps,
+    durationMs,
+    ...(seed !== undefined ? { seed } : {}),
+    ...(config !== undefined ? { config } : {}),
+    ...(dtMs !== undefined ? { dtMs } : {}),
+    ...(actor !== undefined ? { actor } : {}),
+    ...(world !== undefined ? { world } : {}),
+    ...(events !== undefined ? { events } : {}),
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(sourceRefId !== undefined ? { sourceRefId } : {}),
+    ...(approvedCapabilities !== undefined ? { approvedCapabilities } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+  };
+}
+
+/**
+ * Validates and bounds a plugin motion node result before returning it to the
+ * sandboxed renderer process.
+ *
+ * @param payload Raw bridge response.
+ * @returns Validated `PluginInvokeMotionNodeResult`.
+ * @throws {IpcProtocolError} On malformed or oversized responses.
+ */
+export function validatePluginInvokeMotionNodeResult(
+  payload: unknown,
+): PluginInvokeMotionNodeResult {
+  const channel = IPC_CHANNELS.pluginInvokeMotionNode;
+  const record = assertPlainObject(payload, channel);
+  validateMotionSafeJson(record, "result", channel);
+  validateMotionPayloadSize(
+    record,
+    "result",
+    MAX_MOTION_IPC_OUTPUT_BYTES,
+    channel,
+  );
+  const allowedKeys = new Set([
+    "output",
+    "usage",
+    "state",
+    "action",
+    "actions",
+    "events",
+  ]);
+  for (const key of Object.keys(record)) {
+    if (!allowedKeys.has(key)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Plugin motion result contains unsupported field "${key}".`,
+        channel,
+      );
+    }
+  }
+  if (record.usage !== undefined) {
+    assertPlainObject(record.usage, channel);
+  }
+  if (record.output !== undefined) {
+    const output = record.output;
+    if (
+      typeof output !== "object" ||
+      output === null ||
+      Array.isArray(output)
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "Plugin motion result output must be a plain object.",
+        channel,
+      );
+    }
+    const outputRec = output as Record<string, unknown>;
+    for (const key of ["nodes", "edges", "strokes"]) {
+      if (!Array.isArray(outputRec[key])) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          `Plugin motion result output.${key} must be an array.`,
+          channel,
+        );
+      }
+    }
+    if (outputRec.tracks !== undefined && !Array.isArray(outputRec.tracks)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "Plugin motion result output.tracks must be an array.",
+        channel,
+      );
+    }
+  }
+  if (record.state !== undefined) {
+    assertPlainObject(record.state, channel);
+  }
+  if (record.action !== undefined) {
+    assertPlainObject(record.action, channel);
+  }
+  if (record.actions !== undefined) {
+    if (!Array.isArray(record.actions) || record.actions.length > 64) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "Plugin motion result actions must be an array of at most 64 entries.",
+        channel,
+      );
+    }
+    for (const action of record.actions) {
+      assertPlainObject(action, channel);
+    }
+  }
+  if (record.events !== undefined) {
+    if (!Array.isArray(record.events) || record.events.length > 64) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "Plugin motion result events must be an array of at most 64 entries.",
+        channel,
+      );
+    }
+    for (const event of record.events) {
+      if (typeof event !== "object" || event === null || Array.isArray(event)) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          "Plugin motion result event must be a plain object.",
+          channel,
+        );
+      }
+      const eventRec = event as Record<string, unknown>;
+      if (
+        typeof eventRec.name !== "string" ||
+        !MOTION_EVENT_NAME_RE.test(eventRec.name)
+      ) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          "Plugin motion result event.name must be a safe token.",
+          channel,
+        );
+      }
+    }
+  }
+  return record as unknown as PluginInvokeMotionNodeResult;
 }
 
 function requirePtySessionId(

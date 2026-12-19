@@ -1022,6 +1022,112 @@ export interface ActivePluginToolEntryUi {
   readonly allowedSourceRefIds?: readonly string[];
 }
 
+/** Plugin motion config field descriptor mirrored in workbench state. */
+export interface PluginMotionConfigFieldUi {
+  readonly key: string;
+  readonly kind:
+    "string" | "text" | "number" | "integer" | "boolean" | "select" | "json";
+  readonly label: string;
+  readonly description?: string;
+  readonly required?: boolean;
+  readonly defaultValue?: unknown;
+  readonly options?: readonly {
+    readonly value: string;
+    readonly label: string;
+  }[];
+  readonly min?: number;
+  readonly max?: number;
+  readonly placeholder?: string;
+}
+
+/** Plugin motion node descriptor mirrored in workbench state. */
+export interface PluginMotionNodeDescriptorUi {
+  readonly type: string;
+  readonly typeVersion: number;
+  readonly label: string;
+  readonly description?: string;
+  readonly category?: string;
+  readonly icon?: string;
+  readonly configSchema: {
+    readonly fields: readonly PluginMotionConfigFieldUi[];
+  };
+  readonly defaultConfig?: Readonly<Record<string, unknown>>;
+  readonly requiredCapabilities: readonly string[];
+  readonly role?: "generator" | "behavior" | "both";
+  readonly executor: {
+    readonly method: string;
+    readonly timeoutMs?: number;
+    readonly maxConcurrency?: number;
+    readonly maxPayloadBytes?: number;
+    readonly maxCallsPerSecond?: number;
+    readonly cancelMethod?: string;
+  };
+  readonly exportCapabilities?: readonly {
+    readonly format: string;
+    readonly kind?: string;
+    readonly serializer?: string;
+  }[];
+  readonly agentTool?: {
+    readonly description?: string;
+    readonly callable?: boolean;
+    readonly readOnly?: boolean;
+  };
+  readonly status?: "stable" | "preview" | "deprecated";
+}
+
+/** Active plugin motion node entry returned by `getActivePluginContributions`. */
+export interface ActivePluginMotionNodeEntryUi {
+  readonly pluginId: string;
+  readonly pluginName: string;
+  readonly pluginVersion: string;
+  readonly runtime: PluginRuntimeKind;
+  readonly node: PluginMotionNodeDescriptorUi;
+  readonly grantedCapabilities: readonly string[];
+  readonly allowedSourceRefIds?: readonly string[];
+}
+
+/** Request forwarded to `invokePluginMotionNode` through the host bridge. */
+export interface PluginInvokeMotionNodeRequestUi {
+  readonly pluginId: string;
+  readonly nodeType: string;
+  readonly typeVersion: number;
+  readonly mode?: "generator" | "behavior";
+  readonly nodeId: string;
+  readonly timeMs: number;
+  readonly frame: number;
+  readonly fps: number;
+  readonly durationMs: number;
+  readonly seed?: number;
+  readonly config?: Readonly<Record<string, unknown>>;
+  readonly dtMs?: number;
+  readonly actor?: Readonly<Record<string, unknown>>;
+  readonly world?: Readonly<Record<string, unknown>>;
+  readonly events?: readonly unknown[];
+  readonly vaultId?: string;
+  readonly sessionId?: string;
+  readonly sourceRefId?: string;
+  readonly approvedCapabilities?: readonly string[];
+  readonly timeoutMs?: number;
+}
+
+/** Bounded response returned by `invokePluginMotionNode` through the host bridge. */
+export interface PluginInvokeMotionNodeResultUi {
+  readonly output?: Readonly<{
+    readonly nodes: readonly unknown[];
+    readonly edges: readonly unknown[];
+    readonly strokes: readonly unknown[];
+    readonly tracks?: readonly unknown[];
+  }>;
+  readonly usage?: Readonly<Record<string, unknown>>;
+  readonly state?: Readonly<Record<string, unknown>>;
+  readonly action?: Readonly<Record<string, unknown>>;
+  readonly actions?: readonly Readonly<Record<string, unknown>>[];
+  readonly events?: readonly Readonly<{
+    readonly name: string;
+    readonly payload?: unknown;
+  }>[];
+}
+
 /** Aggregated active plugin contributions catalog exposed to the workbench. */
 /** Active Graph/Canvas defaults contributed by one plugin. */
 export interface ActivePluginGraphDefaultsEntryUi {
@@ -1043,6 +1149,8 @@ export interface ActivePluginContributionsUi {
   readonly graphDefaults?: readonly ActivePluginGraphDefaultsEntryUi[];
   /** Active plugin Canvas node type definitions when provided by the host. */
   readonly canvasNodes?: readonly unknown[];
+  /** Active plugin motion/generator node entries when provided by the host. */
+  readonly motionNodes?: readonly ActivePluginMotionNodeEntryUi[];
 }
 
 /** Hint describing an installed but inactive or confined plugin viewer. */
@@ -2102,6 +2210,9 @@ export interface KveriaRendererBridge {
     readonly sourceRefId?: string;
     readonly timeoutMs?: number;
   }) => Promise<PluginRenderFileViewerResultUi>;
+  readonly invokePluginMotionNode?: (
+    request: PluginInvokeMotionNodeRequestUi,
+  ) => Promise<PluginInvokeMotionNodeResultUi>;
   readonly openPty?: (request: {
     readonly command: string;
     readonly args?: readonly string[];

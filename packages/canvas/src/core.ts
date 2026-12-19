@@ -31,5 +31,6 @@ export * from "./motion-player.ts";
 export * from "./motion-timeline.ts";
 export * from "./motion-render.ts";
 export * from "./generator-dsl.ts";
+export * from "./plugin-motion-host.ts";
 export * from "./builders.ts";
 export * from "./agent-tools.ts";

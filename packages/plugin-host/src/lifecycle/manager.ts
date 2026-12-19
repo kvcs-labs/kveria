@@ -55,6 +55,7 @@ import type {
   PluginRuntimeBindingOptions,
   PluginToolInvokeContext,
   PluginWorkflowNodeInvokeContext,
+  PluginMotionNodeInvokeContext,
   PluginViewerAvailabilityHint,
   ProfilePluginEntry,
   ProfilePluginPolicyConfig,
@@ -1121,6 +1122,8 @@ export class PluginLifecycleManager {
       [];
     const workflowNodes: ActivePluginContributionsCatalog["workflowNodes"][number][] =
       [];
+    const motionNodes: ActivePluginContributionsCatalog["motionNodes"][number][] =
+      [];
 
     const sortedIds = [...this.activeContributions.keys()].sort();
     for (const pluginId of sortedIds) {
@@ -1206,6 +1209,17 @@ export class PluginLifecycleManager {
           ...(allowedSourceRefIds !== undefined ? { allowedSourceRefIds } : {}),
         });
       }
+      for (const node of entry.contributes.motionNodes ?? []) {
+        motionNodes.push({
+          pluginId: entry.pluginId,
+          pluginName: entry.pluginName,
+          pluginVersion: entry.pluginVersion,
+          runtime: entry.runtime,
+          node,
+          grantedCapabilities,
+          ...(allowedSourceRefIds !== undefined ? { allowedSourceRefIds } : {}),
+        });
+      }
       if (
         entry.contributes.nodeStyleDefaults !== undefined ||
         entry.contributes.layoutHints !== undefined
@@ -1232,6 +1246,7 @@ export class PluginLifecycleManager {
       graphDefaults,
       canvasNodes,
       workflowNodes,
+      motionNodes,
     };
   }
 
@@ -1831,6 +1846,120 @@ export class PluginLifecycleManager {
       params: {
         nodeType,
         typeVersion,
+        ...params,
+        ...(ctx?.vaultId !== undefined ? { vaultId: ctx.vaultId } : {}),
+        ...(ctx?.sessionId !== undefined ? { sessionId: ctx.sessionId } : {}),
+        ...(ctx?.sourceRefId !== undefined
+          ? { sourceRefId: ctx.sourceRefId }
+          : {}),
+      },
+      requiredCapabilities: node.requiredCapabilities,
+      ...(ctx?.vaultId !== undefined ? { vaultId: ctx.vaultId } : {}),
+      ...(ctx?.sourceRefId !== undefined
+        ? { sourceRefId: ctx.sourceRefId }
+        : {}),
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    });
+  }
+
+  /**
+   * Invokes a contributed plugin motion node executor inside its isolated
+   * runtime after enforcing its declared role, capabilities, offline/air-gap
+   * lockout, and optional SourceRef confinement. No approval flag applies to
+   * v1 motion nodes because they are pure bounded computation.
+   *
+   * @param pluginId Reverse-DNS plugin identifier.
+   * @param nodeType Contributed motion node type token.
+   * @param typeVersion Registered integer type version.
+   * @param params Bounded motion node parameters (`mode`, time context, config).
+   * @param ctx Optional Vault/session/role execution context.
+   * @returns Raw runtime result to be validated by the motion node bridge.
+   * @throws {PluginHostError} On role mismatch, capability denial, confinement violation, or runtime fault.
+   */
+  async invokePluginMotionNode(
+    pluginId: string,
+    nodeType: string,
+    typeVersion: number,
+    params: Record<string, unknown>,
+    ctx?: PluginMotionNodeInvokeContext,
+  ): Promise<unknown> {
+    const active = this.requireActiveContributionEntry(pluginId);
+    const node = active.contributes.motionNodes?.find(
+      (item) => item.type === nodeType && item.typeVersion === typeVersion,
+    );
+    if (node === undefined) {
+      throw new PluginHostError(
+        "PLUGIN_NOT_FOUND",
+        `Motion node "${nodeType}@${typeVersion}" is not registered by active plugin "${pluginId}".`,
+      );
+    }
+    const mode =
+      ctx?.mode ?? (params.mode === "behavior" ? "behavior" : "generator");
+    const role = node.role ?? "generator";
+    if (role !== "both" && role !== mode) {
+      throw new PluginHostError(
+        "INVALID_PLUGIN_CONFIG",
+        `Plugin motion node "${pluginId}/${nodeType}" role "${role}" does not allow "${mode}" mode.`,
+      );
+    }
+    for (const cap of node.requiredCapabilities) {
+      if (
+        cap === "network:outbound" &&
+        (this.profilePolicy.airGapped === true ||
+          active.effectivePolicy.offlineMode)
+      ) {
+        throw new PluginHostError(
+          "NETWORK_NOT_ALLOWED",
+          `Plugin motion node "${pluginId}/${nodeType}" outbound network access is blocked in offline/Air-Gapped mode.`,
+          {
+            blockingLayer: "runtimeSandboxPassed",
+            reasonCode: "OFFLINE_MODE_BLOCKED",
+          },
+        );
+      }
+      const grant = getSafeEntry(active.effectivePolicy.grants, cap) ?? "deny";
+      if (grant === "deny") {
+        throw new PluginHostError(
+          "CAPABILITY_DENIED",
+          `Plugin "${pluginId}" lacks "${cap}" grant for motion node "${nodeType}".`,
+          {
+            blockingLayer: "profileGrantMode",
+            reasonCode: "PROFILE_CAPABILITY_DENIED",
+          },
+        );
+      }
+      if (
+        grant === "prompt" &&
+        !(ctx?.approvedCapabilities?.includes(cap) ?? false)
+      ) {
+        throw new PluginHostError(
+          "CAPABILITY_APPROVAL_REQUIRED",
+          `Plugin motion node "${pluginId}/${nodeType}" requires interactive approval for "${cap}".`,
+          {
+            blockingLayer: "profileGrantMode",
+            reasonCode: "PROFILE_APPROVAL_REQUIRED",
+          },
+        );
+      }
+    }
+    if (ctx?.sourceRefId !== undefined) {
+      const accessKind = node.requiredCapabilities.includes("vault:write")
+        ? "write"
+        : "read";
+      assertPluginSourceRefAccess(
+        active.effectivePolicy,
+        ctx.sourceRefId,
+        accessKind,
+        this.vaultPolicy,
+      );
+    }
+    const timeoutMs = ctx?.timeoutMs ?? node.executor.timeoutMs;
+    return await this.invokePlugin(pluginId, {
+      method: node.executor.method,
+      params: {
+        nodeType,
+        typeVersion,
+        mode,
         ...params,
         ...(ctx?.vaultId !== undefined ? { vaultId: ctx.vaultId } : {}),
         ...(ctx?.sessionId !== undefined ? { sessionId: ctx.sessionId } : {}),

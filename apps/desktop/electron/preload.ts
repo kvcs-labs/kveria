@@ -45,6 +45,8 @@ import type {
   PluginGrantCapabilitiesResult,
   PluginInstallLocalRequest,
   PluginInstallLocalResult,
+  PluginInvokeMotionNodeRequest,
+  PluginInvokeMotionNodeResult,
   PluginListRequest,
   PluginListResult,
   PluginRenderFileViewerRequest,
@@ -323,6 +325,9 @@ export interface KveriaPreloadApi {
   renderPluginFileViewer(
     request: PluginRenderFileViewerRequest,
   ): Promise<PluginRenderFileViewerResult>;
+  invokePluginMotionNode(
+    request: PluginInvokeMotionNodeRequest,
+  ): Promise<PluginInvokeMotionNodeResult>;
   openDialogPath(request: DialogOpenPathRequest): Promise<DialogOpenPathResult>;
   openExternalUrl(
     request: AppOpenExternalRequest,
@@ -713,6 +718,11 @@ export function createKveriaPreloadApi(
     renderPluginFileViewer: (request) =>
       invokeChannel<PluginRenderFileViewerResult>(
         IPC_CHANNELS.pluginRenderFileViewer,
+        request,
+      ),
+    invokePluginMotionNode: (request) =>
+      invokeChannel<PluginInvokeMotionNodeResult>(
+        IPC_CHANNELS.pluginInvokeMotionNode,
         request,
       ),
     openDialogPath: (request) =>

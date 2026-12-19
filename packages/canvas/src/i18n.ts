@@ -447,6 +447,22 @@ export interface CanvasTranslationCatalog {
   readonly canvasGeneratorTypeVersionLabel: string;
   /** Plugin config label. */
   readonly canvasGeneratorConfigLabel: string;
+  /** Plugin descriptor missing/unavailable error. */
+  readonly canvasGeneratorPluginNotFound: string;
+  /** Plugin descriptor role mismatch error. */
+  readonly canvasGeneratorPluginRoleDenied: string;
+  /** Plugin invocation failure prefix. */
+  readonly canvasGeneratorPluginInvokeFailed: string;
+  /** Plugin schema fields heading. */
+  readonly canvasGeneratorPluginFieldsLabel: string;
+  /** Plugin schema empty hint. */
+  readonly canvasGeneratorPluginSchemaEmpty: string;
+  /** Plugin descriptor status label. */
+  readonly canvasGeneratorPluginStatusLabel: string;
+  /** Plugin config field validation error. */
+  readonly canvasGeneratorPluginFieldInvalid: string;
+  /** Plugin JSON config field parse error. */
+  readonly canvasGeneratorPluginJsonInvalid: string;
   /** Generator update error fallback. */
   readonly canvasGeneratorUpdateError: string;
   /** Invalid generator seed error. */
@@ -765,6 +781,19 @@ const EN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasGeneratorNodeTypeLabel: "Node type",
   canvasGeneratorTypeVersionLabel: "Type version",
   canvasGeneratorConfigLabel: "Config",
+  canvasGeneratorPluginNotFound:
+    "Plugin motion node descriptor was not found among active plugin contributions.",
+  canvasGeneratorPluginRoleDenied:
+    "Plugin motion node does not allow generator mode.",
+  canvasGeneratorPluginInvokeFailed: "Plugin motion node invocation failed.",
+  canvasGeneratorPluginFieldsLabel: "Plugin configuration fields",
+  canvasGeneratorPluginSchemaEmpty:
+    "This plugin motion node declares no configuration fields.",
+  canvasGeneratorPluginStatusLabel: "Descriptor status",
+  canvasGeneratorPluginFieldInvalid:
+    "Configuration field value is invalid or out of range.",
+  canvasGeneratorPluginJsonInvalid:
+    "Configuration JSON is invalid; enter a valid JSON value.",
   canvasGeneratorUpdateError: "Generator update failed.",
   canvasGeneratorSeedError: "Seed must be a non-negative integer.",
   canvasGeneratorClearSuccess: "Generator output cleared",
@@ -1063,6 +1092,14 @@ const ZH_CN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasGeneratorNodeTypeLabel: "节点类型",
   canvasGeneratorTypeVersionLabel: "类型版本",
   canvasGeneratorConfigLabel: "配置",
+  canvasGeneratorPluginNotFound: "在启用中的插件贡献中未找到插件动效节点描述。",
+  canvasGeneratorPluginRoleDenied: "该插件动效节点不支持生成器模式。",
+  canvasGeneratorPluginInvokeFailed: "插件动效节点调用失败。",
+  canvasGeneratorPluginFieldsLabel: "插件配置字段",
+  canvasGeneratorPluginSchemaEmpty: "此插件动效节点未声明配置字段。",
+  canvasGeneratorPluginStatusLabel: "描述状态",
+  canvasGeneratorPluginFieldInvalid: "配置字段值无效或超出范围。",
+  canvasGeneratorPluginJsonInvalid: "配置 JSON 无效；请输入有效的 JSON 值。",
   canvasGeneratorUpdateError: "生成器更新失败。",
   canvasGeneratorSeedError: "种子必须为非负整数。",
   canvasGeneratorClearSuccess: "生成器输出已清除",

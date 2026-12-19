@@ -1,6 +1,16 @@
-import { useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { CanvasPanel } from "../../../packages/canvas/src/index.ts";
+import {
+  CanvasPanel,
+  normalizeCanvasPluginMotionDescriptors,
+  type CanvasPluginMotionHost,
+  type CanvasPluginMotionInvokeResult,
+} from "../../../packages/canvas/src/index.ts";
+import {
+  EXAMPLE_GENERATOR_MOTION_NODE,
+  EXAMPLE_MOTION_PLUGIN_ID,
+  runExampleMotionNode,
+} from "../../fixtures/plugin-motion-example.ts";
 import {
   createCanvasEdge,
   createCanvasNode,
@@ -99,21 +109,101 @@ const pluginGeneratorDocument = (() => {
   return candidate;
 })();
 
+type FixtureMotionHostMode = "ok" | "deny" | "invalid" | "stale";
+
 interface MotionFixtureWindow {
   __kveriaCanvasMotionFixture?: {
     readonly getDocument: () => CanvasDocument;
     readonly setDocument: (document: CanvasDocument) => void;
     readonly loadPluginGeneratorDocument: () => void;
+    readonly setMotionHostMode: (mode: FixtureMotionHostMode | null) => void;
   };
 }
 
 function App(): ReactNode {
   const [document, setDocument] = useState<CanvasDocument>(initialDocument);
+  const [motionHostMode, setMotionHostMode] =
+    useState<FixtureMotionHostMode | null>(null);
+  const motionCallCountRef = useRef(0);
+  const motionHost = useMemo<CanvasPluginMotionHost | undefined>(() => {
+    if (motionHostMode === null) {
+      return undefined;
+    }
+    return {
+      nodes: normalizeCanvasPluginMotionDescriptors([
+        {
+          pluginId: EXAMPLE_MOTION_PLUGIN_ID,
+          pluginName: "Example Motion Plugin",
+          pluginVersion: "0.1.0",
+          node: EXAMPLE_GENERATOR_MOTION_NODE,
+          grantedCapabilities: ["vault:read"],
+        },
+      ]),
+      invoke: async (request) => {
+        motionCallCountRef.current += 1;
+        if (motionHostMode === "deny") {
+          throw new Error("CAPABILITY_DENIED: plugin motion node denied.");
+        }
+        if (motionHostMode === "invalid") {
+          return {
+            output: {
+              nodes: "invalid",
+              edges: [],
+              strokes: [],
+            } as unknown as NonNullable<
+              CanvasPluginMotionInvokeResult["output"]
+            >,
+          };
+        }
+        if (motionHostMode === "stale" && motionCallCountRef.current === 1) {
+          await new Promise((resolve) => setTimeout(resolve, 400));
+          return {
+            output: {
+              nodes: [
+                {
+                  id: "p1",
+                  type: "note",
+                  x: 10,
+                  y: 10,
+                  width: 140,
+                  height: 88,
+                  title: "Stale",
+                },
+              ],
+              edges: [],
+              strokes: [],
+              tracks: [],
+            },
+          };
+        }
+        const response = runExampleMotionNode({
+          nodeType: request.nodeType,
+          typeVersion: request.typeVersion,
+          mode: request.mode,
+          nodeId: request.nodeId,
+          timeMs: request.timeMs,
+          frame: request.frame,
+          fps: request.fps,
+          durationMs: request.durationMs,
+          seed: request.seed,
+          config: request.config,
+        });
+        if ("output" in response) {
+          return { output: response.output, usage: response.usage };
+        }
+        return response;
+      },
+    };
+  }, [motionHostMode]);
   const fixtureWindow = window as unknown as MotionFixtureWindow;
   fixtureWindow.__kveriaCanvasMotionFixture = {
     getDocument: () => document,
     setDocument: (next) => setDocument(next),
     loadPluginGeneratorDocument: () => setDocument(pluginGeneratorDocument),
+    setMotionHostMode: (mode) => {
+      motionCallCountRef.current = 0;
+      setMotionHostMode(mode);
+    },
   };
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100vh" }}>
@@ -122,6 +212,7 @@ function App(): ReactNode {
           surfaceId="motion-surface"
           document={document}
           locale="en"
+          motionHost={motionHost}
           onChange={(next) => setDocument(next)}
           onExportCanvas={async (request) => {
             try {

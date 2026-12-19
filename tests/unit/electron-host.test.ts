@@ -704,6 +704,7 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       "inspectContextSession",
       "inspectContextSnapshot",
       "installLocalPlugin",
+      "invokePluginMotionNode",
       "listAgentSessions",
       "listCredentials",
       "listPlugins",

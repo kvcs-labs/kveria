@@ -3,6 +3,7 @@ import type { PluginContributes } from "./extensions.ts";
 import { validatePluginGraphDefaults } from "@kveria/core";
 import { validatePluginCanvasNodesContribution } from "./canvas-nodes.ts";
 import { validatePluginWorkflowNodesContribution } from "./workflow-nodes.ts";
+import { validatePluginMotionNodesContribution } from "./motion-nodes.ts";
 
 /** Supported plugin runtime roles within Kveria. */
 export type PluginKind =
@@ -156,6 +157,10 @@ export function resolvePluginContributes(
     ...(primary?.workflowNodes ?? []),
     ...(legacy?.workflowNodes ?? []),
   ];
+  const motionNodes = [
+    ...(primary?.motionNodes ?? []),
+    ...(legacy?.motionNodes ?? []),
+  ];
   const nodeStyleDefaults = {
     ...(legacy?.nodeStyleDefaults ?? {}),
     ...(primary?.nodeStyleDefaults ?? {}),
@@ -172,6 +177,7 @@ export function resolvePluginContributes(
     ...(tools.length > 0 ? { tools } : {}),
     ...(canvasNodes.length > 0 ? { canvasNodes } : {}),
     ...(workflowNodes.length > 0 ? { workflowNodes } : {}),
+    ...(motionNodes.length > 0 ? { motionNodes } : {}),
     ...(Object.keys(nodeStyleDefaults).length > 0 ? { nodeStyleDefaults } : {}),
     ...(Object.keys(layoutHints).length > 0 ? { layoutHints } : {}),
   };
@@ -760,6 +766,17 @@ function validateContributesSection(
       errors.push(error);
     }
   }
+  if (contributes.motionNodes !== undefined) {
+    const motionNodesReport = validatePluginMotionNodesContribution(
+      contributes.motionNodes,
+      fieldName,
+      declaredCapabilities,
+      { ...(networkAllow !== undefined ? { networkAllow } : {}) },
+    );
+    for (const error of motionNodesReport.errors) {
+      errors.push(error);
+    }
+  }
   if (contributes.nodeStyleDefaults !== undefined) {
     const rawDefaults: unknown = contributes.nodeStyleDefaults;
     if (
@@ -959,6 +976,18 @@ export function validatePluginManifest(
         if (seenNodes.has(key)) {
           errors.push(
             `Duplicate workflowNodes definition "${key}" across contributes and extensions.`,
+          );
+        }
+        seenNodes.add(key);
+      }
+    }
+    if (merged.motionNodes !== undefined) {
+      const seenNodes = new Set<string>();
+      for (const node of merged.motionNodes) {
+        const key = `${node.type}@${node.typeVersion}`;
+        if (seenNodes.has(key)) {
+          errors.push(
+            `Duplicate motionNodes definition "${key}" across contributes and extensions.`,
           );
         }
         seenNodes.add(key);
