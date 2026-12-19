@@ -485,6 +485,12 @@ export interface CanvasMotionFrame {
   readonly warnings: readonly string[];
 }
 
+/** Typed data payload for interactive control nodes. */
+export interface CanvasControlNodeData {
+  readonly title?: string;
+  readonly text?: string;
+}
+
 /** Typed data payload for group/frame containers. */
 export interface CanvasGroupNodeData {
   readonly title: string;
@@ -501,7 +507,8 @@ export type CanvasKnownNodeData =
   | CanvasVisualReferenceNodeData
   | CanvasEvidenceNodeData
   | CanvasGroupNodeData
-  | CanvasGeneratorData;
+  | CanvasGeneratorData
+  | CanvasControlNodeData;
 
 /** Forward-compatible node record. Unknown fields and node types are preserved. */
 export interface CanvasNode {

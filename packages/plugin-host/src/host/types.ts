@@ -203,7 +203,8 @@ export type PluginHostCanvasSandboxCapability =
   | "vault.write"
   | "media.read"
   | "approval.request"
-  | "export.request";
+  | "export.request"
+  | "action.dispatch";
 
 /** Declarative host-rendered view kind accepted in manifest contributions. */
 export type PluginHostCanvasDeclarativeView =

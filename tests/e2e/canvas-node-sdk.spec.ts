@@ -252,6 +252,31 @@ test.describe("Canvas Node Extension SDK E2E", () => {
     });
     expect(telemetry?.payload).toBe("PAYLOAD_TOO_LARGE");
     expect(telemetry?.unknownMethod).toBe("UNKNOWN_METHOD");
+    expect(telemetry?.actionDispatch).toMatchObject({
+      ok: true,
+      applied: true,
+      appliedCount: 1,
+    });
+    await expect
+      .poll(async () => {
+        const state = await page
+          .getByTestId("kveria-canvas-actor-state")
+          .textContent();
+        return state ?? "";
+      })
+      .toContain('"light": true');
+    await expect(
+      page.getByTestId("kveria-canvas-sandbox-iframe-sandbox-restricted-1"),
+    ).toBeVisible();
+    await expect
+      .poll(async () => {
+        const doc = await getFixtureDocument(page);
+        return (
+          doc.nodes.find((node) => node.id === "sandbox-restricted-1")?.data
+            .telemetry as Record<string, unknown> | undefined
+        )?.actionDispatch;
+      })
+      .toBe("CAPABILITY_DENIED");
     expect(telemetry?.probes).toEqual({
       parentDocument: false,
       topLocation: false,

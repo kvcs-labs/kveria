@@ -45,6 +45,7 @@ export const PLUGIN_CANVAS_SANDBOX_CAPABILITIES = [
   "media.read",
   "approval.request",
   "export.request",
+  "action.dispatch",
 ] as const;
 
 /** Sandboxed renderer capability name. */
@@ -228,6 +229,8 @@ export const RESERVED_CANVAS_NODE_TYPES: readonly string[] = [
   "visual-reference",
   "evidence",
   "group",
+  "generator",
+  "control",
 ];
 
 /** Validation report returned by {@link validatePluginCanvasNodesContribution}. */

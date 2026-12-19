@@ -21,6 +21,10 @@ import {
   createCanvasTimeline,
   createEmptyCanvasDocument,
   createCanvasActorWorld,
+  createCanvasFrameEvaluator,
+  hasCanvasActorConfiguration,
+  exportCanvasDocument,
+  exportCanvasDocumentSync,
   executeCanvasBehaviorProgram,
   normalizeCanvasActorAction,
   normalizeCanvasBehaviorResult,
@@ -1752,5 +1756,196 @@ describe("actor commands, builders and sandbox bridge", () => {
         code: "METHOD_UNAVAILABLE",
       },
     );
+  });
+});
+
+describe("KVR-0110 actor controls, dynamic plugin behavior and export simulation", () => {
+  test("creates built-in control nodes with actor extensions and markdown export", () => {
+    const control = createCanvasNode("control", {
+      id: "ctrl-1",
+      title: "Panel",
+      text: "Click the controls",
+      actor: createCanvasActorConfig({
+        enabled: true,
+        controls: [
+          createCanvasActorControl({
+            id: "emit",
+            label: "Emit",
+            kind: "button",
+            action: { type: "event.emit", name: "control.click" },
+          }),
+        ],
+      }),
+    });
+    const doc = makeDocument({
+      nodes: [control],
+      timeline: createCanvasTimeline({ fps: 10, durationMs: 1000 }),
+    });
+    expect(hasCanvasActorConfiguration(doc)).toBe(true);
+    expect(hasCanvasActorConfiguration(makeDocument({ nodes: [] }))).toBe(
+      false,
+    );
+    expect(
+      doc.nodes[0]?.extensions?.[CANVAS_ACTOR_EXTENSION_KEY],
+    ).toMatchObject({
+      schemaVersion: 1,
+      controls: [{ id: "emit", action: { type: "event.emit" } }],
+    });
+    const exported = exportCanvasDocumentSync(doc, { format: "markdown" });
+    expect(exported.content).toContain("Panel");
+    expect(exported.content).toContain("Click the controls");
+    expect(exported.warnings).toEqual([]);
+  });
+
+  test("supports dynamic per-tick plugin behavior resolver contexts", () => {
+    const actor = withActor(createCanvasNode("note", { id: "dyn-1" }), {
+      schemaVersion: 1,
+      state: { count: 0 },
+      behavior: createCanvasActorPluginBehavior({
+        pluginId: "com.example.motion",
+        nodeType: "behavior.counter",
+        typeVersion: 1,
+        config: { step: 2 },
+      }),
+    });
+    const doc = makeDocument({
+      nodes: [actor],
+      timeline: createCanvasTimeline({ fps: 10, durationMs: 1000 }),
+      world: { schemaVersion: 1, tickRate: 10, variables: { score: 0 } },
+    });
+    const contexts: Array<{ readonly tick: number; readonly state: unknown }> =
+      [];
+    const world = createCanvasActorWorld(doc, {
+      pluginBehaviorResolver: (context) => {
+        contexts.push({
+          tick: context.tick,
+          state: context.self.state,
+        });
+        const previous = context.self.state.count;
+        const count =
+          typeof previous === "number" && Number.isFinite(previous)
+            ? previous
+            : 0;
+        return {
+          state: { count: count + 2 },
+          actions: [{ type: "world.increment", name: "score", delta: 1 }],
+        };
+      },
+    });
+    const snap = world.advanceTo(200);
+    expect(contexts.map((item) => item.tick)).toEqual([0, 1, 2]);
+    expect(contexts[0]?.state).toEqual({ count: 0 });
+    expect(contexts[1]?.state).toEqual({ count: 2 });
+    expect(contexts[2]?.state).toEqual({ count: 4 });
+    expect(snap.states["dyn-1"]).toEqual({ count: 6 });
+    expect(snap.world.score).toBe(3);
+    // Backward seek replays with the same deterministic resolver outputs.
+    expect(world.advanceTo(100).states["dyn-1"]).toEqual({ count: 4 });
+  });
+
+  test("replay preserves external action log while reset clears it", () => {
+    const note = createCanvasNode("note", { id: "r1" });
+    const doc = makeDocument({
+      nodes: [note],
+      timeline: createCanvasTimeline({ fps: 10, durationMs: 1000 }),
+      world: { schemaVersion: 1, tickRate: 10, variables: { light: false } },
+    });
+    const world = createCanvasActorWorld(doc);
+    world.advanceTo(0);
+    expect(
+      world.dispatchAction({ type: "world.toggle", name: "light" }).ok,
+    ).toBe(true);
+    expect(world.getStateSnapshot().world.light).toBe(true);
+    world.replay();
+    expect(world.getStateSnapshot().actionLogCount).toBe(1);
+    expect(world.advanceTo(0).world.light).toBe(true);
+    world.reset();
+    expect(world.getStateSnapshot().actionLogCount).toBe(0);
+    expect(world.advanceTo(0).world.light).toBe(false);
+  });
+
+  test("evaluates deterministic actor frames and static/animated SVG exports", async () => {
+    const actor = withActor(
+      createCanvasNode("note", {
+        id: "runner",
+        title: "Runner",
+        text: "Runner text",
+      }),
+      {
+        schemaVersion: 1,
+        state: { count: 0 },
+        tags: ["hero"],
+        behavior: createCanvasActorDslBehavior(`
+          state.count = state.count + 1;
+          emit.action({ type: "node.setProperty", target: "self", property: "position.x", value: 10 + state.count * 4 });
+          if (state.count >= 3) { emit.action({ type: "node.hide", target: "victim" }); }
+        `),
+      },
+    );
+    const victim = createCanvasNode("note", {
+      id: "victim",
+      title: "Victim",
+      text: "Victim text",
+    });
+    const doc = makeDocument({
+      nodes: [actor, victim],
+      timeline: createCanvasTimeline({ fps: 10, durationMs: 500 }),
+      world: { schemaVersion: 1, tickRate: 10, variables: { score: 0 } },
+    });
+    const canonical = serializeCanvasDocument(doc);
+    expect(hasCanvasActorConfiguration(doc)).toBe(true);
+    const evaluator = createCanvasFrameEvaluator(doc);
+    const at0 = evaluator.evaluate(0);
+    expect(
+      at0.document.nodes.find((node) => node.id === "runner")?.position.x,
+    ).toBe(14);
+    expect(at0.document.nodes.some((node) => node.id === "victim")).toBe(true);
+    const at200 = evaluator.evaluate(200);
+    expect(
+      at200.document.nodes.find((node) => node.id === "runner")?.position.x,
+    ).toBe(22);
+    expect(at200.document.nodes.some((node) => node.id === "victim")).toBe(
+      true,
+    );
+    const at300 = evaluator.evaluate(300);
+    expect(
+      at300.document.nodes.find((node) => node.id === "runner")?.position.x,
+    ).toBe(26);
+    expect(
+      (
+        at300.document.nodes.find((node) => node.id === "victim")?.extensions?.[
+          CANVAS_MOTION_FRAME_EXTENSION_KEY
+        ] as { readonly hidden?: boolean } | undefined
+      )?.hidden,
+    ).toBe(true);
+    evaluator.dispose();
+    expect(serializeCanvasDocument(doc)).toBe(canonical);
+
+    const svg0 = exportCanvasDocumentSync(doc, {
+      format: "svg",
+      timeMs: 0,
+    });
+    const svg300 = exportCanvasDocumentSync(doc, {
+      format: "svg",
+      timeMs: 300,
+    });
+    expect(svg0.content).toContain("Victim text");
+    expect(svg0.content).not.toBe(svg300.content);
+    // Hidden victim frame omits victim text.
+    expect(svg300.content).not.toContain("Victim text");
+    const animated = exportCanvasDocumentSync(doc, {
+      format: "animated-svg",
+      frameRate: 10,
+    });
+    expect(animated.content).toContain('data-export-animated="true"');
+    expect(animated.content).toContain('data-export-frames="5"');
+    expect(animated.warnings).toEqual([]);
+    expect(serializeCanvasDocument(doc)).toBe(canonical);
+
+    const asyncResult = await exportCanvasDocument(doc, {
+      format: "svg",
+      timeMs: 300,
+    });
+    expect(asyncResult.content).not.toContain("Victim text");
   });
 });

@@ -25,7 +25,7 @@ import {
   type CanvasExport2DContext,
   type CanvasExportRasterCanvas,
 } from "./export-png.ts";
-import { evaluateCanvasMotion } from "./motion.ts";
+import { createCanvasFrameEvaluator } from "./canvas-actors.ts";
 
 /** Supported WebM video codecs. */
 export type WebMVideoCodec = "vp8" | "vp9";
@@ -508,39 +508,44 @@ export async function serializeCanvasVideoExport(
   const frameContexts: CanvasExportAdapterContext[] = [];
   const scenes: CanvasExportScene[] = [];
   const frameTimes: number[] = [];
-  for (let index = 0; index < requestedFrames; index += 1) {
-    const timeMs =
-      requestedDurationMs <= 0 ? options.timeMs : (index * 1000) / frameRate;
-    const derived = evaluateCanvasMotion(context.document, timeMs);
-    for (const warning of derived.warnings) {
-      pushUniqueWarning(context.warnings, warning);
-    }
-    for (const error of derived.generatorErrors) {
-      pushUniqueWarning(
-        context.warnings,
-        `Generator "${error.nodeId}" failed: ${error.code}: ${error.message}`,
+  const evaluator = createCanvasFrameEvaluator(context.document);
+  try {
+    for (let index = 0; index < requestedFrames; index += 1) {
+      const timeMs =
+        requestedDurationMs <= 0 ? options.timeMs : (index * 1000) / frameRate;
+      const derived = evaluator.evaluate(timeMs);
+      for (const warning of derived.warnings) {
+        pushUniqueWarning(context.warnings, warning);
+      }
+      for (const error of derived.generatorErrors) {
+        pushUniqueWarning(
+          context.warnings,
+          `Generator "${error.nodeId}" failed: ${error.code}: ${error.message}`,
+        );
+      }
+      const frameContext: CanvasExportAdapterContext = {
+        ...context,
+        document: derived.document,
+      };
+      const scene = tryBuildCanvasExportScene(frameContext, {
+        allowEmpty: true,
+      });
+      frameContexts.push(frameContext);
+      scenes.push(
+        scene ??
+          emptySceneForBounds({
+            minX: 0,
+            minY: 0,
+            maxX: 0,
+            maxY: 0,
+            width: 0,
+            height: 0,
+          }),
       );
+      frameTimes.push(timeMs);
     }
-    const frameContext: CanvasExportAdapterContext = {
-      ...context,
-      document: derived.document,
-    };
-    const scene = tryBuildCanvasExportScene(frameContext, {
-      allowEmpty: true,
-    });
-    frameContexts.push(frameContext);
-    scenes.push(
-      scene ??
-        emptySceneForBounds({
-          minX: 0,
-          minY: 0,
-          maxX: 0,
-          maxY: 0,
-          width: 0,
-          height: 0,
-        }),
-    );
-    frameTimes.push(timeMs);
+  } finally {
+    evaluator.dispose();
   }
   const unionBounds = computeCanvasExportSceneUnionBounds(scenes);
   if (unionBounds === null) {

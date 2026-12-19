@@ -1,7 +1,12 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Handle, NodeResizer, Position, type NodeProps } from "@xyflow/react";
 import type { LocaleId } from "@kveria/core";
-import type { CanvasNode, CanvasResourceRef } from "./types.ts";
+import type {
+  CanvasActorControl,
+  CanvasNode,
+  CanvasResourceRef,
+} from "./types.ts";
+import { CANVAS_ACTOR_EXTENSION_KEY } from "./limits.ts";
 import type { CanvasTranslationCatalog } from "./i18n.ts";
 import {
   readCanvasGeneratedProvenance,
@@ -30,6 +35,8 @@ export type CanvasNodeLabels = Pick<
   | "canvasNodeEvidenceTitle"
   | "canvasNodeGroupTitle"
   | "canvasNodeGeneratorTitle"
+  | "canvasNodeControlTitle"
+  | "canvasActorNodeControlsLabel"
   | "canvasNodeOpenReference"
   | "canvasNodePathLabel"
   | "canvasNodeTextPlaceholder"
@@ -63,6 +70,17 @@ export type CanvasNodeLabels = Pick<
   | "canvasGeneratorStatusError"
 >;
 
+/** Ephemeral actor-world view exposed to node controls. */
+export interface CanvasFlowActorRuntime {
+  readonly activeActorIds: ReadonlySet<string>;
+  readonly worldVariables: Readonly<Record<string, unknown>>;
+  readonly toggleStates: Readonly<Record<string, boolean>>;
+  readonly dispatchControl: (
+    nodeId: string,
+    control: CanvasActorControl,
+  ) => void;
+}
+
 /** Callbacks and metadata injected into every custom React Flow node. */
 export interface CanvasFlowNodeData extends Record<string, unknown> {
   readonly node: CanvasNode;
@@ -77,6 +95,7 @@ export interface CanvasFlowNodeData extends Record<string, unknown> {
   readonly generatedLive?: boolean;
   readonly generatorErrorCount?: number;
   readonly sandboxHost?: CanvasSandboxHostOptions;
+  readonly actorRuntime?: CanvasFlowActorRuntime;
   readonly resolveMediaUrl?: (value: string, node: CanvasNode) => string | null;
   readonly onUpdateData: (
     nodeId: string,
@@ -111,6 +130,8 @@ function titleForType(node: CanvasNode, labels: CanvasNodeLabels): string {
       return labels.canvasNodeGroupTitle;
     case "generator":
       return labels.canvasNodeGeneratorTitle;
+    case "control":
+      return labels.canvasNodeControlTitle;
     default:
       return labels.canvasNodeUnknownType;
   }
@@ -348,6 +369,98 @@ function NodeDragGrip({ nodeId }: { readonly nodeId: string }): ReactNode {
     >
       ⋮⋮
     </span>
+  );
+}
+
+function readActorControls(node: CanvasNode): readonly CanvasActorControl[] {
+  const raw = node.extensions?.[CANVAS_ACTOR_EXTENSION_KEY];
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return [];
+  }
+  const controls = (raw as Record<string, unknown>).controls;
+  return Array.isArray(controls) ? (controls as CanvasActorControl[]) : [];
+}
+
+function ActorControls({
+  node,
+  labels,
+  readOnly,
+  actorRuntime,
+}: {
+  readonly node: CanvasNode;
+  readonly labels: CanvasNodeLabels;
+  readonly readOnly: boolean;
+  readonly actorRuntime?: CanvasFlowActorRuntime;
+}): ReactNode {
+  const controls = readActorControls(node);
+  if (controls.length === 0) {
+    return null;
+  }
+  const active = actorRuntime?.activeActorIds.has(node.id) === true;
+  return (
+    <div
+      data-testid={`kveria-canvas-node-controls-${node.id}`}
+      role="group"
+      aria-label={labels.canvasActorNodeControlsLabel}
+      className="nodrag nowheel nopan flex flex-none flex-wrap gap-1 border-t px-2 py-1"
+      style={{ borderColor: "var(--border-subtle)" }}
+      onPointerDown={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") {
+          event.stopPropagation();
+        }
+      }}
+    >
+      {controls.map((control) => {
+        const kind = control.kind === "toggle" ? "toggle" : "button";
+        const disabled = readOnly || !active || actorRuntime === undefined;
+        let pressed: boolean | undefined;
+        if (kind === "toggle") {
+          const worldValue =
+            control.stateVariable !== undefined
+              ? actorRuntime?.worldVariables[control.stateVariable]
+              : undefined;
+          pressed =
+            typeof worldValue === "boolean"
+              ? worldValue
+              : actorRuntime?.toggleStates[`${node.id}:${control.id}`] === true;
+        }
+        return (
+          <button
+            key={control.id}
+            type="button"
+            data-testid={`kveria-canvas-node-control-${node.id}-${control.id}`}
+            data-control-kind={kind}
+            aria-pressed={kind === "toggle" ? pressed === true : undefined}
+            disabled={disabled}
+            onPointerDown={(event) => event.stopPropagation()}
+            onMouseDown={(event) => event.stopPropagation()}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") {
+                event.stopPropagation();
+              }
+            }}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (!disabled) {
+                actorRuntime?.dispatchControl(node.id, control);
+              }
+            }}
+            className="nodrag nowheel nopan kveria-btn px-2 py-0.5 text-[10px] font-medium disabled:opacity-50"
+            style={
+              kind === "toggle" && pressed === true
+                ? {
+                    borderColor: "var(--accent-primary)",
+                    color: "var(--accent-primary)",
+                  }
+                : undefined
+            }
+          >
+            {control.label}
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
@@ -719,6 +832,39 @@ function CanvasFlowNodeCard({
             />
           </div>
         )
+      ) : node.type === "control" ? (
+        <div
+          data-testid={`kveria-canvas-control-card-${id}`}
+          className="flex min-h-0 flex-1 flex-col gap-1 p-2"
+        >
+          <div className="flex items-center gap-1.5">
+            <NodeDragGrip nodeId={id} />
+            <span
+              className="rounded px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide"
+              style={{
+                backgroundColor: "var(--md-secondary-container)",
+                color: "var(--md-on-secondary-container)",
+              }}
+            >
+              {labels.canvasNodeControlTitle}
+            </span>
+            <EditableTitle
+              value={readString(node.data, "title")}
+              placeholder={labels.canvasNodeTitlePlaceholder}
+              testId={`kveria-canvas-node-title-${id}`}
+              readOnly={readOnly}
+              onCommit={(title) => data.onUpdateData(id, { title })}
+            />
+          </div>
+          {readString(node.data, "text").length > 0 && (
+            <p
+              className="m-0 min-h-0 overflow-hidden break-words text-[11px]"
+              style={{ color: "var(--text-muted)" }}
+            >
+              {readString(node.data, "text")}
+            </p>
+          )}
+        </div>
       ) : node.type === "generator" ? (
         <div
           data-testid={`kveria-canvas-generator-card-${id}`}
@@ -815,6 +961,14 @@ function CanvasFlowNodeCard({
           />
         </div>
       )}
+      <ActorControls
+        node={node}
+        labels={labels}
+        readOnly={data.readOnly}
+        {...(data.actorRuntime !== undefined
+          ? { actorRuntime: data.actorRuntime }
+          : {})}
+      />
     </div>
   );
 }

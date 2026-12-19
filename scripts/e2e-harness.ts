@@ -269,9 +269,26 @@ export async function startDesktopE2eServer(
         .join("\n");
       throw new Error(`Canvas motion fixture build failed:\n${messages}`);
     }
+    const actorsFixtureBuild = await Bun.build({
+      entrypoints: [
+        join(REPO_ROOT, "tests/e2e/fixtures/canvas-actors-entry.tsx"),
+      ],
+      outdir: tempDir,
+      target: "browser",
+      format: "esm",
+      minify: false,
+      naming: "canvas-actors-fixture.[ext]",
+    });
+    if (!actorsFixtureBuild.success) {
+      const messages = actorsFixtureBuild.logs
+        .map((log) => log.message)
+        .join("\n");
+      throw new Error(`Canvas actors fixture build failed:\n${messages}`);
+    }
     for (const fixtureFile of [
       "canvas-sdk-fixture.html",
       "canvas-motion-fixture.html",
+      "canvas-actors-fixture.html",
       "sandbox-renderer.html",
       "sandbox-renderer.js",
     ]) {

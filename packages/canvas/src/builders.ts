@@ -1,4 +1,5 @@
 import {
+  CANVAS_ACTOR_EXTENSION_KEY,
   CANVAS_BEHAVIOR_DSL_LANGUAGE,
   CANVAS_DEFAULT_LAYER_IDS,
   CANVAS_LIMITS,
@@ -80,6 +81,8 @@ export interface CanvasCreateNodeOptions {
   readonly citation?: string;
   readonly color?: string;
   readonly generator?: CanvasCreateGeneratorDataOptions;
+  /** Optional actor config attached as `extensions["kveria.actor"]`. */
+  readonly actor?: CanvasActorConfig;
 }
 
 function defaultPortsForType(
@@ -174,6 +177,10 @@ export function createCanvasNode(
         }),
       );
       break;
+    case "control":
+      data.title = options.title ?? "Control";
+      data.text = options.text ?? "";
+      break;
   }
   return {
     id: options.id ?? createCanvasLocalId(type),
@@ -190,6 +197,13 @@ export function createCanvasNode(
     data,
     ports: options.ports ?? defaultPortsForType(type),
     ...(options.style !== undefined ? { style: options.style } : {}),
+    ...(options.actor !== undefined
+      ? {
+          extensions: {
+            [CANVAS_ACTOR_EXTENSION_KEY]: options.actor,
+          } as unknown as CanvasExtensionBag,
+        }
+      : {}),
   };
 }
 

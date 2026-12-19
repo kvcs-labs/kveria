@@ -937,6 +937,13 @@ export function buildCanvasNodeVisualLines(
     case "group": {
       break;
     }
+    case "control": {
+      const text = getCanvasNodeStringField(node, "text");
+      if (text !== null) {
+        lines.push(text);
+      }
+      break;
+    }
     default: {
       for (const field of ["text", "excerpt", "quote", "alt", "citation"]) {
         const value = getCanvasNodeStringField(node, field);

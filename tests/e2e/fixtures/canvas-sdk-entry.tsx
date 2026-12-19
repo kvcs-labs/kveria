@@ -91,6 +91,7 @@ const sandboxDefinition: CanvasNodeDefinition = {
       "node.write",
       "approval.request",
       "export.request",
+      "action.dispatch",
     ],
     timeoutMs: 400,
     maxPayloadBytes: 2048,
@@ -105,9 +106,23 @@ const sandboxDefinition: CanvasNodeDefinition = {
   layoutHints: { defaultWidth: 300, defaultHeight: 240, minWidth: 160 },
 };
 
+const restrictedSandboxDefinition: CanvasNodeDefinition = {
+  ...sandboxDefinition,
+  type: "demo.sandbox.restricted",
+  label: { en: "Restricted Sandbox Renderer", "zh-CN": "受限沙箱渲染器" },
+  renderer: {
+    ...(sandboxDefinition.renderer as Extract<
+      CanvasNodeDefinition["renderer"],
+      { tier: "sandboxed" }
+    >),
+    capabilities: ["node.read", "node.write"],
+  },
+};
+
 const registry: CanvasNodeRegistry = createDefaultCanvasNodeRegistry();
 registry.register(declarativeDefinition);
 registry.register(sandboxDefinition);
+registry.register(restrictedSandboxDefinition);
 
 const base = createEmptyCanvasDocument({ id: "canvas-sdk-fixture" });
 const validatedDocument = validateCanvasDocument({
@@ -151,6 +166,18 @@ const validatedDocument = validateCanvasDocument({
       ],
     },
     {
+      id: "sandbox-restricted-1",
+      type: "demo.sandbox.restricted",
+      typeVersion: 1,
+      position: { x: 660, y: 320 },
+      size: { width: 300, height: 240 },
+      data: {},
+      ports: [
+        { id: "in", direction: "input", dataType: "any" },
+        { id: "out", direction: "output", dataType: "any" },
+      ],
+    },
+    {
       id: "unknown-1",
       type: "future.widget",
       typeVersion: 3,
@@ -159,6 +186,13 @@ const validatedDocument = validateCanvasDocument({
       data: { preserved: "yes" },
     },
   ],
+  extensions: {
+    "kveria.actorWorld": {
+      schemaVersion: 1,
+      tickRate: 30,
+      variables: { light: false },
+    },
+  },
 }).document;
 if (validatedDocument === null) {
   throw new Error("Fixture canvas document failed validation.");

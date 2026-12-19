@@ -5,6 +5,7 @@ import type {
   CanvasExportNodeIssue,
 } from "./export-types.ts";
 import { CANVAS_EXPORT_LIMITS } from "./export-types.ts";
+import { createCanvasFrameEvaluator } from "./canvas-actors.ts";
 import {
   assertCanvasExportTextSize,
   buildCanvasExportScene,
@@ -26,10 +27,7 @@ import {
   type CanvasExportScene,
   type CanvasExportSceneNode,
 } from "./export-common.ts";
-import {
-  evaluateCanvasMotion,
-  readCanvasMotionFrameExtension,
-} from "./motion.ts";
+import { readCanvasMotionFrameExtension } from "./motion.ts";
 
 function formatNumber(value: number): string {
   const rounded = Math.round(value * 100) / 100;
@@ -474,7 +472,9 @@ export function serializeCanvasAnimatedSvgExport(
       context.warnings,
       "Animated SVG requires a timeline or explicit duration; rendered a single frame.",
     );
-    const derived = evaluateCanvasMotion(document, options.timeMs);
+    const evaluator = createCanvasFrameEvaluator(document);
+    const derived = evaluator.evaluate(options.timeMs);
+    evaluator.dispose();
     for (const warning of derived.warnings) {
       pushUniqueWarning(context.warnings, warning);
     }
@@ -514,39 +514,44 @@ export function serializeCanvasAnimatedSvgExport(
   const frameContexts: CanvasExportAdapterContext[] = [];
   const scenes: CanvasExportScene[] = [];
   const frameTimes: number[] = [];
-  for (let index = 0; index < frameInfo.frames; index += 1) {
-    const timeMs = (index * 1000) / frameRate;
-    const derived = evaluateCanvasMotion(document, timeMs);
-    for (const warning of derived.warnings) {
-      pushUniqueWarning(context.warnings, warning);
-    }
-    for (const error of derived.generatorErrors) {
-      pushUniqueWarning(
-        context.warnings,
-        `Generator "${error.nodeId}" failed: ${error.code}: ${error.message}`,
+  const evaluator = createCanvasFrameEvaluator(document);
+  try {
+    for (let index = 0; index < frameInfo.frames; index += 1) {
+      const timeMs = (index * 1000) / frameRate;
+      const derived = evaluator.evaluate(timeMs);
+      for (const warning of derived.warnings) {
+        pushUniqueWarning(context.warnings, warning);
+      }
+      for (const error of derived.generatorErrors) {
+        pushUniqueWarning(
+          context.warnings,
+          `Generator "${error.nodeId}" failed: ${error.code}: ${error.message}`,
+        );
+      }
+      const frameContext: CanvasExportAdapterContext = {
+        ...context,
+        document: derived.document,
+      };
+      const scene = tryBuildCanvasExportScene(frameContext, {
+        allowEmpty: true,
+      });
+      frameContexts.push(frameContext);
+      scenes.push(
+        scene ?? {
+          bounds: { minX: 0, minY: 0, maxX: 0, maxY: 0, width: 0, height: 0 },
+          width: 0,
+          height: 0,
+          padding: CANVAS_EXPORT_LIMITS.paddingPx,
+          nodes: [],
+          strokes: [],
+          layerById: new Map(),
+          layerOrder: new Map(),
+        },
       );
+      frameTimes.push(timeMs);
     }
-    const frameContext: CanvasExportAdapterContext = {
-      ...context,
-      document: derived.document,
-    };
-    const scene = tryBuildCanvasExportScene(frameContext, {
-      allowEmpty: true,
-    });
-    frameContexts.push(frameContext);
-    scenes.push(
-      scene ?? {
-        bounds: { minX: 0, minY: 0, maxX: 0, maxY: 0, width: 0, height: 0 },
-        width: 0,
-        height: 0,
-        padding: CANVAS_EXPORT_LIMITS.paddingPx,
-        nodes: [],
-        strokes: [],
-        layerById: new Map(),
-        layerOrder: new Map(),
-      },
-    );
-    frameTimes.push(timeMs);
+  } finally {
+    evaluator.dispose();
   }
   const unionBounds = computeCanvasExportSceneUnionBounds(scenes);
   if (unionBounds === null) {

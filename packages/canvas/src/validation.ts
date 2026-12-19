@@ -2908,6 +2908,38 @@ function validateNodeData(
   if (nodeType === "generator") {
     return validateCanvasGeneratorData(rawData, path, errors, active);
   }
+  if (nodeType === "control") {
+    const out = cloneUnknownFields(
+      rawData,
+      new Set(["title", "text"]),
+      path,
+      errors,
+      0,
+      active,
+    );
+    for (const field of ["title", "text"] as const) {
+      if (rawData[field] === undefined) {
+        continue;
+      }
+      const value = validateStringValue(
+        rawData[field],
+        `${path}.${field}`,
+        errors,
+        {
+          allowEmpty: true,
+          ...(field === "text" ? { allowNewlines: true } : {}),
+          maxChars:
+            field === "title"
+              ? CANVAS_LIMITS.maxTitleChars
+              : CANVAS_LIMITS.maxTextChars,
+        },
+      );
+      if (value !== null) {
+        out[field] = value;
+      }
+    }
+    return out;
+  }
   if (!NODE_TYPE_SET.has(nodeType)) {
     const cloned = validateSafeJsonValue(rawData, path, errors, 0, active);
     return cloned !== null &&
