@@ -40,17 +40,40 @@ import {
   CANVAS_DEFAULT_LAYER_IDS,
   CANVAS_VAULT_GRAPH_STATUS_EXTENSION_KEY,
   CANVAS_NODE_REGISTRY_LIMITS,
+  CANVAS_MOTION_LIMITS,
   canConnectCanvasNodePorts,
   createCanvasEdge,
   createCanvasLocalId,
+  createCanvasMotionEasing,
   createCanvasNode,
+  createCanvasTimeline,
+  deleteCanvasMotionKeyframe,
+  deleteCanvasMotionTrack,
+  evaluateCanvasMotion,
+  formatCanvasMotionValueForInput,
+  getDefaultCanvasMotionProperty,
+  getCanvasMotionPropertiesForTarget,
+  getDefaultCanvasMotionValue,
+  isCanvasMotionEasingType,
+  isCanvasMotionPropertyValidForTarget,
+  parseCanvasMotionValueInput,
+  readCanvasGeneratedProvenance,
+  readCanvasMotionFrameExtension,
+  readCanvasMotionPropertyValue,
+  runCanvasGeneratorNode,
+  updateCanvasMotionTimeline,
+  upsertCanvasMotionKeyframe,
+  CanvasMotionPlayer,
   buildCanvasSelectionSummary,
   getDefaultCanvasNodeRegistry,
   type CanvasAgentSelectionSummary,
   type CanvasCommand,
+  type CanvasMotionPlayerState,
+  type CanvasMotionTimelineErrorCode,
   type CanvasNodeRegistry,
 } from "./core.ts";
 import { decodeCanvasSavedGraphViewMetadata } from "./graph-view.ts";
+import { CANVAS_FLOW_EDGE_TYPES, type CanvasFlowEdgeData } from "./edges.tsx";
 import {
   getCanvasTranslations,
   type CanvasTranslationCatalog,
@@ -84,6 +107,12 @@ import {
 import type {
   CanvasDocument,
   CanvasEdge,
+  CanvasGeneratorData,
+  CanvasMotionEasingType,
+  CanvasMotionFrame,
+  CanvasMotionProperty,
+  CanvasMotionTarget,
+  CanvasMotionTargetKind,
   CanvasNode,
   CanvasNodeType,
   CanvasResourceRef,
@@ -269,6 +298,11 @@ function roundCoord(value: number): number {
   return Math.round(value * ROUND_FACTOR) / ROUND_FACTOR;
 }
 
+function formatCanvasTimelineSeconds(timeMs: number): string {
+  const safe = Number.isFinite(timeMs) ? timeMs : 0;
+  return `${(safe / 1000).toFixed(2)}s`;
+}
+
 function isEditableTarget(target: EventTarget | null): boolean {
   if (typeof target !== "object" || target === null) {
     return false;
@@ -323,7 +357,119 @@ function canvasNodeLabels(t: CanvasTranslationCatalog): CanvasNodeLabels {
     canvasNodeRendererError: t.canvasNodeRendererError,
     canvasNodeRendererMissing: t.canvasNodeRendererMissing,
     canvasNodeExportFormatsLabel: t.canvasNodeExportFormatsLabel,
+    canvasNodeGeneratedLive: t.canvasNodeGeneratedLive,
+    canvasNodeGeneratedBaked: t.canvasNodeGeneratedBaked,
+    canvasGeneratorStatusLive: t.canvasGeneratorStatusLive,
+    canvasGeneratorStatusBaked: t.canvasGeneratorStatusBaked,
+    canvasGeneratorStatusError: t.canvasGeneratorStatusError,
   };
+}
+
+function canvasMotionPropertyLabel(
+  property: CanvasMotionProperty,
+  t: CanvasTranslationCatalog,
+): string {
+  switch (property) {
+    case "position.x":
+      return t.canvasMotionPropertyPositionX;
+    case "position.y":
+      return t.canvasMotionPropertyPositionY;
+    case "width":
+      return t.canvasMotionPropertyWidth;
+    case "height":
+      return t.canvasMotionPropertyHeight;
+    case "rotation":
+      return t.canvasMotionPropertyRotation;
+    case "scale":
+      return t.canvasMotionPropertyScale;
+    case "opacity":
+      return t.canvasMotionPropertyOpacity;
+    case "fill":
+      return t.canvasMotionPropertyFill;
+    case "stroke":
+      return t.canvasMotionPropertyStroke;
+    case "textColor":
+      return t.canvasMotionPropertyTextColor;
+    case "fontSize":
+      return t.canvasMotionPropertyFontSize;
+    case "visible":
+      return t.canvasMotionPropertyVisible;
+    case "strokeWidth":
+      return t.canvasMotionPropertyStrokeWidth;
+    case "drawProgress":
+      return t.canvasMotionPropertyDrawProgress;
+    case "panX":
+      return t.canvasMotionPropertyPanX;
+    case "panY":
+      return t.canvasMotionPropertyPanY;
+    case "zoom":
+      return t.canvasMotionPropertyZoom;
+  }
+}
+
+function canvasMotionTargetKindLabel(
+  kind: CanvasMotionTargetKind,
+  t: CanvasTranslationCatalog,
+): string {
+  switch (kind) {
+    case "node":
+      return t.canvasTimelineTargetNode;
+    case "edge":
+      return t.canvasTimelineTargetEdge;
+    case "stroke":
+      return t.canvasTimelineTargetStroke;
+    case "layer":
+      return t.canvasTimelineTargetLayer;
+    case "camera":
+      return t.canvasTimelineTargetCamera;
+  }
+}
+
+function canvasMotionEasingLabel(
+  easing: CanvasMotionEasingType,
+  t: CanvasTranslationCatalog,
+): string {
+  switch (easing) {
+    case "linear":
+      return t.canvasTimelineEasingLinear;
+    case "easeIn":
+      return t.canvasTimelineEasingEaseIn;
+    case "easeOut":
+      return t.canvasTimelineEasingEaseOut;
+    case "easeInOut":
+      return t.canvasTimelineEasingEaseInOut;
+    case "hold":
+      return t.canvasTimelineEasingHold;
+    case "cubicBezier":
+      return t.canvasTimelineEasingCubicBezier;
+  }
+}
+
+function canvasMotionTimelineErrorLabel(
+  code: CanvasMotionTimelineErrorCode,
+  t: CanvasTranslationCatalog,
+): string {
+  switch (code) {
+    case "INVALID_FPS":
+      return t.canvasTimelineErrorInvalidFps;
+    case "INVALID_DURATION":
+      return t.canvasTimelineErrorInvalidDuration;
+    case "INVALID_EASING":
+      return t.canvasTimelineErrorInvalidEasing;
+    case "MISSING_TARGET":
+      return t.canvasTimelineErrorMissingTarget;
+    case "TRACK_LIMIT":
+      return t.canvasTimelineErrorTrackLimit;
+    case "KEYFRAME_LIMIT":
+      return t.canvasTimelineErrorKeyframeLimit;
+    case "INVALID_KEYFRAME_TIME":
+      return t.canvasTimelineErrorKeyframeTime;
+    case "INVALID_VALUE":
+    case "INVALID_PROPERTY":
+    case "INVALID_ID":
+    case "EVENT_LIMIT":
+      return t.canvasTimelineErrorInvalidValue;
+  }
 }
 
 function readGraphViewStatusMarker(value: unknown): "missing" | "stale" | null {
@@ -408,6 +554,7 @@ interface FlowNodeBuildContext {
   readonly lodThreshold: number;
   readonly iframeNodeIds: ReadonlySet<string>;
   readonly highlightedIds: ReadonlySet<string>;
+  readonly generatorErrorCounts: ReadonlyMap<string, number>;
 }
 
 function buildFlowNodes(
@@ -424,8 +571,12 @@ function buildFlowNodes(
   return document.nodes.map((node) => {
     const layer =
       node.layerId !== undefined ? layerById.get(node.layerId) : undefined;
-    const hidden = layer?.visible === false;
-    const effectivelyReadOnly = readOnly || layer?.locked === true;
+    const motionFrame = readCanvasMotionFrameExtension(node.extensions);
+    const generatedProvenance = readCanvasGeneratedProvenance(node.extensions);
+    const generatedLive = generatedProvenance?.mode === "live";
+    const hidden = layer?.visible === false || motionFrame?.hidden === true;
+    const effectivelyReadOnly =
+      readOnly || layer?.locked === true || generatedLive;
     const resolution = context.registry.resolveNode(node);
     const rendererTier = resolution.definition?.renderer.tier;
     const simplified =
@@ -440,6 +591,13 @@ function buildFlowNodes(
       displayData: resolution.migratedData,
       simplified,
       iframeAllowed: context.iframeNodeIds.has(node.id),
+      layerOpacity: layer?.opacity ?? 1,
+      ...(generatedLive ? { generatedLive: true } : {}),
+      ...(context.generatorErrorCounts.has(node.id)
+        ? {
+            generatorErrorCount: context.generatorErrorCounts.get(node.id) ?? 0,
+          }
+        : {}),
       ...(context.sandboxHost !== undefined
         ? { sandboxHost: context.sandboxHost }
         : {}),
@@ -462,11 +620,18 @@ function buildFlowNodes(
         : {}),
       ...(node.zIndex !== undefined ? { zIndex: node.zIndex } : {}),
       hidden,
-      draggable: !effectivelyReadOnly,
-      selectable: !hidden,
+      draggable: !effectivelyReadOnly && !hidden,
+      selectable: !hidden && !generatedLive,
       connectable: !effectivelyReadOnly && !hidden,
     };
   });
+}
+
+function clampUnitOpacity(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 1;
+  }
+  return Math.max(0, Math.min(1, value));
 }
 
 function buildFlowEdges(
@@ -492,6 +657,20 @@ function buildFlowEdges(
     ].includes(edge.type)
       ? edge.type
       : "default";
+    const motionFrame = readCanvasMotionFrameExtension(edge.extensions);
+    const generatedLive =
+      readCanvasGeneratedProvenance(edge.extensions)?.mode === "live";
+    const edgeOpacity = clampUnitOpacity(
+      (edge.style?.opacity ?? 1) * (layer?.opacity ?? 1),
+    );
+    const edgeData: CanvasFlowEdgeData = {
+      documentEdge: edge,
+      pathType: type,
+      ...(motionFrame?.drawProgress !== undefined
+        ? { drawProgress: motionFrame.drawProgress }
+        : {}),
+      ...(generatedLive ? { generatedLive: true } : {}),
+    };
     return {
       id: edge.id,
       source: edge.source,
@@ -509,14 +688,18 @@ function buildFlowEdges(
           : undefined,
       selected: selectedIds.has(edge.id),
       hidden,
-      data: { documentEdge: edge },
+      selectable: !hidden && !generatedLive,
+      data: edgeData,
       labelStyle: { fill: edgeTextColor, fontSize: 10 },
       labelBgStyle: { fill: "transparent" },
       style: {
         stroke: selectedIds.has(edge.id)
           ? selectedStrokeColor
-          : edgeStrokeColor,
-        strokeWidth: selectedIds.has(edge.id) ? 2.2 : 1.4,
+          : (edge.style?.stroke ?? edgeStrokeColor),
+        strokeWidth: selectedIds.has(edge.id)
+          ? Math.max(2.2, edge.style?.strokeWidth ?? 1.4)
+          : (edge.style?.strokeWidth ?? 1.4),
+        opacity: edgeOpacity,
       },
     };
   });
@@ -764,6 +947,357 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
   const layers = useMemo(() => createCanvasLayers(runtime), [runtime]);
 
   const document = runtime.getDocument();
+  const [motionPlayer] = useState(() => {
+    const player = new CanvasMotionPlayer();
+    player.syncFromDocument(runtime.getDocument());
+    return player;
+  });
+  const [playerState, setPlayerState] = useState<CanvasMotionPlayerState>(() =>
+    motionPlayer.getState(),
+  );
+  useEffect(() => {
+    const unsubscribe = motionPlayer.subscribe((next) => {
+      setPlayerState(next);
+    });
+    return unsubscribe;
+  }, [motionPlayer]);
+  useEffect(() => {
+    motionPlayer.syncFromDocument(document);
+  }, [document, motionPlayer]);
+  useEffect(
+    () => () => {
+      motionPlayer.pause();
+      motionPlayer.dispose();
+    },
+    [motionPlayer],
+  );
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return;
+    }
+    let media: MediaQueryList;
+    try {
+      media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    } catch {
+      return;
+    }
+    const pauseIfReduced = (): void => {
+      if (media.matches) {
+        motionPlayer.pause();
+      }
+    };
+    pauseIfReduced();
+    const handler = (): void => pauseIfReduced();
+    if (typeof media.addEventListener === "function") {
+      media.addEventListener("change", handler);
+      return () => media.removeEventListener("change", handler);
+    }
+    if (typeof media.addListener === "function") {
+      media.addListener(handler);
+      return () => media.removeListener(handler);
+    }
+    return;
+  }, [motionPlayer]);
+  const motionRafRef = useRef<number | null>(null);
+  const lastMotionTimestampRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!playerState.playing) {
+      lastMotionTimestampRef.current = null;
+      if (
+        motionRafRef.current !== null &&
+        typeof cancelAnimationFrame !== "undefined"
+      ) {
+        cancelAnimationFrame(motionRafRef.current);
+        motionRafRef.current = null;
+      }
+      return;
+    }
+    if (typeof requestAnimationFrame === "undefined") {
+      return;
+    }
+    let cancelled = false;
+    const step = (timestamp: number): void => {
+      if (cancelled) {
+        return;
+      }
+      const last = lastMotionTimestampRef.current;
+      lastMotionTimestampRef.current = timestamp;
+      if (last !== null) {
+        const delta = Math.max(0, Math.min(1000, timestamp - last));
+        motionPlayer.tick(delta);
+      }
+      if (!cancelled && motionPlayer.getState().playing) {
+        motionRafRef.current = requestAnimationFrame(step);
+      } else {
+        motionRafRef.current = null;
+      }
+    };
+    motionRafRef.current = requestAnimationFrame(step);
+    return () => {
+      cancelled = true;
+      lastMotionTimestampRef.current = null;
+      if (
+        motionRafRef.current !== null &&
+        typeof cancelAnimationFrame !== "undefined"
+      ) {
+        cancelAnimationFrame(motionRafRef.current);
+        motionRafRef.current = null;
+      }
+    };
+  }, [playerState.playing, motionPlayer]);
+
+  const hasTimeline = document.timeline !== undefined;
+  const hasGenerator = useMemo(
+    () => document.nodes.some((node) => node.type === "generator"),
+    [document.nodes],
+  );
+  const hasMotion = hasTimeline || hasGenerator;
+  const motionFrame = useMemo<CanvasMotionFrame | null>(() => {
+    if (!hasMotion) {
+      return null;
+    }
+    try {
+      return evaluateCanvasMotion(document, playerState.timeMs);
+    } catch {
+      return null;
+    }
+  }, [document, hasMotion, playerState.timeMs]);
+  const renderableDocument = motionFrame?.document ?? document;
+  const generatorErrorCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const error of motionFrame?.generatorErrors ?? []) {
+      counts.set(error.nodeId, (counts.get(error.nodeId) ?? 0) + 1);
+    }
+    return counts;
+  }, [motionFrame]);
+  useEffect(() => {
+    runtime.setMotionFrame(motionFrame);
+  }, [motionFrame, runtime]);
+
+  const cameraPreviewActiveRef = useRef(false);
+  const cameraPreviewBaseRef = useRef<{
+    readonly x: number;
+    readonly y: number;
+    readonly zoom: number;
+  } | null>(null);
+  const cameraSyncGuardRef = useRef(false);
+  const cameraPanX = motionFrame?.camera?.panX;
+  const cameraPanY = motionFrame?.camera?.panY;
+  const cameraZoom = motionFrame?.camera?.zoom;
+  useEffect(() => {
+    const hasCameraOverride =
+      cameraPanX !== undefined ||
+      cameraPanY !== undefined ||
+      cameraZoom !== undefined;
+    const vp = runtime.viewport;
+    if (hasCameraOverride) {
+      if (!cameraPreviewActiveRef.current) {
+        cameraPreviewBaseRef.current = {
+          x: vp.panX,
+          y: vp.panY,
+          zoom: vp.zoom,
+        };
+        cameraPreviewActiveRef.current = true;
+      }
+      const base = cameraPreviewBaseRef.current ?? {
+        x: vp.panX,
+        y: vp.panY,
+        zoom: vp.zoom,
+      };
+      const next = {
+        x: cameraPanX ?? base.x,
+        y: cameraPanY ?? base.y,
+        zoom: cameraZoom ?? base.zoom,
+      };
+      if (
+        Math.abs(vp.panX - next.x) > 0.0001 ||
+        Math.abs(vp.panY - next.y) > 0.0001 ||
+        Math.abs(vp.zoom - next.zoom) > 0.0001
+      ) {
+        cameraSyncGuardRef.current = true;
+        vp.setTranslation(next);
+        if (typeof queueMicrotask === "function") {
+          queueMicrotask(() => {
+            cameraSyncGuardRef.current = false;
+          });
+        } else {
+          cameraSyncGuardRef.current = false;
+        }
+      }
+      return;
+    }
+    if (cameraPreviewActiveRef.current) {
+      const base = cameraPreviewBaseRef.current;
+      cameraPreviewActiveRef.current = false;
+      cameraPreviewBaseRef.current = null;
+      if (base !== null) {
+        cameraSyncGuardRef.current = true;
+        vp.setTranslation(base);
+        if (typeof queueMicrotask === "function") {
+          queueMicrotask(() => {
+            cameraSyncGuardRef.current = false;
+          });
+        } else {
+          cameraSyncGuardRef.current = false;
+        }
+      }
+    }
+  }, [cameraPanX, cameraPanY, cameraZoom, runtime]);
+
+  const [timelineTargetKind, setTimelineTargetKind] =
+    useState<CanvasMotionTargetKind>("node");
+  const [timelineTargetId, setTimelineTargetId] = useState<string>("");
+  const [timelineProperty, setTimelineProperty] =
+    useState<CanvasMotionProperty>("opacity");
+  const [timelineValueDraft, setTimelineValueDraft] = useState<string>("1");
+  const [timelineEasingType, setTimelineEasingType] =
+    useState<CanvasMotionEasingType>("linear");
+  const [timelineError, setTimelineError] = useState<string | null>(null);
+  const [generatorStatuses, setGeneratorStatuses] = useState<
+    Record<
+      string,
+      { readonly kind: "info" | "success" | "error"; readonly message: string }
+    >
+  >({});
+  const [generatorProgramDraft, setGeneratorProgramDraft] = useState("");
+  const [generatorSeedDraft, setGeneratorSeedDraft] = useState("1");
+
+  const selectedGeneratorNode = useMemo(() => {
+    if (selectedNodeIds.size !== 1) {
+      return undefined;
+    }
+    const onlyId = [...selectedNodeIds][0];
+    if (onlyId === undefined) {
+      return undefined;
+    }
+    const node = document.nodes.find((item) => item.id === onlyId);
+    return node?.type === "generator" ? node : undefined;
+  }, [document.nodes, selectedNodeIds]);
+  const selectedGeneratorData =
+    selectedGeneratorNode !== undefined
+      ? (selectedGeneratorNode.data as unknown as CanvasGeneratorData)
+      : undefined;
+  const selectedGeneratorProgram =
+    typeof selectedGeneratorData?.program === "string"
+      ? selectedGeneratorData.program
+      : "";
+  const selectedGeneratorSeed =
+    typeof selectedGeneratorData?.seed === "number" &&
+    Number.isFinite(selectedGeneratorData.seed)
+      ? selectedGeneratorData.seed
+      : 1;
+  useEffect(() => {
+    if (selectedGeneratorNode === undefined) {
+      return;
+    }
+    setGeneratorProgramDraft(selectedGeneratorProgram);
+    setGeneratorSeedDraft(String(selectedGeneratorSeed));
+    // Reset drafts only when switching generators or when canonical values change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    selectedGeneratorNode?.id,
+    selectedGeneratorProgram,
+    selectedGeneratorSeed,
+  ]);
+
+  const timelineTargetOptions = useMemo(() => {
+    switch (timelineTargetKind) {
+      case "node":
+        return document.nodes.map((node) => {
+          const title =
+            typeof node.data.title === "string" && node.data.title.length > 0
+              ? node.data.title
+              : node.type;
+          return { id: node.id, label: `${title} (${node.id})` };
+        });
+      case "edge":
+        return document.edges.map((edge) => ({
+          id: edge.id,
+          label:
+            edge.label !== undefined && edge.label.length > 0
+              ? `${edge.label} (${edge.id})`
+              : edge.id,
+        }));
+      case "stroke":
+        return document.strokes.map((stroke) => ({
+          id: stroke.id,
+          label: `${stroke.tool} (${stroke.id})`,
+        }));
+      case "layer":
+        return document.layers.map((layer) => ({
+          id: layer.id,
+          label: `${layer.name} (${layer.id})`,
+        }));
+      case "camera":
+        return [];
+    }
+  }, [document, timelineTargetKind]);
+  const effectiveTargetId =
+    timelineTargetKind === "camera"
+      ? ""
+      : timelineTargetOptions.some((option) => option.id === timelineTargetId)
+        ? timelineTargetId
+        : (timelineTargetOptions[0]?.id ?? "");
+  const effectiveProperty = isCanvasMotionPropertyValidForTarget(
+    timelineTargetKind,
+    timelineProperty,
+  )
+    ? timelineProperty
+    : getDefaultCanvasMotionProperty(timelineTargetKind);
+  const timelineTarget = useMemo<CanvasMotionTarget>(
+    () =>
+      timelineTargetKind === "camera"
+        ? { kind: "camera" }
+        : {
+            kind: timelineTargetKind,
+            ...(effectiveTargetId.length > 0 ? { id: effectiveTargetId } : {}),
+          },
+    [effectiveTargetId, timelineTargetKind],
+  );
+  const draftDefaultValue = useMemo(() => {
+    const timeMs =
+      document.timeline !== undefined
+        ? Math.min(
+            document.timeline.durationMs,
+            Math.max(0, Math.round(playerState.timeMs)),
+          )
+        : Math.max(0, Math.round(playerState.timeMs));
+    const matchingTrack = document.timeline?.tracks.find(
+      (track) =>
+        track.target.kind === timelineTarget.kind &&
+        (track.target.id ?? undefined) ===
+          (timelineTarget.kind === "camera" ? undefined : timelineTarget.id) &&
+        track.property === effectiveProperty,
+    );
+    const keyframe = matchingTrack?.keyframes.find(
+      (item) => item.timeMs === timeMs,
+    );
+    if (keyframe !== undefined) {
+      return formatCanvasMotionValueForInput(keyframe.value);
+    }
+    const current = readCanvasMotionPropertyValue(
+      document,
+      timelineTarget,
+      effectiveProperty,
+    );
+    return formatCanvasMotionValueForInput(
+      current ??
+        getDefaultCanvasMotionValue(timelineTargetKind, effectiveProperty),
+    );
+  }, [
+    document,
+    effectiveProperty,
+    playerState.timeMs,
+    timelineTarget,
+    timelineTargetKind,
+  ]);
+  useEffect(() => {
+    setTimelineValueDraft(draftDefaultValue);
+  }, [draftDefaultValue]);
+
   const savedGraphView = useMemo(
     () => decodeCanvasSavedGraphViewMetadata(document),
     [document],
@@ -801,6 +1335,32 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
   const selectedNodeCount = selectedNodeIds.size;
   const selectedEdgeCount = selectedEdgeIds.size;
   const selectedStrokeIdKey = selectedStrokeIds.join("|");
+  useEffect(() => {
+    if (selectedNodeIds.size === 1) {
+      const onlyId = [...selectedNodeIds][0];
+      if (onlyId !== undefined) {
+        setTimelineTargetKind("node");
+        setTimelineTargetId(onlyId);
+      }
+      return;
+    }
+    if (selectedEdgeIds.size === 1) {
+      const onlyId = [...selectedEdgeIds][0];
+      if (onlyId !== undefined) {
+        setTimelineTargetKind("edge");
+        setTimelineTargetId(onlyId);
+      }
+      return;
+    }
+    const strokeIds = runtime.getSelectedStrokeIds();
+    if (strokeIds.length === 1) {
+      const onlyId = strokeIds[0];
+      if (onlyId !== undefined) {
+        setTimelineTargetKind("stroke");
+        setTimelineTargetId(onlyId);
+      }
+    }
+  }, [runtime, selectedEdgeIds, selectedNodeIds, selectedStrokeIdKey]);
   const selectionSummary = useMemo(
     () =>
       buildCanvasSelectionSummary(document, {
@@ -817,7 +1377,10 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
 
   const updateNodeData = useCallback(
     (nodeId: string, patch: Record<string, unknown>): void => {
-      if (readOnly) {
+      if (
+        readOnly ||
+        !runtime.getDocument().nodes.some((node) => node.id === nodeId)
+      ) {
         return;
       }
       try {
@@ -835,7 +1398,10 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
   );
   const resizeNode = useCallback(
     (nodeId: string, width: number, height: number): void => {
-      if (readOnly) {
+      if (
+        readOnly ||
+        !runtime.getDocument().nodes.some((node) => node.id === nodeId)
+      ) {
         return;
       }
       try {
@@ -909,11 +1475,12 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     lodThreshold,
     iframeNodeIds: sandboxIframeIds,
     highlightedIds,
+    generatorErrorCounts,
   });
 
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState<FlowNode>(
     buildFlowNodes(
-      document,
+      renderableDocument,
       selectedNodeIdsRef.current,
       readOnly,
       flowCallbacks,
@@ -923,7 +1490,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
   );
   const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState<FlowEdge>(
     buildFlowEdges(
-      document,
+      renderableDocument,
       selectedEdgeIdsRef.current,
       edgeStrokeColor,
       edgeSelectedColor,
@@ -939,7 +1506,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     }
     setRfNodes(
       buildFlowNodes(
-        document,
+        renderableDocument,
         selectedNodeIdsRef.current,
         readOnly,
         flowCallbacks,
@@ -949,7 +1516,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     );
     setRfEdges(
       buildFlowEdges(
-        document,
+        renderableDocument,
         selectedEdgeIdsRef.current,
         edgeStrokeColor,
         edgeSelectedColor,
@@ -957,7 +1524,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       ),
     );
   }, [
-    document,
+    renderableDocument,
     uiTick,
     viewportTick,
     readOnly,
@@ -973,6 +1540,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     lodThreshold,
     sandboxIframeIds,
     highlightedIds,
+    generatorErrorCounts,
     runtime,
     setRfNodes,
     setRfEdges,
@@ -1157,6 +1725,20 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
               ? { reference: defaultReference }
               : {}),
           });
+        } else if (type === "generator") {
+          node = createCanvasNode("generator", {
+            id: createCanvasLocalId("generator"),
+            position,
+            zIndex,
+            title: labels.canvasNodeGeneratorTitle,
+            generator: {
+              title: labels.canvasNodeGeneratorTitle,
+              engine: "dsl",
+              mode: "live",
+              seed: 1,
+              program: "",
+            },
+          });
         } else {
           const fallbackPath =
             type === "vault-note"
@@ -1188,11 +1770,40 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
               ],
           });
         }
-        runtime.execute({ type: "node/add", node }, "Add node");
+        if (
+          type === "generator" &&
+          runtime.getDocument().timeline === undefined
+        ) {
+          runtime.execute(
+            {
+              type: "batch",
+              label: "Add generator",
+              commands: [
+                { type: "node/add", node },
+                {
+                  type: "timeline/replace",
+                  timeline: createCanvasTimeline({
+                    fps: 30,
+                    durationMs: 5000,
+                    loop: false,
+                  }),
+                },
+              ],
+            },
+            "Add generator",
+          );
+        } else {
+          runtime.execute(
+            { type: "node/add", node },
+            type === "generator" ? "Add generator" : "Add node",
+          );
+        }
         setSelectedNodeIds(new Set([node.id]));
         setSelectedEdgeIds(new Set());
         setUiTick((value) => value + 1);
-        announce(`${type} added`);
+        announce(
+          type === "generator" ? t.canvasActionAddGenerator : `${type} added`,
+        );
       } catch (error: unknown) {
         announce(error instanceof Error ? error.message : "Unable to add node");
       }
@@ -1205,6 +1816,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       runtime,
       setSelectedEdgeIds,
       setSelectedNodeIds,
+      t.canvasActionAddGenerator,
     ],
   );
 
@@ -1644,6 +2256,521 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     setUiTick((value) => value + 1);
     announce(t.canvasToolClear);
   }, [announce, readOnly, runtime, t.canvasToolClear]);
+
+  const handleInitTimeline = useCallback((): void => {
+    if (readOnly) {
+      return;
+    }
+    try {
+      runtime.execute(
+        {
+          type: "timeline/replace",
+          timeline: createCanvasTimeline({
+            fps: 30,
+            durationMs: 5000,
+            loop: false,
+          }),
+        },
+        "Initialize timeline",
+      );
+      setTimelineError(null);
+      announce(t.canvasTimelineInitializeAnnounce);
+    } catch {
+      const message = t.canvasTimelineErrorCommandFailed;
+      setTimelineError(message);
+      announce(message);
+    }
+  }, [announce, readOnly, runtime, t]);
+
+  const commitTimelineSettings = useCallback(
+    (patch: {
+      readonly fps?: number;
+      readonly durationMs?: number;
+      readonly loop?: boolean;
+    }): boolean => {
+      if (readOnly) {
+        return false;
+      }
+      const timeline = runtime.getDocument().timeline;
+      if (timeline === undefined) {
+        const message = t.canvasTimelineErrorMissingTimeline;
+        setTimelineError(message);
+        announce(message);
+        return false;
+      }
+      const result = updateCanvasMotionTimeline(timeline, patch);
+      if (!result.ok) {
+        const message = canvasMotionTimelineErrorLabel(result.code, t);
+        setTimelineError(message);
+        announce(message);
+        return false;
+      }
+      if (result.timeline === timeline) {
+        setTimelineError(null);
+        return true;
+      }
+      try {
+        runtime.execute(
+          { type: "timeline/replace", timeline: result.timeline },
+          "Update timeline",
+        );
+        setTimelineError(null);
+        announce(t.canvasTimelineUpdated);
+        return true;
+      } catch {
+        const message = t.canvasTimelineErrorCommandFailed;
+        setTimelineError(message);
+        announce(message);
+        return false;
+      }
+    },
+    [announce, readOnly, runtime, t],
+  );
+
+  const handleToggleMotionPlay = useCallback((): void => {
+    const timeline = runtime.getDocument().timeline;
+    if (timeline === undefined) {
+      return;
+    }
+    motionPlayer.syncFromDocument(runtime.getDocument());
+    motionPlayer.toggle();
+    setPlayerState(motionPlayer.getState());
+  }, [motionPlayer, runtime]);
+
+  const handleSeekMotion = useCallback(
+    (timeMs: number): void => {
+      motionPlayer.pause();
+      motionPlayer.seek(timeMs);
+      setPlayerState(motionPlayer.getState());
+    },
+    [motionPlayer],
+  );
+
+  const handleStepMotionFrame = useCallback(
+    (direction: -1 | 1): void => {
+      const timeline = runtime.getDocument().timeline;
+      if (timeline === undefined) {
+        return;
+      }
+      motionPlayer.syncFromDocument(runtime.getDocument());
+      motionPlayer.pause();
+      const frameMs = 1000 / timeline.fps;
+      const currentFrame = Math.floor(
+        (playerState.timeMs * timeline.fps) / 1000 + 1e-9,
+      );
+      const maxFrame = Math.max(
+        0,
+        Math.floor((timeline.durationMs * timeline.fps) / 1000),
+      );
+      const nextFrame = Math.max(
+        0,
+        Math.min(maxFrame, currentFrame + direction),
+      );
+      motionPlayer.seek(Math.min(timeline.durationMs, nextFrame * frameMs));
+      setPlayerState(motionPlayer.getState());
+    },
+    [motionPlayer, playerState.timeMs, runtime],
+  );
+
+  const handleSelectTimelineTargetKind = useCallback(
+    (kind: CanvasMotionTargetKind): void => {
+      setTimelineTargetKind(kind);
+      setTimelineTargetId("");
+      if (!isCanvasMotionPropertyValidForTarget(kind, effectiveProperty)) {
+        setTimelineProperty(getDefaultCanvasMotionProperty(kind));
+      }
+    },
+    [effectiveProperty],
+  );
+
+  const handleAddMotionKeyframe = useCallback((): void => {
+    if (readOnly) {
+      return;
+    }
+    const timeline = runtime.getDocument().timeline;
+    if (timeline === undefined) {
+      const message = t.canvasTimelineErrorMissingTimeline;
+      setTimelineError(message);
+      announce(message);
+      return;
+    }
+    if (
+      timelineTarget.kind !== "camera" &&
+      (timelineTarget.id === undefined || timelineTarget.id.length === 0)
+    ) {
+      const message = t.canvasTimelineErrorMissingTarget;
+      setTimelineError(message);
+      announce(message);
+      return;
+    }
+    const parsed = parseCanvasMotionValueInput(
+      timelineTarget.kind,
+      effectiveProperty,
+      timelineValueDraft,
+    );
+    if (!parsed.ok) {
+      const message = canvasMotionTimelineErrorLabel(parsed.code, t);
+      setTimelineError(message);
+      announce(message);
+      return;
+    }
+    const timeMs = Math.min(
+      timeline.durationMs,
+      Math.max(0, Math.round(playerState.timeMs)),
+    );
+    const result = upsertCanvasMotionKeyframe(timeline, {
+      target: timelineTarget,
+      property: effectiveProperty,
+      timeMs,
+      value: parsed.value,
+      easing: createCanvasMotionEasing(timelineEasingType),
+    });
+    if (!result.ok) {
+      const message = canvasMotionTimelineErrorLabel(result.code, t);
+      setTimelineError(message);
+      announce(message);
+      return;
+    }
+    try {
+      runtime.execute(
+        { type: "timeline/replace", timeline: result.timeline },
+        result.updated ? "Update keyframe" : "Add keyframe",
+      );
+      setTimelineError(null);
+      const template = result.updated
+        ? t.canvasTimelineKeyframeUpdated
+        : t.canvasTimelineKeyframeAdded;
+      announce(template.replace("{time}", String(timeMs)));
+    } catch {
+      const message = t.canvasTimelineErrorCommandFailed;
+      setTimelineError(message);
+      announce(message);
+    }
+  }, [
+    announce,
+    effectiveProperty,
+    playerState.timeMs,
+    readOnly,
+    runtime,
+    t,
+    timelineEasingType,
+    timelineTarget,
+    timelineValueDraft,
+  ]);
+
+  const handleSelectMotionKeyframe = useCallback(
+    (
+      track: {
+        readonly target: CanvasMotionTarget;
+        readonly property: CanvasMotionProperty;
+      },
+      keyframe: {
+        readonly timeMs: number;
+        readonly value: string | number | boolean;
+        readonly easing?: { readonly type: CanvasMotionEasingType };
+      },
+    ): void => {
+      motionPlayer.pause();
+      motionPlayer.seek(keyframe.timeMs);
+      setPlayerState(motionPlayer.getState());
+      setTimelineTargetKind(track.target.kind);
+      setTimelineTargetId(
+        track.target.kind === "camera" ? "" : (track.target.id ?? ""),
+      );
+      setTimelineProperty(track.property);
+      setTimelineEasingType(keyframe.easing?.type ?? "linear");
+      setTimelineValueDraft(formatCanvasMotionValueForInput(keyframe.value));
+    },
+    [motionPlayer],
+  );
+
+  const handleDeleteMotionKeyframe = useCallback(
+    (trackId: string, keyframeId: string): void => {
+      if (readOnly) {
+        return;
+      }
+      const timeline = runtime.getDocument().timeline;
+      if (timeline === undefined) {
+        return;
+      }
+      const next = deleteCanvasMotionKeyframe(timeline, trackId, keyframeId);
+      if (next === timeline) {
+        return;
+      }
+      try {
+        runtime.execute(
+          { type: "timeline/replace", timeline: next },
+          "Delete keyframe",
+        );
+        setTimelineError(null);
+        announce(t.canvasTimelineKeyframeDeleted);
+      } catch {
+        const message = t.canvasTimelineErrorCommandFailed;
+        setTimelineError(message);
+        announce(message);
+      }
+    },
+    [announce, readOnly, runtime, t],
+  );
+
+  const handleDeleteMotionTrack = useCallback(
+    (trackId: string): void => {
+      if (readOnly) {
+        return;
+      }
+      const timeline = runtime.getDocument().timeline;
+      if (timeline === undefined) {
+        return;
+      }
+      const next = deleteCanvasMotionTrack(timeline, trackId);
+      if (next === timeline) {
+        return;
+      }
+      try {
+        runtime.execute(
+          { type: "timeline/replace", timeline: next },
+          "Delete track",
+        );
+        setTimelineError(null);
+        announce(t.canvasTimelineTrackDeleted);
+      } catch {
+        const message = t.canvasTimelineErrorCommandFailed;
+        setTimelineError(message);
+        announce(message);
+      }
+    },
+    [announce, readOnly, runtime, t],
+  );
+
+  const setGeneratorStatus = useCallback(
+    (
+      nodeId: string,
+      kind: "info" | "success" | "error",
+      message: string,
+    ): void => {
+      setGeneratorStatuses((previous) => ({
+        ...previous,
+        [nodeId]: { kind, message },
+      }));
+    },
+    [],
+  );
+
+  const updateGeneratorNodeData = useCallback(
+    (
+      nodeId: string,
+      patch: Record<string, unknown>,
+      historyLabel: string,
+    ): boolean => {
+      if (
+        readOnly ||
+        !runtime
+          .getDocument()
+          .nodes.some((node) => node.id === nodeId && node.type === "generator")
+      ) {
+        return false;
+      }
+      try {
+        runtime.execute(
+          { type: "node/update", id: nodeId, patch: { data: patch } },
+          historyLabel,
+        );
+        setGeneratorStatuses((previous) => {
+          if (!(nodeId in previous)) {
+            return previous;
+          }
+          const next = { ...previous };
+          delete next[nodeId];
+          return next;
+        });
+        return true;
+      } catch {
+        const message = t.canvasGeneratorUpdateError;
+        setGeneratorStatus(nodeId, "error", message);
+        announce(message);
+        return false;
+      }
+    },
+    [announce, readOnly, runtime, setGeneratorStatus, t],
+  );
+
+  const commitGeneratorProgram = useCallback((): boolean => {
+    const node = selectedGeneratorNode;
+    if (node === undefined) {
+      return false;
+    }
+    const data = node.data as unknown as CanvasGeneratorData;
+    const canonicalProgram =
+      typeof data.program === "string" ? data.program : "";
+    if (generatorProgramDraft === canonicalProgram) {
+      return true;
+    }
+    return updateGeneratorNodeData(
+      node.id,
+      { program: generatorProgramDraft },
+      "Update generator program",
+    );
+  }, [generatorProgramDraft, selectedGeneratorNode, updateGeneratorNodeData]);
+
+  const commitGeneratorSeed = useCallback((): boolean => {
+    const node = selectedGeneratorNode;
+    if (node === undefined) {
+      return false;
+    }
+    const data = node.data as unknown as CanvasGeneratorData;
+    const currentSeed =
+      typeof data.seed === "number" && Number.isFinite(data.seed)
+        ? data.seed
+        : 1;
+    const trimmed = generatorSeedDraft.trim();
+    const parsed = Number(trimmed);
+    if (
+      trimmed.length === 0 ||
+      !Number.isInteger(parsed) ||
+      parsed < 0 ||
+      parsed > Number.MAX_SAFE_INTEGER
+    ) {
+      const message = t.canvasGeneratorSeedError;
+      setGeneratorSeedDraft(String(currentSeed));
+      setGeneratorStatus(node.id, "error", message);
+      announce(message);
+      return false;
+    }
+    if (parsed === currentSeed) {
+      return true;
+    }
+    const updated = updateGeneratorNodeData(
+      node.id,
+      { seed: parsed },
+      "Update generator seed",
+    );
+    if (updated) {
+      setGeneratorSeedDraft(String(parsed));
+    }
+    return updated;
+  }, [
+    announce,
+    generatorSeedDraft,
+    selectedGeneratorNode,
+    setGeneratorStatus,
+    t.canvasGeneratorSeedError,
+    updateGeneratorNodeData,
+  ]);
+
+  const handleBakeGenerator = useCallback((): void => {
+    if (readOnly) {
+      return;
+    }
+    const generatorNode = runtime
+      .getDocument()
+      .nodes.find((node) => node.id === selectedGeneratorNode?.id);
+    if (generatorNode === undefined || generatorNode.type !== "generator") {
+      return;
+    }
+    const data = generatorNode.data as unknown as CanvasGeneratorData;
+    if (data.engine === "plugin") {
+      const message = t.canvasGeneratorPluginUnavailable;
+      setGeneratorStatus(generatorNode.id, "error", message);
+      announce(message);
+      return;
+    }
+    if (data.engine !== "dsl") {
+      const message = t.canvasGeneratorBakeError;
+      setGeneratorStatus(generatorNode.id, "error", message);
+      announce(message);
+      return;
+    }
+    const canonicalProgram =
+      typeof data.program === "string" ? data.program : "";
+    if (generatorProgramDraft !== canonicalProgram) {
+      const updated = updateGeneratorNodeData(
+        generatorNode.id,
+        { program: generatorProgramDraft },
+        "Update generator program",
+      );
+      if (!updated) {
+        return;
+      }
+    }
+    const documentForRun = runtime.getDocument();
+    const result = runCanvasGeneratorNode(documentForRun, generatorNode.id, {
+      timeMs: playerState.timeMs,
+    });
+    if (
+      !result.ok ||
+      result.command === undefined ||
+      result.command.type !== "generator/bake"
+    ) {
+      const diagnostics = result.execution.diagnostics
+        .map((item) => item.message)
+        .filter((item) => item.length > 0);
+      const message =
+        diagnostics.length > 0
+          ? `${t.canvasGeneratorStatusError}: ${diagnostics.join(" | ")}`
+          : t.canvasGeneratorBakeError;
+      setGeneratorStatus(generatorNode.id, "error", message);
+      announce(message);
+      return;
+    }
+    const bakeCommand = result.command;
+    try {
+      runtime.execute(bakeCommand, "Bake generator");
+      const output = bakeCommand.output;
+      const message = t.canvasGeneratorBakeSuccessFormat
+        .replace("{nodes}", String(output.nodes.length))
+        .replace("{edges}", String(output.edges.length))
+        .replace("{strokes}", String(output.strokes.length))
+        .replace("{tracks}", String(output.tracks.length));
+      setGeneratorStatus(generatorNode.id, "success", message);
+      announce(message);
+    } catch {
+      const message = t.canvasGeneratorBakeError;
+      setGeneratorStatus(generatorNode.id, "error", message);
+      announce(message);
+    }
+  }, [
+    announce,
+    generatorProgramDraft,
+    playerState.timeMs,
+    readOnly,
+    runtime,
+    selectedGeneratorNode?.id,
+    setGeneratorStatus,
+    t,
+    updateGeneratorNodeData,
+  ]);
+
+  const handleClearGenerator = useCallback((): void => {
+    if (readOnly) {
+      return;
+    }
+    const generatorNode = runtime
+      .getDocument()
+      .nodes.find((node) => node.id === selectedGeneratorNode?.id);
+    if (generatorNode === undefined || generatorNode.type !== "generator") {
+      return;
+    }
+    try {
+      runtime.execute(
+        { type: "generator/clear", sourceNodeId: generatorNode.id },
+        "Clear generator output",
+      );
+      const message = t.canvasGeneratorClearSuccess;
+      setGeneratorStatus(generatorNode.id, "success", message);
+      announce(message);
+    } catch {
+      const message = t.canvasGeneratorClearError;
+      setGeneratorStatus(generatorNode.id, "error", message);
+      announce(message);
+    }
+  }, [
+    announce,
+    readOnly,
+    runtime,
+    selectedGeneratorNode?.id,
+    setGeneratorStatus,
+    t,
+  ]);
 
   // Keyboard shortcuts, undo/redo, duplicate/copy/paste, Escape and nudges.
   useEffect(() => {
@@ -2523,6 +3650,68 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     return renderStatusFallback();
   }
 
+  const timeline = document.timeline;
+  const timelineTimeSeconds = (playerState.timeMs / 1000).toFixed(2);
+  const timelineTimeText = t.canvasTimelineTimeFormat
+    .replace("{time}", timelineTimeSeconds)
+    .replace("{frame}", String(playerState.frame));
+  const motionPropertyOptions =
+    getCanvasMotionPropertiesForTarget(timelineTargetKind);
+  const selectedGeneratorErrors =
+    selectedGeneratorNode !== undefined
+      ? (motionFrame?.generatorErrors ?? []).filter(
+          (error) => error.nodeId === selectedGeneratorNode.id,
+        )
+      : [];
+  const selectedGeneratorLocalStatus =
+    selectedGeneratorNode !== undefined
+      ? generatorStatuses[selectedGeneratorNode.id]
+      : undefined;
+  const selectedGeneratorEngine =
+    selectedGeneratorData?.engine === "plugin" ? "plugin" : "dsl";
+  const selectedGeneratorMode =
+    selectedGeneratorData?.mode === "bake" ? "bake" : "live";
+  const selectedGeneratorStatusKind: "info" | "success" | "error" =
+    selectedGeneratorLocalStatus !== undefined
+      ? selectedGeneratorLocalStatus.kind
+      : selectedGeneratorErrors.length > 0 ||
+          selectedGeneratorEngine === "plugin"
+        ? "error"
+        : selectedGeneratorMode === "bake"
+          ? "success"
+          : "info";
+  const selectedGeneratorStatusText =
+    selectedGeneratorNode === undefined
+      ? ""
+      : (selectedGeneratorLocalStatus?.message ??
+        (selectedGeneratorErrors.length > 0
+          ? `${t.canvasGeneratorStatusError}: ${selectedGeneratorErrors
+              .map((error) => error.message)
+              .join(" | ")}`
+          : selectedGeneratorEngine === "plugin"
+            ? t.canvasGeneratorPluginUnavailable
+            : selectedGeneratorMode === "bake"
+              ? t.canvasGeneratorStatusBaked
+              : t.canvasGeneratorStatusLive));
+  const selectedGeneratorTitle =
+    typeof selectedGeneratorData?.title === "string" &&
+    selectedGeneratorData.title.length > 0
+      ? selectedGeneratorData.title
+      : t.canvasNodeGeneratorTitle;
+  const timelinePlayLabel = playerState.playing
+    ? t.canvasTimelinePause
+    : t.canvasTimelinePlay;
+  const timelinePlayGlyph = playerState.playing ? "❚❚" : "▶";
+  const timelineValueIsBoolean = effectiveProperty === "visible";
+  const timelineValueIsColor =
+    effectiveProperty === "fill" ||
+    effectiveProperty === "stroke" ||
+    effectiveProperty === "textColor";
+  const scrubberValue =
+    timeline !== undefined
+      ? Math.min(timeline.durationMs, Math.max(0, playerState.timeMs))
+      : 0;
+
   return (
     <div
       data-testid="kveria-canvas-panel"
@@ -2918,6 +4107,15 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
             className="kveria-btn px-2 py-0.5 text-[11px]"
           >
             {t.canvasActionAddGroup}
+          </button>
+          <button
+            type="button"
+            data-testid="kveria-canvas-add-generator"
+            disabled={readOnly}
+            onClick={() => addCanvasNode("generator")}
+            className="kveria-btn px-2 py-0.5 text-[11px]"
+          >
+            {t.canvasActionAddGenerator}
           </button>
         </div>
 
@@ -3420,6 +4618,754 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
         )}
       </div>
 
+      {/* Motion timeline dock */}
+      <section
+        data-testid="kveria-canvas-timeline-dock"
+        aria-label={t.canvasTimelineDockLabel}
+        className="flex flex-col gap-1 border-b px-2 py-1.5 text-[11px]"
+        style={{
+          backgroundColor: "var(--surface-panel)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span
+            className="font-semibold"
+            style={{ color: "var(--text-muted)" }}
+          >
+            {t.canvasTimelineDockLabel}
+          </span>
+          {timeline === undefined ? (
+            <button
+              type="button"
+              data-testid="kveria-canvas-timeline-init"
+              disabled={readOnly}
+              onClick={handleInitTimeline}
+              className="kveria-btn kveria-btn-primary px-2 py-0.5 text-[11px] font-semibold"
+            >
+              {t.canvasTimelineInitialize}
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                data-testid="kveria-canvas-timeline-play"
+                aria-label={timelinePlayLabel}
+                title={timelinePlayLabel}
+                disabled={timeline.durationMs <= 0}
+                onClick={handleToggleMotionPlay}
+                className="kveria-btn px-2 py-0.5 text-[11px]"
+              >
+                <span aria-hidden="true">{timelinePlayGlyph} </span>
+                {timelinePlayLabel}
+              </button>
+              <button
+                type="button"
+                data-testid="kveria-canvas-timeline-step-back"
+                aria-label={t.canvasTimelineStepBack}
+                title={t.canvasTimelineStepBack}
+                onClick={() => handleStepMotionFrame(-1)}
+                className="kveria-btn px-1.5 py-0.5 text-[11px]"
+              >
+                <span aria-hidden="true">◀</span>
+              </button>
+              <button
+                type="button"
+                data-testid="kveria-canvas-timeline-step-forward"
+                aria-label={t.canvasTimelineStepForward}
+                title={t.canvasTimelineStepForward}
+                onClick={() => handleStepMotionFrame(1)}
+                className="kveria-btn px-1.5 py-0.5 text-[11px]"
+              >
+                <span aria-hidden="true">▶</span>
+              </button>
+              <input
+                type="range"
+                data-testid="kveria-canvas-timeline-scrub"
+                aria-label={t.canvasTimelineScrub}
+                aria-valuetext={timelineTimeText}
+                min={0}
+                max={timeline.durationMs}
+                step={1}
+                value={scrubberValue}
+                onChange={(event) =>
+                  handleSeekMotion(Number(event.target.value))
+                }
+                className="h-3 w-40"
+              />
+              <span
+                data-testid="kveria-canvas-timeline-time"
+                data-time-ms={String(Math.round(playerState.timeMs))}
+                data-frame={String(playerState.frame)}
+                className="min-w-28 tabular-nums"
+                style={{ color: "var(--text-primary)" }}
+              >
+                {timelineTimeText}
+              </span>
+              <label className="inline-flex items-center gap-1">
+                <span style={{ color: "var(--text-muted)" }}>
+                  {t.canvasTimelineFps}
+                </span>
+                <input
+                  type="number"
+                  data-testid="kveria-canvas-timeline-fps"
+                  aria-label={t.canvasTimelineFps}
+                  key={`timeline-fps-${timeline.fps}`}
+                  defaultValue={timeline.fps}
+                  min={CANVAS_MOTION_LIMITS.minFps}
+                  max={CANVAS_MOTION_LIMITS.maxFps}
+                  step={1}
+                  disabled={readOnly}
+                  onBlur={(event) => {
+                    if (
+                      !commitTimelineSettings({
+                        fps: Number(event.currentTarget.value),
+                      })
+                    ) {
+                      event.currentTarget.value = String(timeline.fps);
+                    }
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.currentTarget.blur();
+                    }
+                  }}
+                  className="min-h-6 w-14 rounded border px-1 py-0.5 text-[11px]"
+                  style={{
+                    backgroundColor: "var(--surface-canvas)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-primary)",
+                  }}
+                />
+              </label>
+              <label className="inline-flex items-center gap-1">
+                <span style={{ color: "var(--text-muted)" }}>
+                  {t.canvasTimelineDuration}
+                </span>
+                <input
+                  type="number"
+                  data-testid="kveria-canvas-timeline-duration"
+                  aria-label={t.canvasTimelineDuration}
+                  key={`timeline-duration-${timeline.durationMs}`}
+                  defaultValue={timeline.durationMs}
+                  min={CANVAS_MOTION_LIMITS.minDurationMs}
+                  max={CANVAS_MOTION_LIMITS.maxDurationMs}
+                  step={1}
+                  disabled={readOnly}
+                  onBlur={(event) => {
+                    if (
+                      !commitTimelineSettings({
+                        durationMs: Number(event.currentTarget.value),
+                      })
+                    ) {
+                      event.currentTarget.value = String(timeline.durationMs);
+                    }
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.currentTarget.blur();
+                    }
+                  }}
+                  className="min-h-6 w-20 rounded border px-1 py-0.5 text-[11px]"
+                  style={{
+                    backgroundColor: "var(--surface-canvas)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-primary)",
+                  }}
+                />
+              </label>
+              <label className="inline-flex items-center gap-1">
+                <input
+                  type="checkbox"
+                  data-testid="kveria-canvas-timeline-loop"
+                  aria-label={t.canvasTimelineLoop}
+                  checked={timeline.loop === true}
+                  disabled={readOnly}
+                  onChange={(event) =>
+                    commitTimelineSettings({ loop: event.target.checked })
+                  }
+                />
+                <span style={{ color: "var(--text-muted)" }}>
+                  {t.canvasTimelineLoop}
+                </span>
+              </label>
+              <label className="inline-flex items-center gap-1">
+                <span style={{ color: "var(--text-muted)" }}>
+                  {t.canvasTimelineSpeed}
+                </span>
+                <select
+                  data-testid="kveria-canvas-timeline-speed"
+                  aria-label={t.canvasTimelineSpeed}
+                  value={String(playerState.speed)}
+                  onChange={(event) => {
+                    motionPlayer.setSpeed(Number(event.target.value));
+                    setPlayerState(motionPlayer.getState());
+                  }}
+                  className="min-h-6 rounded border px-1 py-0.5 text-[11px]"
+                  style={{
+                    backgroundColor: "var(--surface-canvas)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-primary)",
+                  }}
+                >
+                  {[0.25, 0.5, 1, 2, 4].map((speed) => (
+                    <option key={speed} value={String(speed)}>
+                      {speed}×
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </>
+          )}
+        </div>
+        {timeline !== undefined && (
+          <>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span
+                className="font-semibold"
+                style={{ color: "var(--text-muted)" }}
+              >
+                {t.canvasTimelineTargetLabel}
+              </span>
+              <label className="inline-flex items-center gap-1">
+                <span style={{ color: "var(--text-muted)" }}>
+                  {t.canvasTimelineTargetKindLabel}
+                </span>
+                <select
+                  data-testid="kveria-canvas-timeline-target-kind"
+                  aria-label={t.canvasTimelineTargetKindLabel}
+                  value={timelineTargetKind}
+                  onChange={(event) =>
+                    handleSelectTimelineTargetKind(
+                      event.target.value as CanvasMotionTargetKind,
+                    )
+                  }
+                  className="min-h-6 rounded border px-1 py-0.5 text-[11px]"
+                  style={{
+                    backgroundColor: "var(--surface-canvas)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-primary)",
+                  }}
+                >
+                  {(
+                    [
+                      "node",
+                      "edge",
+                      "stroke",
+                      "layer",
+                      "camera",
+                    ] as const satisfies readonly CanvasMotionTargetKind[]
+                  ).map((kind) => (
+                    <option key={kind} value={kind}>
+                      {canvasMotionTargetKindLabel(kind, t)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="inline-flex items-center gap-1">
+                <input
+                  type="checkbox"
+                  data-testid="kveria-canvas-timeline-camera"
+                  aria-label={t.canvasTimelineTargetCamera}
+                  checked={timelineTargetKind === "camera"}
+                  onChange={(event) => {
+                    if (event.target.checked) {
+                      handleSelectTimelineTargetKind("camera");
+                    } else {
+                      handleSelectTimelineTargetKind("node");
+                    }
+                  }}
+                />
+                <span style={{ color: "var(--text-muted)" }}>
+                  {t.canvasTimelineTargetCamera}
+                </span>
+              </label>
+              {timelineTargetKind !== "camera" && (
+                <label className="inline-flex items-center gap-1">
+                  <span style={{ color: "var(--text-muted)" }}>
+                    {t.canvasTimelineTargetIdLabel}
+                  </span>
+                  <select
+                    data-testid="kveria-canvas-timeline-target-id"
+                    aria-label={t.canvasTimelineTargetIdLabel}
+                    value={effectiveTargetId}
+                    disabled={timelineTargetOptions.length === 0}
+                    onChange={(event) =>
+                      setTimelineTargetId(event.target.value)
+                    }
+                    className="min-h-6 max-w-48 rounded border px-1 py-0.5 text-[11px]"
+                    style={{
+                      backgroundColor: "var(--surface-canvas)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                  >
+                    {timelineTargetOptions.length === 0 ? (
+                      <option value="">—</option>
+                    ) : (
+                      timelineTargetOptions.map((option) => (
+                        <option key={option.id} value={option.id}>
+                          {option.label}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </label>
+              )}
+              <label className="inline-flex items-center gap-1">
+                <span style={{ color: "var(--text-muted)" }}>
+                  {t.canvasTimelinePropertyLabel}
+                </span>
+                <select
+                  data-testid="kveria-canvas-timeline-property"
+                  aria-label={t.canvasTimelinePropertyLabel}
+                  value={effectiveProperty}
+                  onChange={(event) =>
+                    setTimelineProperty(
+                      event.target.value as CanvasMotionProperty,
+                    )
+                  }
+                  className="min-h-6 rounded border px-1 py-0.5 text-[11px]"
+                  style={{
+                    backgroundColor: "var(--surface-canvas)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-primary)",
+                  }}
+                >
+                  {motionPropertyOptions.map((property) => (
+                    <option key={property} value={property}>
+                      {canvasMotionPropertyLabel(property, t)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="inline-flex items-center gap-1">
+                <span style={{ color: "var(--text-muted)" }}>
+                  {t.canvasTimelineValueLabel}
+                </span>
+                {timelineValueIsBoolean ? (
+                  <select
+                    data-testid="kveria-canvas-timeline-value"
+                    aria-label={t.canvasTimelineValueLabel}
+                    value={
+                      timelineValueDraft === "true" ||
+                      timelineValueDraft === "1"
+                        ? "true"
+                        : "false"
+                    }
+                    disabled={readOnly}
+                    onChange={(event) =>
+                      setTimelineValueDraft(event.target.value)
+                    }
+                    className="min-h-6 rounded border px-1 py-0.5 text-[11px]"
+                    style={{
+                      backgroundColor: "var(--surface-canvas)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                  >
+                    <option value="true">true</option>
+                    <option value="false">false</option>
+                  </select>
+                ) : (
+                  <input
+                    type={timelineValueIsColor ? "text" : "number"}
+                    step={timelineValueIsColor ? undefined : "any"}
+                    data-testid="kveria-canvas-timeline-value"
+                    aria-label={t.canvasTimelineValueLabel}
+                    value={timelineValueDraft}
+                    disabled={readOnly}
+                    onChange={(event) =>
+                      setTimelineValueDraft(event.target.value)
+                    }
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        handleAddMotionKeyframe();
+                      }
+                    }}
+                    className="min-h-6 w-24 rounded border px-1 py-0.5 text-[11px]"
+                    style={{
+                      backgroundColor: "var(--surface-canvas)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                  />
+                )}
+              </label>
+              <label className="inline-flex items-center gap-1">
+                <span style={{ color: "var(--text-muted)" }}>
+                  {t.canvasTimelineEasingLabel}
+                </span>
+                <select
+                  data-testid="kveria-canvas-timeline-easing"
+                  aria-label={t.canvasTimelineEasingLabel}
+                  value={timelineEasingType}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    if (isCanvasMotionEasingType(value)) {
+                      setTimelineEasingType(value);
+                    }
+                  }}
+                  className="min-h-6 rounded border px-1 py-0.5 text-[11px]"
+                  style={{
+                    backgroundColor: "var(--surface-canvas)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-primary)",
+                  }}
+                >
+                  {(
+                    [
+                      "linear",
+                      "easeIn",
+                      "easeOut",
+                      "easeInOut",
+                      "hold",
+                      "cubicBezier",
+                    ] as const satisfies readonly CanvasMotionEasingType[]
+                  ).map((easing) => (
+                    <option key={easing} value={easing}>
+                      {canvasMotionEasingLabel(easing, t)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                data-testid="kveria-canvas-timeline-keyframe-add"
+                disabled={readOnly}
+                onClick={handleAddMotionKeyframe}
+                className="kveria-btn kveria-btn-primary px-2 py-0.5 text-[11px] font-semibold"
+              >
+                {t.canvasTimelineKeyframeAdd}
+              </button>
+            </div>
+            {timelineError !== null && (
+              <div
+                data-testid="kveria-canvas-timeline-error"
+                role="alert"
+                className="text-[11px]"
+                style={{ color: "var(--status-danger)" }}
+              >
+                {timelineError}
+              </div>
+            )}
+            <div
+              data-testid="kveria-canvas-timeline-tracks"
+              role="list"
+              aria-label={t.canvasTimelineTracksLabel}
+              className="flex max-h-24 flex-wrap items-start gap-1 overflow-y-auto"
+            >
+              {timeline.tracks.length === 0 ? (
+                <span style={{ color: "var(--text-muted)" }}>
+                  {t.canvasTimelineNoTracks}
+                </span>
+              ) : (
+                timeline.tracks.map((track) => {
+                  const trackLabel = `${canvasMotionTargetKindLabel(
+                    track.target.kind,
+                    t,
+                  )} ${track.target.id ?? "camera"} · ${canvasMotionPropertyLabel(
+                    track.property,
+                    t,
+                  )}`;
+                  return (
+                    <div
+                      key={track.id}
+                      role="listitem"
+                      data-track-id={track.id}
+                      data-track-kind={track.target.kind}
+                      data-target-id={track.target.id ?? ""}
+                      data-track-property={track.property}
+                      className="inline-flex flex-wrap items-center gap-1 rounded border px-1.5 py-0.5"
+                      style={{
+                        borderColor: "var(--border-subtle)",
+                        backgroundColor: "var(--surface-elevated)",
+                      }}
+                    >
+                      <span className="font-medium">{trackLabel}</span>
+                      <button
+                        type="button"
+                        data-testid="kveria-canvas-timeline-track-delete"
+                        data-track-id={track.id}
+                        aria-label={`${t.canvasTimelineDeleteTrack}: ${trackLabel}`}
+                        title={t.canvasTimelineDeleteTrack}
+                        disabled={readOnly}
+                        onClick={() => handleDeleteMotionTrack(track.id)}
+                        className="kveria-btn px-1 py-0 text-[10px]"
+                      >
+                        ×
+                      </button>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {track.keyframes.map((keyframe) => (
+                          <span
+                            key={keyframe.id}
+                            data-keyframe-id={keyframe.id}
+                            data-keyframe-time={String(keyframe.timeMs)}
+                            data-keyframe-value={formatCanvasMotionValueForInput(
+                              keyframe.value,
+                            )}
+                            className="inline-flex items-center gap-0.5 rounded border px-1"
+                            style={{
+                              borderColor: "var(--border-subtle)",
+                            }}
+                          >
+                            <button
+                              type="button"
+                              data-testid="kveria-canvas-timeline-keyframe-seek"
+                              data-keyframe-id={keyframe.id}
+                              aria-label={`${t.canvasTimelineSeekKeyframe}: ${formatCanvasTimelineSeconds(keyframe.timeMs)}`}
+                              title={t.canvasTimelineSeekKeyframe}
+                              onClick={() =>
+                                handleSelectMotionKeyframe(track, keyframe)
+                              }
+                              className="bg-transparent px-0.5 text-[10px] tabular-nums underline-offset-2 hover:underline"
+                              style={{ color: "var(--text-primary)" }}
+                            >
+                              {formatCanvasTimelineSeconds(keyframe.timeMs)} ·{" "}
+                              {formatCanvasMotionValueForInput(keyframe.value)}
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="kveria-canvas-timeline-keyframe-delete"
+                              data-track-id={track.id}
+                              data-keyframe-id={keyframe.id}
+                              aria-label={`${t.canvasTimelineDeleteKeyframe}: ${formatCanvasTimelineSeconds(keyframe.timeMs)}`}
+                              title={t.canvasTimelineDeleteKeyframe}
+                              disabled={readOnly}
+                              onClick={() =>
+                                handleDeleteMotionKeyframe(
+                                  track.id,
+                                  keyframe.id,
+                                )
+                              }
+                              className="kveria-btn px-1 py-0 text-[10px]"
+                            >
+                              ×
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </>
+        )}
+      </section>
+
+      {/* Generator node inspector */}
+      {selectedGeneratorNode !== undefined &&
+        selectedGeneratorData !== undefined && (
+          <section
+            data-testid="kveria-canvas-generator-inspector"
+            aria-label={t.canvasGeneratorInspectorLabel}
+            className="flex flex-col gap-1 border-b px-2 py-1.5 text-[11px]"
+            style={{
+              backgroundColor: "var(--surface-panel)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span
+                className="font-semibold"
+                style={{ color: "var(--text-muted)" }}
+              >
+                {t.canvasGeneratorInspectorLabel}
+              </span>
+              <span
+                data-testid="kveria-canvas-generator-title"
+                className="font-medium"
+              >
+                {selectedGeneratorTitle}
+              </span>
+              <span
+                data-testid="kveria-canvas-generator-engine"
+                className="rounded border px-1 py-0.5 text-[10px]"
+                style={{
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-muted)",
+                }}
+              >
+                {t.canvasGeneratorEngineLabel}:{" "}
+                {selectedGeneratorEngine === "plugin"
+                  ? t.canvasGeneratorEnginePluginLabel
+                  : selectedGeneratorData.engine}
+              </span>
+              <label className="inline-flex items-center gap-1">
+                <span style={{ color: "var(--text-muted)" }}>
+                  {t.canvasGeneratorModeLabel}
+                </span>
+                <select
+                  data-testid="kveria-canvas-generator-mode"
+                  aria-label={t.canvasGeneratorModeLabel}
+                  value={selectedGeneratorMode}
+                  disabled={readOnly}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    if (value === "live" || value === "bake") {
+                      updateGeneratorNodeData(
+                        selectedGeneratorNode.id,
+                        { mode: value },
+                        "Update generator mode",
+                      );
+                    }
+                  }}
+                  className="min-h-6 rounded border px-1 py-0.5 text-[11px]"
+                  style={{
+                    backgroundColor: "var(--surface-canvas)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-primary)",
+                  }}
+                >
+                  <option value="live">{t.canvasGeneratorModeLive}</option>
+                  <option value="bake">{t.canvasGeneratorModeBake}</option>
+                </select>
+              </label>
+              <label className="inline-flex items-center gap-1">
+                <span style={{ color: "var(--text-muted)" }}>
+                  {t.canvasGeneratorSeedLabel}
+                </span>
+                <input
+                  type="number"
+                  data-testid="kveria-canvas-generator-seed"
+                  aria-label={t.canvasGeneratorSeedLabel}
+                  min={0}
+                  step={1}
+                  value={generatorSeedDraft}
+                  disabled={readOnly}
+                  onChange={(event) =>
+                    setGeneratorSeedDraft(event.target.value)
+                  }
+                  onBlur={() => {
+                    commitGeneratorSeed();
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.currentTarget.blur();
+                    }
+                    if (event.key !== "Escape") {
+                      event.stopPropagation();
+                    }
+                  }}
+                  className="min-h-6 w-20 rounded border px-1 py-0.5 text-[11px]"
+                  style={{
+                    backgroundColor: "var(--surface-canvas)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-primary)",
+                  }}
+                />
+              </label>
+              <button
+                type="button"
+                data-testid="kveria-canvas-generator-bake"
+                disabled={readOnly}
+                onClick={handleBakeGenerator}
+                className="kveria-btn kveria-btn-primary px-2 py-0.5 text-[11px] font-semibold"
+              >
+                {t.canvasGeneratorBake}
+              </button>
+              <button
+                type="button"
+                data-testid="kveria-canvas-generator-clear"
+                disabled={readOnly}
+                onClick={handleClearGenerator}
+                className="kveria-btn px-2 py-0.5 text-[11px]"
+              >
+                {t.canvasGeneratorClear}
+              </button>
+            </div>
+            {selectedGeneratorEngine === "dsl" ? (
+              <label className="flex flex-col gap-0.5">
+                <span style={{ color: "var(--text-muted)" }}>
+                  {t.canvasGeneratorProgramLabel}
+                </span>
+                <textarea
+                  data-testid="kveria-canvas-generator-program"
+                  aria-label={t.canvasGeneratorProgramLabel}
+                  value={generatorProgramDraft}
+                  readOnly={readOnly}
+                  rows={3}
+                  spellCheck={false}
+                  onChange={(event) =>
+                    setGeneratorProgramDraft(event.target.value)
+                  }
+                  onBlur={() => {
+                    commitGeneratorProgram();
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Escape") {
+                      event.stopPropagation();
+                    }
+                  }}
+                  className="nodrag nowheel nopan min-h-12 w-full resize-y rounded border p-1 font-mono text-[11px]"
+                  style={{
+                    backgroundColor: "var(--surface-canvas)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-primary)",
+                  }}
+                />
+              </label>
+            ) : (
+              <div
+                data-testid="kveria-canvas-generator-plugin-info"
+                className="flex flex-wrap items-start gap-2"
+                style={{ color: "var(--text-muted)" }}
+              >
+                <span>{t.canvasGeneratorPluginInfoLabel}</span>
+                <span>
+                  {t.canvasGeneratorPluginIdLabel}:{" "}
+                  {selectedGeneratorData.pluginId ?? "—"}
+                </span>
+                <span>
+                  {t.canvasGeneratorNodeTypeLabel}:{" "}
+                  {selectedGeneratorData.nodeType ?? "—"}
+                </span>
+                <span>
+                  {t.canvasGeneratorTypeVersionLabel}:{" "}
+                  {String(selectedGeneratorData.typeVersion ?? 1)}
+                </span>
+                <div className="min-w-40 flex-1">
+                  <span>{t.canvasGeneratorConfigLabel}</span>
+                  <pre
+                    className="m-0 max-h-20 overflow-auto whitespace-pre-wrap break-all rounded border p-1 font-mono text-[10px]"
+                    style={{
+                      backgroundColor: "var(--surface-canvas)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                  >
+                    {JSON.stringify(
+                      selectedGeneratorData.config ?? {},
+                      null,
+                      2,
+                    )}
+                  </pre>
+                </div>
+              </div>
+            )}
+            <div
+              data-testid="kveria-canvas-generator-status"
+              role={
+                selectedGeneratorStatusKind === "error" ? "alert" : "status"
+              }
+              data-status-kind={selectedGeneratorStatusKind}
+              aria-label={t.canvasGeneratorStatusLabel}
+              className="text-[11px]"
+              style={{
+                color:
+                  selectedGeneratorStatusKind === "error"
+                    ? "var(--status-danger)"
+                    : selectedGeneratorStatusKind === "success"
+                      ? "var(--status-success)"
+                      : "var(--text-muted)",
+              }}
+            >
+              {selectedGeneratorStatusText}
+            </div>
+          </section>
+        )}
+
       {/* Hybrid surface host */}
       <div
         ref={canvasHostRef}
@@ -3466,11 +5412,13 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
             nodes={rfNodes}
             edges={rfEdges}
             nodeTypes={CANVAS_FLOW_NODE_TYPES}
+            edgeTypes={CANVAS_FLOW_EDGE_TYPES}
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
             viewport={viewportValue}
             onViewportChange={(next: Viewport) => {
               if (
+                cameraSyncGuardRef.current ||
                 !Number.isFinite(next.x) ||
                 !Number.isFinite(next.y) ||
                 !Number.isFinite(next.zoom)
@@ -3599,7 +5547,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
               if (readOnly) {
                 setRfNodes(
                   buildFlowNodes(
-                    runtime.getDocument(),
+                    renderableDocument,
                     selectedNodeIdsRef.current,
                     readOnly,
                     flowCallbacks,
@@ -3614,7 +5562,10 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
               const moves: Array<{ id: string; x: number; y: number }> = [];
               const doc = runtime.getDocument();
               for (const node of rfNodesRef.current) {
-                if (!doc.nodes.some((item) => item.id === node.id)) {
+                const canonicalNode = doc.nodes.find(
+                  (item) => item.id === node.id,
+                );
+                if (canonicalNode === undefined) {
                   continue;
                 }
                 const start = starts.get(node.id);
@@ -3623,11 +5574,14 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
                 }
                 const nextX = roundCoord(node.position.x);
                 const nextY = roundCoord(node.position.y);
-                if (
-                  Math.abs(nextX - start.x) > 0.01 ||
-                  Math.abs(nextY - start.y) > 0.01
-                ) {
-                  moves.push({ id: node.id, x: nextX, y: nextY });
+                const dx = nextX - start.x;
+                const dy = nextY - start.y;
+                if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+                  moves.push({
+                    id: node.id,
+                    x: roundCoord(canonicalNode.position.x + dx),
+                    y: roundCoord(canonicalNode.position.y + dy),
+                  });
                 }
               }
               if (moves.length > 0) {

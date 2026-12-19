@@ -13,7 +13,10 @@ import { CanvasCommandHistory } from "./history.ts";
 import type { CanvasCommand } from "./history.ts";
 import type {
   CanvasDocument,
+  CanvasGeneratorError,
   CanvasLayer,
+  CanvasMotionFrame,
+  CanvasMotionFrameCamera,
   CanvasStroke,
   CanvasStrokePoint,
   CanvasToolMode,
@@ -65,6 +68,19 @@ export interface CanvasRuntimeSnapshot {
     readonly kind?: CanvasLayer["kind"];
   }[];
   readonly document: CanvasDocument;
+  /** Derived document shown with the transient motion frame overlay. */
+  readonly renderableDocument: CanvasDocument;
+  /** Summary of the transient motion frame, or `null` when inactive. */
+  readonly motion: {
+    readonly timeMs: number;
+    readonly frame: number;
+    readonly fps: number;
+    readonly durationMs: number;
+    readonly loop: boolean;
+    readonly camera: CanvasMotionFrameCamera | null;
+    readonly generatorErrors: readonly CanvasGeneratorError[];
+    readonly warnings: readonly string[];
+  } | null;
 }
 
 /**
@@ -86,6 +102,7 @@ export class CanvasRuntime {
   private draftStroke: CanvasStroke | null = null;
   private draftLasso: CanvasWorldPolygon = [];
   private erasedPreviewIds = new Set<string>();
+  private motionFrameValue: CanvasMotionFrame | null = null;
   private disposed = false;
 
   /**
@@ -123,9 +140,39 @@ export class CanvasRuntime {
     this.onDirty = callback;
   }
 
-  /** Returns the current immutable document snapshot. */
+  /** Returns the current immutable canonical document snapshot. */
   getDocument(): CanvasDocument {
     return this.documentValue;
+  }
+
+  /**
+   * Sets or clears the transient derived motion frame overlay. Motion frames
+   * are render-only runtime state and never mutate the document or history.
+   *
+   * @param frame Derived motion frame from `evaluateCanvasMotion`, or `null`.
+   */
+  setMotionFrame(frame: CanvasMotionFrame | null): void {
+    if (this.disposed) {
+      return;
+    }
+    if (this.motionFrameValue === frame) {
+      return;
+    }
+    this.motionFrameValue = frame;
+    this.requestRedraw("canvas-motion-frame");
+  }
+
+  /** Returns the active transient derived motion frame, or `null`. */
+  getMotionFrame(): CanvasMotionFrame | null {
+    return this.motionFrameValue;
+  }
+
+  /**
+   * Returns the renderable document: the derived motion frame document when a
+   * transient frame is active, otherwise the canonical document.
+   */
+  getRenderableDocument(): CanvasDocument {
+    return this.motionFrameValue?.document ?? this.documentValue;
   }
 
   /** Marks a document snapshot as clean after successful persistence. */
@@ -216,6 +263,7 @@ export class CanvasRuntime {
     this.documentValue = validated;
     this.history.replaceDocument(validated);
     this.savedSnapshot = this.history.getSnapshot();
+    this.motionFrameValue = null;
     this.pruneSelection(validated);
     this.draftStroke = null;
     this.draftLasso = [];
@@ -327,16 +375,17 @@ export class CanvasRuntime {
     readonly stroke: CanvasStroke;
     readonly layer: CanvasLayer | undefined;
   }[] {
+    const renderable = this.getRenderableDocument();
     const layerOrder = new Map(
-      sortLayersInDrawOrder(this.documentValue.layers).map((layer, index) => [
+      sortLayersInDrawOrder(renderable.layers).map((layer, index) => [
         layer.id,
         index,
       ]),
     );
     const layerById = new Map(
-      this.documentValue.layers.map((layer) => [layer.id, layer] as const),
+      renderable.layers.map((layer) => [layer.id, layer] as const),
     );
-    const ordered = this.documentValue.strokes
+    const ordered = renderable.strokes
       .map((stroke, index) => ({ stroke, index }))
       .sort((left, right) => {
         const leftOrder = layerOrder.get(left.stroke.layerId) ?? -1;
@@ -365,12 +414,14 @@ export class CanvasRuntime {
 
   /** Returns editable strokes in topmost-first paint order for hit testing. */
   getEditableStrokesTopmostFirst(): readonly CanvasStroke[] {
-    const layerById = new Map(
-      this.documentValue.layers.map((layer) => [layer.id, layer] as const),
+    const canonicalIds = new Set(
+      this.documentValue.strokes.map((stroke) => stroke.id),
     );
     return this.getRenderableStrokes()
       .filter(
-        ({ layer }) => layer === undefined || (!layer.locked && layer.visible),
+        ({ stroke, layer }) =>
+          canonicalIds.has(stroke.id) &&
+          (layer === undefined || (!layer.locked && layer.visible)),
       )
       .map(({ stroke }) => stroke)
       .reverse();
@@ -579,6 +630,20 @@ export class CanvasRuntime {
         ...(layer.kind !== undefined ? { kind: layer.kind } : {}),
       })),
       document: this.documentValue,
+      renderableDocument: this.getRenderableDocument(),
+      motion:
+        this.motionFrameValue === null
+          ? null
+          : {
+              timeMs: this.motionFrameValue.timeMs,
+              frame: this.motionFrameValue.frame,
+              fps: this.motionFrameValue.fps,
+              durationMs: this.motionFrameValue.durationMs,
+              loop: this.motionFrameValue.loop,
+              camera: this.motionFrameValue.camera ?? null,
+              generatorErrors: this.motionFrameValue.generatorErrors,
+              warnings: this.motionFrameValue.warnings,
+            },
     };
   }
 
@@ -588,6 +653,7 @@ export class CanvasRuntime {
       return;
     }
     this.disposed = true;
+    this.motionFrameValue = null;
     this.draftStroke = null;
     this.draftLasso = [];
     this.erasedPreviewIds.clear();

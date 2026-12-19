@@ -12,6 +12,8 @@ import type {
   ViewportBounds,
 } from "@kveria/canvas-surface";
 import { computePersistedStrokeOutline } from "./stroke-outline.ts";
+import { readCanvasMotionFrameExtension } from "./motion.ts";
+import { computePartialStrokeOutline } from "./motion-render.ts";
 import type { CanvasRuntime } from "./runtime.ts";
 import type { CanvasBounds, CanvasStroke } from "./types.ts";
 import { computeStrokeBounds } from "./ink-geometry.ts";
@@ -34,7 +36,11 @@ function outlineForStroke(stroke: CanvasStroke): CachedOutline {
   if (cached !== undefined) {
     return cached;
   }
-  const computed = computePersistedStrokeOutline(stroke);
+  const motion = readCanvasMotionFrameExtension(stroke.extensions);
+  const computed =
+    motion?.drawProgress !== undefined && motion.drawProgress < 1
+      ? computePartialStrokeOutline(stroke, motion.drawProgress)
+      : computePersistedStrokeOutline(stroke);
   const entry: CachedOutline = {
     outline: computed.outline,
     bounds: computed.bounds,
@@ -158,7 +164,10 @@ class CanvasInkStrokeEntity extends CanvasInkEntity {
     const entries = this.runtime.getRenderableStrokes();
     for (const { stroke, layer } of entries) {
       const outlined = outlineForStroke(stroke);
-      if (!boundsIntersect(outlined.bounds, cullBounds)) {
+      if (
+        outlined.outline.length === 0 ||
+        !boundsIntersect(outlined.bounds, cullBounds)
+      ) {
         continue;
       }
       const layerOpacity = layer?.opacity ?? 1;

@@ -3,6 +3,10 @@ import { Handle, NodeResizer, Position, type NodeProps } from "@xyflow/react";
 import type { LocaleId } from "@kveria/core";
 import type { CanvasNode, CanvasResourceRef } from "./types.ts";
 import type { CanvasTranslationCatalog } from "./i18n.ts";
+import {
+  readCanvasGeneratedProvenance,
+  readCanvasMotionFrameExtension,
+} from "./motion.ts";
 import { DeclarativeNodeRenderer } from "./declarative-node-renderer.tsx";
 import {
   SandboxedNodeRenderer,
@@ -52,6 +56,11 @@ export type CanvasNodeLabels = Pick<
   | "canvasNodeRendererError"
   | "canvasNodeRendererMissing"
   | "canvasNodeExportFormatsLabel"
+  | "canvasNodeGeneratedLive"
+  | "canvasNodeGeneratedBaked"
+  | "canvasGeneratorStatusLive"
+  | "canvasGeneratorStatusBaked"
+  | "canvasGeneratorStatusError"
 >;
 
 /** Callbacks and metadata injected into every custom React Flow node. */
@@ -64,6 +73,9 @@ export interface CanvasFlowNodeData extends Record<string, unknown> {
   readonly displayData: Readonly<Record<string, unknown>>;
   readonly simplified: boolean;
   readonly iframeAllowed: boolean;
+  readonly layerOpacity?: number;
+  readonly generatedLive?: boolean;
+  readonly generatorErrorCount?: number;
   readonly sandboxHost?: CanvasSandboxHostOptions;
   readonly resolveMediaUrl?: (value: string, node: CanvasNode) => string | null;
   readonly onUpdateData: (
@@ -415,6 +427,43 @@ function CanvasFlowNodeCard({
       : null;
   const builtinComponent =
     rendererComponentId !== null && rendererComponentId.startsWith("builtin:");
+  const motionFrameExtension = readCanvasMotionFrameExtension(node.extensions);
+  const generated = readCanvasGeneratedProvenance(node.extensions);
+  const generatedLive =
+    data.generatedLive === true || generated?.mode === "live";
+  const generatedBaked = generated?.mode === "bake";
+  if (motionFrameExtension?.hidden === true) {
+    return null;
+  }
+  const motionScale =
+    motionFrameExtension?.scale !== undefined &&
+    Number.isFinite(motionFrameExtension.scale)
+      ? motionFrameExtension.scale
+      : undefined;
+  const motionRotation =
+    motionFrameExtension?.rotation !== undefined &&
+    Number.isFinite(motionFrameExtension.rotation)
+      ? motionFrameExtension.rotation
+      : undefined;
+  const transformParts: string[] = [];
+  if (motionRotation !== undefined) {
+    transformParts.push(`rotate(${motionRotation}deg)`);
+  }
+  if (motionScale !== undefined) {
+    transformParts.push(`scale(${motionScale})`);
+  }
+  const baseOpacity =
+    typeof node.style?.opacity === "number" &&
+    Number.isFinite(node.style.opacity)
+      ? node.style.opacity
+      : 1;
+  const layerOpacity =
+    typeof data.layerOpacity === "number" && Number.isFinite(data.layerOpacity)
+      ? data.layerOpacity
+      : 1;
+  const renderOpacity = Math.max(0, Math.min(1, baseOpacity * layerOpacity));
+  const generatorMode = readString(node.data, "mode");
+  const generatorErrorCount = data.generatorErrorCount ?? 0;
 
   return (
     <div
@@ -423,21 +472,38 @@ function CanvasFlowNodeCard({
       data-node-kind={isGroup ? "group" : "card"}
       data-graph-status={graphStatus ?? undefined}
       data-node-trust-tier={trustTier}
+      data-node-readonly={readOnly ? "true" : "false"}
+      data-generated-live={generatedLive ? "true" : undefined}
+      data-generated-baked={generatedBaked ? "true" : undefined}
+      data-motion-rotation={
+        motionRotation !== undefined ? String(motionRotation) : undefined
+      }
+      data-motion-scale={
+        motionScale !== undefined ? String(motionScale) : undefined
+      }
+      data-motion-opacity={String(renderOpacity)}
       role="group"
       aria-label={`${typeLabel}: ${readString(node.data, "title") || node.type}`}
       className={
         isGroup
-          ? "kveria-canvas-node kveria-canvas-node-group flex h-full w-full flex-col rounded-xl border-2 border-dashed"
-          : "kveria-canvas-node flex h-full w-full flex-col rounded-xl border shadow-sm"
+          ? "kveria-canvas-node kveria-canvas-node-group relative flex h-full w-full flex-col rounded-xl border-2 border-dashed"
+          : "kveria-canvas-node relative flex h-full w-full flex-col rounded-xl border shadow-sm"
       }
       style={{
         backgroundColor: isGroup
           ? "color-mix(in oklab, var(--surface-panel) 72%, transparent)"
-          : "var(--surface-elevated)",
+          : (node.style?.fill ?? "var(--surface-elevated)"),
         borderColor: selected
           ? "var(--accent-primary)"
-          : "var(--border-subtle)",
-        color: "var(--text-primary)",
+          : (node.style?.stroke ?? "var(--border-subtle)"),
+        color: node.style?.textColor ?? "var(--text-primary)",
+        opacity: renderOpacity,
+        ...(transformParts.length > 0
+          ? {
+              transform: transformParts.join(" "),
+              transformOrigin: "center center",
+            }
+          : {}),
       }}
     >
       <NodeResizer
@@ -463,6 +529,27 @@ function CanvasFlowNodeCard({
         isConnectable={!readOnly}
         className="kveria-canvas-handle"
       />
+      {(generatedLive || generatedBaked) && (
+        <span
+          data-testid={`kveria-canvas-generated-${id}`}
+          data-generated-mode={generatedLive ? "live" : "bake"}
+          aria-label={
+            generatedLive
+              ? labels.canvasNodeGeneratedLive
+              : labels.canvasNodeGeneratedBaked
+          }
+          className="pointer-events-none absolute right-1 top-1 z-10 rounded-full border px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide"
+          style={{
+            borderColor: "var(--accent-primary)",
+            backgroundColor: "var(--surface-panel)",
+            color: "var(--accent-primary)",
+          }}
+        >
+          {generatedLive
+            ? labels.canvasNodeGeneratedLive
+            : labels.canvasNodeGeneratedBaked}
+        </span>
+      )}
       {isGroup ? (
         <div className="flex min-h-0 flex-1 flex-col gap-1 p-2">
           <div className="flex items-center gap-1">
@@ -656,11 +743,33 @@ function CanvasFlowNodeCard({
             </span>
           </div>
           <div
-            className="flex flex-wrap gap-1 text-[10px]"
+            className="flex flex-wrap items-center gap-1 text-[10px]"
             style={{ color: "var(--text-muted)" }}
           >
             <span>{readString(node.data, "engine") || "dsl"}</span>
-            <span>{readString(node.data, "mode") || "live"}</span>
+            <span>{generatorMode || "live"}</span>
+            <span
+              data-testid={`kveria-canvas-generator-status-${id}`}
+              data-generator-mode={generatorMode || "live"}
+              data-generator-errors={String(generatorErrorCount)}
+              className="rounded px-1 text-[9px] font-semibold uppercase tracking-wide"
+              style={{
+                backgroundColor:
+                  generatorErrorCount > 0
+                    ? "var(--status-danger)"
+                    : "var(--md-secondary-container)",
+                color:
+                  generatorErrorCount > 0
+                    ? "var(--surface-canvas)"
+                    : "var(--md-on-secondary-container)",
+              }}
+            >
+              {generatorErrorCount > 0
+                ? `${labels.canvasGeneratorStatusError} (${generatorErrorCount})`
+                : generatorMode === "bake"
+                  ? labels.canvasGeneratorStatusBaked
+                  : labels.canvasGeneratorStatusLive}
+            </span>
           </div>
           <pre
             className="m-0 max-h-24 overflow-hidden whitespace-pre-wrap break-all rounded p-1 text-[10px]"
