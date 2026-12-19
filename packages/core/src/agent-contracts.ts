@@ -1,3 +1,4 @@
+import type { LocaleId } from "./i18n/index.ts";
 import type { EvidenceCard } from "./retrieval/qcce-pipeline.ts";
 
 /** Opaque credential reference passed to host-owned scoped fetch brokers. */
@@ -139,6 +140,28 @@ export type AgentToolOperationKind =
   | "process_spawn"
   | "external_network";
 
+/** Bounded preview metadata attached to an approval request card. */
+export interface AgentToolApprovalPreview {
+  /** Localized one-line change summary. */
+  readonly summary: string;
+  /** Optional added element count. */
+  readonly added?: number;
+  /** Optional updated element count. */
+  readonly updated?: number;
+  /** Optional removed element count. */
+  readonly removed?: number;
+}
+
+/** Localized approval metadata supplied by a tool before approval prompting. */
+export interface AgentToolApprovalMetadata {
+  /** Concise localized human-readable approval summary. */
+  readonly summary: string;
+  /** Optional safe target path/identifier displayed on the card. */
+  readonly target?: string;
+  /** Optional bounded preview/diff summary for multi-node or large changes. */
+  readonly preview?: AgentToolApprovalPreview;
+}
+
 /** Tool definition exposed to tool-capable OpenAI-compatible models. */
 export interface AgentToolDefinition {
   /** Unique tool function identifier. */
@@ -153,6 +176,11 @@ export interface AgentToolDefinition {
   readonly capability?: string;
   /** Optional explicit flag forcing approval request before execution. */
   readonly requiresApproval?: boolean;
+  /** Optional localized approval summary/preview builder used by approval cards. */
+  readonly describeApproval?: (
+    args: Record<string, unknown>,
+    context: { readonly locale?: LocaleId },
+  ) => AgentToolApprovalMetadata | undefined;
   /** Local executor invoked by the bounded agent tool loop. */
   readonly execute: (
     args: Record<string, unknown>,

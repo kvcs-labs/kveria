@@ -245,6 +245,44 @@ function CanvasWorkbenchSurface({
           sourcePath: filePath,
         });
       }}
+      highlightedNodeIds={
+        filePath !== null
+          ? (state.canvasAgentHighlightByPath[filePath] ?? [])
+          : []
+      }
+      agentUndoAvailable={
+        filePath !== null &&
+        (state.canvasAgentUndoByPath[filePath]?.length ?? 0) > 0
+      }
+      {...(filePath !== null &&
+      (state.canvasAgentUndoByPath[filePath]?.length ?? 0) > 0
+        ? {
+            agentUndoLabel:
+              state.canvasAgentUndoByPath[filePath]![
+                state.canvasAgentUndoByPath[filePath]!.length - 1
+              ]!.label,
+          }
+        : {})}
+      onUndoAgentChange={async () => {
+        if (filePath !== null) {
+          await state.undoCanvasAgentChange(filePath);
+        }
+      }}
+      onSelectionChange={(selection) => {
+        if (filePath !== null) {
+          state.setCanvasSelectionSummary(filePath, selection);
+        }
+      }}
+      onAskAgentAboutSelection={(selection) => {
+        if (filePath !== null) {
+          state.askAgentAboutCanvasSelection(filePath, selection, {
+            ...(title.length > 0 ? { title } : {}),
+            ...(entry?.sourceRefId !== undefined
+              ? { sourceRefId: entry.sourceRefId }
+              : {}),
+          });
+        }
+      }}
       onImportCanvas={async (imported) => {
         const baseName =
           imported.fileName.trim().length > 0

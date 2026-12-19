@@ -1,6 +1,7 @@
 import type {
   CapabilityGrantMode,
   EnvMap,
+  LocaleId,
   VaultGrepMatch,
   VaultGrepMode,
   VaultManifest,
@@ -37,6 +38,17 @@ export type KveriaMcpErrorCode =
   | "SENSITIVE_PATH"
   | "SYMLINK_ESCAPE"
   | "PROPOSAL_REJECTED"
+  | "APPROVAL_REQUIRED"
+  | "CONFLICT"
+  | "INVALID_CANVAS"
+  | "UNKNOWN_NODE_TYPE"
+  | "INVALID_NODE_DATA"
+  | "INVALID_PORT"
+  | "UNSAFE_CONTENT"
+  | "LIMIT_EXCEEDED"
+  | "EXPORT_FAILED"
+  | "UNSUPPORTED_TOOL"
+  | "PERSISTENCE_FAILED"
   | "INTERNAL_ERROR";
 
 /** Structured error thrown when an MCP request fails capability, grounding, or path checks. */
@@ -471,6 +483,41 @@ export interface McpVaultCreateNoteResult {
   readonly fellBackToDefault: boolean;
 }
 
+/** Structured host approval request for Canvas Agent write tools invoked over Local MCP. */
+export interface McpCanvasWriteApprovalRequest {
+  /** Requested Canvas write tool name (`canvas_add_nodes`, etc.). */
+  readonly toolName: string;
+  /** Required capability (`"vault:write"`). */
+  readonly capability: "vault:write";
+  /** Operation classification (`"vault_write"`). */
+  readonly operationKind: "vault_write";
+  /** Explicit Vault-relative canvas path argument when supplied. */
+  readonly canvasPath?: string;
+  /** Explicit SourceRef id argument when supplied. */
+  readonly sourceRefId?: string;
+  /** Localized concise approval summary when available. */
+  readonly summary?: string;
+  /** Bounded preview/diff summary for multi-node or large changes. */
+  readonly preview?: {
+    readonly summary: string;
+    readonly added?: number;
+    readonly updated?: number;
+    readonly removed?: number;
+  };
+  /** Validated/bounded arguments preview for host policy inspection. */
+  readonly arguments: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * Host approval callback required before any Local MCP canvas write tool may
+ * mutate a `.kvcanvas` file. When omitted, canvas writes fail closed with
+ * `APPROVAL_REQUIRED` so external ACP agents cannot bypass host approval by
+ * direct MCP invocation.
+ */
+export type McpCanvasWriteApprovalHandler = (
+  request: McpCanvasWriteApprovalRequest,
+) => Promise<boolean> | boolean;
+
 /** Callback invoked when `kvcs_propose_assertion` verifies a valid grounded proposal. */
 export type McpProposalHandler = (
   proposal: McpAssertionProposal,
@@ -496,4 +543,21 @@ export interface KveriaMcpServerOptions {
   readonly rootResolver?: (rootUri: string) => string;
   /** Optional opt-in flag exposing `vault_create_note` on the MCP server (default `false`). */
   readonly enableFileWriteTools?: boolean;
+  /** Expose the shared Canvas Agent read/write tool protocol over Local MCP (default `true`). */
+  readonly enableCanvasTools?: boolean;
+  /** Expose canvas write tool registrations (defaults to `true`; still approval-gated). */
+  readonly enableCanvasWriteTools?: boolean;
+  /** Host approval callback required for canvas write tool calls; absent means fail closed. */
+  readonly onCanvasWriteApproval?: McpCanvasWriteApprovalHandler;
+  /** Locale used for localized canvas approval summaries/errors (default `"en"`). */
+  readonly canvasLocale?: LocaleId;
+  /** Optional explicit bounded active canvas selection context for in-process hosts. */
+  readonly canvasContext?: {
+    readonly sourceRefId?: string;
+    readonly relativePath?: string;
+    readonly nodeIds?: readonly string[];
+    readonly edgeIds?: readonly string[];
+    readonly strokeIds?: readonly string[];
+    readonly summary?: string;
+  };
 }

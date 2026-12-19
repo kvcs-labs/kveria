@@ -7,6 +7,11 @@ import {
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { CANVAS_AGENT_TOOL_DESCRIPTORS } from "@kveria/canvas/core";
+import {
+  buildCanvasAgentMcpInputShape,
+  executeMcpCanvasAgentTool,
+} from "./canvas-tools.ts";
 import {
   executeKvcsGetEvidence,
   executeKvcsProposeAssertion,
@@ -20,7 +25,7 @@ import { KveriaMcpError, type KveriaMcpServerOptions } from "./types.ts";
 
 /** Handle returned by `createKveriaMcpServer`. */
 export interface KveriaMcpServerHandle {
-  /** Configured `McpServer` instance with all 6 Kveria Vault tools registered. */
+  /** Configured `McpServer` instance with Kveria Vault and Canvas Agent tools registered. */
   readonly server: McpServer;
   /** Closes the underlying `McpServer` and attached transport cleanly. */
   close(): Promise<void>;
@@ -373,6 +378,45 @@ export function createKveriaMcpServer(
       },
       (args) => runMcpTool(() => executeVaultCreateNote(options, args)),
     );
+  }
+
+  if (options.enableCanvasTools !== false) {
+    for (const descriptor of CANVAS_AGENT_TOOL_DESCRIPTORS) {
+      if (
+        descriptor.capability === "vault:write" &&
+        options.enableCanvasWriteTools === false
+      ) {
+        continue;
+      }
+      const isWrite = descriptor.capability === "vault:write";
+      server.registerTool(
+        descriptor.name,
+        {
+          description: `${descriptor.description} Trust boundary: Vault-Confined MCP Tool (${descriptor.capability}${isWrite ? "; requires explicit host approval" : ""}).`,
+          inputSchema: buildCanvasAgentMcpInputShape(descriptor),
+          annotations: {
+            readOnlyHint: !isWrite,
+            destructiveHint:
+              descriptor.name === "canvas_remove_nodes" ||
+              descriptor.name === "canvas_remove_edges" ||
+              descriptor.name === "canvas_update_node",
+            idempotentHint:
+              !isWrite ||
+              descriptor.name === "canvas_auto_layout" ||
+              descriptor.name === "canvas_export",
+            openWorldHint: false,
+          },
+        },
+        (args) =>
+          runMcpTool(() =>
+            executeMcpCanvasAgentTool(
+              options,
+              descriptor.name,
+              args as Record<string, unknown>,
+            ),
+          ),
+      );
+    }
   }
 
   return {

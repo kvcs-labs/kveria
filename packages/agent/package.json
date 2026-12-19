@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.13.2",
+    "@kveria/canvas": "workspace:*",
     "@kveria/core": "workspace:*",
     "@kveria/plugin-host": "workspace:*",
     "@kveria/retrieval": "workspace:*",

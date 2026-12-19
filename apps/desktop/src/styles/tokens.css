@@ -2169,6 +2169,13 @@ dialog.kveria-map-folders-dialog[open] {
   font-size: inherit;
   color: inherit;
 }
+.kveria-canvas-host .react-flow__node.kveria-canvas-agent-highlighted {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px
+    color-mix(in srgb, var(--accent-primary) 18%, transparent);
+}
+
 .kveria-canvas-host .react-flow__node.selected {
   box-shadow: none;
 }

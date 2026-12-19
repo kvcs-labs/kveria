@@ -6,6 +6,7 @@ import type {
   AgentFallbackReason,
   AgentProviderConfig,
   AgentResponseFormat,
+  AgentToolApprovalPreview,
   AgentToolCall,
   AgentToolDefinition,
   AgentTurnUsage,
@@ -84,6 +85,8 @@ export interface AgentApprovalRequest {
   readonly target?: string;
   /** Optional bounded arguments preview for UI inspection. */
   readonly argumentsPreview?: Readonly<Record<string, unknown>>;
+  /** Optional bounded change preview/diff summary for multi-node tool calls. */
+  readonly preview?: AgentToolApprovalPreview;
 }
 
 /** Asynchronous approval callback resolving a gated operation or cancelling on abort. */

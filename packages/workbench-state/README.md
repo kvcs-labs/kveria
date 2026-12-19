@@ -22,7 +22,7 @@ Portable Zustand workbench state for Kveria desktop UI and tests.
   panels, scratchpad, and graph panel actions.
 - `onboarding` — first-launch onboarding, keymap overrides, hardware acceleration.
 - `notes` — editor buffers, serialized note save queue, conflict recovery, attachments.
-- `canvas` — `.kvcanvas` document load/create/save, optimistic concurrency, conflict recovery, tab opening, watcher reconciliation, validated export save bridge (`exportCanvas`), and saved Vault Graph views (snapshot/linked `.kvcanvas` persistence, linked live materialization/refresh, and no automatic writes for the live graph projection).
+- `canvas` — `.kvcanvas` document load/create/save, optimistic concurrency, conflict recovery, tab opening, watcher reconciliation, validated export save bridge (`exportCanvas`), saved Vault Graph views (snapshot/linked `.kvcanvas` persistence, linked live materialization/refresh, and no automatic writes for the live graph projection), explicit bounded Canvas selection context for Agent Chat chips/Ask Agent handoff, plus changed-node highlights and a bounded undo stack for approved Agent canvas changes. Agent writes pass explicit canvas context (`filePath`/selection IDs/summary) through the validated host bridge; selection context is never inferred from DOM or host globals.
 - `vault` — vault open/create/rename/trash/move/copy, link updates, and source mounts.
 - `ui` — explorer UI toggles, vim preview, command palette, and vault grep.
 - `query` — QCCE search, synthesis handoff, and L1 extraction consent/plan.

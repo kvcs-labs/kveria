@@ -191,10 +191,68 @@ Listen for `{ kind: "response", id, ok, result | error }` and host
   `createDefaultCanvasExportAdapterRegistry()` and remain out of scope for the
   built-in adapters.
 
+## Agent Tool Protocol
+
+`@kveria/canvas/core` exports a typed, schema-validated Canvas Agent protocol
+(`CANVAS_AGENT_TOOL_DESCRIPTORS`, `executeCanvasAgentTool`,
+`describeCanvasAgentToolApproval`, `buildCanvasSelectionSummary`,
+`serializeCanvasAgentError`) shared by the Built-in Agent host and Kveria Local
+MCP for external ACP agents.
+
+### Tool surface
+
+- **Read (`vault:read`, no write approval)**: `canvas_get`,
+  `canvas_get_summary`, `canvas_list_nodes` (bounded pagination,
+  type/layer/search filters), `canvas_get_selection` (explicit host-supplied
+  selection context only; never DOM/host state), `canvas_get_node_details`,
+  `canvas_find_path`.
+- **Write (`vault:write` + inline approval)**: `canvas_add_nodes`,
+  `canvas_update_node`, `canvas_add_edges`, `canvas_remove_nodes`,
+  `canvas_remove_edges`, `canvas_group_nodes`, `canvas_auto_layout`,
+  `canvas_from_evidence`, `canvas_export`, `canvas_annotate`
+  (`highlight|circle|arrow|underline|box` targeting node/edge/region) and
+  bounded `canvas_add_strokes` (max 16 strokes, 512 points/stroke, 2048 total
+  points, allowlisted colors/widths/opacity).
+- Every tool validates strict JSON arguments (64 KiB, depth/entry caps, no
+  prototype-pollution keys), finite coordinates, registered node types and
+  data fields, port compatibility, safe Vault-relative resource/ref paths
+  (rejecting traversal, absolute/drive paths, unknown types, oversized
+  payloads, arbitrary HTML/JS and `javascript:` URLs), and returns structured
+  error codes plus bounded EN/zh-CN localized approval summaries and
+  preview/diff counts.
+- Writes compile to a single undoable `batch` command through
+  `CanvasCommandHistory` and return changed node/edge/stroke IDs, undo command
+  IDs, SHA-256 metadata, warnings and preview counts. The shared Vault store
+  (`createVaultCanvasAgentStore` in `@kveria/storage`) enforces SourceRef
+  confinement, symlink/traversal rejection, read-only source refusal, atomic
+  writes, and optimistic `expectedSha256` conflict handling.
+- Agent-created evidence/note nodes preserve `sourceRefId`, relative Vault
+  paths, K-5 citation spans and visual anchor references for click-to-jump
+  navigation.
+
+### Trust boundaries (Built-in Agent vs. external ACP)
+
+- **Built-in Agent**: host injects the tool suite with the active canvas and
+  bounded selection context; every write triggers an inline Option 3A approval
+  card with the `[Vault-Confined MCP Tool]` trust badge, preview/diff summary,
+  and deny / approve once / allow session decisions. Denying leaves the
+  document unchanged; capability-lattice denials fail closed.
+- **External ACP agents**: receive the same protocol through Kveria Local MCP
+  (`kveria mcp serve`). Read tools obey `vault:read` and SourceRef ACL scope;
+  write tools require both `vault:write` ACL and an explicit host approval
+  callback (`onCanvasWriteApproval`). The stdio CLI server supplies no
+  approval callback and defaults injected ACP sessions to `--read-only`, so
+  direct MCP invocation cannot self-approve writes and fails closed with
+  `APPROVAL_REQUIRED`. Native ACP host actions remain marked
+  `[External Agent Host Access]` on approval cards.
+
 ## Persistence
 
 Vault reads/writes go through validated Electron IPC/preload contracts
 (`readCanvas`, `saveCanvas`, `createCanvas`) with atomic writes,
 `expectedSha256` optimistic concurrency, read-only SourceRef rejection, path
 confinement, watcher self-write suppression, and explicit conflict/deleted
-recovery actions in the workbench state slice.
+recovery actions in the workbench state slice. Agent-originated canvas changes
+are applied through the watcher path, highlight changed nodes, and expose a
+bounded undo stack in workbench state so users can revert each approved Agent
+command from the Canvas toolbar/keyboard undo path.

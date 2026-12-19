@@ -111,7 +111,13 @@ export function createCanvasExportHooks(
 
 /** Deterministic high-level annotation shapes Agents may request. */
 export type CanvasAgentAnnotationShape =
-  "freehand" | "circle" | "box" | "arrow" | "underline" | "text-stamp";
+  | "freehand"
+  | "circle"
+  | "box"
+  | "arrow"
+  | "underline"
+  | "highlight"
+  | "text-stamp";
 
 /** Structured Agent annotation request (no executable content). */
 export interface CanvasAgentAnnotationRequest {
@@ -268,6 +274,18 @@ export function buildCanvasAgentAnnotationPlan(
       points = [
         [box.x, box.y + box.height],
         [box.x + box.width, box.y + box.height],
+      ];
+      break;
+    }
+    case "highlight": {
+      const box = request.box;
+      if (box === undefined) {
+        throw new Error("highlight annotation requires a box.");
+      }
+      const midY = box.y + box.height / 2;
+      points = [
+        [box.x, midY],
+        [box.x + box.width, midY],
       ];
       break;
     }
