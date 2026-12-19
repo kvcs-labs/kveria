@@ -3,6 +3,7 @@ export * from "./kvcs/index.ts";
 export * from "./harness/index.ts";
 export * from "./harness/promotion.ts";
 export * from "./vault/mounts.ts";
+export * from "./vault/canvas-agent-store.ts";
 export * from "./vault/target-resolver.ts";
 export * from "./vault/attachments.ts";
 export * from "./vault/annotations.ts";

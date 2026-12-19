@@ -1,4 +1,8 @@
-import type { CanvasDocument, CanvasExportFormat } from "@kveria/canvas/core";
+import type {
+  CanvasAgentSelectionSummary,
+  CanvasDocument,
+  CanvasExportFormat,
+} from "@kveria/canvas/core";
 import type {
   AgentProviderConfig,
   DocMediaKind,
@@ -464,6 +468,30 @@ export type AgentChatApprovalOperationKind =
 export type AgentChatApprovalTrustBoundary =
   "vault-confined-mcp" | "external-agent-host-access";
 
+/** Bounded preview/diff summary rendered on inline approval cards. */
+export interface AgentChatApprovalPreview {
+  readonly summary: string;
+  readonly added?: number;
+  readonly updated?: number;
+  readonly removed?: number;
+}
+
+/** Explicit active Canvas selection context mirrored in workbench state. */
+export interface CanvasAgentContextUi {
+  readonly filePath: string;
+  readonly title?: string;
+  readonly sourceRefId?: string;
+  readonly selection: CanvasAgentSelectionSummary;
+}
+
+/** Undo snapshot for the most recent Agent-originated canvas file change. */
+export interface CanvasAgentUndoEntryUi {
+  readonly previousDocument: CanvasDocument;
+  readonly label: string;
+  readonly changedNodeIds: readonly string[];
+  readonly timestamp: string;
+}
+
 /** Browser-safe mirror of `AgentApprovalRequest` tracked inside an assistant turn. */
 export interface AgentChatApprovalItem {
   readonly approvalId: string;
@@ -477,6 +505,7 @@ export interface AgentChatApprovalItem {
   readonly summary: string;
   readonly target?: string;
   readonly argumentsPreview?: Readonly<Record<string, unknown>>;
+  readonly preview?: AgentChatApprovalPreview;
   readonly status: "pending" | "resolved";
   readonly decision?: AgentChatApprovalDecision;
   readonly resolving?: boolean;
@@ -701,6 +730,7 @@ export type AgentRunnerStreamEventUi =
         readonly summary: string;
         readonly target?: string;
         readonly argumentsPreview?: Readonly<Record<string, unknown>>;
+        readonly preview?: AgentChatApprovalPreview;
       };
       readonly timestamp: string;
     }
@@ -2101,6 +2131,17 @@ export interface KveriaRendererBridge {
       readonly vaultWriteGrant?: "allow" | "prompt" | "deny";
       readonly mcpReadOnly?: boolean;
       readonly allowedSourceRefIds?: readonly string[];
+    };
+    readonly canvasContext?: {
+      readonly filePath?: string;
+      readonly sourceRefId?: string;
+      readonly relativePath?: string;
+      readonly selection?: {
+        readonly nodeIds?: readonly string[];
+        readonly edgeIds?: readonly string[];
+        readonly strokeIds?: readonly string[];
+        readonly summary?: string;
+      };
     };
     readonly maxOutputTokens?: number;
     readonly temperature?: number;

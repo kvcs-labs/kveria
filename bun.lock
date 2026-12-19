@@ -75,6 +75,7 @@
       "version": "0.0.1",
       "dependencies": {
         "@agentclientprotocol/sdk": "2.13.2",
+        "@kveria/canvas": "workspace:*",
         "@kveria/core": "workspace:*",
         "@kveria/plugin-host": "workspace:*",
         "@kveria/retrieval": "workspace:*",
@@ -111,6 +112,7 @@
       },
       "dependencies": {
         "@kveria/agent": "workspace:*",
+        "@kveria/canvas": "workspace:*",
         "@kveria/core": "workspace:*",
         "@kveria/mcp": "workspace:*",
         "@kveria/plugin-host": "workspace:*",
@@ -178,6 +180,7 @@
       "name": "@kveria/mcp",
       "version": "0.0.1",
       "dependencies": {
+        "@kveria/canvas": "workspace:*",
         "@kveria/core": "workspace:*",
         "@kveria/retrieval": "workspace:*",
         "@kveria/storage": "workspace:*",
@@ -225,6 +228,7 @@
       "version": "0.0.1",
       "dependencies": {
         "@kvcs/core": "0.0.2",
+        "@kveria/canvas": "workspace:*",
         "@kveria/core": "workspace:*",
       },
     },

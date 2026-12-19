@@ -2,6 +2,7 @@ import {
   CANVAS_LIMITS,
   createEmptyCanvasDocument,
   decodeCanvasSavedGraphViewMetadata,
+  diffCanvasDocuments,
   parseCanvasDocument,
   serializeCanvasDocument,
   snapshotCanvasDocument,
@@ -31,6 +32,12 @@ type CanvasSlice = Pick<
   | "createNewCanvas"
   | "openCanvasFile"
   | "setCanvasDocument"
+  | "setCanvasSelectionSummary"
+  | "askAgentAboutCanvasSelection"
+  | "setCanvasAgentContext"
+  | "clearCanvasAgentContext"
+  | "undoCanvasAgentChange"
+  | "clearCanvasAgentHighlight"
   | "saveCanvasFile"
   | "reloadCanvasFile"
   | "resolveCanvasConflictReloadFromDisk"
@@ -1042,6 +1049,121 @@ export function createCanvasSlice(ctx: WorkbenchSliceContext): CanvasSlice {
       });
     },
 
+    setCanvasSelectionSummary: (filePath, selection) => {
+      set((prev) => {
+        const existing = prev.canvasSelectionByPath[filePath];
+        if (
+          existing !== undefined &&
+          existing.summary === selection.summary &&
+          existing.nodeIds.join("|") === selection.nodeIds.join("|") &&
+          existing.edgeIds.join("|") === selection.edgeIds.join("|") &&
+          existing.strokeIds.join("|") === selection.strokeIds.join("|")
+        ) {
+          return prev;
+        }
+        return {
+          canvasSelectionByPath: {
+            ...prev.canvasSelectionByPath,
+            [filePath]: selection,
+          },
+        };
+      });
+    },
+
+    askAgentAboutCanvasSelection: (filePath, selection, options) => {
+      const state = get();
+      const existingTab = activeCanvasTab(state);
+      const title =
+        options?.title ??
+        (existingTab?.notePath === filePath ? existingTab.title : undefined) ??
+        canvasTitleFromPath(
+          filePath,
+          state.locale === "zh-CN" ? "画布" : "Canvas",
+        );
+      const sourceRefId =
+        options?.sourceRefId ??
+        state.canvasDocumentsByPath[filePath]?.sourceRefId;
+      const context = {
+        filePath,
+        title,
+        ...(sourceRefId !== undefined ? { sourceRefId } : {}),
+        selection,
+      };
+      set((prev) => {
+        const nextLayout = ensurePanelVisible(prev.workspaceLayout, "agents");
+        return {
+          canvasAgentContext: context,
+          activeTabId: "agents",
+          workspaceLayout: nextLayout,
+          layoutHistory: { ...prev.layoutHistory, present: nextLayout },
+        };
+      });
+    },
+
+    setCanvasAgentContext: (context) => {
+      set({ canvasAgentContext: context });
+    },
+
+    clearCanvasAgentContext: () => {
+      set({ canvasAgentContext: null });
+    },
+
+    undoCanvasAgentChange: async (filePath) => {
+      const state = get();
+      const undoStack = state.canvasAgentUndoByPath[filePath] ?? [];
+      const undoEntry = undoStack[undoStack.length - 1];
+      const entry = state.canvasDocumentsByPath[filePath];
+      if (undoEntry === undefined || entry === undefined || entry.readOnly) {
+        return false;
+      }
+      set((prev) => {
+        const remaining = (prev.canvasAgentUndoByPath[filePath] ?? []).slice(
+          0,
+          -1,
+        );
+        const nextUndo = { ...prev.canvasAgentUndoByPath };
+        if (remaining.length === 0) {
+          delete nextUndo[filePath];
+        } else {
+          nextUndo[filePath] = remaining;
+        }
+        const nextHighlights = { ...prev.canvasAgentHighlightByPath };
+        delete nextHighlights[filePath];
+        return {
+          canvasAgentUndoByPath: nextUndo,
+          canvasAgentHighlightByPath: nextHighlights,
+        };
+      });
+      get().setCanvasDocument(filePath, undoEntry.previousDocument);
+      const ok = await get().saveCanvasFile(
+        filePath,
+        undoEntry.previousDocument,
+      );
+      if (!ok) {
+        set((prev) => ({
+          canvasAgentUndoByPath: {
+            ...prev.canvasAgentUndoByPath,
+            [filePath]: [
+              ...(prev.canvasAgentUndoByPath[filePath] ?? []),
+              undoEntry,
+            ],
+          },
+        }));
+      }
+      return ok;
+    },
+
+    clearCanvasAgentHighlight: (filePath) => {
+      set((prev) => {
+        if (prev.canvasAgentHighlightByPath[filePath] === undefined) {
+          return prev;
+        }
+        const nextHighlights = { ...prev.canvasAgentHighlightByPath };
+        delete nextHighlights[filePath];
+        return { canvasAgentHighlightByPath: nextHighlights };
+      });
+    },
+
     saveCanvasFile: async (filePath, document) => {
       const state = get();
       const targetPath = filePath ?? activeCanvasTab(state)?.notePath ?? null;
@@ -1898,6 +2020,20 @@ export function createCanvasSlice(ctx: WorkbenchSliceContext): CanvasSlice {
               if (isUnchangedEcho) {
                 return prev;
               }
+              const agentRunActive = Object.values(
+                prev.agentSessionStatesById,
+              ).some(
+                (session) =>
+                  session.status === "running" ||
+                  session.status === "awaiting_approval",
+              );
+              const agentChanges = agentRunActive
+                ? diffCanvasDocuments(latest.document, parsedDocument).changes
+                : [];
+              const changedNodeIds = agentChanges
+                .filter((change) => change.kind === "node")
+                .map((change) => change.id)
+                .slice(0, 100);
               return {
                 canvasDocumentsByPath: {
                   ...prev.canvasDocumentsByPath,
@@ -1914,6 +2050,29 @@ export function createCanvasSlice(ctx: WorkbenchSliceContext): CanvasSlice {
                     conflict: undefined,
                   },
                 },
+                ...(agentRunActive
+                  ? {
+                      canvasAgentUndoByPath: {
+                        ...prev.canvasAgentUndoByPath,
+                        [modPath]: [
+                          ...(prev.canvasAgentUndoByPath[modPath] ?? []),
+                          {
+                            previousDocument: latest.document,
+                            label:
+                              prev.locale === "zh-CN"
+                                ? "撤销 Agent 画布更改"
+                                : "Undo Agent canvas change",
+                            changedNodeIds,
+                            timestamp: new Date().toISOString(),
+                          },
+                        ].slice(-20),
+                      },
+                      canvasAgentHighlightByPath: {
+                        ...prev.canvasAgentHighlightByPath,
+                        [modPath]: changedNodeIds,
+                      },
+                    }
+                  : {}),
               };
             }
             if (

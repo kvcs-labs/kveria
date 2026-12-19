@@ -31,6 +31,8 @@ export interface CanvasTranslationCatalog {
   readonly canvasActionFront: string;
   readonly canvasActionBack: string;
   readonly canvasActionGroupSelection: string;
+  /** Ask Agent about the current explicit canvas selection. */
+  readonly canvasActionAskAgent: string;
   readonly canvasActionMoveInkLayer: string;
   readonly canvasActionDeleteInk: string;
   readonly canvasLayersLabel: string;
@@ -278,6 +280,7 @@ const EN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasActionFront: "Bring to front",
   canvasActionBack: "Send to back",
   canvasActionGroupSelection: "Group selected",
+  canvasActionAskAgent: "Ask Agent about selection",
   canvasActionMoveInkLayer: "Move Ink to active layer",
   canvasActionDeleteInk: "Delete selected Ink",
   canvasLayersLabel: "Canvas layers",
@@ -474,6 +477,7 @@ const ZH_CN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasActionFront: "置于顶层",
   canvasActionBack: "置于底层",
   canvasActionGroupSelection: "将所选分组",
+  canvasActionAskAgent: "询问 Agent 关于所选内容",
   canvasActionMoveInkLayer: "将墨迹移至当前图层",
   canvasActionDeleteInk: "删除所选墨迹",
   canvasLayersLabel: "画布图层",

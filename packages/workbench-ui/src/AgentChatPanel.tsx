@@ -676,10 +676,11 @@ export function AgentChatPanel({
         </div>
       )}
 
-      {/* Session Context Pills (Fork origin / Goal / Skills) */}
+      {/* Session Context Pills (Fork origin / Goal / Skills / Canvas context) */}
       {(session.parentSessionId !== undefined ||
         session.activeGoal !== undefined ||
-        session.activeSkills.length > 0) && (
+        session.activeSkills.length > 0 ||
+        state.canvasAgentContext !== null) && (
         <div
           className="flex flex-wrap items-center gap-2 border-b px-3 py-1.5 text-[11px]"
           style={{
@@ -709,6 +710,47 @@ export function AgentChatPanel({
               className="kveria-pill-chip font-medium"
             >
               {uxT.agentSkillsLabel}: {session.activeSkills.join(", ")}
+            </span>
+          )}
+          {state.canvasAgentContext !== null && (
+            <span
+              data-testid="kveria-agent-canvas-context-chip"
+              className="kveria-pill-chip inline-flex items-center gap-1.5 font-medium"
+              title={uxT.agentCanvasContextLabel}
+            >
+              <IconLayers size={12} />
+              <span>
+                {uxT.agentCanvasContextSummaryFormat
+                  .replace(
+                    "{title}",
+                    state.canvasAgentContext.title ??
+                      state.canvasAgentContext.filePath.split(/[\\/]/).pop() ??
+                      "Canvas",
+                  )
+                  .replace(
+                    "{summary}",
+                    state.canvasAgentContext.selection.nodes.length +
+                      state.canvasAgentContext.selection.edges.length +
+                      state.canvasAgentContext.selection.strokes.length ===
+                      0
+                      ? uxT.agentCanvasContextNoSelection
+                      : state.canvasAgentContext.selection.summary,
+                  )}
+              </span>
+              <button
+                type="button"
+                data-testid="kveria-agent-canvas-context-clear"
+                aria-label={uxT.agentCanvasContextClear}
+                title={uxT.agentCanvasContextClear}
+                onClick={() => state.clearCanvasAgentContext()}
+                className="rounded border px-1 text-[10px]"
+                style={{
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-muted)",
+                }}
+              >
+                ×
+              </button>
             </span>
           )}
         </div>
@@ -1097,6 +1139,19 @@ export function AgentChatPanel({
                         >
                           {ap.target}
                         </code>
+                      )}
+                      {ap.preview !== undefined && (
+                        <div
+                          data-testid={`kveria-agent-approval-preview-${ap.approvalId}`}
+                          className="rounded border px-2 py-1 text-[11px]"
+                          style={{
+                            backgroundColor: "var(--surface-elevated)",
+                            borderColor: "var(--border-subtle)",
+                            color: "var(--text-muted)",
+                          }}
+                        >
+                          {ap.preview.summary}
+                        </div>
                       )}
                       {ap.error !== undefined && (
                         <p

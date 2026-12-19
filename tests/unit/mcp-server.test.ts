@@ -40,6 +40,7 @@ import {
   type McpVaultFuzzyFindResult,
   type McpVaultGrepResult,
 } from "@kveria/mcp";
+import { CANVAS_AGENT_TOOL_NAMES } from "@kveria/canvas/core";
 import {
   runCli,
   runCliAsync,
@@ -51,6 +52,16 @@ import {
   StdioClientTransport,
 } from "../../packages/mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js";
 import { InMemoryTransport } from "../../packages/mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/inMemory.js";
+
+const EXPECTED_LOCAL_MCP_TOOLS = [
+  "kvcs_get_evidence",
+  "kvcs_propose_assertion",
+  "kvcs_query_closure",
+  "vault_fuzzy_find",
+  "vault_grep",
+  "vault_read_span",
+  ...CANVAS_AGENT_TOOL_NAMES,
+].sort();
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
 const tempDirs: string[] = [];
@@ -438,14 +449,7 @@ describe("Kveria Local MCP Server & kveria mcp serve CLI", () => {
 
       const listed = await client.listTools();
       const toolNames = listed.tools.map((tool) => tool.name).sort();
-      expect(toolNames).toEqual([
-        "kvcs_get_evidence",
-        "kvcs_propose_assertion",
-        "kvcs_query_closure",
-        "vault_fuzzy_find",
-        "vault_grep",
-        "vault_read_span",
-      ]);
+      expect(toolNames).toEqual(EXPECTED_LOCAL_MCP_TOOLS);
 
       // 1. kvcs_query_closure (ACL excludes src-private doc)
       const queryRes = await client.callTool({
@@ -983,6 +987,9 @@ describe("Kveria Local MCP Server & kveria mcp serve CLI", () => {
       "kvcs_get_evidence",
       "kvcs_propose_assertion",
       "vault_read_span",
+      "vault_grep",
+      "vault_fuzzy_find",
+      ...CANVAS_AGENT_TOOL_NAMES,
     ]);
 
     // Invalid horizon or date fails closed
@@ -1080,14 +1087,9 @@ describe("Kveria Local MCP Server & kveria mcp serve CLI", () => {
       await client.connect(transport);
 
       const listed = await client.listTools();
-      expect(listed.tools.map((t) => t.name).sort()).toEqual([
-        "kvcs_get_evidence",
-        "kvcs_propose_assertion",
-        "kvcs_query_closure",
-        "vault_fuzzy_find",
-        "vault_grep",
-        "vault_read_span",
-      ]);
+      expect(listed.tools.map((t) => t.name).sort()).toEqual(
+        EXPECTED_LOCAL_MCP_TOOLS,
+      );
 
       const queryRes = await client.callTool({
         name: "kvcs_query_closure",
@@ -1456,14 +1458,7 @@ describe("Kveria Local MCP Server & kveria mcp serve CLI", () => {
 
       const toolsList = await client.listTools();
       const toolNames = toolsList.tools.map((t) => t.name).sort();
-      expect(toolNames).toEqual([
-        "kvcs_get_evidence",
-        "kvcs_propose_assertion",
-        "kvcs_query_closure",
-        "vault_fuzzy_find",
-        "vault_grep",
-        "vault_read_span",
-      ]);
+      expect(toolNames).toEqual(EXPECTED_LOCAL_MCP_TOOLS);
 
       // 1. vault_grep only searches ACL-allowed src-main (never src-private or .env)
       const grepRes = await client.callTool({

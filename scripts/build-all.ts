@@ -176,7 +176,13 @@ await bundleEntry(
   `${ROOT}/packages/storage/src/index.ts`,
   `${ROOT}/packages/storage/dist`,
   "bun",
-  ["@kveria/core", "@kvcs/core", "bun:sqlite", "node:sqlite"],
+  [
+    "@kveria/canvas/core",
+    "@kveria/core",
+    "@kvcs/core",
+    "bun:sqlite",
+    "node:sqlite",
+  ],
 );
 await bundleEntry(
   `${ROOT}/packages/retrieval/src/index.ts`,
@@ -195,6 +201,7 @@ await bundleEntry(
   `${ROOT}/packages/agent/dist`,
   "bun",
   [
+    "@kveria/canvas/core",
     "@kveria/core",
     "@kveria/storage",
     "@kveria/retrieval",
@@ -207,6 +214,7 @@ await bundleEntry(
   `${ROOT}/packages/mcp/dist`,
   "bun",
   [
+    "@kveria/canvas/core",
     "@kveria/core",
     "@kveria/storage",
     "@kveria/retrieval",

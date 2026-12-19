@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@kveria/agent": "workspace:*",
+    "@kveria/canvas": "workspace:*",
     "@kveria/core": "workspace:*",
     "@kveria/mcp": "workspace:*",
     "@kveria/plugin-host": "workspace:*",

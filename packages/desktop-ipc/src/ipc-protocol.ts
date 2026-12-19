@@ -15,6 +15,8 @@ import {
   type AgentRunnerStreamEvent,
   type AgentSessionSummary,
   type AgentStartRunAcpConfig,
+  type AgentStartRunCanvasContext,
+  type AgentStartRunCanvasSelection,
   type AgentStartRunRequest,
   type AgentStartRunResult,
   type ContextInspectPromptRevisionItem,
@@ -6160,6 +6162,8 @@ export type {
   AgentRunnerStreamEvent,
   AgentSessionSummary,
   AgentStartRunAcpConfig,
+  AgentStartRunCanvasContext,
+  AgentStartRunCanvasSelection,
   AgentStartRunRequest,
   AgentStartRunResult,
   ContextInspectPromptRevisionItem,
@@ -6691,6 +6695,162 @@ function validateAgentStartRunAcpConfig(
   };
 }
 
+function validateAgentStartRunCanvasSelection(
+  raw: unknown,
+  channel: string,
+): AgentStartRunCanvasSelection {
+  const rec = assertPlainObject(raw, channel);
+  const parseIds = (
+    field: "nodeIds" | "edgeIds" | "strokeIds",
+  ): string[] | undefined => {
+    const value = rec[field];
+    if (value === undefined) {
+      return undefined;
+    }
+    if (!Array.isArray(value)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `canvasContext.selection.${field} must be an array of strings.`,
+        channel,
+      );
+    }
+    if (value.length > 32) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `canvasContext.selection.${field} must not exceed 32 entries.`,
+        channel,
+      );
+    }
+    const out: string[] = [];
+    for (let i = 0; i < value.length; i += 1) {
+      const item = value[i];
+      if (typeof item !== "string" || !AGENT_SESSION_ID_RE.test(item)) {
+        throw new IpcProtocolError(
+          "INVALID_IDENTIFIER",
+          `Invalid canvasContext.selection.${field}[${i}].`,
+          channel,
+        );
+      }
+      if (!out.includes(item)) {
+        out.push(item);
+      }
+    }
+    return out;
+  };
+  const nodeIds = parseIds("nodeIds");
+  const edgeIds = parseIds("edgeIds");
+  const strokeIds = parseIds("strokeIds");
+  let summary: string | undefined;
+  if (rec.summary !== undefined) {
+    const rawSummary = requireNonEmptyString(rec, "summary", channel);
+    assertNoControlOrNul(
+      rawSummary,
+      "canvasContext.selection.summary",
+      channel,
+      "multiline",
+    );
+    if (rawSummary.length > 512) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "canvasContext.selection.summary must not exceed 512 characters.",
+        channel,
+      );
+    }
+    summary = rawSummary;
+  }
+  return {
+    ...(nodeIds !== undefined ? { nodeIds } : {}),
+    ...(edgeIds !== undefined ? { edgeIds } : {}),
+    ...(strokeIds !== undefined ? { strokeIds } : {}),
+    ...(summary !== undefined ? { summary } : {}),
+  };
+}
+
+function validateAgentStartRunCanvasContext(
+  raw: unknown,
+  channel: string,
+): AgentStartRunCanvasContext {
+  const rec = assertPlainObject(raw, channel);
+  let filePath: string | undefined;
+  if (rec.filePath !== undefined) {
+    const rawPath = requireNonEmptyString(rec, "filePath", channel);
+    assertNoControlOrNul(rawPath, "canvasContext.filePath", channel);
+    if (rawPath.length > 4096 || rawPath.split(/[\\/]+/).includes("..")) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "canvasContext.filePath must not contain traversal or exceed 4096 characters.",
+        channel,
+      );
+    }
+    if (!rawPath.toLowerCase().endsWith(".kvcanvas")) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        'canvasContext.filePath must reference a ".kvcanvas" file.',
+        channel,
+      );
+    }
+    filePath = rawPath;
+  }
+  let sourceRefId: string | undefined;
+  if (rec.sourceRefId !== undefined) {
+    sourceRefId = requireScopedIdentifier(
+      rec,
+      "sourceRefId",
+      AGENT_SESSION_ID_RE,
+      channel,
+    );
+  }
+  let relativePath: string | undefined;
+  if (rec.relativePath !== undefined) {
+    const rawPath = requireNonEmptyString(rec, "relativePath", channel);
+    assertNoControlOrNul(rawPath, "canvasContext.relativePath", channel);
+    if (
+      rawPath.length > 1024 ||
+      rawPath.startsWith("/") ||
+      rawPath.startsWith("\\") ||
+      rawPath.includes("\\") ||
+      rawPath.includes(":") ||
+      rawPath
+        .split("/")
+        .some(
+          (segment) =>
+            segment.length === 0 || segment === "." || segment === "..",
+        )
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "canvasContext.relativePath must be a safe Vault-relative POSIX path.",
+        channel,
+      );
+    }
+    if (!rawPath.toLowerCase().endsWith(".kvcanvas")) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        'canvasContext.relativePath must reference a ".kvcanvas" file.',
+        channel,
+      );
+    }
+    relativePath = rawPath;
+  }
+  if (filePath === undefined && relativePath === undefined) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "canvasContext requires filePath or relativePath.",
+      channel,
+    );
+  }
+  const selection =
+    rec.selection !== undefined
+      ? validateAgentStartRunCanvasSelection(rec.selection, channel)
+      : undefined;
+  return {
+    ...(filePath !== undefined ? { filePath } : {}),
+    ...(sourceRefId !== undefined ? { sourceRefId } : {}),
+    ...(relativePath !== undefined ? { relativePath } : {}),
+    ...(selection !== undefined ? { selection } : {}),
+  };
+}
+
 /**
  * Validates payload for `kveria:agent:startRun`.
  *
@@ -6773,6 +6933,10 @@ export function validateAgentStartRunRequest(
   const acp =
     record.acp !== undefined
       ? validateAgentStartRunAcpConfig(record.acp, channel)
+      : undefined;
+  const canvasContext =
+    record.canvasContext !== undefined
+      ? validateAgentStartRunCanvasContext(record.canvasContext, channel)
       : undefined;
   const maxOutputTokens = optionalBoundedInt(
     record,
@@ -6875,6 +7039,7 @@ export function validateAgentStartRunRequest(
     ...(runtimeKind !== undefined ? { runtimeKind } : {}),
     ...(provider !== undefined ? { provider } : {}),
     ...(acp !== undefined ? { acp } : {}),
+    ...(canvasContext !== undefined ? { canvasContext } : {}),
     ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
     ...(temperature !== undefined ? { temperature } : {}),
     ...(allowDegradedFallback !== undefined ? { allowDegradedFallback } : {}),

@@ -1063,6 +1063,10 @@ export interface WorkbenchTranslationCatalog {
   readonly agentApprovalAllowSession: string;
   readonly agentApprovalDeny: string;
   readonly agentApprovalResolvedPrefix: string;
+  readonly agentCanvasContextLabel: string;
+  readonly agentCanvasContextClear: string;
+  readonly agentCanvasContextSummaryFormat: string;
+  readonly agentCanvasContextNoSelection: string;
   readonly agentCitationsHeading: string;
   readonly agentCitationJumpButton: string;
   readonly agentUsageActualFormat: string;
@@ -2306,6 +2310,10 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     agentApprovalAllowSession: "Allow Session",
     agentApprovalDeny: "Deny",
     agentApprovalResolvedPrefix: "Resolved",
+    agentCanvasContextLabel: "Canvas context",
+    agentCanvasContextClear: "Remove canvas context",
+    agentCanvasContextSummaryFormat: "{title}: {summary}",
+    agentCanvasContextNoSelection: "No selection",
     agentCitationsHeading: "Cited Sources ({count})",
     agentCitationJumpButton: "Jump to Quote",
     agentUsageActualFormat: "Actual: {tokens} tokens · ${cost}",
@@ -3504,6 +3512,10 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     agentApprovalAllowSession: "本会话始终允许",
     agentApprovalDeny: "拒绝",
     agentApprovalResolvedPrefix: "已处理",
+    agentCanvasContextLabel: "画布上下文",
+    agentCanvasContextClear: "移除画布上下文",
+    agentCanvasContextSummaryFormat: "{title}：{summary}",
+    agentCanvasContextNoSelection: "未选择内容",
     agentCitationsHeading: "引用来源 ({count})",
     agentCitationJumpButton: "跳转到原文",
     agentUsageActualFormat: "实际消耗: {tokens} tokens · ${cost}",

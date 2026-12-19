@@ -1870,6 +1870,22 @@ export function createBuiltInAgentRuntime(
                 const target = extractTargetFromToolArgs(
                   toolCall.parsedArguments,
                 );
+                let metadata:
+                  | ReturnType<
+                      NonNullable<AgentToolDefinition["describeApproval"]>
+                    >
+                  | undefined;
+                if (toolDef.describeApproval !== undefined) {
+                  try {
+                    metadata = toolDef.describeApproval(
+                      toolCall.parsedArguments,
+                      { locale: request.locale ?? options.locale },
+                    );
+                  } catch {
+                    metadata = undefined;
+                  }
+                }
+                const resolvedTarget = metadata?.target ?? target;
                 const decision = await requestApprovalDecision({
                   approvalId: `apr-${randomUUID()}`,
                   ...(effectiveSessionId !== undefined
@@ -1880,9 +1896,16 @@ export function createBuiltInAgentRuntime(
                   capability: approvalSpec.capability,
                   toolCallId: toolCall.id,
                   toolName: toolCall.name,
-                  summary: `Approve ${approvalSpec.capability} for tool "${toolCall.name}"${target ? ` (${target})` : ""}.`,
-                  ...(target !== undefined ? { target } : {}),
+                  summary:
+                    metadata?.summary ??
+                    `Approve ${approvalSpec.capability} for tool "${toolCall.name}"${resolvedTarget ? ` (${resolvedTarget})` : ""}.`,
+                  ...(resolvedTarget !== undefined
+                    ? { target: resolvedTarget }
+                    : {}),
                   argumentsPreview: toolCall.parsedArguments,
+                  ...(metadata?.preview !== undefined
+                    ? { preview: metadata.preview }
+                    : {}),
                 });
                 if (decision === "deny") {
                   permitted = false;

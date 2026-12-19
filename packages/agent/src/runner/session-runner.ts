@@ -23,6 +23,7 @@ import {
   type DialogueEntry,
   type VaultManifest,
 } from "@kveria/core";
+import { isSafeRelativeVaultPath } from "@kveria/canvas/core";
 import { PluginHostError } from "@kveria/plugin-host";
 import {
   createEpisodicMemoryStore,
@@ -32,6 +33,7 @@ import {
   openVaultDatabase,
   reconcileVault,
   redactContextSnapshotForTransport,
+  resolveCanvasAgentContextPath,
   type CitedNoteSpan,
   type ContextSnapshotZonePreview,
   type EpisodicMemoryStore,
@@ -92,6 +94,7 @@ import {
   type AgentSessionRunner,
   type AgentSessionRunnerOptions,
   type AgentSessionSummary,
+  type AgentStartRunCanvasContext,
   type AgentStartRunRequest,
   type AgentStartRunResult,
   type ContextInspectPromptRevisionItem,
@@ -104,6 +107,10 @@ import {
   type ContextRollbackRevisionRequest,
   type ContextRollbackRevisionResult,
 } from "./types.ts";
+import {
+  buildCanvasAgentTools,
+  type CanvasToolActiveContext,
+} from "./canvas-tools.ts";
 import {
   buildVaultTools,
   collectTouchedWritableSourceIds,
@@ -964,6 +971,91 @@ export function createAgentSessionRunner(
       : options.store !== undefined
         ? dirname(options.store.resolveVaultManifestPath(vault.manifest.id))
         : process.cwd();
+
+  const resolveBuiltInCanvasContext = (
+    raw: AgentStartRunCanvasContext | undefined,
+    vault: ActiveVaultDescriptor,
+    vaultBaseDir: string,
+  ): CanvasToolActiveContext | undefined => {
+    if (raw === undefined) {
+      return undefined;
+    }
+    let sourceRefId: string | undefined;
+    let relativePath: string | undefined;
+    if (
+      raw.sourceRefId !== undefined &&
+      raw.relativePath !== undefined &&
+      /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(raw.sourceRefId) &&
+      isSafeRelativeVaultPath(raw.relativePath) &&
+      raw.relativePath.toLowerCase().endsWith(".kvcanvas")
+    ) {
+      sourceRefId = raw.sourceRefId;
+      relativePath = raw.relativePath;
+    } else if (raw.filePath !== undefined) {
+      const resolved = resolveCanvasAgentContextPath(
+        vault.manifest,
+        vaultBaseDir,
+        raw.filePath,
+        { env },
+      );
+      if (resolved !== null) {
+        sourceRefId = resolved.sourceRefId;
+        relativePath = resolved.relativePath;
+      }
+    }
+    const sanitizeIds = (value: unknown): string[] => {
+      if (!Array.isArray(value)) {
+        return [];
+      }
+      const out: string[] = [];
+      for (const item of value) {
+        if (
+          typeof item === "string" &&
+          /^[A-Za-z0-9._:-]{1,128}$/.test(item) &&
+          !out.includes(item)
+        ) {
+          out.push(item);
+        }
+        if (out.length >= 32) {
+          break;
+        }
+      }
+      return out;
+    };
+    let selection: CanvasToolActiveContext["selection"];
+    if (raw.selection !== undefined) {
+      const nodeIds = sanitizeIds(raw.selection.nodeIds);
+      const edgeIds = sanitizeIds(raw.selection.edgeIds);
+      const strokeIds = sanitizeIds(raw.selection.strokeIds);
+      const summary =
+        typeof raw.selection.summary === "string"
+          ? raw.selection.summary
+              .replace(/[\u0000-\u001f\u007f]/g, " ")
+              .slice(0, 512)
+          : undefined;
+      if (
+        nodeIds.length > 0 ||
+        edgeIds.length > 0 ||
+        strokeIds.length > 0 ||
+        summary !== undefined
+      ) {
+        selection = {
+          nodeIds,
+          edgeIds,
+          strokeIds,
+          ...(summary !== undefined ? { summary } : {}),
+        };
+      }
+    }
+    if (sourceRefId === undefined || relativePath === undefined) {
+      return undefined;
+    }
+    return {
+      sourceRefId,
+      relativePath,
+      ...(selection !== undefined ? { selection } : {}),
+    };
+  };
 
   const runTargetedIncrementalReconcile = async (
     vault: ActiveVaultDescriptor,
@@ -2462,6 +2554,27 @@ export function createAgentSessionRunner(
       ...(options.extraTools ?? []),
       ...pluginToolDefinitions,
     ];
+    const builtInVaultBaseDir = resolveVaultBaseDir(vault);
+    const builtInCanvasContext = resolveBuiltInCanvasContext(
+      request.canvasContext,
+      vault,
+      builtInVaultBaseDir,
+    );
+    const builtInCanvasTools =
+      request.enableBuiltInTools === false
+        ? []
+        : buildCanvasAgentTools({
+            vault,
+            env,
+            store: options.store,
+            sessionCaps,
+            checkLatticeCapability,
+            ...(builtInCanvasContext !== undefined
+              ? { canvasContext: builtInCanvasContext }
+              : {}),
+            locale: request.locale ?? "en",
+            knownSecrets,
+          });
     const tools =
       request.enableBuiltInTools === false
         ? combinedExtraTools
@@ -2480,7 +2593,7 @@ export function createAgentSessionRunner(
             processSpawnExecutor: options.processSpawnExecutor,
             externalFetchExecutor: options.externalFetchExecutor,
             fetchFn: options.externalFetchFn ?? options.hostScopedFetch,
-            extraTools: combinedExtraTools,
+            extraTools: [...combinedExtraTools, ...builtInCanvasTools],
           });
 
     const resolvedActiveSkills: SkillDescriptor[] = [];

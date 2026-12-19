@@ -95,6 +95,26 @@ export interface AgentStartRunAcpConfig {
   readonly allowedEnvKeys?: readonly string[];
 }
 
+/** Explicit bounded canvas selection context supplied to Built-in Agent tools. */
+export interface AgentStartRunCanvasSelection {
+  readonly nodeIds?: readonly string[];
+  readonly edgeIds?: readonly string[];
+  readonly strokeIds?: readonly string[];
+  readonly summary?: string;
+}
+
+/** Explicit active-canvas/selection context supplied by the workbench UI. */
+export interface AgentStartRunCanvasContext {
+  /** Absolute canvas file path inside the active Vault, or SourceRef-relative path. */
+  readonly filePath?: string;
+  /** Optional declared SourceRef.id binding the active canvas. */
+  readonly sourceRefId?: string;
+  /** Optional safe SourceRef-relative `.kvcanvas` path. */
+  readonly relativePath?: string;
+  /** Bounded explicit selection summary (never inferred from DOM/host state). */
+  readonly selection?: AgentStartRunCanvasSelection;
+}
+
 /** Request payload accepted by `AgentSessionRunner.startRun`. */
 export interface AgentStartRunRequest {
   readonly vaultId?: string;
@@ -104,6 +124,7 @@ export interface AgentStartRunRequest {
   readonly runtimeKind?: InteractiveAgentKind;
   readonly provider?: AgentProviderConfig;
   readonly acp?: AgentStartRunAcpConfig;
+  readonly canvasContext?: AgentStartRunCanvasContext;
   readonly maxOutputTokens?: number;
   readonly temperature?: number;
   readonly allowDegradedFallback?: boolean;

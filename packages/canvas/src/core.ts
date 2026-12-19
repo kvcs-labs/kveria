@@ -26,3 +26,4 @@ export * from "./export-svg.ts";
 export * from "./export-png.ts";
 export * from "./export.ts";
 export * from "./builders.ts";
+export * from "./agent-tools.ts";

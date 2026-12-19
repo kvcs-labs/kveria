@@ -26,6 +26,8 @@ import type {
   PendingLinkUpdatePrompt,
   PendingSynthesisContext,
   PendingTrashConfirmation,
+  CanvasAgentContextUi,
+  CanvasAgentUndoEntryUi,
   CanvasExportSaveRequestUi,
   CanvasExportSaveResultUi,
   SaveGraphViewCanvasRequestUi,
@@ -95,7 +97,10 @@ import type {
   VisualBookmark,
 } from "@kveria/reader";
 import type { L1ExtractionBatchPlan } from "@kveria/retrieval";
-import type { CanvasDocument } from "@kveria/canvas/core";
+import type {
+  CanvasAgentSelectionSummary,
+  CanvasDocument,
+} from "@kveria/canvas/core";
 import type { OpenPtySessionInput, PtySessionRecord } from "@kveria/terminal";
 
 /** Four explicit steps of zero-config first-launch onboarding. */
@@ -222,6 +227,16 @@ export interface WorkbenchState {
   readonly activeNotePath: string | null;
   readonly noteBuffersByPath: Readonly<Record<string, NoteBufferEntry>>;
   readonly canvasDocumentsByPath: Readonly<Record<string, CanvasDocumentEntry>>;
+  readonly canvasSelectionByPath: Readonly<
+    Record<string, CanvasAgentSelectionSummary>
+  >;
+  readonly canvasAgentContext: CanvasAgentContextUi | null;
+  readonly canvasAgentUndoByPath: Readonly<
+    Record<string, readonly CanvasAgentUndoEntryUi[]>
+  >;
+  readonly canvasAgentHighlightByPath: Readonly<
+    Record<string, readonly string[]>
+  >;
   readonly noteDirty: boolean;
   readonly savingNote: boolean;
   readonly noteSaveNotice: string | null;
@@ -471,6 +486,19 @@ export interface WorkbenchState {
     options?: OpenCanvasFileOptions,
   ) => Promise<boolean>;
   setCanvasDocument: (filePath: string, document: CanvasDocument) => void;
+  setCanvasSelectionSummary: (
+    filePath: string,
+    selection: CanvasAgentSelectionSummary,
+  ) => void;
+  askAgentAboutCanvasSelection: (
+    filePath: string,
+    selection: CanvasAgentSelectionSummary,
+    options?: { readonly title?: string; readonly sourceRefId?: string },
+  ) => void;
+  setCanvasAgentContext: (context: CanvasAgentContextUi | null) => void;
+  clearCanvasAgentContext: () => void;
+  undoCanvasAgentChange: (filePath: string) => Promise<boolean>;
+  clearCanvasAgentHighlight: (filePath: string) => void;
   saveCanvasFile: (
     filePath?: string | null,
     document?: CanvasDocument,
@@ -975,6 +1003,12 @@ export type WorkbenchActionKey =
   | "createNewCanvas"
   | "openCanvasFile"
   | "setCanvasDocument"
+  | "setCanvasSelectionSummary"
+  | "askAgentAboutCanvasSelection"
+  | "setCanvasAgentContext"
+  | "clearCanvasAgentContext"
+  | "undoCanvasAgentChange"
+  | "clearCanvasAgentHighlight"
   | "saveCanvasFile"
   | "reloadCanvasFile"
   | "resolveCanvasConflictReloadFromDisk"

@@ -573,6 +573,9 @@ export function createAgentRuntimeSlice(
               ...(event.approval.argumentsPreview !== undefined
                 ? { argumentsPreview: event.approval.argumentsPreview }
                 : {}),
+              ...(event.approval.preview !== undefined
+                ? { preview: event.approval.preview }
+                : {}),
               status: "pending",
             };
             nextMsg = {
@@ -1347,6 +1350,23 @@ export function createAgentRuntimeSlice(
             ? activePreset.id.slice("external-acp-".length)
             : activePreset.id);
         try {
+          const canvasContext =
+            state.canvasAgentContext !== null
+              ? {
+                  filePath: state.canvasAgentContext.filePath,
+                  ...(state.canvasAgentContext.sourceRefId !== undefined
+                    ? {
+                        sourceRefId: state.canvasAgentContext.sourceRefId,
+                      }
+                    : {}),
+                  selection: {
+                    nodeIds: state.canvasAgentContext.selection.nodeIds,
+                    edgeIds: state.canvasAgentContext.selection.edgeIds,
+                    strokeIds: state.canvasAgentContext.selection.strokeIds,
+                    summary: state.canvasAgentContext.selection.summary,
+                  },
+                }
+              : undefined;
           const started = await bridge.startAgentRun({
             ...(state.activeVault !== null
               ? { vaultId: state.activeVault.id }
@@ -1359,6 +1379,7 @@ export function createAgentRuntimeSlice(
               ? { provider: providerConfig }
               : {}),
             ...(isAcpRuntime ? { acp: { adapterId: acpAdapterId } } : {}),
+            ...(canvasContext !== undefined ? { canvasContext } : {}),
             stream: true,
             locale: state.locale,
             ...(currentSession.activeSkills.length > 0

@@ -44,7 +44,9 @@ import {
   createCanvasEdge,
   createCanvasLocalId,
   createCanvasNode,
+  buildCanvasSelectionSummary,
   getDefaultCanvasNodeRegistry,
+  type CanvasAgentSelectionSummary,
   type CanvasCommand,
   type CanvasNodeRegistry,
 } from "./core.ts";
@@ -201,6 +203,20 @@ export interface CanvasPanelProps {
   readonly onImportCanvas?: (
     request: CanvasPanelImportRequest,
   ) => Promise<CanvasPanelImportResponse>;
+  /** Node IDs recently changed by an approved Agent write (visual highlight). */
+  readonly highlightedNodeIds?: readonly string[];
+  /** Whether an external Agent-originated change can be undone via the toolbar Undo action. */
+  readonly agentUndoAvailable?: boolean;
+  /** Localized label/tooltip for the external Agent undo action. */
+  readonly agentUndoLabel?: string;
+  /** Undo callback for the most recent Agent-originated canvas change. */
+  readonly onUndoAgentChange?: () => void | Promise<void>;
+  /** Emits a bounded explicit selection summary for Agent context chips. */
+  readonly onSelectionChange?: (selection: CanvasAgentSelectionSummary) => void;
+  /** Invoked by "Ask Agent about selection" with the bounded selection summary. */
+  readonly onAskAgentAboutSelection?: (
+    selection: CanvasAgentSelectionSummary,
+  ) => void;
 }
 
 type FlowNode = Node<CanvasFlowNodeData>;
@@ -390,6 +406,7 @@ interface FlowNodeBuildContext {
   readonly zoom: number;
   readonly lodThreshold: number;
   readonly iframeNodeIds: ReadonlySet<string>;
+  readonly highlightedIds: ReadonlySet<string>;
 }
 
 function buildFlowNodes(
@@ -439,6 +456,9 @@ function buildFlowNodes(
       data,
       style: { width: node.size.width, height: node.size.height },
       selected: selectedIds.has(node.id),
+      ...(context.highlightedIds.has(node.id)
+        ? { className: "kveria-canvas-agent-highlighted" }
+        : {}),
       ...(node.zIndex !== undefined ? { zIndex: node.zIndex } : {}),
       hidden,
       draggable: !effectivelyReadOnly,
@@ -545,6 +565,12 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     onExportDialogOpenChange,
     onExportCanvas,
     onImportCanvas,
+    highlightedNodeIds,
+    agentUndoAvailable = false,
+    agentUndoLabel,
+    onUndoAgentChange,
+    onSelectionChange,
+    onAskAgentAboutSelection,
   } = props;
   const registry = nodeRegistry ?? getDefaultCanvasNodeRegistry();
 
@@ -600,6 +626,16 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
   onChangeRef.current = onChange;
   const onOpenResourceRef = useRef(onOpenResource);
   onOpenResourceRef.current = onOpenResource;
+  const onSelectionChangeRef = useRef(onSelectionChange);
+  onSelectionChangeRef.current = onSelectionChange;
+  const onAskAgentRef = useRef(onAskAgentAboutSelection);
+  onAskAgentRef.current = onAskAgentAboutSelection;
+  const onUndoAgentChangeRef = useRef(onUndoAgentChange);
+  onUndoAgentChangeRef.current = onUndoAgentChange;
+  const highlightedIds = useMemo(
+    () => new Set(highlightedNodeIds ?? []),
+    [highlightedNodeIds],
+  );
   const hostRef = useRef<CanvasSceneHost | null>(null);
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
@@ -763,6 +799,20 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
   );
   const selectedNodeCount = selectedNodeIds.size;
   const selectedEdgeCount = selectedEdgeIds.size;
+  const selectedStrokeIdKey = selectedStrokeIds.join("|");
+  const selectionSummary = useMemo(
+    () =>
+      buildCanvasSelectionSummary(document, {
+        nodeIds: [...selectedNodeIds],
+        edgeIds: [...selectedEdgeIds],
+        strokeIds: selectedStrokeIds,
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [document, selectedNodeIds, selectedEdgeIds, selectedStrokeIdKey],
+  );
+  useEffect(() => {
+    onSelectionChangeRef.current?.(selectionSummary);
+  }, [selectionSummary]);
 
   const updateNodeData = useCallback(
     (nodeId: string, patch: Record<string, unknown>): void => {
@@ -857,6 +907,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     zoom,
     lodThreshold,
     iframeNodeIds: sandboxIframeIds,
+    highlightedIds,
   });
 
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState<FlowNode>(
@@ -920,6 +971,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     resolveMediaUrl,
     lodThreshold,
     sandboxIframeIds,
+    highlightedIds,
     runtime,
     setRfNodes,
     setRfEdges,
@@ -1021,8 +1073,22 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     const next = runtime.undo();
     if (next !== null) {
       announce("Undo");
+      return;
     }
-  }, [announce, readOnly, runtime]);
+    if (agentUndoAvailable) {
+      void onUndoAgentChangeRef.current?.();
+      announce(agentUndoLabel ?? "Undo");
+    }
+  }, [agentUndoAvailable, agentUndoLabel, announce, readOnly, runtime]);
+
+  const handleAskAgent = useCallback((): void => {
+    const summary = buildCanvasSelectionSummary(runtime.getDocument(), {
+      nodeIds: [...selectedNodeIdsRef.current],
+      edgeIds: [...selectedEdgeIdsRef.current],
+      strokeIds: runtime.getSelectedStrokeIds(),
+    });
+    onAskAgentRef.current?.(summary);
+  }, [runtime]);
 
   const handleRedo = useCallback((): void => {
     if (readOnly) {
@@ -2864,8 +2930,12 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
             type="button"
             data-testid="kveria-canvas-undo"
             aria-label={t.canvasActionUndo}
-            title={t.canvasActionUndo}
-            disabled={readOnly || !runtime.canUndo()}
+            title={
+              agentUndoAvailable && !runtime.canUndo()
+                ? (agentUndoLabel ?? t.canvasActionUndo)
+                : t.canvasActionUndo
+            }
+            disabled={readOnly || (!runtime.canUndo() && !agentUndoAvailable)}
             onClick={handleUndo}
             className="kveria-btn px-2 py-0.5 text-[11px]"
           >
@@ -2970,6 +3040,14 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
             className="kveria-btn px-2 py-0.5 text-[11px]"
           >
             {t.canvasActionGroupSelection}
+          </button>
+          <button
+            type="button"
+            data-testid="kveria-canvas-ask-agent-selection"
+            onClick={handleAskAgent}
+            className="kveria-btn px-2 py-0.5 text-[11px]"
+          >
+            {t.canvasActionAskAgent}
           </button>
           <button
             type="button"

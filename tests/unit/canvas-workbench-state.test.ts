@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
+  buildCanvasSelectionSummary,
   createCanvasNode,
   createEmptyCanvasDocument,
   parseCanvasDocument,
@@ -440,5 +441,91 @@ describe("Canvas workbench state persistence", () => {
     });
     expect(unavailable.ok).toBe(false);
     expect(unavailable.code).toBe("EXPORT_UNAVAILABLE");
+  });
+
+  test("tracks explicit canvas selection context, Ask Agent handoff, highlights, and undoes an Agent external change", async () => {
+    const files = new Map<string, MockCanvasFile>();
+    const { store } = makeStoreWithBridge(files);
+    await store.getState().createNewCanvas("Agent Board", undefined, undefined);
+    const filePath = "/vault/Agent Board.kvcanvas";
+    const initialDoc =
+      store.getState().canvasDocumentsByPath[filePath]!.document;
+    const selection = buildCanvasSelectionSummary(initialDoc, {
+      nodeIds: [],
+      edgeIds: [],
+    });
+    store.getState().setCanvasSelectionSummary(filePath, selection);
+    expect(store.getState().canvasSelectionByPath[filePath]?.summary).toBe(
+      selection.summary,
+    );
+
+    store.getState().askAgentAboutCanvasSelection(filePath, selection, {
+      title: "Agent Board",
+      sourceRefId: "primary-notes",
+    });
+    const context = store.getState().canvasAgentContext;
+    expect(context?.filePath).toBe(filePath);
+    expect(context?.title).toBe("Agent Board");
+    expect(context?.sourceRefId).toBe("primary-notes");
+    expect(context?.selection).toEqual(selection);
+    expect(store.getState().activeTabId).toBe("agents");
+    expect(
+      findLeafByPanelKind(store.getState().workspaceLayout.root, "agents"),
+    ).not.toBeNull();
+
+    // Simulate an Agent-originated external mutation while a session is active.
+    const sessionId = store.getState().activeAgentSessionId;
+    const sessionState = store.getState().agentSessionStatesById[sessionId]!;
+    store.setState({
+      agentSessionStatesById: {
+        ...store.getState().agentSessionStatesById,
+        [sessionId]: { ...sessionState, status: "running" },
+      },
+    });
+    const agentDoc = makeDoc("Agent wrote this");
+    files.set(filePath, {
+      content: serializeCanvasDocument(agentDoc),
+      sourceRefId: "primary-notes",
+    });
+    const event = {
+      vaultId: "quickstart-vault",
+      events: [
+        {
+          action: "modified",
+          sourceRefId: "primary-notes",
+          canonicalPath: filePath,
+          relativePath: "Agent Board.kvcanvas",
+          timestampMs: Date.now(),
+          osFileId: null,
+        },
+      ],
+      affectedSourceRefIds: ["primary-notes"],
+      timestamp: new Date().toISOString(),
+    } as unknown as VaultExternalChangeEventUi;
+    await store.getState().handleVaultExternalChange(event);
+    expect(
+      store.getState().canvasDocumentsByPath[filePath]?.document.nodes[0]?.data
+        .text,
+    ).toBe("Agent wrote this");
+    expect(
+      store.getState().canvasAgentUndoByPath[filePath]?.[0]?.label,
+    ).toContain("Undo Agent canvas change");
+    expect(store.getState().canvasAgentHighlightByPath[filePath]).toContain(
+      "note-1",
+    );
+
+    const undone = await store.getState().undoCanvasAgentChange(filePath);
+    expect(undone).toBe(true);
+    expect(files.get(filePath)?.content).not.toContain("Agent wrote this");
+    expect(
+      parseCanvasDocument(files.get(filePath)!.content).document?.nodes,
+    ).toEqual([]);
+    expect(store.getState().canvasAgentUndoByPath[filePath]).toBeUndefined();
+    expect(
+      store.getState().canvasAgentHighlightByPath[filePath],
+    ).toBeUndefined();
+
+    store.getState().clearCanvasAgentContext();
+    expect(store.getState().canvasAgentContext).toBeNull();
   });
 });
