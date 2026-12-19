@@ -107,13 +107,28 @@ await bundleEntry(
   `${ROOT}/packages/workflow/src/core.ts`,
   `${ROOT}/packages/workflow/dist`,
   "browser",
-  [],
+  ["@kveria/core"],
 );
 await bundleEntry(
   `${ROOT}/packages/workflow/src/index.ts`,
   `${ROOT}/packages/workflow/dist`,
   "bun",
   ["@kveria/core", "@kveria/storage", "bun:sqlite", "node:sqlite"],
+);
+await bundleEntry(
+  `${ROOT}/packages/workflow/src/ui/index.ts`,
+  `${ROOT}/packages/workflow/dist/ui`,
+  "browser",
+  [
+    "react",
+    "react-dom",
+    "@xyflow/react",
+    "@kveria/core",
+    "@kveria/canvas/core",
+    "@kveria/canvas",
+  ],
+  "esm",
+  "index.js",
 );
 await bundleEntry(
   `${ROOT}/packages/vault-graph/src/index.ts`,
@@ -147,6 +162,8 @@ await bundleEntry(
     "@kveria/storage",
     "@kveria/terminal",
     "@kveria/vault-graph",
+    "@kveria/workflow",
+    "@kveria/workflow/core",
   ],
 );
 await bundleEntry(

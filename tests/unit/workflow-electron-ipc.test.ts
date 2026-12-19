@@ -701,6 +701,66 @@ describe("Workflow Vault persistence & Electron IPC", () => {
     }
   });
 
+  test("lists workflow runs over IPC with optional workflow filter and bounded limits", async () => {
+    const tempDir = makeTempDir();
+    const env = makeIsolatedEnv(tempDir);
+    const host = createKveriaMainHost({
+      env,
+      watcherOptions: { enabled: false },
+    });
+    try {
+      const pair = createInMemoryIpcPair();
+      registerIpcHandlers(pair.ipcMain, host);
+      const api = createKveriaPreloadApi(pair.ipcRenderer);
+      const doc = rawDoc(
+        [
+          node("start", "core.start", { value: "list" }),
+          node("end", "core.end"),
+        ],
+        [edge("e1", "start", "end")],
+        { id: "ipc-list-flow", name: "IPC List Flow" },
+      );
+      const first = await api.runWorkflow({ document: doc });
+      await waitForRunStatus(
+        api,
+        first.runId,
+        (status) => status === "completed",
+      );
+      const second = await api.runWorkflow({ document: doc });
+      await waitForRunStatus(
+        api,
+        second.runId,
+        (status) => status === "completed",
+      );
+      const listed = await api.listWorkflowRuns({
+        workflowId: "ipc-list-flow",
+        limit: 10,
+      });
+      expect(listed.runs.map((run) => run.runId)).toContain(first.runId);
+      expect(listed.runs.map((run) => run.runId)).toContain(second.runId);
+      const limited = await api.listWorkflowRuns({ limit: 1 });
+      expect(limited.runs).toHaveLength(1);
+      const otherWorkflow = await api.listWorkflowRuns({
+        workflowId: "different-flow",
+      });
+      expect(otherWorkflow.runs).toHaveLength(0);
+      await expectProtocolError(
+        api.listWorkflowRuns({ limit: 0 }),
+        "INVALID_PAYLOAD",
+      );
+      await expectProtocolError(
+        api.listWorkflowRuns({ limit: 9999 }),
+        "INVALID_PAYLOAD",
+      );
+      await expectProtocolError(
+        api.listWorkflowRuns({ workflowId: "../bad" }),
+        "INVALID_IDENTIFIER",
+      );
+    } finally {
+      host.dispose();
+    }
+  });
+
   test("supports injected runtime lifecycle and failed-node resume over IPC", async () => {
     const tempDir = makeTempDir();
     const env = makeIsolatedEnv(tempDir);

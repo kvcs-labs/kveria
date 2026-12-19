@@ -492,6 +492,22 @@ export function createProfileWorkspaceSlice(
         });
         return;
       }
+      if (node.kind === "workflow") {
+        const workflowTab: PanelTabItem = {
+          key: `workflow:${node.path}`,
+          kind: "workflow",
+          title: node.name,
+          notePath: node.path,
+          closable: true,
+        };
+        set({ activeExplorerNodeId: nodeId });
+        get().dockTabIntoWorkspaceLeaf(targetLeafId, workflowTab, zone);
+        void get().openWorkflowFile(node.path, {
+          sourceRefId: node.sourceRefId,
+          readOnly: node.access === "read-only",
+        });
+        return;
+      }
       if (node.kind === "media") {
         const anchorId =
           node.readerAnchorId ?? state.readerAnchors[0]?.id ?? null;
@@ -590,7 +606,9 @@ export function createProfileWorkspaceSlice(
           ? "reader"
           : node.kind === "canvas"
             ? "canvas"
-            : "notes";
+            : node.kind === "workflow"
+              ? "workflow"
+              : "notes";
       const bridge = getBridge();
       let windowId: string | undefined;
       let nativeWindowed = false;
@@ -616,7 +634,9 @@ export function createProfileWorkspaceSlice(
             ? `explorer:${node.path}`
             : kind === "canvas"
               ? `canvas:${node.path}`
-              : `note:${node.path}`,
+              : kind === "workflow"
+                ? `workflow:${node.path}`
+                : `note:${node.path}`,
         kind,
         title: node.name,
         notePath: node.path,

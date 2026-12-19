@@ -1,5 +1,11 @@
 import { WorkflowError } from "./errors.ts";
 import type {
+  WorkflowJsonValue,
+  WorkflowNodeCategory,
+  WorkflowNodeConfigField,
+  WorkflowNodeConfigFieldKind,
+  WorkflowNodeConfigOption,
+  WorkflowNodeConfigSchema,
   WorkflowNodeTypeRegistration,
   WorkflowNodeTypeRegistry,
   WorkflowPortDefinition,
@@ -99,6 +105,258 @@ function normalizePortDefinition(
   };
 }
 
+const CONFIG_FIELD_KINDS: ReadonlySet<WorkflowNodeConfigFieldKind> =
+  new Set<WorkflowNodeConfigFieldKind>([
+    "string",
+    "text",
+    "number",
+    "integer",
+    "boolean",
+    "select",
+    "json",
+    "variable",
+  ]);
+const NODE_CATEGORIES: ReadonlySet<WorkflowNodeCategory> =
+  new Set<WorkflowNodeCategory>([
+    "control",
+    "ai",
+    "data",
+    "vault",
+    "canvas",
+    "integration",
+    "export",
+    "test",
+    "custom",
+  ]);
+const MAX_CONFIG_FIELDS = 64;
+const SAFE_LABEL_RE = /^[^\u0000-\u001f\u007f]{1,256}$/;
+
+function normalizeConfigOption(
+  raw: unknown,
+  path: string,
+): WorkflowNodeConfigOption {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new WorkflowError("INVALID_REGISTRY", `${path}: must be an object.`);
+  }
+  const record = raw as Record<string, unknown>;
+  if (
+    typeof record.value !== "string" ||
+    record.value.length === 0 ||
+    record.value.length > 256 ||
+    /[\u0000-\u001f\u007f]/.test(record.value)
+  ) {
+    throw new WorkflowError(
+      "INVALID_REGISTRY",
+      `${path}.value: must be a bounded control-free string.`,
+    );
+  }
+  if (typeof record.label !== "string" || !SAFE_LABEL_RE.test(record.label)) {
+    throw new WorkflowError(
+      "INVALID_REGISTRY",
+      `${path}.label: must be a bounded control-free string.`,
+    );
+  }
+  let labelZhCn: string | undefined;
+  if (record.labelZhCn !== undefined) {
+    if (
+      typeof record.labelZhCn !== "string" ||
+      !SAFE_LABEL_RE.test(record.labelZhCn)
+    ) {
+      throw new WorkflowError(
+        "INVALID_REGISTRY",
+        `${path}.labelZhCn: must be a bounded control-free string.`,
+      );
+    }
+    labelZhCn = record.labelZhCn;
+  }
+  return {
+    value: record.value,
+    label: record.label,
+    ...(labelZhCn !== undefined ? { labelZhCn } : {}),
+  };
+}
+
+function normalizeConfigField(
+  raw: unknown,
+  path: string,
+): WorkflowNodeConfigField {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new WorkflowError("INVALID_REGISTRY", `${path}: must be an object.`);
+  }
+  const record = raw as Record<string, unknown>;
+  if (typeof record.key !== "string" || !SAFE_ID_RE.test(record.key)) {
+    throw new WorkflowError(
+      "INVALID_REGISTRY",
+      `${path}.key: must be a valid field identifier.`,
+    );
+  }
+  if (
+    typeof record.kind !== "string" ||
+    !CONFIG_FIELD_KINDS.has(record.kind as WorkflowNodeConfigFieldKind)
+  ) {
+    throw new WorkflowError(
+      "INVALID_REGISTRY",
+      `${path}.kind: must be a supported config field kind.`,
+    );
+  }
+  if (typeof record.label !== "string" || !SAFE_LABEL_RE.test(record.label)) {
+    throw new WorkflowError(
+      "INVALID_REGISTRY",
+      `${path}.label: must be a bounded control-free string.`,
+    );
+  }
+  let labelZhCn: string | undefined;
+  if (record.labelZhCn !== undefined) {
+    if (
+      typeof record.labelZhCn !== "string" ||
+      !SAFE_LABEL_RE.test(record.labelZhCn)
+    ) {
+      throw new WorkflowError(
+        "INVALID_REGISTRY",
+        `${path}.labelZhCn: must be a bounded control-free string.`,
+      );
+    }
+    labelZhCn = record.labelZhCn;
+  }
+  let description: string | undefined;
+  if (record.description !== undefined) {
+    if (
+      typeof record.description !== "string" ||
+      record.description.length > 1024 ||
+      /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f]/.test(record.description)
+    ) {
+      throw new WorkflowError(
+        "INVALID_REGISTRY",
+        `${path}.description: must be a bounded control-free string.`,
+      );
+    }
+    description = record.description;
+  }
+  let descriptionZhCn: string | undefined;
+  if (record.descriptionZhCn !== undefined) {
+    if (
+      typeof record.descriptionZhCn !== "string" ||
+      record.descriptionZhCn.length > 1024 ||
+      /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f]/.test(
+        record.descriptionZhCn,
+      )
+    ) {
+      throw new WorkflowError(
+        "INVALID_REGISTRY",
+        `${path}.descriptionZhCn: must be a bounded control-free string.`,
+      );
+    }
+    descriptionZhCn = record.descriptionZhCn;
+  }
+  if (record.required !== undefined && typeof record.required !== "boolean") {
+    throw new WorkflowError(
+      "INVALID_REGISTRY",
+      `${path}.required: must be a boolean.`,
+    );
+  }
+  const options: WorkflowNodeConfigOption[] = [];
+  if (record.options !== undefined) {
+    if (!Array.isArray(record.options) || record.options.length > 128) {
+      throw new WorkflowError(
+        "INVALID_REGISTRY",
+        `${path}.options: must be an array of at most 128 options.`,
+      );
+    }
+    for (let index = 0; index < record.options.length; index += 1) {
+      options.push(
+        normalizeConfigOption(
+          record.options[index],
+          `${path}.options[${index}]`,
+        ),
+      );
+    }
+  }
+  const readOptionalNumber = (
+    field: "min" | "max" | "step",
+  ): number | undefined => {
+    const value = record[field];
+    if (value === undefined) {
+      return undefined;
+    }
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      throw new WorkflowError(
+        "INVALID_REGISTRY",
+        `${path}.${field}: must be a finite number.`,
+      );
+    }
+    return value;
+  };
+  let placeholder: string | undefined;
+  if (record.placeholder !== undefined) {
+    if (
+      typeof record.placeholder !== "string" ||
+      record.placeholder.length > 256
+    ) {
+      throw new WorkflowError(
+        "INVALID_REGISTRY",
+        `${path}.placeholder: must be a bounded string.`,
+      );
+    }
+    placeholder = record.placeholder;
+  }
+  const min = readOptionalNumber("min");
+  const max = readOptionalNumber("max");
+  const step = readOptionalNumber("step");
+  return {
+    key: record.key,
+    kind: record.kind as WorkflowNodeConfigFieldKind,
+    label: record.label,
+    ...(labelZhCn !== undefined ? { labelZhCn } : {}),
+    ...(description !== undefined ? { description } : {}),
+    ...(descriptionZhCn !== undefined ? { descriptionZhCn } : {}),
+    ...(record.required === true ? { required: true } : {}),
+    ...(record.defaultValue !== undefined
+      ? { defaultValue: record.defaultValue as WorkflowJsonValue }
+      : {}),
+    ...(options.length > 0 ? { options } : {}),
+    ...(min !== undefined ? { min } : {}),
+    ...(max !== undefined ? { max } : {}),
+    ...(step !== undefined ? { step } : {}),
+    ...(placeholder !== undefined ? { placeholder } : {}),
+  };
+}
+
+function normalizeConfigSchema(
+  raw: unknown,
+  path: string,
+): WorkflowNodeConfigSchema {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new WorkflowError("INVALID_REGISTRY", `${path}: must be an object.`);
+  }
+  const record = raw as Record<string, unknown>;
+  if (
+    !Array.isArray(record.fields) ||
+    record.fields.length > MAX_CONFIG_FIELDS
+  ) {
+    throw new WorkflowError(
+      "INVALID_REGISTRY",
+      `${path}.fields: must be an array of at most ${MAX_CONFIG_FIELDS} fields.`,
+    );
+  }
+  const fields: WorkflowNodeConfigField[] = [];
+  const keys = new Set<string>();
+  for (let index = 0; index < record.fields.length; index += 1) {
+    const field = normalizeConfigField(
+      record.fields[index],
+      `${path}.fields[${index}]`,
+    );
+    if (keys.has(field.key)) {
+      throw new WorkflowError(
+        "INVALID_REGISTRY",
+        `${path}.fields: duplicate field key "${field.key}".`,
+      );
+    }
+    keys.add(field.key);
+    fields.push(field);
+  }
+  return { fields };
+}
+
 /**
  * Creates a strict immutable versioned node type registry from registrations.
  *
@@ -192,6 +450,38 @@ export function createWorkflowNodeTypeRegistry(
         `Duplicate workflow node type registration "${key}".`,
       );
     }
+    let category: WorkflowNodeCategory | undefined;
+    if (raw.category !== undefined) {
+      if (
+        typeof raw.category !== "string" ||
+        !NODE_CATEGORIES.has(raw.category as WorkflowNodeCategory)
+      ) {
+        throw new WorkflowError(
+          "INVALID_REGISTRY",
+          `${path}.category: must be a supported node category.`,
+        );
+      }
+      category = raw.category as WorkflowNodeCategory;
+    }
+    let icon: string | undefined;
+    if (raw.icon !== undefined) {
+      if (
+        typeof raw.icon !== "string" ||
+        raw.icon.length === 0 ||
+        raw.icon.length > 64 ||
+        !SAFE_TOKEN_RE.test(raw.icon)
+      ) {
+        throw new WorkflowError(
+          "INVALID_REGISTRY",
+          `${path}.icon: must be a safe icon token.`,
+        );
+      }
+      icon = raw.icon;
+    }
+    const configSchema =
+      raw.configSchema !== undefined
+        ? normalizeConfigSchema(raw.configSchema, `${path}.configSchema`)
+        : undefined;
     const normalizedRegistration: WorkflowNodeTypeRegistration = {
       type: raw.type,
       typeVersion: raw.typeVersion,
@@ -201,6 +491,9 @@ export function createWorkflowNodeTypeRegistry(
       ...(raw.description !== undefined
         ? { description: raw.description }
         : {}),
+      ...(category !== undefined ? { category } : {}),
+      ...(icon !== undefined ? { icon } : {}),
+      ...(configSchema !== undefined ? { configSchema } : {}),
       cacheable: raw.cacheable === true,
       sideEffectful: raw.sideEffectful === true,
       isLoop: raw.isLoop === true,

@@ -162,6 +162,8 @@ import type {
   WorkflowCreateResult,
   WorkflowGetRunRequest,
   WorkflowGetRunResult,
+  WorkflowListRunsRequest,
+  WorkflowListRunsResult,
   WorkflowPauseRunRequest,
   WorkflowPauseRunResult,
   WorkflowResumeRunRequest,
@@ -391,6 +393,9 @@ export interface KveriaPreloadApi {
     request: WorkflowResumeRunRequest,
   ): Promise<WorkflowResumeRunResult>;
   getWorkflowRun(request: WorkflowGetRunRequest): Promise<WorkflowGetRunResult>;
+  listWorkflowRuns(
+    request?: WorkflowListRunsRequest,
+  ): Promise<WorkflowListRunsResult>;
   onWorkflowEvent(listener: (event: WorkflowRuntimeEvent) => void): () => void;
   onPtyData(listener: (event: PtyDataEvent) => void): () => void;
   onPtyExit(listener: (event: PtyExitEvent) => void): () => void;
@@ -833,6 +838,11 @@ export function createKveriaPreloadApi(
       ),
     getWorkflowRun: (request) =>
       invokeChannel<WorkflowGetRunResult>(IPC_CHANNELS.workflowGetRun, request),
+    listWorkflowRuns: (request) =>
+      invokeChannel<WorkflowListRunsResult>(
+        IPC_CHANNELS.workflowListRuns,
+        request,
+      ),
     onWorkflowEvent: (listener) =>
       subscribeChannel<WorkflowRuntimeEvent>(
         IPC_EVENT_CHANNELS.workflowEvent,

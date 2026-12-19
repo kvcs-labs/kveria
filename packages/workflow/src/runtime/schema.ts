@@ -1,7 +1,7 @@
 import type { VaultMigration } from "@kveria/storage";
 
 /** Current SQLite schema version for `$KVERIA_STATE_PATH/workflows/workflows.sqlite`. */
-export const WORKFLOW_DB_SCHEMA_VERSION = 1;
+export const WORKFLOW_DB_SCHEMA_VERSION = 2;
 
 /** Forward-only SQLite schema migrations for durable workflow runtime state. */
 export const WORKFLOW_DB_MIGRATIONS: readonly VaultMigration[] = [
@@ -119,6 +119,13 @@ export const WORKFLOW_DB_MIGRATIONS: readonly VaultMigration[] = [
       );`,
       `CREATE INDEX IF NOT EXISTS idx_workflow_artifact_refs_sha
         ON workflow_artifact_refs(artifact_sha256);`,
+    ],
+  },
+  {
+    version: 2,
+    name: "workflow_node_traces_input_preview",
+    upSql: [
+      `ALTER TABLE workflow_node_traces ADD COLUMN input_preview TEXT NOT NULL DEFAULT '';`,
     ],
   },
 ];

@@ -101,6 +101,14 @@ import type {
   CanvasAgentSelectionSummary,
   CanvasDocument,
 } from "@kveria/canvas/core";
+import type {
+  WorkflowCommand,
+  WorkflowDocument,
+  WorkflowDslCompileResult,
+  WorkflowJsonValue,
+  WorkflowRunRecord,
+  WorkflowRuntimeEvent,
+} from "@kveria/workflow/core";
 import type { OpenPtySessionInput, PtySessionRecord } from "@kveria/terminal";
 
 /** Four explicit steps of zero-config first-launch onboarding. */
@@ -180,6 +188,52 @@ export interface OpenCanvasFileOptions {
   readonly readOnly?: boolean;
 }
 
+/** Conflict metadata for a `.kvflow` document backed by a Vault file. */
+export interface WorkflowDocumentConflictUi {
+  readonly detectedAt: string;
+  readonly source: "external-change" | "save-conflict";
+  readonly diskExists: boolean;
+  readonly diskSha256: string | null;
+  readonly diskText?: string | null;
+}
+
+/** Per-path persisted/working `.kvflow` document state. */
+export interface WorkflowDocumentEntry {
+  readonly document: WorkflowDocument;
+  readonly dirty: boolean;
+  readonly saving: boolean;
+  readonly readOnly: boolean;
+  readonly status: "loading" | "ready" | "error" | "unsupported";
+  readonly error: string | null;
+  readonly lastSavedSnapshot?: string;
+  readonly lastSavedSha256?: string;
+  readonly conflict?: WorkflowDocumentConflictUi;
+  readonly deletedOnDisk?: boolean;
+  readonly sourceRefId?: string;
+  readonly bufferId?: string;
+}
+
+/** Undo/redo availability summary for a workflow document path. */
+export interface WorkflowHistoryStatusUi {
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
+  readonly undoLabel: string | null;
+  readonly redoLabel: string | null;
+}
+
+/** Options accepted when creating a new `.kvflow` document in the active Vault. */
+export interface CreateWorkflowDocumentUiOptions {
+  readonly content?: string;
+  readonly title?: string;
+}
+
+/** Options accepted when opening a `.kvflow` file. */
+export interface OpenWorkflowFileOptions {
+  readonly reload?: boolean;
+  readonly sourceRefId?: string;
+  readonly readOnly?: boolean;
+}
+
 /** Per-path queue entry coordinating serialized note saves. */
 export interface NoteSaveQueueEntry {
   running: Promise<boolean> | null;
@@ -235,6 +289,23 @@ export interface WorkbenchState {
     Record<string, readonly CanvasAgentUndoEntryUi[]>
   >;
   readonly canvasAgentHighlightByPath: Readonly<
+    Record<string, readonly string[]>
+  >;
+  readonly workflowDocumentsByPath: Readonly<
+    Record<string, WorkflowDocumentEntry>
+  >;
+  readonly workflowHistoryByPath: Readonly<
+    Record<string, WorkflowHistoryStatusUi>
+  >;
+  readonly workflowRunsByPath: Readonly<
+    Record<string, readonly WorkflowRunRecord[]>
+  >;
+  readonly workflowActiveRunIdByPath: Readonly<Record<string, string | null>>;
+  readonly workflowRunEventsById: Readonly<
+    Record<string, readonly WorkflowRuntimeEvent[]>
+  >;
+  readonly workflowActionErrorByPath: Readonly<Record<string, string | null>>;
+  readonly workflowPendingInvalidationByPath: Readonly<
     Record<string, readonly string[]>
   >;
   readonly noteDirty: boolean;
@@ -524,6 +595,80 @@ export interface WorkbenchState {
   setGraphSaveDialogOpen: (open: boolean) => void;
   setCanvasExportDialogOpen: (open: boolean) => void;
   handleCanvasExternalChange: (
+    event: VaultExternalChangeEventUi,
+  ) => Promise<void>;
+  createNewWorkflow: (
+    fileName?: string,
+    parentDir?: string,
+    sourceRefId?: string,
+    options?: CreateWorkflowDocumentUiOptions,
+  ) => Promise<boolean>;
+  createWorkflowFromTemplate: (
+    templateId: string,
+    fileName?: string,
+    parentDir?: string,
+  ) => Promise<boolean>;
+  openWorkflowFile: (
+    filePath: string,
+    options?: OpenWorkflowFileOptions,
+  ) => Promise<boolean>;
+  setWorkflowDocument: (
+    filePath: string,
+    document: WorkflowDocument,
+    options?: { readonly resetHistory?: boolean },
+  ) => void;
+  applyWorkflowCommand: (
+    filePath: string,
+    command: WorkflowCommand,
+    label?: string,
+  ) => boolean;
+  undoWorkflowCommand: (filePath: string) => boolean;
+  redoWorkflowCommand: (filePath: string) => boolean;
+  applyWorkflowDsl: (
+    filePath: string,
+    source: string,
+  ) => WorkflowDslCompileResult;
+  saveWorkflowFile: (
+    filePath?: string | null,
+    document?: WorkflowDocument,
+  ) => Promise<boolean>;
+  reloadWorkflowFile: (filePath: string) => Promise<boolean>;
+  resolveWorkflowConflictReloadFromDisk: (filePath: string) => Promise<boolean>;
+  resolveWorkflowConflictOverwriteDisk: (filePath: string) => Promise<boolean>;
+  resolveWorkflowConflictSaveAsCopy: (filePath: string) => Promise<boolean>;
+  saveDeletedWorkflowBackToDisk: (filePath: string) => Promise<boolean>;
+  dismissWorkflowConflict: (filePath: string) => void;
+  openWorkflowPanel: (options?: {
+    readonly filePath?: string | null;
+  }) => Promise<void>;
+  refreshWorkflowRuns: (filePath: string) => Promise<boolean>;
+  startWorkflowRun: (
+    filePath: string,
+    inputs?: Readonly<Record<string, WorkflowJsonValue>>,
+  ) => Promise<string | null>;
+  cancelWorkflowRun: (runId: string) => Promise<boolean>;
+  pauseWorkflowRun: (runId: string) => Promise<boolean>;
+  resumeWorkflowRun: (
+    runId: string,
+    options?: {
+      readonly fromFailedNode?: boolean;
+      readonly invalidateNodeIds?: readonly string[];
+      readonly document?: WorkflowDocument;
+    },
+  ) => Promise<boolean>;
+  retryWorkflowNode: (
+    filePath: string,
+    runId: string,
+    nodeId: string,
+  ) => Promise<boolean>;
+  runWorkflowFromHere: (
+    filePath: string,
+    nodeId: string,
+  ) => Promise<string | null>;
+  clearWorkflowCache: (filePath: string, nodeIds?: readonly string[]) => void;
+  refreshWorkflowRun: (runId: string) => Promise<void>;
+  handleWorkflowEvent: (event: WorkflowRuntimeEvent) => void;
+  handleWorkflowExternalChange: (
     event: VaultExternalChangeEventUi,
   ) => Promise<void>;
   loadNotePathIntoBuffer: (notePath: string) => Promise<void>;
@@ -934,6 +1079,12 @@ export interface WorkbenchStoreOptions {
   readonly canvasDocumentsByPath?: Readonly<
     Record<string, CanvasDocumentEntry>
   >;
+  readonly workflowDocumentsByPath?: Readonly<
+    Record<string, WorkflowDocumentEntry>
+  >;
+  readonly workflowRunsByPath?: Readonly<
+    Record<string, readonly WorkflowRunRecord[]>
+  >;
   readonly evidenceCards?: readonly EvidenceCard[];
   readonly settingsOpen?: boolean;
   readonly settingsSection?: SettingsSectionId;
@@ -1018,6 +1169,33 @@ export type WorkbenchActionKey =
   | "dismissCanvasConflict"
   | "openCanvasPanel"
   | "saveGraphViewAsCanvas"
+  | "createNewWorkflow"
+  | "createWorkflowFromTemplate"
+  | "openWorkflowFile"
+  | "setWorkflowDocument"
+  | "applyWorkflowCommand"
+  | "undoWorkflowCommand"
+  | "redoWorkflowCommand"
+  | "applyWorkflowDsl"
+  | "saveWorkflowFile"
+  | "reloadWorkflowFile"
+  | "resolveWorkflowConflictReloadFromDisk"
+  | "resolveWorkflowConflictOverwriteDisk"
+  | "resolveWorkflowConflictSaveAsCopy"
+  | "saveDeletedWorkflowBackToDisk"
+  | "dismissWorkflowConflict"
+  | "openWorkflowPanel"
+  | "refreshWorkflowRuns"
+  | "startWorkflowRun"
+  | "cancelWorkflowRun"
+  | "pauseWorkflowRun"
+  | "resumeWorkflowRun"
+  | "retryWorkflowNode"
+  | "runWorkflowFromHere"
+  | "clearWorkflowCache"
+  | "refreshWorkflowRun"
+  | "handleWorkflowEvent"
+  | "handleWorkflowExternalChange"
   | "exportCanvas"
   | "refreshSavedGraphView"
   | "setGraphSaveDialogOpen"

@@ -15,10 +15,19 @@
       "bun": "./src/core.ts",
       "types": "./src/core.ts",
       "default": "./dist/core.js"
+    },
+    "./ui": {
+      "bun": "./src/ui/index.ts",
+      "types": "./src/ui/index.ts",
+      "default": "./dist/ui/index.js"
     }
   },
   "dependencies": {
+    "@kveria/canvas": "workspace:*",
     "@kveria/core": "workspace:*",
-    "@kveria/storage": "workspace:*"
+    "@kveria/storage": "workspace:*",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "@xyflow/react": "13.1.0"
   }
 }

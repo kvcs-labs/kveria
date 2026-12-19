@@ -12,7 +12,7 @@ import {
   truncateWorkflowPreview,
   workflowUtf8ByteLength,
 } from "./json.ts";
-import { BUILTIN_WORKFLOW_REGISTRY } from "./builtins.ts";
+import { DEFAULT_WORKFLOW_REGISTRY } from "./default-registry.ts";
 import { WORKFLOW_LIMITS } from "./limits.ts";
 import { resolveWorkflowRunPolicy } from "./policy.ts";
 import { findWorkflowPort } from "./registry.ts";
@@ -402,6 +402,12 @@ class WorkflowEngineRun {
     );
   }
 
+  private traceInputPreview(
+    inputs: Readonly<Record<string, WorkflowJsonValue>>,
+  ): string {
+    return this.traceOutputPreview(inputs);
+  }
+
   private traceOutputPreview(
     outputs: Readonly<Record<string, WorkflowJsonValue>>,
   ): string {
@@ -759,6 +765,7 @@ class WorkflowEngineRun {
           finishedAt,
           durationMs,
           usage: zeroUsage(),
+          inputPreview: this.traceInputPreview(inputs),
           outputPreview: this.traceOutputPreview(cachedOutputs),
           artifacts,
         };
@@ -805,6 +812,7 @@ class WorkflowEngineRun {
           attempts,
           startedAt,
           startMs,
+          inputs,
         );
       }
       attempts += 1;
@@ -875,6 +883,7 @@ class WorkflowEngineRun {
             input,
             subOptions,
           ),
+        ...(this.options.host !== undefined ? { host: this.options.host } : {}),
         log: (level, message, data) => {
           this.appendNodeLog(scopedNodeId, level, message, data);
         },
@@ -999,6 +1008,7 @@ class WorkflowEngineRun {
             attempts,
             startedAt,
             startMs,
+            inputs,
           );
         }
         const normalized = this.createStructuredError(
@@ -1048,6 +1058,7 @@ class WorkflowEngineRun {
             attempts,
             startedAt,
             startMs,
+            inputs,
           );
         } finally {
           sleepLink.dispose();
@@ -1063,6 +1074,7 @@ class WorkflowEngineRun {
         attempts,
         startedAt,
         startMs,
+        inputs,
       );
     }
     if (this.isAborted(request.signal)) {
@@ -1072,6 +1084,7 @@ class WorkflowEngineRun {
         attempts,
         startedAt,
         startMs,
+        inputs,
       );
     }
 
@@ -1203,6 +1216,7 @@ class WorkflowEngineRun {
         finishedAt,
         durationMs,
         usage,
+        inputPreview: this.traceInputPreview(inputs),
         outputPreview: this.traceOutputPreview(outputRecord),
         artifacts,
       };
@@ -1266,6 +1280,7 @@ class WorkflowEngineRun {
         attempts,
         startedAt,
         startMs,
+        inputs,
       );
     }
   }
@@ -1354,6 +1369,7 @@ class WorkflowEngineRun {
     attempts: number,
     startedAt: string,
     startMs: number,
+    inputs?: Readonly<Record<string, WorkflowJsonValue>>,
   ): NodeExecutionOutcome {
     const finishedAt = this.nowIso();
     const durationMs = Math.max(0, this.nowMs() - startMs);
@@ -1370,6 +1386,9 @@ class WorkflowEngineRun {
       finishedAt,
       durationMs,
       usage: zeroUsage(),
+      ...(inputs !== undefined
+        ? { inputPreview: this.traceInputPreview(inputs) }
+        : {}),
       outputPreview: "",
       artifacts: [],
       error: structured,
@@ -1406,6 +1425,7 @@ class WorkflowEngineRun {
     attempts: number,
     startedAt: string,
     startMs: number,
+    inputs?: Readonly<Record<string, WorkflowJsonValue>>,
   ): NodeExecutionOutcome {
     const finishedAt = this.nowIso();
     const durationMs = Math.max(0, this.nowMs() - startMs);
@@ -1428,6 +1448,9 @@ class WorkflowEngineRun {
       finishedAt,
       durationMs,
       usage: zeroUsage(),
+      ...(inputs !== undefined
+        ? { inputPreview: this.traceInputPreview(inputs) }
+        : {}),
       outputPreview: "",
       artifacts: [],
       error: structured,
@@ -2140,7 +2163,7 @@ export async function executeWorkflow(
   if (typeof options.runId !== "string" || options.runId.trim().length === 0) {
     throw new WorkflowError("INVALID_ID", "Workflow runId must be non-empty.");
   }
-  const registry = options.registry ?? BUILTIN_WORKFLOW_REGISTRY;
+  const registry = options.registry ?? DEFAULT_WORKFLOW_REGISTRY;
   const document = assertValidWorkflowDocument(options.document, {
     registry,
     requireRegisteredNodeTypes: true,

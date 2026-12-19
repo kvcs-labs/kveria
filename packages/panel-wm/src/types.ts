@@ -4,6 +4,7 @@ export type PanelKind =
   | "notes"
   | "graph"
   | "canvas"
+  | "workflow"
   | "reader"
   | "evidence"
   | "agents"

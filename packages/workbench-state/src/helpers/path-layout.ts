@@ -347,6 +347,37 @@ export function createPathLayoutHelpers(deps: {
         nextCanvasDocuments[key] = entry;
       }
     }
+    const nextWorkflowDocuments: Record<
+      string,
+      WorkbenchState["workflowDocumentsByPath"][string]
+    > = {};
+    for (const [key, entry] of Object.entries(
+      prev.workflowDocumentsByPath ?? {},
+    )) {
+      if (!isPathInsideScope(key, removedPath, isDirectory)) {
+        nextWorkflowDocuments[key] = entry;
+      }
+    }
+    const nextWorkflowHistory: Record<
+      string,
+      WorkbenchState["workflowHistoryByPath"][string]
+    > = {};
+    for (const [key, entry] of Object.entries(
+      prev.workflowHistoryByPath ?? {},
+    )) {
+      if (!isPathInsideScope(key, removedPath, isDirectory)) {
+        nextWorkflowHistory[key] = entry;
+      }
+    }
+    const nextWorkflowRuns: Record<
+      string,
+      WorkbenchState["workflowRunsByPath"][string]
+    > = {};
+    for (const [key, entry] of Object.entries(prev.workflowRunsByPath ?? {})) {
+      if (!isPathInsideScope(key, removedPath, isDirectory)) {
+        nextWorkflowRuns[key] = entry;
+      }
+    }
     const nextLayout = pruneWorkspaceLayoutNotePaths(
       prev.workspaceLayout,
       removedPath,
@@ -365,6 +396,9 @@ export function createPathLayoutHelpers(deps: {
     return {
       noteBuffersByPath: nextBuffers,
       canvasDocumentsByPath: nextCanvasDocuments,
+      workflowDocumentsByPath: nextWorkflowDocuments,
+      workflowHistoryByPath: nextWorkflowHistory,
+      workflowRunsByPath: nextWorkflowRuns,
       itemCustomizations: nextCustomizations,
       fileGroups: nextGroups,
       workspaceLayout: nextLayout,
@@ -401,6 +435,10 @@ export function createPathLayoutHelpers(deps: {
     WorkbenchState,
     | "noteBuffersByPath"
     | "canvasDocumentsByPath"
+    | "workflowDocumentsByPath"
+    | "workflowHistoryByPath"
+    | "workflowRunsByPath"
+    | "workflowActiveRunIdByPath"
     | "itemCustomizations"
     | "fileGroups"
     | "workspaceLayout"
@@ -456,6 +494,41 @@ export function createPathLayoutHelpers(deps: {
       const mapped = rewriteRenamedPathKey(key, oldPath, newPath, isDirectory);
       nextCanvasDocuments[mapped] = entry;
     }
+    const nextWorkflowDocuments: Record<
+      string,
+      WorkbenchState["workflowDocumentsByPath"][string]
+    > = {};
+    for (const [key, entry] of Object.entries(
+      prev.workflowDocumentsByPath ?? {},
+    )) {
+      const mapped = rewriteRenamedPathKey(key, oldPath, newPath, isDirectory);
+      nextWorkflowDocuments[mapped] = entry;
+    }
+    const nextWorkflowHistory: Record<
+      string,
+      WorkbenchState["workflowHistoryByPath"][string]
+    > = {};
+    for (const [key, entry] of Object.entries(
+      prev.workflowHistoryByPath ?? {},
+    )) {
+      const mapped = rewriteRenamedPathKey(key, oldPath, newPath, isDirectory);
+      nextWorkflowHistory[mapped] = entry;
+    }
+    const nextWorkflowRuns: Record<
+      string,
+      WorkbenchState["workflowRunsByPath"][string]
+    > = {};
+    for (const [key, entry] of Object.entries(prev.workflowRunsByPath ?? {})) {
+      const mapped = rewriteRenamedPathKey(key, oldPath, newPath, isDirectory);
+      nextWorkflowRuns[mapped] = entry;
+    }
+    const nextWorkflowActiveRunIds: Record<string, string | null> = {};
+    for (const [key, entry] of Object.entries(
+      prev.workflowActiveRunIdByPath ?? {},
+    )) {
+      const mapped = rewriteRenamedPathKey(key, oldPath, newPath, isDirectory);
+      nextWorkflowActiveRunIds[mapped] = entry;
+    }
     const mappedJumpPath =
       prev.pendingJumpLocation !== null
         ? rewriteRenamedPathKey(
@@ -482,6 +555,10 @@ export function createPathLayoutHelpers(deps: {
         : {}),
       noteBuffersByPath: nextBuffers,
       canvasDocumentsByPath: nextCanvasDocuments,
+      workflowDocumentsByPath: nextWorkflowDocuments,
+      workflowHistoryByPath: nextWorkflowHistory,
+      workflowRunsByPath: nextWorkflowRuns,
+      workflowActiveRunIdByPath: nextWorkflowActiveRunIds,
       itemCustomizations: nextCustomizations,
       fileGroups: nextGroups,
       workspaceLayout: nextWorkspaceLayout,

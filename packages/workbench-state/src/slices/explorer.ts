@@ -73,6 +73,10 @@ export function createExplorerSlice(ctx: WorkbenchSliceContext): ExplorerSlice {
       }
       if (target.kind === "workflow") {
         set({ activeExplorerNodeId: nodeId });
+        void get().openWorkflowFile(target.path, {
+          sourceRefId: target.sourceRefId,
+          readOnly: target.access === "read-only",
+        });
         return;
       }
       if (target.kind === "media") {

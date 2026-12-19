@@ -707,6 +707,7 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       "listAgentSessions",
       "listCredentials",
       "listPlugins",
+      "listWorkflowRuns",
       "minimizeWindow",
       "moveVaultItem",
       "onAgentEvent",

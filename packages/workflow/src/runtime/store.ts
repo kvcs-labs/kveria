@@ -252,6 +252,9 @@ function mapTraceRow(row: SqliteRow): WorkflowNodeTrace {
       totalTokens: Number(row.total_tokens),
       costUsd: Number(row.cost_usd ?? 0),
     },
+    ...(row.input_preview !== null && row.input_preview !== undefined
+      ? { inputPreview: String(row.input_preview) }
+      : {}),
     outputPreview: String(row.output_preview),
     artifacts: parseJsonSafe<WorkflowArtifactReference[]>(
       String(row.artifacts_json ?? "[]"),
@@ -516,8 +519,8 @@ export async function openWorkflowStore(
           `INSERT INTO workflow_node_traces (
              run_id, node_id, node_type, node_type_version, status, attempts, cache_hit,
              started_at, finished_at, duration_ms, input_tokens, output_tokens, total_tokens,
-             cost_usd, output_preview, artifacts_json, error_json, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             cost_usd, input_preview, output_preview, artifacts_json, error_json, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           trace.runId,
@@ -534,6 +537,7 @@ export async function openWorkflowStore(
           trace.usage.outputTokens,
           trace.usage.totalTokens,
           trace.usage.costUsd,
+          trace.inputPreview ?? "",
           trace.outputPreview,
           JSON.stringify(trace.artifacts),
           trace.error !== undefined ? JSON.stringify(trace.error) : null,

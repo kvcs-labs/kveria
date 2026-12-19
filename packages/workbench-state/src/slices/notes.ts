@@ -858,6 +858,15 @@ export function createNotesSlice(ctx: WorkbenchSliceContext): NotesSlice {
           if (get().activeVault?.id !== vaultId) {
             return;
           }
+          // 3c. Reconcile open .kvflow documents through the Workflow slice.
+          try {
+            await get().handleWorkflowExternalChange(event);
+          } catch {
+            // Keep workflow sync failures isolated from note reconciliation.
+          }
+          if (get().activeVault?.id !== vaultId) {
+            return;
+          }
 
           // 4. Refresh Vault Explorer tree without clobbering open/dirty/deleted buffers.
           if (bridge?.scanVaultTree !== undefined) {
