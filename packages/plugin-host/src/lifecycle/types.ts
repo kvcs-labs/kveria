@@ -22,6 +22,7 @@ import type {
   PluginHostToolContribution,
   PluginHostWorkflowNodeContribution,
   PluginHostMotionNodeContribution,
+  PluginHostThemeContribution,
   PluginRuntimeHealth,
   PluginRuntimeKind,
 } from "../host/types.ts";
@@ -478,6 +479,24 @@ export interface ActivePluginMotionNodeEntry {
   readonly allowedSourceRefIds?: readonly string[];
 }
 
+/** Active validated token-only desktop theme contribution bound to an `"active"` plugin. */
+export interface ActivePluginThemeEntry {
+  /** Owning reverse-DNS plugin identifier. */
+  readonly pluginId: string;
+  /** Human-readable plugin name. */
+  readonly pluginName: string;
+  /** Active semantic version of the owning plugin. */
+  readonly pluginVersion: string;
+  /** Isolated runtime kind executing the owning plugin. */
+  readonly runtime: PluginRuntimeKind;
+  /** Validated token-only theme contribution descriptor. */
+  readonly theme: PluginHostThemeContribution;
+  /** Capability names currently granted `"allow"` under the intersected policy. */
+  readonly grantedCapabilities: readonly string[];
+  /** Effective `SourceRef` allowlist confining Vault reads (`undefined` means unrestricted). */
+  readonly allowedSourceRefIds?: readonly string[];
+}
+
 /** Active validated Graph/Canvas style and layout defaults contributed by one plugin. */
 export interface ActivePluginGraphDefaultsEntry {
   /** Owning reverse-DNS plugin identifier. */
@@ -504,6 +523,7 @@ export interface ActivePluginContributionsCatalog {
   readonly canvasNodes: readonly ActivePluginCanvasNodeEntry[];
   readonly workflowNodes: readonly ActivePluginWorkflowNodeEntry[];
   readonly motionNodes: readonly ActivePluginMotionNodeEntry[];
+  readonly themes: readonly ActivePluginThemeEntry[];
 }
 
 /** Hint describing an installed but currently unavailable file-viewer plugin for an extension. */

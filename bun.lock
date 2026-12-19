@@ -80,6 +80,7 @@
         "@kveria/plugin-host": "workspace:*",
         "@kveria/retrieval": "workspace:*",
         "@kveria/storage": "workspace:*",
+        "@kveria/workflow": "workspace:*",
       },
     },
     "packages/canvas": {
@@ -119,6 +120,7 @@
         "@kveria/plugin-sdk": "workspace:*",
         "@kveria/retrieval": "workspace:*",
         "@kveria/storage": "workspace:*",
+        "@kveria/workflow": "workspace:*",
       },
     },
     "packages/core": {
@@ -184,6 +186,7 @@
         "@kveria/core": "workspace:*",
         "@kveria/retrieval": "workspace:*",
         "@kveria/storage": "workspace:*",
+        "@kveria/workflow": "workspace:*",
         "@modelcontextprotocol/sdk": "1.32.2",
         "zod": "4.6.7",
       },
@@ -264,6 +267,7 @@
         "@kveria/core": "workspace:*",
         "@kveria/editor": "workspace:*",
         "@kveria/panel-wm": "workspace:*",
+        "@kveria/plugin-sdk": "workspace:*",
         "@kveria/reader": "workspace:*",
         "@kveria/retrieval": "workspace:*",
         "@kveria/storage": "workspace:*",

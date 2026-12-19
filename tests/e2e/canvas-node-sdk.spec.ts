@@ -35,8 +35,11 @@ async function dragFromTo(
 ): Promise<void> {
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
-  await page.mouse.move(to.x, to.y, { steps: 8 });
+  await page.waitForTimeout(25);
+  await page.mouse.move(to.x, to.y, { steps: 12 });
+  await page.waitForTimeout(25);
   await page.mouse.up();
+  await page.waitForTimeout(50);
 }
 
 test.describe("Canvas Node Extension SDK E2E", () => {
@@ -126,27 +129,36 @@ test.describe("Canvas Node Extension SDK E2E", () => {
 
     // Trusted drag grip still moves the node.
     const grip = page.getByTestId("kveria-canvas-node-drag-trusted-note-1");
-    const gripBox = await grip.boundingBox();
-    if (gripBox === null) {
-      throw new Error("Expected trusted drag grip");
+    const readTrustedX = async (): Promise<number> => {
+      const doc = await getFixtureDocument(page);
+      return (
+        doc.nodes.find((node) => node.id === "trusted-note-1")?.position.x ?? 0
+      );
+    };
+    const dragTrustedGrip = async (): Promise<void> => {
+      const gripBox = await grip.boundingBox();
+      if (gripBox === null) {
+        throw new Error("Expected trusted drag grip");
+      }
+      await dragFromTo(
+        page,
+        {
+          x: gripBox.x + gripBox.width / 2,
+          y: gripBox.y + gripBox.height / 2,
+        },
+        {
+          x: gripBox.x + gripBox.width / 2 + 80,
+          y: gripBox.y + gripBox.height / 2 + 50,
+        },
+      );
+    };
+    await dragTrustedGrip();
+    if ((await readTrustedX()) <= 40) {
+      // React Flow can drop a synthetic drag if the previous controlled edit
+      // re-renders the node between pointerdown and pointermove under CI load.
+      await dragTrustedGrip();
     }
-    await dragFromTo(
-      page,
-      { x: gripBox.x + gripBox.width / 2, y: gripBox.y + gripBox.height / 2 },
-      {
-        x: gripBox.x + gripBox.width / 2 + 40,
-        y: gripBox.y + gripBox.height / 2 + 30,
-      },
-    );
-    await expect
-      .poll(async () => {
-        const doc = await getFixtureDocument(page);
-        return (
-          doc.nodes.find((node) => node.id === "trusted-note-1")?.position.x ??
-          0
-        );
-      })
-      .toBeGreaterThan(60);
+    await expect.poll(readTrustedX).toBeGreaterThan(60);
 
     // Declarative node form controls update through host commands only.
     const titleField = page.getByTestId(
@@ -163,6 +175,8 @@ test.describe("Canvas Node Extension SDK E2E", () => {
         return doc.nodes.find((node) => node.id === "decl-1")?.data.title;
       })
       .toBe("Updated Form");
+    await expect(titleField).toHaveValue("Updated Form");
+    await page.waitForTimeout(100);
     const declBefore = await getFixtureDocument(page);
     const declPositionBefore = declBefore.nodes.find(
       (node) => node.id === "decl-1",

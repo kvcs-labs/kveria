@@ -54,6 +54,7 @@ import {
   getProviderPresetHint,
   getProviderPresetLabel,
   getWorkbenchTranslations,
+  resolveActivePluginThemeState,
   validateProviderBindingDraft,
   type ActivePluginContributionsUi,
   type AgentRuntimePreference,
@@ -84,6 +85,7 @@ import {
 } from "./Icons.tsx";
 import { GraphCanvasSettingsSection } from "./GraphCanvasSettingsSection.tsx";
 import { PluginConsentDialog } from "./PluginConsentDialog.tsx";
+import { PluginThemePicker } from "./PluginThemePicker.tsx";
 import { ThemePicker } from "./ThemePicker.tsx";
 import { getWorkbenchUiBridge } from "./host.ts";
 
@@ -136,6 +138,7 @@ export interface SettingsDialogProps {
   readonly onSelectSection: (section: SettingsSectionId) => void;
   readonly onSelectLocale: (locale: LocaleId) => void;
   readonly onSelectTheme: (theme: ThemeMode) => void;
+  readonly onSelectPluginTheme?: (selectionId: string) => void;
   readonly onUpdateAppearance: (
     patch: Partial<ProfileAppearanceConfig>,
   ) => void;
@@ -371,6 +374,7 @@ export function SettingsDialog({
   onSelectSection,
   onSelectLocale,
   onSelectTheme,
+  onSelectPluginTheme,
   onUpdateAppearance,
   pluginGraphDefaults,
   onUpdateGraphConfig,
@@ -413,6 +417,11 @@ export function SettingsDialog({
   onUpdateAttachmentSettings,
   onFindUnusedAttachments,
 }: SettingsDialogProps) {
+  const pluginThemeEntries = activeContributions?.themes ?? [];
+  const pluginThemeState = resolveActivePluginThemeState(
+    appearance.themeId,
+    pluginThemeEntries,
+  );
   const t = getWorkbenchTranslations(locale);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const contentPaneRef = useRef<HTMLDivElement | null>(null);
@@ -1080,7 +1089,9 @@ export function SettingsDialog({
                   <div className="font-medium">{t.settingsThemeLabel}</div>
                   <ThemePicker
                     locale={locale}
-                    selectedTheme={theme}
+                    selectedTheme={
+                      appearance.themeId !== undefined ? null : theme
+                    }
                     ariaLabel={t.settingsThemeLabel}
                     testIdPrefix="kveria-theme-option"
                     labels={{
@@ -1101,6 +1112,51 @@ export function SettingsDialog({
                     onSelectTheme={onSelectTheme}
                   />
                 </div>
+
+                {pluginThemeEntries.length > 0 && (
+                  <div
+                    className="space-y-2"
+                    data-testid="kveria-plugin-themes-section"
+                  >
+                    <div className="font-medium">
+                      {t.settingsPluginThemesLabel}
+                    </div>
+                    <PluginThemePicker
+                      locale={locale}
+                      selectedSelectionId={appearance.themeId}
+                      entries={pluginThemeEntries}
+                      ariaLabel={t.settingsPluginThemesLabel}
+                      labels={{
+                        sourceFormat: t.settingsPluginThemeSourceFormat,
+                        appearanceLight: t.settingsPluginThemeAppearanceLight,
+                        appearanceDark: t.settingsPluginThemeAppearanceDark,
+                        appearanceBoth: t.settingsPluginThemeAppearanceBoth,
+                      }}
+                      onSelectPluginTheme={(selectionId) => {
+                        if (onSelectPluginTheme !== undefined) {
+                          onSelectPluginTheme(selectionId);
+                        } else {
+                          onUpdateAppearance({ themeId: selectionId });
+                        }
+                      }}
+                    />
+                  </div>
+                )}
+
+                {pluginThemeState.fallback && (
+                  <div
+                    role="alert"
+                    data-testid="kveria-settings-theme-fallback-warning"
+                    className="rounded-lg border px-3 py-2 text-xs"
+                    style={{
+                      backgroundColor: "var(--surface-panel)",
+                      borderColor: "var(--status-warning)",
+                      color: "var(--status-warning)",
+                    }}
+                  >
+                    {t.settingsPluginThemeFallbackWarning}
+                  </div>
+                )}
 
                 <div
                   className="space-y-2"

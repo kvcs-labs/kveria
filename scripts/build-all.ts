@@ -145,6 +145,12 @@ await bundleEntry(
   ],
 );
 await bundleEntry(
+  `${ROOT}/packages/plugin-sdk/src/index.ts`,
+  `${ROOT}/packages/plugin-sdk/dist`,
+  "bun",
+  ["@kveria/core"],
+);
+await bundleEntry(
   `${ROOT}/packages/workbench-state/src/index.ts`,
   `${ROOT}/packages/workbench-state/dist`,
   "browser",
@@ -182,12 +188,6 @@ await bundleEntry(
     "@kveria/terminal",
     "@kveria/workbench-state",
   ],
-);
-await bundleEntry(
-  `${ROOT}/packages/plugin-sdk/src/index.ts`,
-  `${ROOT}/packages/plugin-sdk/dist`,
-  "bun",
-  ["@kveria/core"],
 );
 await bundleEntry(
   `${ROOT}/packages/storage/src/index.ts`,

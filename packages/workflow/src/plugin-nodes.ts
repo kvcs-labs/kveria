@@ -138,6 +138,7 @@ const PLUGIN_CAPABILITY_TO_WORKFLOW_CAPABILITY: Readonly<
   "process:spawn": "process.spawn",
   "pty:spawn": "process.spawn",
   "ui:panel": "ui.panel",
+  "ui:theme": "ui.theme",
 };
 
 const FIELD_KIND_TO_WORKFLOW: Readonly<

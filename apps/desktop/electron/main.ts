@@ -207,6 +207,7 @@ import {
   validatePluginGrantCapabilitiesRequest,
   validatePluginRetryRequest,
   validatePluginGetContributionsRequest,
+  validatePluginThemeCatalog,
   validatePluginRenderFileViewerRequest,
   validatePluginInvokeMotionNodeRequest,
   validatePluginInvokeMotionNodeResult,
@@ -8366,7 +8367,14 @@ export function createKveriaMainHost(
       );
     }
     await ensurePluginsReconciled("default");
-    const catalog = pluginManager.getActiveContributions();
+    const rawCatalog = pluginManager.getActiveContributions();
+    let catalog: typeof rawCatalog;
+    try {
+      catalog = validatePluginThemeCatalog(rawCatalog);
+    } catch {
+      // Fail closed: invalid theme descriptors are never exposed to renderer.
+      catalog = { ...rawCatalog, themes: [] };
+    }
     const viewerHints = pluginManager.findInstalledFileViewerHints(
       req.extension,
       req.sourceRefId !== undefined

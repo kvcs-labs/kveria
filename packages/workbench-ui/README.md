@@ -7,7 +7,9 @@ desktop, browser harnesses, and SSR tests.
 
 - This package owns the reusable workbench surface: Explorer, dialogs,
   inspector panels, icons, file-type glyphs (including `.kvcanvas` diagram
-  and `.kvflow` workflow recognition), theme and avatar pickers, command palette, evidence/QCCE
+  and `.kvflow` workflow recognition), built-in and plugin theme pickers
+  (`PluginThemePicker` with token swatches/source badges/appearance labels and
+  localized fallback warning), avatar pickers, command palette, evidence/QCCE
   controls, agent chat panel (streaming transcripts, explicit active-canvas/
   selection context chip with clear action, localized inline approval cards
   with trust badges and preview summaries), drop-import UI, and plugin view

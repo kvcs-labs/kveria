@@ -453,6 +453,7 @@ export interface WorkbenchState {
   ) => Promise<void>;
   selectLocale: (locale: LocaleId) => void;
   selectTheme: (theme: ThemeMode) => void;
+  selectPluginTheme: (selectionId: string) => void;
   updateAppearance: (patch: Partial<ProfileAppearanceConfig>) => void;
   updateGraphConfig: (patch: GraphCanvasConfigPatch) => void;
   resetGraphConfig: () => void;
@@ -1104,6 +1105,7 @@ export type WorkbenchActionKey =
   | "hydrateFromBridge"
   | "selectLocale"
   | "selectTheme"
+  | "selectPluginTheme"
   | "updateAppearance"
   | "updateGraphConfig"
   | "resetGraphConfig"

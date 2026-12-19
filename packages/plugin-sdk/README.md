@@ -120,3 +120,47 @@ or network access beyond declared mediated capabilities.
 
 See `tests/fixtures/plugin-motion-example.ts` for a complete manifest
 contribution and pure executor demonstrating the request/response contract.
+
+## Safe token-only desktop theme contributions
+
+`PluginManifest.contributes.themes` (and the `extensions.themes` alias) declares
+declarative desktop appearance themes validated by
+`validatePluginThemesContribution()` / `validatePluginThemeContribution()` /
+`validatePluginThemeTokens()` from `@kveria/plugin-sdk/src/themes.ts`:
+
+- A manifest declaring non-empty `themes` MUST declare the new canonical
+  `ui:theme` capability in `manifest.capabilities`; effective grants still
+  require an explicit Profile `allow` that Vault overrides may only narrow.
+- Contribution fields are closed: `id`, `name`, optional `description`,
+  `appearance: "light" | "dark" | "both"`, `light?`, `dark?`, optional
+  `editorSyntax?: { light?, dark? }`, optional `author`, and optional `status`.
+  Light/dark completeness is enforced per appearance (`light` requires only
+  `light`, `dark` requires only `dark`, `both` requires both).
+- Semantic tokens are closed and bounded: `surfaces`
+  (`window`/`panel`/`canvas`/`elevated`/`hover`/`active`), `text`
+  (`primary`/`secondary`/`muted`/`inverse`/`accent`), `borders`
+  (`subtle`/`strong`/`focus`), `accent`
+  (`primary`/`hover`/`active`/`container`/`onContainer`), `status` `fg`/`bg` for
+  `success`/`warning`/`danger`/`info`, `effects` (`shadowStrength` `0..1`,
+  `focusRingWidth` `1..4`, `focusRingOpacity` `0.2..1`), `radiusScale` `0..2`,
+  `densityScale` `0.75..1.5`, `fontFamilies` allowlisted to
+  `system|sans|serif|mono|rounded`, and `motionDurationScale` `0..2`.
+- Colors accept ONLY bounded `#hex` (3/4/6/8), `rgb()`, `rgba()`, or `oklch()`
+  forms. Raw CSS, selectors, at-rules, URLs, `var()`, `calc()`, expressions,
+  named colors, external fonts/assets, HTML/scripts, prototype keys, and unknown
+  keys are rejected. WCAG contrast checks validate text/surface contexts,
+  inverse-on-accent, on-container, accent/focus UI contrast, and status pairs.
+- Limits: at most 32 themes per plugin, bounded id/name/description/author/color
+  lengths, and serialized token byte budgets.
+- `compilePluginThemeToHostVariables(theme, { mode, reducedMotion? })` maps
+  validated tokens onto existing host semantic CSS custom properties
+  (`--md-*`, `--surface-*`, `--status-*`, radii/fonts/spacing/motion/syntax)
+  without arbitrary CSS; `reducedMotion: true` forces `--kveria-motion-scale: 0`.
+- Selection helpers use canonical persisted ids
+  `plugin:<pluginId>:<themeId>` (`formatPluginThemeSelectionId`,
+  `parsePluginThemeSelectionId`, `resolvePluginThemeSelection`,
+  `resolvePluginThemeMode`). The host exposes active validated themes only when
+  the plugin is active and effectively granted `ui:theme` (deny/prompt fetch no
+  theme; disable/revoke/uninstall/Vault switch/upgrade removes it immediately);
+  the desktop falls back to the built-in Profile theme with a localized warning
+  when a persisted selection is missing or invalid.

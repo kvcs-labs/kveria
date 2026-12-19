@@ -13,6 +13,42 @@ import {
   type GraphCanvasConfigPatch,
 } from "../config/graph-canvas-config.ts";
 
+/** Prefix used by persisted plugin theme selection identifiers. */
+export const PLUGIN_THEME_SELECTION_PREFIX = "plugin:";
+
+const PLUGIN_THEME_SELECTION_RE =
+  /^plugin:([a-z0-9]+(?:\.[a-z0-9-]+){1,5}):([A-Za-z0-9][A-Za-z0-9._-]{0,63})$/;
+
+/**
+ * Tests whether a value is a well-formed `plugin:<pluginId>:<themeId>` theme
+ * selection identifier safe to persist in `ProfileAppearanceConfig.themeId`.
+ *
+ * @param value Candidate persisted plugin theme selection value.
+ * @returns `true` when the identifier matches the bounded canonical format.
+ */
+export function isPluginThemeSelectionId(value: unknown): boolean {
+  return (
+    typeof value === "string" &&
+    value.length <= 256 &&
+    PLUGIN_THEME_SELECTION_RE.test(value)
+  );
+}
+
+/**
+ * Normalizes an optional persisted plugin theme selection identifier, dropping
+ * malformed or out-of-bounds values so legacy/foreign profile files stay safe.
+ *
+ * @param raw Raw persisted value.
+ * @returns Normalized selection id or `undefined` when absent/invalid.
+ */
+export function normalizePluginThemeSelectionId(
+  raw: unknown,
+): string | undefined {
+  return typeof raw === "string" && isPluginThemeSelectionId(raw)
+    ? raw
+    : undefined;
+}
+
 /** Supported appearance modes in user profiles. */
 export type ThemeMode =
   | "system"
@@ -186,6 +222,8 @@ export interface ProfileAppearanceConfig {
   readonly graph?: GraphCanvasConfigPatch;
   /** Sparse Canvas surface and Ink brush overrides. */
   readonly canvas?: CanvasSurfaceConfigPatch;
+  /** Optional persisted plugin theme selection (`plugin:<pluginId>:<themeId>`). */
+  readonly themeId?: string;
 }
 
 /** Markdown editor interaction and view defaults stored in a user profile. */
@@ -1068,6 +1106,9 @@ function normalizeAppearanceConfig(raw: unknown): ProfileAppearanceConfig {
     motionSpeed,
     graph: normalizeGraphCanvasConfigPatch(rec.graph),
     canvas: normalizeCanvasSurfaceConfigPatch(rec.canvas),
+    ...(normalizePluginThemeSelectionId(rec.themeId) !== undefined
+      ? { themeId: normalizePluginThemeSelectionId(rec.themeId) }
+      : {}),
   };
 }
 

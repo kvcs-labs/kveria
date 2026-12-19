@@ -38,6 +38,8 @@ const CAPABILITY_DESCRIPTIONS: Readonly<Record<string, string>> = {
   "pty:spawn":
     "Can run local terminal commands inside an interactive developer pane.",
   "ui:panel": "Can render custom views and panels inside the Kveria workbench.",
+  "ui:theme":
+    "Can contribute safe token-only desktop appearance themes to the workbench.",
 };
 
 function getSafeRecordEntry<T>(

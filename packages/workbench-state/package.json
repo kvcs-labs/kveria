@@ -18,6 +18,7 @@
     "@kveria/core": "workspace:*",
     "@kveria/editor": "workspace:*",
     "@kveria/panel-wm": "workspace:*",
+    "@kveria/plugin-sdk": "workspace:*",
     "@kveria/reader": "workspace:*",
     "@kveria/retrieval": "workspace:*",
     "@kveria/storage": "workspace:*",

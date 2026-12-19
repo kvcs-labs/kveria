@@ -1,5 +1,6 @@
 import {
   getDefaultAccentSeedForTheme,
+  isPluginThemeSelectionId,
   mergeCanvasSurfaceConfigPatch,
   mergeGraphCanvasConfigPatch,
   mergeProfileAppearancePatch,
@@ -48,6 +49,7 @@ type ProfileWorkspaceSlice = Pick<
   WorkbenchState,
   | "selectLocale"
   | "selectTheme"
+  | "selectPluginTheme"
   | "updateAppearance"
   | "updateGraphConfig"
   | "resetGraphConfig"
@@ -177,10 +179,17 @@ export function createProfileWorkspaceSlice(
         state.appearance.accentSeed === previousDefaultAccent
           ? getDefaultAccentSeedForTheme(nextTheme)
           : state.appearance.accentSeed;
+      const hadPluginTheme = state.appearance.themeId !== undefined;
+      const baseAppearance: ProfileAppearanceConfig = hadPluginTheme
+        ? (() => {
+            const { themeId: _ignored, ...rest } = state.appearance;
+            return rest;
+          })()
+        : state.appearance;
       const nextAppearance: ProfileAppearanceConfig =
-        nextAccent === state.appearance.accentSeed
-          ? state.appearance
-          : { ...state.appearance, accentSeed: nextAccent };
+        nextAccent === baseAppearance.accentSeed
+          ? baseAppearance
+          : { ...baseAppearance, accentSeed: nextAccent };
       set({
         theme: nextTheme,
         appearance: nextAppearance,
@@ -195,12 +204,45 @@ export function createProfileWorkspaceSlice(
           : {}),
       });
       if (state.profile !== null) {
+        const appearancePatch: {
+          accentSeed?: typeof nextAccent;
+          themeId?: string;
+        } = {};
+        if (nextAccent !== state.appearance.accentSeed) {
+          appearancePatch.accentSeed = nextAccent;
+        }
+        if (hadPluginTheme) {
+          appearancePatch.themeId = "";
+        }
         persistProfilePatchSafely({
           theme: nextTheme,
-          ...(nextAccent !== state.appearance.accentSeed
-            ? { appearance: { accentSeed: nextAccent } }
+          ...(Object.keys(appearancePatch).length > 0
+            ? { appearance: appearancePatch }
             : {}),
         });
+      }
+    },
+
+    selectPluginTheme: (selectionId) => {
+      if (!isPluginThemeSelectionId(selectionId)) {
+        return;
+      }
+      const state = get();
+      if (state.appearance.themeId === selectionId) {
+        return;
+      }
+      const nextAppearance: ProfileAppearanceConfig = {
+        ...state.appearance,
+        themeId: selectionId,
+      };
+      set({
+        appearance: nextAppearance,
+        ...(state.profile !== null
+          ? { profile: { ...state.profile, appearance: nextAppearance } }
+          : {}),
+      });
+      if (state.profile !== null) {
+        persistProfilePatchSafely({ appearance: { themeId: selectionId } });
       }
     },
 

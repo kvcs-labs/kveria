@@ -77,6 +77,7 @@ const VALID_CAPABILITIES: ReadonlySet<string> = new Set([
   "network:outbound",
   "pty:spawn",
   "ui:panel",
+  "ui:theme",
   "process:spawn",
 ]);
 
@@ -102,6 +103,7 @@ export type KvpkgCapabilityName =
   | "network:outbound"
   | "pty:spawn"
   | "ui:panel"
+  | "ui:theme"
   | "process:spawn";
 
 /** Self-contained manifest schema matching `@kveria/plugin-sdk`'s `PluginManifest`. */

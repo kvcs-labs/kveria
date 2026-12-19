@@ -2,6 +2,7 @@ import { KvpkgError } from "./errors.ts";
 import { parseCanvasNodesField } from "./canvas-nodes-parser.ts";
 import { parseWorkflowNodesField } from "./workflow-nodes-parser.ts";
 import { parseMotionNodesField } from "./motion-nodes-parser.ts";
+import { parsePluginThemesField } from "./themes-parser.ts";
 import type {
   PluginHostCapabilityName,
   PluginHostContributes,
@@ -19,6 +20,7 @@ const VALID_HOST_CAPABILITIES: ReadonlySet<string> = new Set([
   "network:outbound",
   "pty:spawn",
   "ui:panel",
+  "ui:theme",
   "process:spawn",
 ]);
 
@@ -752,6 +754,7 @@ export function parsePluginContributesField(
     fieldName,
     context,
   );
+  const themes = parsePluginThemesField(raw.themes, fieldName, context);
   const parsedGraphDefaults = parseGraphDefaultsField(raw, fieldName);
   const nodeStyleDefaults = parsedGraphDefaults.nodeStyleDefaults;
   const layoutHints = parsedGraphDefaults.layoutHints;
@@ -764,6 +767,7 @@ export function parsePluginContributesField(
     ...(canvasNodes !== undefined ? { canvasNodes } : {}),
     ...(workflowNodes !== undefined ? { workflowNodes } : {}),
     ...(motionNodes !== undefined ? { motionNodes } : {}),
+    ...(themes !== undefined ? { themes } : {}),
     ...(nodeStyleDefaults !== undefined ? { nodeStyleDefaults } : {}),
     ...(layoutHints !== undefined ? { layoutHints } : {}),
   };

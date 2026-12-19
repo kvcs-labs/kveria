@@ -39,6 +39,7 @@ const VALID_CAPABILITIES: ReadonlySet<string> = new Set([
   "network:outbound",
   "pty:spawn",
   "ui:panel",
+  "ui:theme",
   "process:spawn",
 ]);
 const VALID_FIELD_KINDS: ReadonlySet<string> = new Set([

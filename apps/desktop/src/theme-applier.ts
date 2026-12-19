@@ -4,11 +4,24 @@ import {
   type ProfileAppearanceConfig,
   type ThemeMode,
 } from "@kveria/core";
+import { PLUGIN_THEME_CSS_VARIABLE_NAMES } from "@kveria/plugin-sdk";
+
+/** Compiled active plugin theme payload applied through CSSOM custom properties. */
+export interface AppliedPluginThemeOptions {
+  /** Canonical persisted `plugin:<pluginId>:<themeId>` selection id. */
+  readonly selectionId: string;
+  /** Concrete light/dark appearance mode used for color-scheme and tokens. */
+  readonly mode: "light" | "dark";
+  /** Validated allowlisted host CSS custom property overrides. */
+  readonly variables: Readonly<Record<string, string>>;
+}
 
 /** Options accepted by `applyProfileAppearanceToDocument`. */
 export interface ApplyProfileAppearanceOptions {
   readonly theme: ThemeMode;
   readonly appearance?: ProfileAppearanceConfig | null;
+  /** Optional compiled active plugin theme overrides applied atop base tokens. */
+  readonly pluginTheme?: AppliedPluginThemeOptions | null;
 }
 
 function resolveLineWidthCssValue(
@@ -108,7 +121,18 @@ export function applyProfileAppearanceToDocument(
   const cornerStyle = appearance.cornerStyle ?? "m3";
   const motionSpeed = appearance.motionSpeed ?? "standard";
 
-  root.dataset.theme = options.theme;
+  const pluginTheme = options.pluginTheme ?? null;
+  const allowlistedPluginVariables = new Set(PLUGIN_THEME_CSS_VARIABLE_NAMES);
+  for (const variableName of PLUGIN_THEME_CSS_VARIABLE_NAMES) {
+    if (typeof root.style?.removeProperty === "function") {
+      root.style.removeProperty(variableName);
+    }
+  }
+  if (pluginTheme === null) {
+    delete root.dataset.pluginTheme;
+  }
+
+  root.dataset.theme = pluginTheme !== null ? pluginTheme.mode : options.theme;
   root.dataset.accent = appearance.accentSeed;
   const customOklch = hexToOklchHueChroma(appearance.accentSeed);
   if (customOklch !== null) {
@@ -150,9 +174,29 @@ export function applyProfileAppearanceToDocument(
     `${appearance.monoFontSizePx}px`,
   );
 
+  if (pluginTheme !== null) {
+    root.dataset.pluginTheme = pluginTheme.selectionId;
+    for (const [name, value] of Object.entries(pluginTheme.variables)) {
+      if (
+        allowlistedPluginVariables.has(name) &&
+        typeof value === "string" &&
+        value.length > 0 &&
+        value.length <= 256 &&
+        typeof root.style?.setProperty === "function"
+      ) {
+        root.style.setProperty(name, value);
+      }
+    }
+  }
+
   try {
     if (typeof localStorage !== "undefined") {
       localStorage.setItem("kveria.theme", options.theme);
+      if (pluginTheme !== null) {
+        localStorage.setItem("kveria.pluginTheme", pluginTheme.selectionId);
+      } else {
+        localStorage.removeItem("kveria.pluginTheme");
+      }
       localStorage.setItem("kveria.accent", appearance.accentSeed);
       localStorage.setItem("kveria.density", appearance.density);
       localStorage.setItem("kveria.cornerStyle", cornerStyle);

@@ -406,6 +406,12 @@ export interface WorkbenchTranslationCatalog {
   readonly settingsGraphInkOpacity: string;
   readonly settingsLocaleLabel: string;
   readonly settingsThemeLabel: string;
+  readonly settingsPluginThemesLabel: string;
+  readonly settingsPluginThemeSourceFormat: string;
+  readonly settingsPluginThemeAppearanceLight: string;
+  readonly settingsPluginThemeAppearanceDark: string;
+  readonly settingsPluginThemeAppearanceBoth: string;
+  readonly settingsPluginThemeFallbackWarning: string;
   readonly settingsThemeSystem: string;
   readonly settingsThemeLight: string;
   readonly settingsThemeDark: string;
@@ -1566,6 +1572,13 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsGraphInkOpacity: "{brush} opacity",
     settingsLocaleLabel: "Interface Language",
     settingsThemeLabel: "Color Theme",
+    settingsPluginThemesLabel: "Plugin Themes",
+    settingsPluginThemeSourceFormat: "From {plugin}",
+    settingsPluginThemeAppearanceLight: "Light",
+    settingsPluginThemeAppearanceDark: "Dark",
+    settingsPluginThemeAppearanceBoth: "Light & Dark",
+    settingsPluginThemeFallbackWarning:
+      "The selected plugin theme is unavailable. Using the built-in theme instead.",
     settingsThemeSystem: "Follow System",
     settingsThemeLight: "Light Paper",
     settingsThemeDark: "Dark Graphite",
@@ -2805,6 +2818,12 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsGraphInkOpacity: "{brush}不透明度",
     settingsLocaleLabel: "界面语言",
     settingsThemeLabel: "配色主题",
+    settingsPluginThemesLabel: "插件主题",
+    settingsPluginThemeSourceFormat: "来自 {plugin}",
+    settingsPluginThemeAppearanceLight: "浅色",
+    settingsPluginThemeAppearanceDark: "深色",
+    settingsPluginThemeAppearanceBoth: "浅色与深色",
+    settingsPluginThemeFallbackWarning: "所选插件主题不可用，已改用内置主题。",
     settingsThemeSystem: "跟随系统",
     settingsThemeLight: "浅色纸张",
     settingsThemeDark: "深色石墨",
@@ -3643,6 +3662,7 @@ const CAPABILITY_PLAIN_EN: Readonly<Record<string, string>> = {
   "process:spawn": "Can run a helper process",
   "pty:spawn": "Can run local terminal commands",
   "ui:panel": "Can render custom panels inside Kveria",
+  "ui:theme": "Can contribute safe token-only appearance themes",
   "reader.archive": "Can read local CBZ/archive media files",
   "fs.read.vault": "Can read files in your Vault",
   "ocr.local": "Can run local OCR on document pages",
@@ -3661,6 +3681,7 @@ const CAPABILITY_PLAIN_ZH: Readonly<Record<string, string>> = {
   "process:spawn": "可以运行本地辅助进程",
   "pty:spawn": "可以在终端面板中运行本地命令",
   "ui:panel": "可以在工作台中渲染自定义视图面板",
+  "ui:theme": "可以提供仅包含设计令牌的安全外观主题",
   "reader.archive": "可以读取本地 CBZ 压缩包与媒体文件",
   "fs.read.vault": "可以读取您 Vault 中的文件",
   "ocr.local": "可以在本地对文档页面执行 OCR 识别",

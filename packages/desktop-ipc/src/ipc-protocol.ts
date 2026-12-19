@@ -32,6 +32,7 @@ import {
   type InteractiveAgentKind,
 } from "@kveria/agent";
 import {
+  isPluginThemeSelectionId,
   isSafeRasterImageDataUrl,
   isValidAccentSeed,
   MAX_ATTACHMENT_BINARY_BYTES,
@@ -98,8 +99,10 @@ import type {
   ReaderPageItem,
   ReadingDirection,
 } from "@kveria/reader";
+import { validatePluginHostThemeContribution } from "@kveria/plugin-host";
 import type {
   ActivePluginContributionsCatalog,
+  ActivePluginThemeEntry,
   CapabilityConsentSummaryItem,
   KvpkgLockRecord,
   KvpkgTrustLevel,
@@ -3849,6 +3852,7 @@ function validateAppearanceUpdate(
     motionSpeed?: MotionSpeedMode;
     graph?: GraphCanvasConfigPatch;
     canvas?: CanvasSurfaceConfigPatch;
+    themeId?: string;
   } = {};
 
   if (rec.accentSeed !== undefined) {
@@ -3978,7 +3982,155 @@ function validateAppearanceUpdate(
     }
     result.canvas = canvasResult.value;
   }
+  if (rec.themeId !== undefined) {
+    const rawThemeSelection: unknown = rec.themeId;
+    if (
+      typeof rawThemeSelection !== "string" ||
+      rawThemeSelection.length > 256
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "appearance.themeId must be a bounded plugin theme selection string.",
+        channel,
+      );
+    }
+    const themeSelection: string = rawThemeSelection;
+    if (
+      themeSelection.length > 0 &&
+      !isPluginThemeSelectionId(themeSelection)
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Invalid plugin theme selection id: "${themeSelection.slice(0, 80)}".`,
+        channel,
+      );
+    }
+    result.themeId = themeSelection;
+  }
   return result;
+}
+
+/**
+ * Validates the active plugin theme descriptors returned inside a
+ * `kveria:plugin:getContributions` catalog, enforcing closed descriptor schema,
+ * canonical color/contrast rules, duplicate rejection, and `ui:theme` grants.
+ *
+ * Time Complexity: O(T * K), where T is active theme entries and K fixed tokens.
+ * Space Complexity: O(T * K).
+ *
+ * @param catalog Active plugin contributions catalog from the host.
+ * @returns Sanitized catalog with validated theme descriptors.
+ * @throws {IpcProtocolError} If the theme list or any descriptor is invalid.
+ */
+export function validatePluginThemeCatalog(
+  catalog: ActivePluginContributionsCatalog,
+): ActivePluginContributionsCatalog {
+  const channel = IPC_CHANNELS.pluginGetContributions;
+  const rawThemes: unknown = (
+    catalog as unknown as { readonly themes?: unknown }
+  ).themes;
+  if (rawThemes === undefined) {
+    return { ...catalog, themes: [] };
+  }
+  if (!Array.isArray(rawThemes)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "Plugin theme contributions catalog must be an array.",
+      channel,
+    );
+  }
+  if (rawThemes.length > 1024) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "Plugin theme contributions catalog exceeds maximum entry count.",
+      channel,
+    );
+  }
+  const seen = new Set<string>();
+  const themes: ActivePluginThemeEntry[] = [];
+  for (let index = 0; index < rawThemes.length; index += 1) {
+    const item: unknown = rawThemes[index];
+    if (typeof item !== "object" || item === null || Array.isArray(item)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Plugin theme catalog entry ${index} must be an object.`,
+        channel,
+      );
+    }
+    const record = item as Record<string, unknown>;
+    const pluginId = record.pluginId;
+    const pluginName = record.pluginName;
+    const pluginVersion = record.pluginVersion;
+    const runtime = record.runtime;
+    const grantedCapabilities = record.grantedCapabilities;
+    const allowedSourceRefIds = record.allowedSourceRefIds;
+    if (
+      typeof pluginId !== "string" ||
+      !/^[a-z0-9]+(\.[a-z0-9-]+){1,5}$/.test(pluginId) ||
+      typeof pluginName !== "string" ||
+      pluginName.length === 0 ||
+      pluginName.length > 256 ||
+      typeof pluginVersion !== "string" ||
+      pluginVersion.length === 0 ||
+      pluginVersion.length > 64 ||
+      (runtime !== "js-utility" &&
+        runtime !== "wasm" &&
+        runtime !== "sidecar" &&
+        runtime !== "remote") ||
+      !Array.isArray(grantedCapabilities) ||
+      !grantedCapabilities.every((cap) => typeof cap === "string") ||
+      !grantedCapabilities.includes("ui:theme")
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Plugin theme catalog entry ${index} has invalid metadata or lacks ui:theme grant.`,
+        channel,
+      );
+    }
+    if (
+      allowedSourceRefIds !== undefined &&
+      (!Array.isArray(allowedSourceRefIds) ||
+        !allowedSourceRefIds.every((id) => typeof id === "string"))
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Plugin theme catalog entry ${index} has invalid allowedSourceRefIds.`,
+        channel,
+      );
+    }
+    let theme;
+    try {
+      theme = validatePluginHostThemeContribution(
+        record.theme,
+        `themes[${index}].theme`,
+      );
+    } catch (error: unknown) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Invalid plugin theme descriptor: ${error instanceof Error ? error.message : "unknown error"}`,
+        channel,
+      );
+    }
+    const key = `${pluginId}:${theme.id}`;
+    if (seen.has(key)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Duplicate plugin theme descriptor "${key}".`,
+        channel,
+      );
+    }
+    seen.add(key);
+    themes.push({
+      pluginId,
+      pluginName,
+      pluginVersion,
+      runtime,
+      theme,
+      grantedCapabilities,
+      ...(allowedSourceRefIds !== undefined ? { allowedSourceRefIds } : {}),
+    });
+  }
+  return { ...catalog, themes };
 }
 
 function validateEditorBehaviorUpdate(

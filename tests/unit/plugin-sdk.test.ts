@@ -44,12 +44,14 @@ describe("@kveria/plugin-sdk capabilities and manifest validation", () => {
       "network:outbound",
       "pty:spawn",
       "ui:panel",
+      "ui:theme",
       "process:spawn",
     ]);
-    expect(PluginCapabilityFlags.PROCESS_SPAWN).toBe(1 << 7);
+    expect(PluginCapabilityFlags.UI_THEME).toBe(1 << 7);
+    expect(PluginCapabilityFlags.PROCESS_SPAWN).toBe(1 << 8);
 
     const fullMask = capabilitiesToBitmask(ALL_CAPABILITY_NAMES);
-    expect(fullMask).toBe((1 << 8) - 1);
+    expect(fullMask).toBe((1 << 9) - 1);
     expect(
       hasCapabilityFlag(fullMask, PluginCapabilityFlags.PROCESS_SPAWN),
     ).toBe(true);

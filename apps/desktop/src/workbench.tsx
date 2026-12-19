@@ -106,6 +106,7 @@ import {
   getVaultGraphTranslations,
   getWorkbenchTranslations,
   openExternalUrlSafely,
+  resolveActivePluginThemeState,
   resolveActiveExtractionProvider,
   resolvePluginViewerTarget,
   useExternalFileDrop,
@@ -860,6 +861,10 @@ function ReaderSurface({
 export function WorkbenchShell({ state }: WorkbenchShellProps) {
   const t = createTranslator(state.locale);
   const uxT = getWorkbenchTranslations(state.locale);
+  const pluginThemeState = resolveActivePluginThemeState(
+    state.appearance.themeId,
+    state.activePluginContributions.themes,
+  );
   const canvasT = getCanvasTranslations(state.locale);
   const workflowT = getWorkflowUiTranslations(state.locale);
   const graphT = getVaultGraphTranslations(state.locale);
@@ -1852,6 +1857,21 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
       }}
     >
       {dropImport.active && <ExternalDropOverlay locale={state.locale} />}
+      {pluginThemeState.fallback && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="kveria-plugin-theme-warning"
+          className="border-b px-3 py-1.5 text-xs"
+          style={{
+            backgroundColor: "var(--surface-panel)",
+            borderColor: "var(--status-warning)",
+            color: "var(--status-warning)",
+          }}
+        >
+          {uxT.settingsPluginThemeFallbackWarning}
+        </div>
+      )}
       {/* ZONE 1: Frameless Titlebar + Unified Single Tab Strip + Window Controls */}
       {!readerFullscreenActive && (
         <header
@@ -3627,6 +3647,9 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         onSelectSection={(section) => state.setSettingsSection(section)}
         onSelectLocale={(locale) => state.selectLocale(locale)}
         onSelectTheme={(theme) => state.selectTheme(theme)}
+        onSelectPluginTheme={(selectionId) =>
+          state.selectPluginTheme(selectionId)
+        }
         onUpdateAppearance={(patch) => state.updateAppearance(patch)}
         pluginGraphDefaults={
           state.activePluginContributions.graphDefaults ?? []
