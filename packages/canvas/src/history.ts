@@ -1,14 +1,19 @@
-import { CANVAS_LIMITS } from "./limits.ts";
+import { CANVAS_LIMITS, CANVAS_MOTION_LIMITS } from "./limits.ts";
 import { translateStrokePoints } from "./ink-geometry.ts";
 import type {
   CanvasDocument,
   CanvasEdge,
+  CanvasGeneratedProvenance,
+  CanvasGeneratorData,
+  CanvasGeneratorOutput,
   CanvasLayer,
+  CanvasMotionTrack,
   CanvasNode,
   CanvasNodeStyle,
   CanvasPortDefinition,
   CanvasResource,
   CanvasStroke,
+  CanvasTimeline,
 } from "./types.ts";
 import { CanvasDocumentError } from "./types.ts";
 import {
@@ -16,6 +21,12 @@ import {
   createDefaultCanvasLayers,
   isValidCanvasId,
 } from "./validation.ts";
+import {
+  CANVAS_GENERATED_EXTENSION_KEY,
+  isCanvasGeneratedBy,
+} from "./motion.ts";
+import { normalizeCanvasGeneratorOutput } from "./generator-dsl.ts";
+import { createCanvasTimeline } from "./builders.ts";
 
 /** Partial node patch accepted by `node/update` commands. */
 export interface CanvasNodePatch {
@@ -68,6 +79,14 @@ export interface CanvasNodeMove {
   readonly id: string;
   readonly x: number;
   readonly y: number;
+}
+
+/** Optional provenance metadata supplied to `generator/bake`. */
+export interface CanvasGeneratorBakeProvenanceInput {
+  readonly engine: "dsl" | "plugin";
+  readonly seed: number;
+  readonly timeMs?: number;
+  readonly frame?: number;
 }
 
 /** Union of deterministic undoable Canvas commands. */
@@ -136,6 +155,17 @@ export type CanvasCommand =
       readonly dy: number;
     }
   | { readonly type: "ink/delete"; readonly ids: readonly string[] }
+  | {
+      readonly type: "timeline/replace";
+      readonly timeline: CanvasTimeline | null;
+    }
+  | {
+      readonly type: "generator/bake";
+      readonly sourceNodeId: string;
+      readonly output: CanvasGeneratorOutput;
+      readonly provenance?: CanvasGeneratorBakeProvenanceInput;
+    }
+  | { readonly type: "generator/clear"; readonly sourceNodeId: string }
   | {
       readonly type: "batch";
       readonly label?: string;
@@ -446,6 +476,281 @@ function assertUniqueId<T extends { readonly id: string }>(
   }
 }
 
+function requireGeneratorSourceNode(
+  document: CanvasDocument,
+  sourceNodeId: string,
+): CanvasNode {
+  if (!isValidCanvasId(sourceNodeId)) {
+    throw new CanvasDocumentError(
+      "INVALID_COMMAND",
+      "Generator source node id must be a valid Canvas id.",
+    );
+  }
+  const node = document.nodes.find((item) => item.id === sourceNodeId);
+  if (node === undefined) {
+    throw new CanvasDocumentError(
+      "MISSING_REFERENCE",
+      `Generator node "${sourceNodeId}" does not exist.`,
+    );
+  }
+  if (node.type !== "generator") {
+    throw new CanvasDocumentError(
+      "INVALID_COMMAND",
+      `Node "${sourceNodeId}" is not a built-in generator node.`,
+    );
+  }
+  return node;
+}
+
+function tagsGeneratedBy(
+  extensions: Readonly<Record<string, unknown>> | undefined,
+  sourceNodeId: string,
+): boolean {
+  return isCanvasGeneratedBy(extensions, sourceNodeId);
+}
+
+function stripGeneratorOutputs(
+  document: CanvasDocument,
+  sourceNodeId: string,
+): CanvasDocument {
+  const removedNodeIds = new Set<string>(
+    document.nodes
+      .filter(
+        (node) =>
+          node.id !== sourceNodeId &&
+          tagsGeneratedBy(node.extensions, sourceNodeId),
+      )
+      .map((node) => node.id),
+  );
+  const removedEdgeIds = new Set<string>(
+    document.edges
+      .filter((edge) => tagsGeneratedBy(edge.extensions, sourceNodeId))
+      .map((edge) => edge.id),
+  );
+  const removedStrokeIds = new Set<string>(
+    document.strokes
+      .filter((stroke) => tagsGeneratedBy(stroke.extensions, sourceNodeId))
+      .map((stroke) => stroke.id),
+  );
+  const remainingNodes = document.nodes
+    .filter((node) => !removedNodeIds.has(node.id))
+    .map((node) =>
+      node.parentId !== undefined && removedNodeIds.has(node.parentId)
+        ? (() => {
+            const { parentId: _removedParent, ...rest } = node;
+            return rest as CanvasNode;
+          })()
+        : node,
+    );
+  const remainingEdges = document.edges.filter(
+    (edge) =>
+      !removedEdgeIds.has(edge.id) &&
+      !removedNodeIds.has(edge.source) &&
+      !removedNodeIds.has(edge.target),
+  );
+  const remainingStrokes = document.strokes.filter(
+    (stroke) => !removedStrokeIds.has(stroke.id),
+  );
+  let timeline = document.timeline;
+  if (timeline !== undefined) {
+    const tracks = timeline.tracks.filter((track) => {
+      if (tagsGeneratedBy(track.extensions, sourceNodeId)) {
+        return false;
+      }
+      if (track.target.id === undefined) {
+        return true;
+      }
+      if (track.target.kind === "node") {
+        return !removedNodeIds.has(track.target.id);
+      }
+      if (track.target.kind === "edge") {
+        return !removedEdgeIds.has(track.target.id);
+      }
+      if (track.target.kind === "stroke") {
+        return !removedStrokeIds.has(track.target.id);
+      }
+      return true;
+    });
+    timeline = { ...timeline, tracks };
+  }
+  return {
+    ...document,
+    nodes: remainingNodes,
+    edges: remainingEdges,
+    strokes: remainingStrokes,
+    ...(timeline !== undefined ? { timeline } : {}),
+  };
+}
+
+function resolveBakeProvenance(
+  node: CanvasNode,
+  sourceNodeId: string,
+  input: CanvasGeneratorBakeProvenanceInput | undefined,
+): CanvasGeneratedProvenance {
+  const data = node.data as unknown as CanvasGeneratorData;
+  const engine = data.engine;
+  const mode = data.mode;
+  const seed = typeof data.seed === "number" ? data.seed : 1;
+  void mode;
+  let provenanceEngine = engine;
+  let provenanceSeed = seed;
+  let timeMs = 0;
+  let frame: number | undefined;
+  if (input !== undefined) {
+    if (input.engine !== "dsl" && input.engine !== "plugin") {
+      throw new CanvasDocumentError(
+        "INVALID_COMMAND",
+        "Generator provenance engine must be dsl or plugin.",
+      );
+    }
+    if (input.engine !== engine) {
+      throw new CanvasDocumentError(
+        "INVALID_COMMAND",
+        `Generator provenance engine "${input.engine}" must match node engine "${engine}".`,
+      );
+    }
+    if (
+      typeof input.seed !== "number" ||
+      !Number.isFinite(input.seed) ||
+      input.seed !== seed
+    ) {
+      throw new CanvasDocumentError(
+        "INVALID_COMMAND",
+        "Generator provenance seed must match the generator node seed.",
+      );
+    }
+    provenanceEngine = input.engine;
+    provenanceSeed = input.seed;
+    if (input.timeMs !== undefined) {
+      if (
+        typeof input.timeMs !== "number" ||
+        !Number.isFinite(input.timeMs) ||
+        input.timeMs < 0 ||
+        input.timeMs > CANVAS_MOTION_LIMITS.maxDurationMs
+      ) {
+        throw new CanvasDocumentError(
+          "INVALID_COMMAND",
+          `Generator provenance timeMs must be within [0, ${CANVAS_MOTION_LIMITS.maxDurationMs}].`,
+        );
+      }
+      timeMs = input.timeMs;
+    }
+    if (input.frame !== undefined) {
+      if (
+        typeof input.frame !== "number" ||
+        !Number.isInteger(input.frame) ||
+        input.frame < 0 ||
+        input.frame > 1_000_000_000
+      ) {
+        throw new CanvasDocumentError(
+          "INVALID_COMMAND",
+          "Generator provenance frame must be a bounded non-negative integer.",
+        );
+      }
+      frame = input.frame;
+    }
+  }
+  return {
+    generatorNodeId: sourceNodeId,
+    engine: provenanceEngine,
+    mode: "bake",
+    seed: provenanceSeed,
+    timeMs,
+    ...(frame !== undefined ? { frame } : {}),
+  };
+}
+
+function applyBakeCommand(
+  document: CanvasDocument,
+  sourceNodeId: string,
+  output: unknown,
+  provenanceInput: CanvasGeneratorBakeProvenanceInput | undefined,
+): CanvasDocument {
+  const sourceNode = requireGeneratorSourceNode(document, sourceNodeId);
+  const provenance = resolveBakeProvenance(
+    sourceNode,
+    sourceNodeId,
+    provenanceInput,
+  );
+  const cleaned = stripGeneratorOutputs(document, sourceNodeId);
+  const normalized = normalizeCanvasGeneratorOutput(output, {
+    sourceNodeId,
+    document: cleaned,
+  });
+  if (!normalized.ok) {
+    throw new CanvasDocumentError(
+      "INVALID_COMMAND",
+      `Invalid generator output: ${normalized.errors[0]?.message ?? "validation failed"}`,
+      normalized.errors.map((item) => `${item.code}: ${item.message}`),
+    );
+  }
+  const withProvenance = <
+    T extends CanvasNode | CanvasEdge | CanvasStroke | CanvasMotionTrack,
+  >(
+    element: T,
+  ): T => {
+    const extensions: Record<string, unknown> =
+      element.extensions !== undefined ? { ...element.extensions } : {};
+    extensions[CANVAS_GENERATED_EXTENSION_KEY] = provenance;
+    return {
+      ...element,
+      extensions: extensions as T["extensions"],
+    } as T;
+  };
+  const generatedNodes = normalized.output.nodes.map((node) =>
+    withProvenance(node),
+  );
+  const generatedEdges = normalized.output.edges.map((edge) =>
+    withProvenance(edge),
+  );
+  const generatedStrokes = normalized.output.strokes.map((stroke) =>
+    withProvenance(stroke),
+  );
+  const generatedTracks = normalized.output.tracks.map((track) =>
+    withProvenance(track),
+  );
+  const nodesWithBakedSource = cleaned.nodes.map((node) =>
+    node.id === sourceNodeId
+      ? {
+          ...node,
+          data: { ...node.data, mode: "bake" },
+        }
+      : node,
+  );
+  let timeline = cleaned.timeline;
+  if (generatedTracks.length > 0) {
+    if (timeline !== undefined) {
+      timeline = {
+        ...timeline,
+        tracks: [...timeline.tracks, ...generatedTracks],
+      };
+    } else {
+      let maxKeyframeTime = 0;
+      for (const track of generatedTracks) {
+        for (const keyframe of track.keyframes) {
+          if (keyframe.timeMs > maxKeyframeTime) {
+            maxKeyframeTime = keyframe.timeMs;
+          }
+        }
+      }
+      timeline = createCanvasTimeline({
+        fps: 30,
+        durationMs: Math.max(5000, Math.ceil(maxKeyframeTime)),
+        loop: false,
+        tracks: generatedTracks,
+      });
+    }
+  }
+  const next: CanvasDocument = {
+    ...cleaned,
+    nodes: [...nodesWithBakedSource, ...generatedNodes],
+    edges: [...cleaned.edges, ...generatedEdges],
+    strokes: [...cleaned.strokes, ...generatedStrokes],
+    ...(timeline !== undefined ? { timeline } : {}),
+  };
+  return next;
+}
+
 /**
  * Applies one deterministic immutable command to a Canvas document and returns
  * the next validated document. Unknown fields/types are preserved.
@@ -746,6 +1051,29 @@ export function applyCanvasCommand(
         ...document,
         strokes: document.strokes.filter((stroke) => !removeIds.has(stroke.id)),
       };
+      break;
+    }
+    case "timeline/replace": {
+      if (command.timeline === null) {
+        const { timeline: _removedTimeline, ...rest } = document;
+        next = rest as CanvasDocument;
+      } else {
+        next = { ...document, timeline: command.timeline };
+      }
+      break;
+    }
+    case "generator/bake": {
+      next = applyBakeCommand(
+        document,
+        command.sourceNodeId,
+        command.output,
+        command.provenance,
+      );
+      break;
+    }
+    case "generator/clear": {
+      requireGeneratorSourceNode(document, command.sourceNodeId);
+      next = stripGeneratorOutputs(document, command.sourceNodeId);
       break;
     }
     case "batch": {

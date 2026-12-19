@@ -40,7 +40,7 @@ describe("@kveria/canvas headless core", () => {
   test("creates, validates, serializes, and parses deterministic documents with default layers", () => {
     const doc = createEmptyCanvasDocument({ id: "canvas-1", title: "Board" });
     expect(doc.format).toBe("kveria.canvas");
-    expect(doc.schemaVersion).toBe(1);
+    expect(doc.schemaVersion).toBe(2);
     expect(doc.layers.map((layer) => layer.id)).toEqual([
       CANVAS_DEFAULT_LAYER_IDS.background,
       CANVAS_DEFAULT_LAYER_IDS.default,
@@ -206,12 +206,12 @@ describe("@kveria/canvas headless core", () => {
     const migrated = migrateCanvasDocument(legacy);
     expect(migrated.valid).toBe(true);
     expect(migrated.migrated).toBe(true);
-    expect(migrated.document?.schemaVersion).toBe(1);
+    expect(migrated.document?.schemaVersion).toBe(2);
     expect(migrated.document?.layers.length).toBe(3);
 
     const future = validateCanvasDocument({
       ...createEmptyCanvasDocument({ id: "future-doc" }),
-      schemaVersion: 2,
+      schemaVersion: 3,
     });
     expect(future.valid).toBe(false);
     expect(future.errors.join("\n")).toContain("unsupported schemaVersion");
@@ -237,6 +237,12 @@ describe("@kveria/canvas headless core", () => {
           ],
           extensions: { migratedBy: "custom" },
         }),
+      },
+      {
+        id: "custom-v1-v2",
+        fromVersion: 1,
+        toVersion: 2,
+        migrate: (raw) => ({ ...raw, schemaVersion: 2 }),
       },
     ]);
     expect(custom.valid).toBe(true);

@@ -302,7 +302,7 @@ async function installCanvasAgentBridge(
           request.content ??
           JSON.stringify({
             format: "kveria.canvas",
-            schemaVersion: 1,
+            schemaVersion: 2,
             id: "canvas-created",
             nodes: [],
             edges: [],

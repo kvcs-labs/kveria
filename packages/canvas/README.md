@@ -25,12 +25,36 @@ three-tier renderer contract, and hybrid Canvas Panel for Kveria.
 
 ## Validation & Limits
 
+`.kvcanvas` schema v2 (`CANVAS_SCHEMA_VERSION = 2`) adds an optional motion
+`timeline` (`fps`, `durationMs`, `loop`, optional raster dimensions/background,
+motion tracks/keyframes/easing/markers) and the built-in `generator` node type.
+Legacy v1 payloads migrate to v2 on parse preserving all unknown fields.
+
 `CANVAS_LIMITS` bounds file bytes (16 MiB), node/edge/layer/resource counts,
 strokes, points per stroke, total stroke points/bytes, IDs, coordinates, text
 sizes, colors, safe Vault-relative resource paths, and extension JSON shapes.
+`CANVAS_MOTION_LIMITS` bounds timeline tracks/keyframes/markers, generator
+counts, DSL program size/steps/depth/loop iterations and generator output
+counts/bytes.
 Prototype-pollution keys, control characters, arbitrary HTML/scripts,
 `javascript:` URLs, absolute host paths, traversal, and symlink escapes fail
 closed.
+
+## Motion Timeline & Generator DSL
+
+- `evaluateCanvasMotion(document, timeMs, { pluginOutputs? })` deterministically
+  clamps time, interpolates numeric/color/boolean tracks (including edge
+  `drawProgress`, node rotation/scale/visible, stroke `drawProgress`, layers and
+  camera), runs live `generator` nodes (safe DSL or validated plugin outputs)
+  and returns a derived frame document without mutating canonical input.
+- `generator-dsl.ts` implements the bounded pure-TypeScript `kveria-motion-dsl`
+  v1 parser/interpreter (`emit.node/edge/stroke/track`, deterministic seeded
+  PRNG/noise, colors, math builtins, no `eval`/`new Function`/host globals).
+- Generator outputs carry `extensions["kveria.generated"]` provenance. Undoable
+  `generator/bake` adds baked outputs/provenance and merges emitted tracks into
+  the timeline (auto-creating a deterministic timeline when needed);
+  `generator/clear` removes only that generator's outputs/tracks.
+- `timeline/replace` validates and updates or removes the document timeline.
 
 ## Node Extension SDK
 

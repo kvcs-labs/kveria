@@ -230,7 +230,7 @@ async function installCanvasBridge(
           request.content ??
           JSON.stringify({
             format: "kveria.canvas",
-            schemaVersion: 1,
+            schemaVersion: 2,
             id: "canvas-created",
             nodes: [],
             edges: [],
@@ -1093,7 +1093,7 @@ test.describe("Hybrid Canvas Panel E2E", () => {
       .toBe(1);
     const externalDoc = {
       format: "kveria.canvas",
-      schemaVersion: 1,
+      schemaVersion: 2,
       id: "external-canvas",
       title: "External Update",
       nodes: [],

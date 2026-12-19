@@ -1,4 +1,9 @@
-import { CANVAS_LIMITS, CANVAS_NODE_TYPES } from "./limits.ts";
+import {
+  CANVAS_LIMITS,
+  CANVAS_MOTION_LIMITS,
+  CANVAS_NODE_TYPES,
+} from "./limits.ts";
+import { validateCanvasGeneratorData } from "./validation.ts";
 import type { CanvasNodeType, CanvasPortDefinition } from "./types.ts";
 import type { CanvasNodeTypeDefinition } from "./types.ts";
 import type {
@@ -63,6 +68,14 @@ function groupValidationHook(
     return [{ field: "data.collapsed", message: "must be a boolean." }];
   }
   return [];
+}
+
+function generatorValidationHook(
+  data: Readonly<Record<string, unknown>>,
+): readonly CanvasNodeValidationIssue[] {
+  const errors: string[] = [];
+  validateCanvasGeneratorData(data, "data", errors);
+  return errors.map((message) => ({ field: "data", message }));
 }
 
 /** Bundled trusted node definitions registered into the default registry. */
@@ -494,6 +507,129 @@ export const BUILTIN_CANVAS_NODE_DEFINITIONS: readonly CanvasNodeDefinition[] =
       layoutHints: {
         defaultWidth: 420,
         defaultHeight: 280,
+        minWidth: 180,
+        minHeight: 120,
+        resizable: true,
+      },
+      status: "stable",
+    },
+    {
+      type: "generator",
+      typeVersion: 1,
+      label: { en: "Generator", "zh-CN": "生成器" },
+      description: {
+        en: "Deterministic procedural generator node (safe DSL or plugin motion).",
+        "zh-CN": "确定性程序化生成器节点（安全 DSL 或插件动效）。",
+      },
+      category: "motion",
+      icon: "generator",
+      ...makePorts("any"),
+      configSchema: {
+        fields: [
+          {
+            key: "title",
+            type: "text",
+            label: { en: "Title", "zh-CN": "标题" },
+            required: true,
+            maxLength: CANVAS_LIMITS.maxTitleChars,
+            defaultValue: "Generator",
+          },
+          {
+            key: "engine",
+            type: "select",
+            label: { en: "Engine", "zh-CN": "引擎" },
+            required: true,
+            options: [
+              {
+                value: "dsl",
+                label: { en: "Motion DSL", "zh-CN": "动效 DSL" },
+              },
+              { value: "plugin", label: { en: "Plugin", "zh-CN": "插件" } },
+            ],
+            defaultValue: "dsl",
+          },
+          {
+            key: "mode",
+            type: "select",
+            label: { en: "Mode", "zh-CN": "模式" },
+            required: true,
+            options: [
+              { value: "live", label: { en: "Live", "zh-CN": "实时" } },
+              { value: "bake", label: { en: "Bake", "zh-CN": "烘焙" } },
+            ],
+            defaultValue: "live",
+          },
+          {
+            key: "seed",
+            type: "integer",
+            label: { en: "Seed", "zh-CN": "种子" },
+            min: 0,
+            max: Number.MAX_SAFE_INTEGER,
+            defaultValue: 1,
+          },
+          {
+            key: "program",
+            type: "textarea",
+            label: { en: "Program", "zh-CN": "程序" },
+            maxLength: CANVAS_MOTION_LIMITS.maxProgramChars,
+            defaultValue: "",
+          },
+        ],
+      },
+      defaultData: {
+        title: "Generator",
+        engine: "dsl",
+        mode: "live",
+        seed: 1,
+        program: "",
+      },
+      validateData: generatorValidationHook,
+      renderer: {
+        tier: "trusted",
+        componentId: "builtin:generator",
+        bundled: true,
+      },
+      exportCapabilities: [
+        {
+          format: "markdown",
+          kind: "semantic",
+          serializer: "builtin:generator-markdown",
+        },
+        { format: "svg", kind: "static-frame" },
+        { format: "html", kind: "static-frame" },
+        { format: "png", kind: "snapshot" },
+      ],
+      agentDescription:
+        "Procedural generator node carrying title, engine (dsl or plugin), mode (live or bake), seed and program/config metadata. Generated outputs are editable only after baking them into the document.",
+      agentReadableFields: [
+        "title",
+        "mode",
+        "engine",
+        "language",
+        "seed",
+        "program",
+        "pluginId",
+        "nodeType",
+        "typeVersion",
+        "config",
+      ],
+      agentWritableFields: [
+        "title",
+        "mode",
+        "engine",
+        "language",
+        "seed",
+        "program",
+        "pluginId",
+        "nodeType",
+        "typeVersion",
+        "config",
+      ],
+      migrations: [],
+      styleDefaults: {},
+      layoutHints: {
+        defaultWidth: 300,
+        defaultHeight: 200,
         minWidth: 180,
         minHeight: 120,
         resizable: true,

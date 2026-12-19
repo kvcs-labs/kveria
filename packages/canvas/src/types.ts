@@ -172,6 +172,162 @@ export interface CanvasEvidenceNodeData {
   readonly reference?: CanvasResourceRef;
 }
 
+/** Typed data payload for generator nodes. */
+export interface CanvasGeneratorData {
+  readonly title: string;
+  readonly engine: "dsl" | "plugin";
+  readonly language?: string;
+  readonly program?: string;
+  readonly mode: "live" | "bake";
+  readonly seed?: number;
+  readonly pluginId?: string;
+  readonly nodeType?: string;
+  readonly typeVersion?: number;
+  readonly config?: Readonly<Record<string, unknown>>;
+}
+
+/** Target kinds addressable by Canvas motion tracks. */
+export type CanvasMotionTargetKind =
+  "node" | "edge" | "stroke" | "layer" | "camera";
+
+/** Animatable node properties. */
+export type CanvasNodeMotionProperty =
+  | "position.x"
+  | "position.y"
+  | "width"
+  | "height"
+  | "rotation"
+  | "scale"
+  | "opacity"
+  | "fill"
+  | "stroke"
+  | "textColor"
+  | "fontSize"
+  | "visible";
+
+/** Animatable edge properties. */
+export type CanvasEdgeMotionProperty =
+  "opacity" | "stroke" | "strokeWidth" | "drawProgress";
+
+/** Animatable Ink stroke properties. */
+export type CanvasStrokeMotionProperty = "opacity" | "drawProgress" | "width";
+
+/** Animatable layer properties. */
+export type CanvasLayerMotionProperty = "opacity" | "visible";
+
+/** Animatable camera properties. */
+export type CanvasCameraMotionProperty = "panX" | "panY" | "zoom";
+
+/** Union of all animatable motion track properties. */
+export type CanvasMotionProperty =
+  | CanvasNodeMotionProperty
+  | CanvasEdgeMotionProperty
+  | CanvasStrokeMotionProperty
+  | CanvasLayerMotionProperty
+  | CanvasCameraMotionProperty;
+
+/** Keyframe value kinds accepted by motion tracks. */
+export type CanvasMotionValue = number | string | boolean;
+
+/** Supported keyframe easing identifiers. */
+export type CanvasMotionEasingType =
+  "linear" | "easeIn" | "easeOut" | "easeInOut" | "hold" | "cubicBezier";
+
+/** Keyframe easing descriptor (`bezier` required for `cubicBezier`). */
+export interface CanvasMotionEasing {
+  readonly type: CanvasMotionEasingType;
+  readonly bezier?: readonly [number, number, number, number];
+}
+
+/** One time-ordered keyframe in a Canvas motion track. */
+export interface CanvasMotionKeyframe {
+  readonly id: string;
+  readonly timeMs: number;
+  readonly value: CanvasMotionValue;
+  readonly easing?: CanvasMotionEasing;
+}
+
+/** Motion track target descriptor (`id` required except for camera). */
+export interface CanvasMotionTarget {
+  readonly kind: CanvasMotionTargetKind;
+  readonly id?: string;
+}
+
+/** Persisted animation track for one target property. */
+export interface CanvasMotionTrack {
+  readonly id: string;
+  readonly target: CanvasMotionTarget;
+  readonly property: CanvasMotionProperty;
+  readonly keyframes: readonly CanvasMotionKeyframe[];
+  readonly extensions?: CanvasExtensionBag;
+}
+
+/** Timeline marker entry. */
+export interface CanvasTimelineMarker {
+  readonly id: string;
+  readonly timeMs: number;
+  readonly label?: string;
+}
+
+/** Persisted schema-v1 motion timeline attached to a `.kvcanvas` document. */
+export interface CanvasTimeline {
+  readonly schemaVersion: 1;
+  readonly fps: number;
+  readonly durationMs: number;
+  readonly loop?: boolean;
+  readonly width?: number;
+  readonly height?: number;
+  readonly background?: string;
+  readonly tracks: readonly CanvasMotionTrack[];
+  readonly markers?: readonly CanvasTimelineMarker[];
+  readonly extensions?: CanvasExtensionBag;
+}
+
+/** Normalized deterministic output emitted by a generator node. */
+export interface CanvasGeneratorOutput {
+  readonly nodes: readonly CanvasNode[];
+  readonly edges: readonly CanvasEdge[];
+  readonly strokes: readonly CanvasStroke[];
+  readonly tracks: readonly CanvasMotionTrack[];
+}
+
+/** Provenance extension stored under `extensions["kveria.generated"]`. */
+export interface CanvasGeneratedProvenance {
+  readonly generatorNodeId: string;
+  readonly engine: "dsl" | "plugin";
+  readonly mode: "live" | "bake";
+  readonly seed: number;
+  readonly timeMs: number;
+  readonly frame?: number;
+}
+
+/** Structured error reported by a live generator evaluation. */
+export interface CanvasGeneratorError {
+  readonly nodeId: string;
+  readonly code: string;
+  readonly message: string;
+}
+
+/** Camera overrides resolved from camera motion tracks. */
+export interface CanvasMotionFrameCamera {
+  readonly panX?: number;
+  readonly panY?: number;
+  readonly zoom?: number;
+}
+
+/** Derived deterministic frame returned by {@link evaluateCanvasMotion}. */
+export interface CanvasMotionFrame {
+  readonly timeMs: number;
+  readonly frame: number;
+  readonly fps: number;
+  readonly durationMs: number;
+  readonly loop: boolean;
+  readonly document: CanvasDocument;
+  readonly camera?: CanvasMotionFrameCamera;
+  readonly generatorErrors: readonly CanvasGeneratorError[];
+  readonly warnings: readonly string[];
+}
+
 /** Typed data payload for group/frame containers. */
 export interface CanvasGroupNodeData {
   readonly title: string;
@@ -187,7 +343,8 @@ export type CanvasKnownNodeData =
   | CanvasImageNodeData
   | CanvasVisualReferenceNodeData
   | CanvasEvidenceNodeData
-  | CanvasGroupNodeData;
+  | CanvasGroupNodeData
+  | CanvasGeneratorData;
 
 /** Forward-compatible node record. Unknown fields and node types are preserved. */
 export interface CanvasNode {
@@ -247,6 +404,7 @@ export interface CanvasDocument {
   readonly layers: readonly CanvasLayer[];
   readonly resources: readonly CanvasResource[];
   readonly strokes: readonly CanvasStroke[];
+  readonly timeline?: CanvasTimeline;
   readonly extensions?: CanvasExtensionBag;
   readonly [key: string]: unknown;
 }
