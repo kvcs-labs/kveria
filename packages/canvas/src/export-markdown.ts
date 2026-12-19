@@ -126,6 +126,10 @@ function renderNodeSection(
     }
     case "group":
       break;
+    case "control": {
+      addBody("text");
+      break;
+    }
     case "generator": {
       const engine = getCanvasNodeStringField(node, "engine") ?? "dsl";
       const mode = getCanvasNodeStringField(node, "mode") ?? "live";

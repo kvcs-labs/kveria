@@ -206,6 +206,51 @@ closed.
 - Exports `CANVAS_ACTOR_LIMITS` (`@kveria/canvas/core`), actor extension keys
   and behavior DSL constants (`CANVAS_BEHAVIOR_DSL_LANGUAGE` =
   `"kveria-behavior-dsl"`, v1).
+- Actor UI and interaction controls (KVR-0110): `CanvasPanel` switches to a
+  persistent `CanvasActorWorld` whenever `extensions["kveria.actorWorld"]` or
+  any node `extensions["kveria.actor"]` exists (otherwise stateless
+  `evaluateCanvasMotion` is unchanged). Playback/scrub/step advance the world
+  deterministically to quantized ticks, backward seeks replay from zero, the
+  debug panel reset control resets runtime state without dirtying the document,
+  and document reloads replace the world. Ordered host effects are drained with
+  a loop guard: timeline effects drive `CanvasMotionPlayer` (play/pause/toggle/
+  seek/gotoFrame within bounds), camera effects focus/animate the shared
+  viewport, and generator rerun invalidates live plugin outputs and re-evaluates
+  DSL generators. Runtime diagnostics/errors are bounded and shown in the
+  debug panel; invalid actions fail closed.
+- Any node can declare actor controls in `extensions["kveria.actor"].controls`
+  (accessible buttons/toggles with stable `kveria-canvas-node-control-*` ids,
+  `aria-pressed` bound to `stateVariable` world booleans or toggle state,
+  `nodrag nowheel nopan`, disabled read-only/inactive). Clicking dispatches the
+  validated action through the active world with `sourceNodeId` resolution and
+  processes returned effects/announcements. A new built-in trusted `control`
+  node type (`builtin:control`, data `{ title, text? }`, markdown/svg/html/png
+  export capabilities) ships with a toolbar add button and default actor
+  extension containing an `event.emit` control.
+- Selected-node actor inspector (`kveria-canvas-actor-inspector`) edits
+  enabled/tags/initial state JSON/lifecycle/behavior (none, behavior DSL
+  program/seed with parse diagnostics, or plugin descriptor + schema-driven
+  config fields) and a strict form-based control action builder; parse and
+  command validation happen before commit with localized EN/zh-CN errors and
+  every edit flows through undoable `actor/set` or `actor-world/set`. The actor
+  world debug panel (`kveria-canvas-actor-panel`) edits tick rate, world
+  variables and per-tick action/event bounds, previews bounded runtime state
+  JSON and diagnostics, and resets runtime.
+- Plugin behavior nodes (role `behavior`/`both`) resolve through the same
+  `motionHost`/IPC bridge in `mode: "behavior"` per active actor/tick with
+  bounded caching, rate limiting, stale-request guards and fail-closed
+  diagnostics; `CanvasActorWorld` accepts a synchronous per-tick
+  `pluginBehaviorResolver` context plus `pluginOutputsResolver` so live inputs
+  stay deterministic.
+- Motion export (`svg`/`png` single frames, `animated-svg` and WebM video) uses
+  `createCanvasFrameEvaluator`, which replays a deterministic `CanvasActorWorld`
+  from tick 0 when actor configuration exists (no external actions) so runtime
+  behavior state/overrides apply per exported frame; headless plugin outputs
+  remain fail-closed with warnings.
+- Sandboxed renderer capability `action.dispatch` is aligned through
+  `@kveria/plugin-sdk`, `@kveria/plugin-host` parser/types and manifest
+  validation; `CanvasPanel` wires `CanvasSandboxHostOptions.dispatchAction`
+  to the active world with bounded result summaries and read-only denial.
 
 ## Node Extension SDK
 

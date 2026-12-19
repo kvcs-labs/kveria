@@ -41,12 +41,19 @@ import {
   CANVAS_VAULT_GRAPH_STATUS_EXTENSION_KEY,
   CANVAS_NODE_REGISTRY_LIMITS,
   CANVAS_MOTION_LIMITS,
+  CANVAS_ACTOR_EXTENSION_KEY,
+  CANVAS_ACTOR_WORLD_EXTENSION_KEY,
+  CANVAS_ACTOR_LIMITS,
   canConnectCanvasNodePorts,
   createCanvasEdge,
   createCanvasLocalId,
   createCanvasMotionEasing,
   createCanvasNode,
   createCanvasTimeline,
+  createCanvasActorConfig,
+  createCanvasActorControl,
+  createCanvasActorWorld,
+  hasCanvasActorConfiguration,
   deleteCanvasMotionKeyframe,
   deleteCanvasMotionTrack,
   evaluateCanvasMotion,
@@ -71,6 +78,14 @@ import {
   getDefaultCanvasNodeRegistry,
   type CanvasAgentSelectionSummary,
   type CanvasCommand,
+  type CanvasActorConfig,
+  type CanvasActorControl,
+  type CanvasActorWorldConfig,
+  type CanvasActorStateSnapshot,
+  type CanvasActorWorld,
+  type CanvasActorFrame,
+  type CanvasActorEffect,
+  type CanvasPluginBehaviorResolverContext,
   type CanvasMotionPlayerState,
   type CanvasMotionTimelineErrorCode,
   type CanvasNodeRegistry,
@@ -93,9 +108,15 @@ import { createCanvasLayers } from "./layers.ts";
 import {
   CANVAS_FLOW_NODE_TYPES,
   resolveCanvasFlowNodeType,
+  type CanvasFlowActorRuntime,
   type CanvasFlowNodeData,
   type CanvasNodeLabels,
 } from "./nodes.tsx";
+import {
+  CanvasActorInspector,
+  CanvasActorWorldPanel,
+  type CanvasActorCommitResult,
+} from "./actor-panel.tsx";
 import type { CanvasSandboxHostOptions } from "./sandbox-node-renderer.tsx";
 import { CanvasRuntime } from "./runtime.ts";
 import { snapshotCanvasDocument } from "./history.ts";
@@ -339,6 +360,8 @@ function canvasNodeLabels(t: CanvasTranslationCatalog): CanvasNodeLabels {
     canvasNodeEvidenceTitle: t.canvasNodeEvidenceTitle,
     canvasNodeGroupTitle: t.canvasNodeGroupTitle,
     canvasNodeGeneratorTitle: t.canvasNodeGeneratorTitle,
+    canvasNodeControlTitle: t.canvasNodeControlTitle,
+    canvasActorNodeControlsLabel: t.canvasActorNodeControlsLabel,
     canvasNodeOpenReference: t.canvasNodeOpenReference,
     canvasNodePathLabel: t.canvasNodePathLabel,
     canvasNodeTextPlaceholder: t.canvasNodeTextPlaceholder,
@@ -563,6 +586,7 @@ interface FlowNodeBuildContext {
   readonly iframeNodeIds: ReadonlySet<string>;
   readonly highlightedIds: ReadonlySet<string>;
   readonly generatorErrorCounts: ReadonlyMap<string, number>;
+  readonly actorRuntime?: CanvasFlowActorRuntime;
 }
 
 function buildFlowNodes(
@@ -611,6 +635,9 @@ function buildFlowNodes(
         : {}),
       ...(context.resolveMediaUrl !== undefined
         ? { resolveMediaUrl: context.resolveMediaUrl }
+        : {}),
+      ...(context.actorRuntime !== undefined
+        ? { actorRuntime: context.actorRuntime }
         : {}),
       onUpdateData: callbacks.onUpdateData,
       onResize: callbacks.onResize,
@@ -956,6 +983,16 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
   const layers = useMemo(() => createCanvasLayers(runtime), [runtime]);
 
   const document = runtime.getDocument();
+  const selectedNode = useMemo(() => {
+    if (selectedNodeIds.size !== 1) {
+      return undefined;
+    }
+    const onlyId = [...selectedNodeIds][0];
+    if (onlyId === undefined) {
+      return undefined;
+    }
+    return document.nodes.find((node) => node.id === onlyId);
+  }, [document.nodes, selectedNodeIds]);
   const [motionPlayer] = useState(() => {
     const player = new CanvasMotionPlayer();
     player.syncFromDocument(runtime.getDocument());
@@ -1076,15 +1113,159 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     null,
   );
 
+  const [actorPanelOpen, setActorPanelOpen] = useState(true);
+  const [actorRevision, setActorRevision] = useState(0);
+  const [pluginBehaviorRevision, setPluginBehaviorRevision] = useState(0);
+  const [pluginBehaviorErrors, setPluginBehaviorErrors] = useState<
+    Record<string, string>
+  >({});
+  const [actorControlToggleStates, setActorControlToggleStates] = useState<
+    Record<string, boolean>
+  >({});
+  const pluginOutputsRef = useRef<Record<string, unknown>>(pluginOutputs);
+  pluginOutputsRef.current = pluginOutputs;
+  const pluginBehaviorCacheRef = useRef(new Map<string, unknown>());
+  const pluginBehaviorContextRef = useRef(
+    new Map<string, CanvasPluginBehaviorResolverContext>(),
+  );
+  const pluginBehaviorFailureCacheRef = useRef(new Map<string, string>());
+  const pluginBehaviorInFlightRef = useRef(new Set<string>());
+  const pluginBehaviorLastStartRef = useRef(new Map<string, number>());
+  const pluginBehaviorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const processedActorEffectsRef = useRef(new Set<string>());
+  const previousActorWorldRef = useRef<CanvasActorWorld | null>(null);
+  const actorEffectQueueRef = useRef<CanvasActorEffect[]>([]);
+  const actorEffectProcessingRef = useRef(false);
+  const viewportAnimationTickRef = useRef(0);
+  const [viewportAnimationRevision, setViewportAnimationRevision] = useState(0);
+  const playerTimeRef = useRef(playerState.timeMs);
+  playerTimeRef.current = playerState.timeMs;
+  const actorWorldRef = useRef<CanvasActorWorld | null>(null);
+  const actorWorldDocRef = useRef<CanvasDocument | null>(null);
+  const actorWorldSignatureRef = useRef<string>("");
+
+  useEffect(
+    () => () => {
+      if (pluginBehaviorTimerRef.current !== null) {
+        clearTimeout(pluginBehaviorTimerRef.current);
+        pluginBehaviorTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
+  const pluginBehaviorResolver = useCallback(
+    (context: CanvasPluginBehaviorResolverContext): unknown => {
+      const key = `${context.nodeId}:${context.tick}`;
+      const cache = pluginBehaviorCacheRef.current;
+      if (cache.has(key)) {
+        return cache.get(key);
+      }
+      const contexts = pluginBehaviorContextRef.current;
+      if (contexts.size >= 512) {
+        const firstKey = contexts.keys().next().value;
+        if (firstKey !== undefined) {
+          contexts.delete(firstKey);
+        }
+      }
+      contexts.set(key, context);
+      return undefined;
+    },
+    [],
+  );
+
+  const hasActorConfiguration = useMemo(
+    () => hasCanvasActorConfiguration(document),
+    [document],
+  );
+  const actorWorld = useMemo<CanvasActorWorld | null>(() => {
+    if (!hasActorConfiguration) {
+      actorWorldSignatureRef.current = "";
+      return null;
+    }
+    try {
+      const signature = actorDocumentSignature(document);
+      let initialActionLog:
+        | readonly ReturnType<
+            CanvasActorWorld["getStateSnapshot"]
+          >["actionLog"][number][]
+        | undefined;
+      const previousWorld = actorWorldRef.current;
+      if (
+        previousWorld !== null &&
+        actorWorldSignatureRef.current === signature
+      ) {
+        try {
+          initialActionLog = previousWorld.getStateSnapshot().actionLog;
+        } catch {
+          initialActionLog = undefined;
+        }
+      }
+      const world = createCanvasActorWorld(document, {
+        pluginBehaviorResolver,
+        pluginOutputsResolver: () => pluginOutputsRef.current,
+        ...(initialActionLog !== undefined ? { initialActionLog } : {}),
+      });
+      actorWorldSignatureRef.current = signature;
+      return world;
+    } catch {
+      return null;
+    }
+  }, [document, hasActorConfiguration, pluginBehaviorResolver]);
+  actorWorldRef.current = actorWorld;
+  actorWorldDocRef.current = document;
+  useEffect(
+    () => () => {
+      actorWorld?.dispose();
+    },
+    [actorWorld],
+  );
+  useEffect(() => {
+    pluginBehaviorCacheRef.current.clear();
+    pluginBehaviorContextRef.current.clear();
+    pluginBehaviorFailureCacheRef.current.clear();
+    pluginBehaviorInFlightRef.current.clear();
+    pluginBehaviorLastStartRef.current.clear();
+    setPluginBehaviorErrors((prev) =>
+      Object.keys(prev).length === 0 ? prev : {},
+    );
+    setActorControlToggleStates((prev) =>
+      Object.keys(prev).length === 0 ? prev : {},
+    );
+  }, [document, motionHost, actorWorld]);
+
   const hasTimeline = document.timeline !== undefined;
   const hasGenerator = useMemo(
     () => document.nodes.some((node) => node.type === "generator"),
     [document.nodes],
   );
-  const hasMotion = hasTimeline || hasGenerator;
+  const hasMotion = hasTimeline || hasGenerator || hasActorConfiguration;
+  const actorFrame = useMemo<CanvasActorFrame | null>(() => {
+    if (!hasActorConfiguration || actorWorld === null) {
+      return null;
+    }
+    try {
+      actorWorld.advanceTo(playerState.timeMs);
+      return actorWorld.evaluateFrame();
+    } catch {
+      return null;
+    }
+  }, [
+    hasActorConfiguration,
+    actorWorld,
+    playerState.timeMs,
+    actorRevision,
+    pluginBehaviorRevision,
+    pluginOutputs,
+  ]);
   const motionFrame = useMemo<CanvasMotionFrame | null>(() => {
     if (!hasMotion) {
       return null;
+    }
+    if (hasActorConfiguration && actorFrame !== null) {
+      return actorFrame;
     }
     try {
       return evaluateCanvasMotion(document, playerState.timeMs, {
@@ -1093,7 +1274,31 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     } catch {
       return null;
     }
-  }, [document, hasMotion, playerState.timeMs, pluginOutputs]);
+  }, [
+    document,
+    hasMotion,
+    hasActorConfiguration,
+    actorFrame,
+    playerState.timeMs,
+    pluginOutputs,
+  ]);
+  const actorSnapshot = useMemo<CanvasActorStateSnapshot | null>(() => {
+    if (actorWorld === null) {
+      return null;
+    }
+    try {
+      return actorWorld.getStateSnapshot();
+    } catch {
+      return null;
+    }
+  }, [
+    actorWorld,
+    actorFrame,
+    actorRevision,
+    pluginBehaviorRevision,
+    pluginOutputs,
+  ]);
+  const actorDiagnostics = actorFrame?.actorDiagnostics ?? [];
   const renderableDocument = motionFrame?.document ?? document;
   const generatorErrorCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -1180,6 +1385,42 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       }
     }
   }, [cameraPanX, cameraPanY, cameraZoom, runtime]);
+
+  useEffect(() => {
+    if (typeof requestAnimationFrame === "undefined") {
+      return;
+    }
+    if (!runtime.viewport.isAnimating) {
+      return;
+    }
+    let cancelled = false;
+    let frame = 0;
+    let last: number | null = null;
+    const step = (timestamp: number): void => {
+      if (cancelled) {
+        return;
+      }
+      const previous = last;
+      last = timestamp;
+      if (previous !== null) {
+        const delta = Math.max(0, Math.min(1000, timestamp - previous));
+        if (runtime.viewport.step(delta)) {
+          viewportAnimationTickRef.current += 1;
+          setViewportTick((value) => value + 1);
+        }
+      }
+      if (!cancelled && runtime.viewport.isAnimating) {
+        frame = requestAnimationFrame(step);
+      }
+    };
+    frame = requestAnimationFrame(step);
+    return () => {
+      cancelled = true;
+      if (typeof cancelAnimationFrame !== "undefined") {
+        cancelAnimationFrame(frame);
+      }
+    };
+  }, [runtime, viewportAnimationRevision]);
 
   const [timelineTargetKind, setTimelineTargetKind] =
     useState<CanvasMotionTargetKind>("node");
@@ -1467,6 +1708,620 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     pluginMotionRevision,
     runtime,
     t,
+  ]);
+
+  const processActorEffects = useCallback(
+    (incoming: readonly CanvasActorEffect[]): void => {
+      if (incoming.length === 0) {
+        return;
+      }
+      const queue = actorEffectQueueRef.current;
+      queue.push(...incoming);
+      if (actorEffectProcessingRef.current) {
+        return;
+      }
+      actorEffectProcessingRef.current = true;
+      try {
+        let processed = 0;
+        while (queue.length > 0 && processed < 32) {
+          const effect = queue.shift();
+          if (effect === undefined) {
+            break;
+          }
+          const key = JSON.stringify(effect);
+          if (processedActorEffectsRef.current.has(key)) {
+            continue;
+          }
+          processedActorEffectsRef.current.add(key);
+          if (processedActorEffectsRef.current.size > 2048) {
+            const first = processedActorEffectsRef.current
+              .values()
+              .next().value;
+            if (first !== undefined) {
+              processedActorEffectsRef.current.delete(first);
+            }
+          }
+          processed += 1;
+          if (effect.kind === "timeline") {
+            const currentDoc = runtime.getDocument();
+            motionPlayer.syncFromDocument(currentDoc);
+            const durationMs = currentDoc.timeline?.durationMs ?? 0;
+            if (effect.action === "play") {
+              if (durationMs > 0) {
+                motionPlayer.play();
+              }
+            } else if (effect.action === "pause") {
+              motionPlayer.pause();
+            } else if (effect.action === "toggle") {
+              if (durationMs > 0) {
+                motionPlayer.toggle();
+              }
+            } else if (
+              effect.action === "seek" &&
+              effect.seekTimeMs !== undefined
+            ) {
+              motionPlayer.pause();
+              const maxTime = durationMs > 0 ? durationMs : effect.seekTimeMs;
+              motionPlayer.seek(
+                Math.min(maxTime, Math.max(0, effect.seekTimeMs)),
+              );
+            } else if (
+              effect.action === "gotoFrame" &&
+              effect.frame !== undefined
+            ) {
+              const fps = currentDoc.timeline?.fps ?? 30;
+              const maxTime =
+                durationMs > 0
+                  ? durationMs
+                  : CANVAS_ACTOR_LIMITS.maxTimelineSeekMs;
+              motionPlayer.pause();
+              motionPlayer.seek(
+                Math.min(maxTime, Math.max(0, (effect.frame * 1000) / fps)),
+              );
+            }
+            setPlayerState(motionPlayer.getState());
+          } else if (effect.kind === "camera") {
+            const currentDoc = runtime.getRenderableDocument();
+            const targetNode = currentDoc.nodes.find(
+              (node) => node.id === effect.target,
+            );
+            if (targetNode !== undefined) {
+              const viewport = runtime.viewport;
+              const animate =
+                effect.durationMs !== undefined && effect.durationMs > 0;
+              viewport.focusPoint(
+                targetNode.position.x + targetNode.size.width / 2,
+                targetNode.position.y + targetNode.size.height / 2,
+                {
+                  ...(effect.zoom !== undefined ? { zoom: effect.zoom } : {}),
+                  ...(animate
+                    ? { animate: true, durationMs: effect.durationMs }
+                    : {}),
+                },
+              );
+              setViewportTick((value) => value + 1);
+              if (animate) {
+                setViewportAnimationRevision((value) => value + 1);
+              }
+            }
+          } else if (effect.kind === "generator.rerun") {
+            pluginMotionCacheRef.current.clear();
+            setPluginOutputs((prev) =>
+              Object.keys(prev).length === 0 ? prev : {},
+            );
+            setPluginMotionErrors((prev) =>
+              Object.keys(prev).length === 0 ? prev : {},
+            );
+            setPluginMotionRevision((value) => value + 1);
+            setGeneratorStatuses((prev) => {
+              if (!(effect.target in prev)) {
+                return prev;
+              }
+              const next = { ...prev };
+              delete next[effect.target];
+              return next;
+            });
+            setUiTick((value) => value + 1);
+          }
+        }
+        if (queue.length > 32) {
+          queue.length = 0;
+        }
+      } finally {
+        actorEffectProcessingRef.current = false;
+      }
+    },
+    [motionPlayer, runtime],
+  );
+
+  useEffect(() => {
+    if (actorWorld === null) {
+      return;
+    }
+    if (previousActorWorldRef.current !== actorWorld) {
+      previousActorWorldRef.current = actorWorld;
+    }
+    let effects: readonly CanvasActorEffect[];
+    try {
+      effects = actorWorld.drainEffects();
+    } catch {
+      return;
+    }
+    if (effects.length > 0) {
+      processActorEffects(effects);
+    }
+  }, [actorFrame, actorWorld, processActorEffects]);
+
+  useEffect(() => {
+    if (actorWorld === null) {
+      return;
+    }
+    const doc = runtime.getDocument();
+    const pluginActors: Array<{
+      readonly node: CanvasNode;
+      readonly config: CanvasActorConfig;
+      readonly pluginId: string;
+      readonly nodeType: string;
+      readonly typeVersion: number;
+      readonly seed: number;
+      readonly configValue: Readonly<Record<string, unknown>>;
+      readonly identity: string;
+    }> = [];
+    for (const node of doc.nodes) {
+      const rawConfig = node.extensions?.[CANVAS_ACTOR_EXTENSION_KEY];
+      if (
+        typeof rawConfig !== "object" ||
+        rawConfig === null ||
+        Array.isArray(rawConfig)
+      ) {
+        continue;
+      }
+      const config = rawConfig as unknown as CanvasActorConfig;
+      const behavior = config.behavior;
+      if (behavior?.engine !== "plugin") {
+        continue;
+      }
+      const configValue =
+        typeof behavior.config === "object" &&
+        behavior.config !== null &&
+        !Array.isArray(behavior.config)
+          ? (behavior.config as Readonly<Record<string, unknown>>)
+          : {};
+      pluginActors.push({
+        node,
+        config,
+        pluginId: behavior.pluginId,
+        nodeType: behavior.nodeType,
+        typeVersion: behavior.typeVersion,
+        seed: behavior.seed ?? 1,
+        configValue,
+        identity: JSON.stringify({
+          pluginId: behavior.pluginId,
+          nodeType: behavior.nodeType,
+          typeVersion: behavior.typeVersion,
+          seed: behavior.seed ?? 1,
+          config: configValue,
+        }),
+      });
+    }
+    if (pluginActors.length === 0) {
+      setPluginBehaviorErrors((prev) =>
+        Object.keys(prev).length === 0 ? prev : {},
+      );
+      return;
+    }
+    const setActorPluginError = (nodeId: string, message: string): void => {
+      setPluginBehaviorErrors((prev) =>
+        prev[nodeId] === message ? prev : { ...prev, [nodeId]: message },
+      );
+    };
+    if (motionHost === undefined) {
+      for (const actor of pluginActors) {
+        setActorPluginError(actor.node.id, t.canvasActorPluginUnavailable);
+      }
+      return;
+    }
+    const tickRate = actorWorld.tickRate;
+    const maxTimeMs =
+      doc.timeline !== undefined
+        ? doc.timeline.durationMs
+        : CANVAS_ACTOR_LIMITS.maxSimulationTicks * actorWorld.dtMs;
+    const clampedTime = Math.min(maxTimeMs, Math.max(0, playerState.timeMs));
+    const currentTick = Math.min(
+      CANVAS_ACTOR_LIMITS.maxSimulationTicks - 1,
+      Math.max(0, Math.floor(clampedTime / actorWorld.dtMs + 1e-9)),
+    );
+    const maxCallsDefault = 30;
+    for (const actor of pluginActors) {
+      const nodeId = actor.node.id;
+      const descriptor = findCanvasPluginMotionNode(
+        motionHost,
+        actor.pluginId,
+        actor.nodeType,
+        actor.typeVersion,
+      );
+      if (descriptor === undefined) {
+        setActorPluginError(nodeId, t.canvasActorPluginNotFound);
+        continue;
+      }
+      if (!pluginMotionDescriptorAllowsMode(descriptor, "behavior")) {
+        setActorPluginError(nodeId, t.canvasActorPluginRoleDenied);
+        continue;
+      }
+      const cache = pluginBehaviorCacheRef.current;
+      const failureCache = pluginBehaviorFailureCacheRef.current;
+      const inFlight = pluginBehaviorInFlightRef.current;
+      let missingTick = -1;
+      let blocked = false;
+      for (let tick = 0; tick <= currentTick; tick += 1) {
+        const tickTime = (tick * 1000) / tickRate;
+        if (!isActorConfigActiveAt(actor.config, tickTime)) {
+          continue;
+        }
+        const key = `${nodeId}:${tick}`;
+        if (cache.has(key)) {
+          continue;
+        }
+        if (failureCache.has(key) || inFlight.has(key)) {
+          blocked = true;
+          break;
+        }
+        missingTick = tick;
+        break;
+      }
+      if (blocked || missingTick < 0) {
+        continue;
+      }
+      const key = `${nodeId}:${missingTick}`;
+      const maxCalls =
+        typeof descriptor.executor?.maxCallsPerSecond === "number" &&
+        descriptor.executor.maxCallsPerSecond > 0
+          ? descriptor.executor.maxCallsPerSecond
+          : maxCallsDefault;
+      const minInterval = Math.ceil(1005 / maxCalls);
+      const now = Date.now();
+      const last = pluginBehaviorLastStartRef.current.get(nodeId) ?? 0;
+      if (now - last < minInterval) {
+        if (pluginBehaviorTimerRef.current === null) {
+          pluginBehaviorTimerRef.current = setTimeout(
+            () => {
+              pluginBehaviorTimerRef.current = null;
+              setPluginBehaviorRevision((value) => value + 1);
+            },
+            Math.max(1, minInterval - (now - last)),
+          );
+        }
+        continue;
+      }
+      pluginBehaviorLastStartRef.current.set(nodeId, now);
+      inFlight.add(key);
+      const tickTime = (missingTick * 1000) / tickRate;
+      const resolvedContext = pluginBehaviorContextRef.current.get(key);
+      let request: CanvasPluginMotionInvokeRequest;
+      if (resolvedContext !== undefined) {
+        request = {
+          pluginId: actor.pluginId,
+          nodeType: actor.nodeType,
+          typeVersion: actor.typeVersion,
+          mode: "behavior",
+          nodeId,
+          timeMs: resolvedContext.timeMs,
+          frame: resolvedContext.frame,
+          fps: resolvedContext.fps,
+          durationMs: resolvedContext.durationMs,
+          seed: resolvedContext.seed,
+          config: actor.configValue,
+          dtMs: resolvedContext.dtMs,
+          actor: {
+            id: resolvedContext.self.id,
+            type: resolvedContext.self.type,
+            typeVersion: resolvedContext.self.typeVersion,
+            x: resolvedContext.self.x,
+            y: resolvedContext.self.y,
+            width: resolvedContext.self.width,
+            height: resolvedContext.self.height,
+            data: resolvedContext.self.data as Readonly<
+              Record<string, unknown>
+            >,
+            state: resolvedContext.self.state as Readonly<
+              Record<string, unknown>
+            >,
+            tags: [...resolvedContext.self.tags],
+          },
+          world: resolvedContext.world as Readonly<Record<string, unknown>>,
+          events: resolvedContext.events.slice(0, 64),
+        };
+      } else {
+        let tickSnapshot = actorWorld.getStateSnapshot();
+        if (tickSnapshot.tick !== missingTick) {
+          try {
+            const probe = createCanvasActorWorld(doc, {
+              pluginBehaviorResolver,
+              pluginOutputsResolver: () => pluginOutputsRef.current,
+            });
+            probe.advanceTo(tickTime);
+            tickSnapshot = probe.getStateSnapshot();
+            probe.dispose();
+          } catch {
+            // Fall back to the current world snapshot when probing fails.
+          }
+        }
+        const frame = Math.floor((tickTime * actorWorld.fps) / 1000 + 1e-9);
+        const sourceState = tickSnapshot.states[nodeId] ?? {};
+        request = {
+          pluginId: actor.pluginId,
+          nodeType: actor.nodeType,
+          typeVersion: actor.typeVersion,
+          mode: "behavior",
+          nodeId,
+          timeMs: tickTime,
+          frame,
+          fps: actorWorld.fps,
+          durationMs: actorWorld.durationMs,
+          seed: actor.seed,
+          config: actor.configValue,
+          dtMs: missingTick === 0 ? 0 : actorWorld.dtMs,
+          actor: {
+            id: nodeId,
+            type: actor.node.type,
+            typeVersion: actor.node.typeVersion,
+            x: actor.node.position.x,
+            y: actor.node.position.y,
+            width: actor.node.size.width,
+            height: actor.node.size.height,
+            data: actor.node.data as Readonly<Record<string, unknown>>,
+            state: sourceState,
+            tags: [...(actor.config.tags ?? [])],
+          },
+          world: tickSnapshot.world as Readonly<Record<string, unknown>>,
+          events: tickSnapshot.pendingEvents.slice(0, 64),
+        };
+      }
+      void (async () => {
+        const stillMatches = (): boolean => {
+          if (runtime.getDocument() !== doc) {
+            return false;
+          }
+          const currentDoc = runtime.getDocument();
+          const currentNode = currentDoc.nodes.find(
+            (item) => item.id === nodeId,
+          );
+          const currentRaw =
+            currentNode?.extensions?.[CANVAS_ACTOR_EXTENSION_KEY];
+          if (
+            typeof currentRaw !== "object" ||
+            currentRaw === null ||
+            Array.isArray(currentRaw)
+          ) {
+            return false;
+          }
+          const currentConfig = currentRaw as unknown as CanvasActorConfig;
+          const currentBehavior = currentConfig.behavior;
+          if (currentBehavior?.engine !== "plugin") {
+            return false;
+          }
+          try {
+            return (
+              JSON.stringify({
+                pluginId: currentBehavior.pluginId,
+                nodeType: currentBehavior.nodeType,
+                typeVersion: currentBehavior.typeVersion,
+                seed: currentBehavior.seed ?? 1,
+                config: currentBehavior.config ?? {},
+              }) === actor.identity
+            );
+          } catch {
+            return false;
+          }
+        };
+        try {
+          const result = await invokeCanvasPluginMotionNode(
+            motionHost,
+            request,
+          );
+          pluginBehaviorInFlightRef.current.delete(key);
+          if (!stillMatches()) {
+            return;
+          }
+          const output: Record<string, unknown> = {};
+          if (result.state !== undefined) {
+            output.state = result.state;
+          }
+          if (result.action !== undefined) {
+            output.action = result.action;
+          }
+          if (result.actions !== undefined) {
+            output.actions = result.actions;
+          }
+          if (result.events !== undefined) {
+            output.events = result.events;
+          }
+          const outputCache = pluginBehaviorCacheRef.current;
+          if (outputCache.size >= 256) {
+            const firstKey = outputCache.keys().next().value;
+            if (firstKey !== undefined) {
+              outputCache.delete(firstKey);
+            }
+          }
+          outputCache.set(key, output);
+          pluginBehaviorFailureCacheRef.current.delete(key);
+          setPluginBehaviorErrors((prev) => {
+            if (!(nodeId in prev)) {
+              return prev;
+            }
+            const next = { ...prev };
+            delete next[nodeId];
+            return next;
+          });
+          try {
+            actorWorld.replay();
+          } catch {
+            // Disposed world: ignore.
+          }
+          setPluginBehaviorRevision((value) => value + 1);
+        } catch (error: unknown) {
+          pluginBehaviorInFlightRef.current.delete(key);
+          if (!stillMatches()) {
+            return;
+          }
+          const detail =
+            error instanceof Error && error.message.length > 0
+              ? error.message
+              : undefined;
+          const message =
+            detail !== undefined
+              ? `${t.canvasActorPluginInvokeFailed}: ${detail}`
+              : t.canvasActorPluginInvokeFailed;
+          pluginBehaviorFailureCacheRef.current.set(key, message);
+          setActorPluginError(nodeId, message);
+          setPluginBehaviorRevision((value) => value + 1);
+        }
+      })();
+    }
+  }, [
+    actorWorld,
+    document,
+    playerState.timeMs,
+    motionHost,
+    pluginBehaviorRevision,
+    pluginBehaviorResolver,
+    runtime,
+    t,
+  ]);
+
+  const handleDispatchActorAction = useCallback(
+    (sourceNodeId: string, control: CanvasActorControl): void => {
+      if (readOnly) {
+        return;
+      }
+      const world = actorWorldRef.current;
+      if (world === null) {
+        announce(t.canvasActorPluginUnavailable);
+        return;
+      }
+      try {
+        world.advanceTo(playerTimeRef.current);
+        const result = world.dispatchAction(control.action, {
+          sourceNodeId,
+          source: "control",
+        });
+        const effects = world.drainEffects();
+        if (result.ok) {
+          const key = `${sourceNodeId}:${control.id}`;
+          setActorControlToggleStates((prev) => ({
+            ...prev,
+            [key]: !prev[key],
+          }));
+          announce(
+            t.canvasActorControlAnnounceFormat.replace(
+              "{label}",
+              control.label,
+            ),
+          );
+          setActorRevision((value) => value + 1);
+          if (effects.length > 0) {
+            processActorEffects(effects);
+          }
+        } else {
+          announce(result.error?.message ?? t.canvasActorActionInvalid);
+          setActorRevision((value) => value + 1);
+        }
+      } catch (error: unknown) {
+        announce(
+          error instanceof Error ? error.message : t.canvasActorActionInvalid,
+        );
+      }
+    },
+    [announce, processActorEffects, readOnly, t],
+  );
+
+  const resolvedSandboxHost = useMemo<
+    CanvasSandboxHostOptions | undefined
+  >(() => {
+    if (sandboxHost === undefined) {
+      return undefined;
+    }
+    return {
+      ...sandboxHost,
+      dispatchAction: ({ node, action }) => {
+        if (readOnly) {
+          return { ok: false, error: "Canvas is read-only." };
+        }
+        const world = actorWorldRef.current;
+        if (world === null) {
+          return { ok: false, error: "Actor world is unavailable." };
+        }
+        try {
+          world.advanceTo(playerTimeRef.current);
+          const result = world.dispatchAction(action, {
+            sourceNodeId: node.id,
+            source: "sandbox",
+          });
+          const effects = world.drainEffects();
+          if (!result.ok) {
+            setActorRevision((value) => value + 1);
+            return {
+              ok: false,
+              error: result.error ?? {
+                code: "ACTOR_INVALID_ACTION",
+                message: "Invalid actor action.",
+              },
+            };
+          }
+          setActorRevision((value) => value + 1);
+          if (effects.length > 0) {
+            processActorEffects(effects);
+          }
+          return {
+            ok: true,
+            applied: true,
+            appliedCount: result.appliedCount,
+            effects,
+          };
+        } catch (error: unknown) {
+          return {
+            ok: false,
+            error:
+              error instanceof Error
+                ? error.message
+                : "Action dispatch failed.",
+          };
+        }
+      },
+    };
+  }, [sandboxHost, readOnly, processActorEffects]);
+
+  const actorRuntimeKey = useMemo(
+    () =>
+      actorSnapshot === null
+        ? ""
+        : JSON.stringify({
+            active: actorSnapshot.activeActorIds,
+            world: actorSnapshot.world,
+            tick: actorSnapshot.tick,
+          }),
+    [actorSnapshot],
+  );
+  const actorRuntimeView = useMemo<CanvasFlowActorRuntime | undefined>(() => {
+    if (actorWorld === null || actorSnapshot === null) {
+      return undefined;
+    }
+    return {
+      activeActorIds: new Set(actorSnapshot.activeActorIds),
+      worldVariables: actorSnapshot.world,
+      toggleStates: actorControlToggleStates,
+      dispatchControl: (nodeId, control) => {
+        handleDispatchActorAction(nodeId, control);
+      },
+    };
+    // actorRuntimeKey intentionally stabilizes this memo across snapshots
+    // with identical active/world values.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    actorWorld,
+    actorRuntimeKey,
+    actorControlToggleStates,
+    handleDispatchActorAction,
   ]);
 
   const selectedGeneratorNode = useMemo(() => {
@@ -1761,6 +2616,94 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     [openReference, resizeNode, updateNodeData],
   );
 
+  const selectedActorConfig = useMemo<CanvasActorConfig | undefined>(() => {
+    if (selectedNode === undefined) {
+      return undefined;
+    }
+    const raw = selectedNode.extensions?.[CANVAS_ACTOR_EXTENSION_KEY];
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+      return undefined;
+    }
+    return raw as unknown as CanvasActorConfig;
+  }, [selectedNode]);
+  const actorWorldConfig = useMemo<CanvasActorWorldConfig | undefined>(() => {
+    const raw = document.extensions?.[CANVAS_ACTOR_WORLD_EXTENSION_KEY];
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+      return undefined;
+    }
+    return raw as unknown as CanvasActorWorldConfig;
+  }, [document.extensions]);
+  const defaultActorTickRate = useMemo(() => {
+    const raw = document.timeline?.fps ?? CANVAS_ACTOR_LIMITS.defaultTickRate;
+    const rate = Number.isFinite(raw) ? Math.floor(raw) : 30;
+    return Math.min(
+      CANVAS_ACTOR_LIMITS.maxTickRate,
+      Math.max(CANVAS_ACTOR_LIMITS.minTickRate, rate),
+    );
+  }, [document.timeline?.fps]);
+  const handleCommitActor = useCallback(
+    (
+      nodeId: string,
+      actor: CanvasActorConfig | null,
+    ): CanvasActorCommitResult => {
+      if (readOnly) {
+        return { ok: false, error: t.canvasActorActorInvalid };
+      }
+      if (!runtime.getDocument().nodes.some((node) => node.id === nodeId)) {
+        return { ok: false, error: t.canvasActorActorInvalid };
+      }
+      try {
+        runtime.execute(
+          { type: "actor/set", nodeId, actor },
+          actor === null ? "Remove actor" : "Edit actor",
+        );
+        return { ok: true };
+      } catch (error: unknown) {
+        return {
+          ok: false,
+          error:
+            error instanceof Error ? error.message : t.canvasActorActorInvalid,
+        };
+      }
+    },
+    [readOnly, runtime, t],
+  );
+  const handleCommitWorld = useCallback(
+    (config: CanvasActorWorldConfig | null): CanvasActorCommitResult => {
+      if (readOnly) {
+        return { ok: false, error: t.canvasActorWorldInvalid };
+      }
+      try {
+        runtime.execute(
+          { type: "actor-world/set", config },
+          config === null ? "Remove actor world" : "Edit actor world",
+        );
+        return { ok: true };
+      } catch (error: unknown) {
+        return {
+          ok: false,
+          error:
+            error instanceof Error ? error.message : t.canvasActorWorldInvalid,
+        };
+      }
+    },
+    [readOnly, runtime, t],
+  );
+  const handleResetActorWorld = useCallback((): void => {
+    if (actorWorld === null) {
+      return;
+    }
+    try {
+      actorWorld.reset();
+    } catch {
+      return;
+    }
+    processedActorEffectsRef.current.clear();
+    actorEffectQueueRef.current = [];
+    setActorRevision((value) => value + 1);
+    announce(t.canvasActorResetAnnounce);
+  }, [actorWorld, announce, t]);
+
   const handleFlowSelectionChange = useCallback(
     (params: {
       readonly nodes: readonly { readonly id: string }[];
@@ -1793,13 +2736,18 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     registry,
     locale,
     labels,
-    ...(sandboxHost !== undefined ? { sandboxHost } : {}),
+    ...(resolvedSandboxHost !== undefined
+      ? { sandboxHost: resolvedSandboxHost }
+      : {}),
     ...(resolveMediaUrl !== undefined ? { resolveMediaUrl } : {}),
     zoom,
     lodThreshold,
     iframeNodeIds: sandboxIframeIds,
     highlightedIds,
     generatorErrorCounts,
+    ...(actorRuntimeView !== undefined
+      ? { actorRuntime: actorRuntimeView }
+      : {}),
   });
 
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState<FlowNode>(
@@ -1859,12 +2807,13 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     edgeTextColor,
     registry,
     locale,
-    sandboxHost,
+    resolvedSandboxHost,
     resolveMediaUrl,
     lodThreshold,
     sandboxIframeIds,
     highlightedIds,
     generatorErrorCounts,
+    actorRuntimeView,
     runtime,
     setRfNodes,
     setRfEdges,
@@ -2049,6 +2998,25 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
               ? { reference: defaultReference }
               : {}),
           });
+        } else if (type === "control") {
+          node = createCanvasNode("control", {
+            id: createCanvasLocalId("control"),
+            position,
+            zIndex,
+            title: t.canvasNodeControlTitle,
+            text: "",
+            actor: createCanvasActorConfig({
+              enabled: true,
+              controls: [
+                createCanvasActorControl({
+                  id: "emit",
+                  label: t.canvasNodeControlTitle,
+                  kind: "button",
+                  action: { type: "event.emit", name: "control.click" },
+                }),
+              ],
+            }),
+          });
         } else if (type === "generator") {
           node = createCanvasNode("generator", {
             id: createCanvasLocalId("generator"),
@@ -2141,6 +3109,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       setSelectedEdgeIds,
       setSelectedNodeIds,
       t.canvasActionAddGenerator,
+      t.canvasNodeControlTitle,
     ],
   );
 
@@ -4019,7 +4988,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
         <div
           data-testid="kveria-canvas-panel"
           data-canvas-status="loading"
-          className="flex h-full min-h-64 flex-1 flex-col overflow-hidden text-xs"
+          className="relative flex h-full min-h-64 flex-1 flex-col overflow-hidden text-xs"
         >
           <div
             data-testid="kveria-canvas-loading"
@@ -4543,6 +5512,40 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
           >
             {t.canvasActionAddGenerator}
           </button>
+          <button
+            type="button"
+            data-testid="kveria-canvas-add-control"
+            disabled={readOnly}
+            onClick={() => addCanvasNode("control")}
+            className="kveria-btn px-2 py-0.5 text-[11px]"
+          >
+            {t.canvasActionAddControl}
+          </button>
+          {(hasActorConfiguration ||
+            selectedActorConfig !== undefined ||
+            selectedNode?.type === "control") && (
+            <button
+              type="button"
+              data-testid="kveria-canvas-actor-panel-toggle"
+              aria-expanded={actorPanelOpen}
+              aria-label={
+                actorPanelOpen
+                  ? t.canvasActorPanelHide
+                  : t.canvasActorPanelToggle
+              }
+              title={
+                actorPanelOpen
+                  ? t.canvasActorPanelHide
+                  : t.canvasActorPanelToggle
+              }
+              onClick={() => setActorPanelOpen((value) => !value)}
+              className="kveria-btn px-2 py-0.5 text-[11px]"
+            >
+              {actorPanelOpen
+                ? t.canvasActorPanelHide
+                : t.canvasActorPanelToggle}
+            </button>
+          )}
         </div>
 
         <div
@@ -6087,6 +7090,62 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
           </section>
         )}
 
+      {/* Actor world debug panel */}
+      {actorPanelOpen &&
+        (hasActorConfiguration ||
+          selectedActorConfig !== undefined ||
+          selectedNode?.type === "control") && (
+          <CanvasActorWorldPanel
+            worldConfig={actorWorldConfig}
+            snapshot={actorSnapshot}
+            diagnostics={actorDiagnostics}
+            pluginErrors={pluginBehaviorErrors}
+            defaultTickRate={defaultActorTickRate}
+            readOnly={readOnly}
+            labels={t}
+            onCommitWorld={handleCommitWorld}
+            onReset={handleResetActorWorld}
+          />
+        )}
+
+      {/* Selected node actor inspector */}
+      {selectedNode !== undefined &&
+        (hasActorConfiguration ||
+          selectedActorConfig !== undefined ||
+          selectedNode.type === "control") && (
+          <div
+            data-testid="kveria-canvas-actor-inspector-host"
+            className="absolute bottom-2 right-2 z-40 max-h-[70%] w-[min(24rem,calc(100%-1rem))] overflow-auto rounded-lg border shadow-lg"
+            style={{
+              position: "absolute",
+              right: 8,
+              bottom: 8,
+              zIndex: 40,
+              maxHeight: "70%",
+              width: "min(24rem, calc(100% - 1rem))",
+              overflow: "auto",
+              borderRadius: 8,
+              border: "1px solid var(--border-subtle)",
+              boxShadow: "0 8px 24px rgba(0, 0, 0, 0.18)",
+              borderColor: "var(--border-subtle)",
+              backgroundColor: "var(--surface-panel)",
+            }}
+          >
+            <CanvasActorInspector
+              node={selectedNode}
+              actor={selectedActorConfig}
+              allNodes={document.nodes}
+              diagnostics={actorDiagnostics.filter(
+                (item) => item.nodeId === selectedNode.id,
+              )}
+              motionHost={motionHost}
+              readOnly={readOnly}
+              labels={t}
+              onCommitActor={handleCommitActor}
+            />
+          </div>
+        )}
+
       {/* Hybrid surface host */}
       <div
         ref={canvasHostRef}
@@ -6468,6 +7527,45 @@ function titleForAccessibleNode(node: CanvasNode): string {
     }
   }
   return node.id;
+}
+
+function actorDocumentSignature(document: CanvasDocument): string {
+  try {
+    const actors = document.nodes
+      .map((node) => {
+        const actor = node.extensions?.[CANVAS_ACTOR_EXTENSION_KEY];
+        return actor === undefined
+          ? null
+          : { id: node.id, type: node.type, actor };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+    return JSON.stringify({
+      world: document.extensions?.[CANVAS_ACTOR_WORLD_EXTENSION_KEY] ?? null,
+      timeline:
+        document.timeline === undefined
+          ? null
+          : {
+              fps: document.timeline.fps,
+              durationMs: document.timeline.durationMs,
+              loop: document.timeline.loop ?? false,
+            },
+      actors,
+    });
+  } catch {
+    return "";
+  }
+}
+
+function isActorConfigActiveAt(
+  config: CanvasActorConfig,
+  timeMs: number,
+): boolean {
+  if (config.enabled === false) {
+    return false;
+  }
+  const spawnAtMs = config.lifecycle?.spawnAtMs ?? 0;
+  const despawnAtMs = config.lifecycle?.despawnAtMs ?? Number.POSITIVE_INFINITY;
+  return timeMs >= spawnAtMs && timeMs < despawnAtMs;
 }
 
 function toolTranslation(

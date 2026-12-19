@@ -222,6 +222,7 @@ export const CANVAS_NODE_TYPES = [
   "evidence",
   "group",
   "generator",
+  "control",
 ] as const;
 
 /** Supported canvas edge route types. */

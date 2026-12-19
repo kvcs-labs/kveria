@@ -60,14 +60,49 @@ export interface CanvasPluginBehaviorOutput {
   readonly events?: readonly CanvasPluginBehaviorEvent[];
 }
 
+/** Per-tick context supplied to a dynamic plugin behavior resolver. */
+export interface CanvasPluginBehaviorResolverContext {
+  /** Actor node id. */
+  readonly nodeId: string;
+  /** Quantized simulation tick index. */
+  readonly tick: number;
+  /** Tick timestamp in milliseconds. */
+  readonly timeMs: number;
+  /** Timeline frame index at the tick timestamp. */
+  readonly frame: number;
+  /** Timeline frame rate. */
+  readonly fps: number;
+  /** Timeline duration in milliseconds. */
+  readonly durationMs: number;
+  /** Tick delta in milliseconds (`0` on tick 0). */
+  readonly dtMs: number;
+  /** Behavior PRNG seed (defaults to `1`). */
+  readonly seed: number;
+  /** Read-only self snapshot for the actor at tick start. */
+  readonly self: CanvasBehaviorSelfSnapshot;
+  /** Read-only world variables snapshot at tick start. */
+  readonly world: Readonly<Record<string, CanvasJsonValue>>;
+  /** Events delivered to the actor at tick start. */
+  readonly events: readonly CanvasBehaviorEvent[];
+}
+
 /** Options accepted by {@link CanvasActorWorld} / `createCanvasActorWorld`. */
 export interface CanvasActorWorldOptions {
   /** Optional initial simulation time in milliseconds. */
   readonly initialTimeMs?: number;
   /** Optional live plugin generator outputs keyed by generator node id. */
   readonly pluginOutputs?: Readonly<Record<string, unknown>>;
+  /** Optional live plugin generator outputs provider read per evaluation. */
+  readonly pluginOutputsResolver?: () =>
+    Readonly<Record<string, unknown>> | undefined;
   /** Optional plugin behavior outputs keyed by actor node id. */
   readonly pluginBehaviorOutputs?: Readonly<Record<string, unknown>>;
+  /** Optional retained external action log restored for deterministic replay. */
+  readonly initialActionLog?: readonly CanvasActorActionLogEntry[];
+  /** Optional synchronous per-tick plugin behavior output resolver. */
+  readonly pluginBehaviorResolver?: (
+    context: CanvasPluginBehaviorResolverContext,
+  ) => unknown;
 }
 
 /** Structured actor-world runtime error. */
@@ -342,7 +377,11 @@ export class CanvasActorWorld {
   private readonly maxActionsPerTick: number;
   private readonly maxEventsPerTick: number;
   private readonly pluginOutputs: Readonly<Record<string, unknown>>;
+  private readonly pluginOutputsResolver:
+    (() => Readonly<Record<string, unknown>> | undefined) | undefined;
   private readonly pluginBehaviorOutputs: Readonly<Record<string, unknown>>;
+  private readonly pluginBehaviorResolver:
+    ((context: CanvasPluginBehaviorResolverContext) => unknown) | undefined;
   private readonly actionValidationOptions: CanvasActorActionValidationOptions;
   private readonly listeners = new Set<CanvasActorWorldListener>();
 
@@ -408,10 +447,12 @@ export class CanvasActorWorld {
     this.initialWorldVariables = cloneJsonRecord(worldConfig?.variables);
     this.pluginOutputs =
       options.pluginOutputs !== undefined ? { ...options.pluginOutputs } : {};
+    this.pluginOutputsResolver = options.pluginOutputsResolver;
     this.pluginBehaviorOutputs =
       options.pluginBehaviorOutputs !== undefined
         ? { ...options.pluginBehaviorOutputs }
         : {};
+    this.pluginBehaviorResolver = options.pluginBehaviorResolver;
     const entries: ActorEntry[] = [];
     for (const node of this.document.nodes) {
       const rawConfig = node.extensions?.[CANVAS_ACTOR_EXTENSION_KEY];
@@ -438,6 +479,37 @@ export class CanvasActorWorld {
       allowSelf: true,
     };
     this.resetRuntime(false);
+    if (options.initialActionLog !== undefined) {
+      const entries: CanvasActorActionLogEntry[] = [];
+      for (const entry of options.initialActionLog) {
+        if (entries.length >= CANVAS_ACTOR_LIMITS.maxActionLogEntries) {
+          break;
+        }
+        if (
+          typeof entry !== "object" ||
+          entry === null ||
+          typeof entry.tick !== "number" ||
+          !Number.isInteger(entry.tick) ||
+          entry.tick < 0 ||
+          typeof entry.timeMs !== "number" ||
+          !Number.isFinite(entry.timeMs) ||
+          typeof entry.action !== "object" ||
+          entry.action === null
+        ) {
+          continue;
+        }
+        entries.push({
+          tick: entry.tick,
+          timeMs: entry.timeMs,
+          action: clonePlainValue(entry.action),
+          ...(typeof entry.sourceNodeId === "string"
+            ? { sourceNodeId: entry.sourceNodeId }
+            : {}),
+          ...(typeof entry.source === "string" ? { source: entry.source } : {}),
+        });
+      }
+      this.actionLog = entries;
+    }
     if (options.initialTimeMs !== undefined) {
       this.advanceTo(options.initialTimeMs);
     }
@@ -504,7 +576,7 @@ export class CanvasActorWorld {
     }
     const tickTime = this.currentTimeMs;
     const baseFrame = evaluateCanvasMotion(this.document, tickTime, {
-      pluginOutputs: this.pluginOutputs,
+      pluginOutputs: this.currentPluginOutputs(),
     });
     const derivedDocument = this.applyActorOverridesToFrame(
       baseFrame.document,
@@ -697,6 +769,16 @@ export class CanvasActorWorld {
     return drained;
   }
 
+  /**
+   * Resets runtime tick/state/overrides/events/effects while retaining the
+   * external action log so the next advance replays logged actions.
+   */
+  replay(): void {
+    this.assertNotDisposed();
+    this.resetRuntime(true);
+    this.notify();
+  }
+
   /** Resets tick, runtime states, overrides, events, effects and action log. */
   reset(): void {
     this.assertNotDisposed();
@@ -870,7 +952,7 @@ export class CanvasActorWorld {
     const tickTime = this.currentTimeMs;
     const frame = Math.floor((tickTime * this.fps) / 1000 + 1e-9);
     const baseFrame = evaluateCanvasMotion(this.document, tickTime, {
-      pluginOutputs: this.pluginOutputs,
+      pluginOutputs: this.currentPluginOutputs(),
     });
     this.lastBaseDocument = baseFrame.document;
     const tickEvents = this.pendingEvents.map(cloneEvent);
@@ -926,9 +1008,35 @@ export class CanvasActorWorld {
           { actionValidationOptions: this.actionValidationOptions },
         );
       } else {
-        const rawOutput = hasOwn(this.pluginBehaviorOutputs, nodeId)
-          ? this.pluginBehaviorOutputs[nodeId]
-          : undefined;
+        let rawOutput: unknown;
+        if (this.pluginBehaviorResolver !== undefined) {
+          try {
+            rawOutput = this.pluginBehaviorResolver({
+              nodeId,
+              tick,
+              timeMs: tickTime,
+              frame,
+              fps: this.fps,
+              durationMs: this.durationMs,
+              dtMs,
+              seed: behavior.seed ?? 1,
+              self,
+              world: cloneJsonRecord(this.worldVariables),
+              events: tickEvents.map(cloneEvent),
+            });
+          } catch (error: unknown) {
+            this.recordDiagnostic({
+              code: "ACTOR_RUNTIME_ERROR",
+              message: `Plugin behavior resolver failed for node "${nodeId}": ${error instanceof Error ? error.message : "unknown error"}`,
+              tick,
+              timeMs: tickTime,
+              nodeId,
+            });
+            continue;
+          }
+        } else if (hasOwn(this.pluginBehaviorOutputs, nodeId)) {
+          rawOutput = this.pluginBehaviorOutputs[nodeId];
+        }
         if (rawOutput === undefined) {
           this.recordDiagnostic({
             code: "ACTOR_PLUGIN_OUTPUT_MISSING",
@@ -1795,6 +1903,16 @@ export class CanvasActorWorld {
     this.diagnostics.length = snapshot.diagnosticsLength;
   }
 
+  private currentPluginOutputs(): Readonly<Record<string, unknown>> {
+    if (this.pluginOutputsResolver !== undefined) {
+      const resolved = this.pluginOutputsResolver();
+      if (resolved !== undefined) {
+        return resolved;
+      }
+    }
+    return this.pluginOutputs;
+  }
+
   private notify(): void {
     if (this.disposed) {
       return;
@@ -1819,4 +1937,104 @@ export function createCanvasActorWorld(
   options: CanvasActorWorldOptions = {},
 ): CanvasActorWorld {
   return new CanvasActorWorld(document, options);
+}
+
+/**
+ * Checks whether a validated document contains any actor/world configuration
+ * that requires deterministic actor-world simulation instead of stateless
+ * motion evaluation.
+ *
+ * @param document Canvas document.
+ * @returns `true` when a world or node actor extension is present.
+ */
+export function hasCanvasActorConfiguration(document: CanvasDocument): boolean {
+  if (
+    document.extensions !== undefined &&
+    Object.prototype.hasOwnProperty.call(
+      document.extensions,
+      CANVAS_ACTOR_WORLD_EXTENSION_KEY,
+    )
+  ) {
+    return true;
+  }
+  return document.nodes.some(
+    (node) =>
+      node.type === "control" ||
+      (node.extensions !== undefined &&
+        Object.prototype.hasOwnProperty.call(
+          node.extensions,
+          CANVAS_ACTOR_EXTENSION_KEY,
+        )),
+  );
+}
+
+/** Deterministic frame evaluator used by exports and host simulations. */
+export interface CanvasFrameEvaluator {
+  /** Evaluates one deterministic derived frame at the requested time. */
+  evaluate(timeMs: number): CanvasMotionFrame;
+  /** Releases retained actor world resources. */
+  dispose(): void;
+}
+
+/**
+ * Creates a frame evaluator that replays a deterministic {@link CanvasActorWorld}
+ * from tick 0 for documents with actor configuration, or falls back to
+ * stateless {@link evaluateCanvasMotion} evaluation otherwise.
+ *
+ * @param document Valid Canvas document.
+ * @param options Optional plugin output/behavior providers.
+ * @returns Frame evaluator with `dispose`.
+ */
+export function createCanvasFrameEvaluator(
+  document: CanvasDocument,
+  options: CanvasActorWorldOptions = {},
+): CanvasFrameEvaluator {
+  const canonical = assertValidCanvasDocument(document);
+  if (!hasCanvasActorConfiguration(canonical)) {
+    return {
+      evaluate: (timeMs: number) =>
+        evaluateCanvasMotion(canonical, timeMs, {
+          pluginOutputs: options.pluginOutputs,
+        }),
+      dispose: () => undefined,
+    };
+  }
+  const world = new CanvasActorWorld(canonical, options);
+  return {
+    evaluate: (timeMs: number): CanvasMotionFrame => {
+      try {
+        world.advanceTo(timeMs);
+        const frame = world.evaluateFrame();
+        world.drainEffects();
+        const diagnostics = frame.actorDiagnostics;
+        if (diagnostics.length === 0) {
+          return frame;
+        }
+        return {
+          ...frame,
+          warnings: [
+            ...frame.warnings,
+            ...diagnostics.map(
+              (item) =>
+                `Actor${item.nodeId !== undefined ? ` "${item.nodeId}"` : ""} ${item.code}: ${item.message}`,
+            ),
+          ],
+        };
+      } catch (error: unknown) {
+        const fallback = evaluateCanvasMotion(canonical, timeMs, {
+          pluginOutputs: options.pluginOutputs,
+        });
+        return {
+          ...fallback,
+          warnings: [
+            ...fallback.warnings,
+            `Actor simulation failed: ${error instanceof Error ? error.message : "unknown error"}`,
+          ],
+        };
+      }
+    },
+    dispose: () => {
+      world.dispose();
+    },
+  };
 }

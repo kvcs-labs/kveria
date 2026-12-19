@@ -23,6 +23,11 @@ maxPayloadBytes?, maxMessagesPerSecond? }`. Entries must be safe relative
 
 Contributions must declare the `ui:panel` capability; sandboxed `vault.read` /
 `media.read` require `vault:read`, and `vault.write` requires `vault:write`.
+Sandboxed renderer capabilities additionally accept `action.dispatch` for
+bounded declarative actor actions mediated by the host Canvas actor world
+(`{ action }` payloads validated against the closed `CanvasActorAction` union);
+built-in `generator` and `control` node types are reserved and rejected for
+plugin contributions.
 See `@kveria/canvas` README for the definition contract, bridge protocol,
 security checklist, and authoring guide.
 

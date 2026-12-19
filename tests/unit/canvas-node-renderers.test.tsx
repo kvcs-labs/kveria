@@ -2,7 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
+  CANVAS_ACTOR_WORLD_EXTENSION_KEY,
   CanvasNodeRegistry,
+  createCanvasActorConfig,
+  createCanvasActorControl,
+  createCanvasNode,
   createDefaultCanvasNodeRegistry,
   createEmptyCanvasDocument,
   validateCanvasDocument,
@@ -385,5 +389,65 @@ describe("Canvas node renderer dispatch by trust tier", () => {
     );
     expect(lowZoomHtml).not.toContain("<iframe");
     expect(lowZoomHtml).toContain('data-canvas-lod="simplified"');
+  });
+  test("renders actor controls on nodes with disabled read-only state and world toggle state", () => {
+    const base = createEmptyCanvasDocument({ id: "actor-renderers" });
+    const document = validateCanvasDocument({
+      ...base,
+      nodes: [
+        createCanvasNode("control", {
+          id: "ctrl-1",
+          title: "Controls",
+          text: "Actor controls",
+          actor: createCanvasActorConfig({
+            enabled: true,
+            controls: [
+              createCanvasActorControl({
+                id: "toggle",
+                label: "Toggle light",
+                kind: "toggle",
+                action: { type: "world.toggle", name: "light" },
+                stateVariable: "light",
+              }),
+              createCanvasActorControl({
+                id: "hide",
+                label: "Hide",
+                kind: "button",
+                action: { type: "node.hide", target: "self" },
+              }),
+            ],
+          }),
+        }),
+      ],
+      extensions: {
+        [CANVAS_ACTOR_WORLD_EXTENSION_KEY]: {
+          schemaVersion: 1,
+          tickRate: 10,
+          variables: { light: true },
+        },
+      },
+    }).document;
+    if (document === null) {
+      throw new Error("Expected valid actor document");
+    }
+    const html = renderToStaticMarkup(
+      createElement(CanvasPanel, {
+        document,
+        locale: "zh-CN",
+        readOnly: true,
+        onChange: () => undefined,
+      }),
+    );
+    expect(html).toContain('data-testid="kveria-canvas-node-controls-ctrl-1"');
+    expect(html).toContain(
+      'data-testid="kveria-canvas-node-control-ctrl-1-toggle"',
+    );
+    expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain('data-control-kind="toggle"');
+    expect(html).toMatch(
+      /data-testid="kveria-canvas-node-control-ctrl-1-toggle"[^>]*disabled/,
+    );
+    expect(html).toContain("控件");
+    expect(html).toContain('data-testid="kveria-canvas-actor-panel"');
   });
 });

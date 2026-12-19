@@ -78,6 +78,34 @@ function generatorValidationHook(
   return errors.map((message) => ({ field: "data", message }));
 }
 
+function controlValidationHook(
+  data: Readonly<Record<string, unknown>>,
+): readonly CanvasNodeValidationIssue[] {
+  const issues: CanvasNodeValidationIssue[] = [];
+  for (const field of ["title", "text"] as const) {
+    const value = data[field];
+    if (typeof value !== "string") {
+      if (value !== undefined) {
+        issues.push({ field: `data.${field}`, message: "must be a string." });
+      }
+      continue;
+    }
+    if (value.length > (field === "title" ? 512 : CANVAS_LIMITS.maxTextChars)) {
+      issues.push({
+        field: `data.${field}`,
+        message: "exceeds the maximum character limit.",
+      });
+    }
+    if (UNSAFE_NOTE_MARKUP.some((pattern) => pattern.test(value))) {
+      issues.push({
+        field: `data.${field}`,
+        message: "must not contain HTML/scripts or unsafe URI schemes.",
+      });
+    }
+  }
+  return issues;
+}
+
 /** Bundled trusted node definitions registered into the default registry. */
 export const BUILTIN_CANVAS_NODE_DEFINITIONS: readonly CanvasNodeDefinition[] =
   [
@@ -632,6 +660,67 @@ export const BUILTIN_CANVAS_NODE_DEFINITIONS: readonly CanvasNodeDefinition[] =
         defaultHeight: 200,
         minWidth: 180,
         minHeight: 120,
+        resizable: true,
+      },
+      status: "stable",
+    },
+    {
+      type: "control",
+      typeVersion: 1,
+      label: { en: "Control", "zh-CN": "控件" },
+      description: {
+        en: "Interactive control card dispatching validated actor actions.",
+        "zh-CN": "可分派经过校验的 Actor 动作的交互控件卡片。",
+      },
+      category: "motion",
+      icon: "control",
+      ...makePorts("any"),
+      configSchema: {
+        fields: [
+          {
+            key: "title",
+            type: "text",
+            label: { en: "Title", "zh-CN": "标题" },
+            maxLength: CANVAS_LIMITS.maxTitleChars,
+            defaultValue: "Control",
+          },
+          {
+            key: "text",
+            type: "textarea",
+            label: { en: "Text", "zh-CN": "文本" },
+            maxLength: CANVAS_LIMITS.maxTextChars,
+            defaultValue: "",
+          },
+        ],
+      },
+      defaultData: { title: "Control", text: "" },
+      validateData: controlValidationHook,
+      renderer: {
+        tier: "trusted",
+        componentId: "builtin:control",
+        bundled: true,
+      },
+      exportCapabilities: [
+        {
+          format: "markdown",
+          kind: "semantic",
+          serializer: "builtin:control-markdown",
+        },
+        { format: "svg", kind: "static-frame" },
+        { format: "html", kind: "static-frame" },
+        { format: "png", kind: "snapshot" },
+      ],
+      agentDescription:
+        'Interactive control card carrying title/text and declarative actor controls stored in extensions["kveria.actor"]. Controls dispatch validated actor actions; document edits remain undoable commands.',
+      agentReadableFields: ["title", "text"],
+      agentWritableFields: ["title", "text"],
+      migrations: [],
+      styleDefaults: {},
+      layoutHints: {
+        defaultWidth: 240,
+        defaultHeight: 132,
+        minWidth: 140,
+        minHeight: 88,
         resizable: true,
       },
       status: "stable",

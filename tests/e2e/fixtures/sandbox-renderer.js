@@ -114,6 +114,14 @@
       result.unknownMethod = error.code ?? error.message;
     }
     try {
+      const dispatched = await send("action.dispatch", {
+        action: { type: "world.toggle", name: "light" },
+      });
+      result.actionDispatch = dispatched;
+    } catch (error) {
+      result.actionDispatch = error.code ?? error.message;
+    }
+    try {
       await send("node.update", {
         patch: { telemetry: result, lastUpdate: { done: true } },
       });

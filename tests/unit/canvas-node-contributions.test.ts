@@ -376,4 +376,49 @@ describe("plugin canvasNodes manifest contributions", () => {
     }
     expect(duplicateThrew).toBe(true);
   });
+  test("allows action.dispatch sandbox capability and reserves built-in control/generator types", () => {
+    const withAction = makeSandboxDeclaration({
+      renderer: {
+        tier: "sandboxed",
+        entry: "ui/rich.html",
+        sha256: "a".repeat(64),
+        capabilities: ["node.read", "action.dispatch"],
+        timeoutMs: 1500,
+        maxPayloadBytes: 8192,
+        maxMessagesPerSecond: 30,
+      },
+    });
+    const manifest = makeManifest({ canvasNodes: [withAction] });
+    const report = validatePluginManifest(manifest);
+    expect(report.errors).toEqual([]);
+    expect(report.valid).toBe(true);
+    const merged = resolvePluginContributes(manifest);
+    expect(merged.canvasNodes?.[0]?.renderer).toMatchObject({
+      tier: "sandboxed",
+      capabilities: ["node.read", "action.dispatch"],
+    });
+    const parsed = parsePluginContributesField(
+      { canvasNodes: [withAction] },
+      "contributes",
+    );
+    expect(parsed?.canvasNodes?.[0]?.renderer).toMatchObject({
+      capabilities: ["node.read", "action.dispatch"],
+    });
+    for (const reservedType of ["control", "generator"]) {
+      const reservedManifest = makeManifest({
+        canvasNodes: [makeDeclaration({ type: reservedType })],
+      });
+      expect(validatePluginManifest(reservedManifest).valid).toBe(false);
+      let threw = false;
+      try {
+        parsePluginContributesField(
+          { canvasNodes: [makeDeclaration({ type: reservedType })] },
+          "contributes",
+        );
+      } catch {
+        threw = true;
+      }
+      expect(threw).toBe(true);
+    }
+  });
 });

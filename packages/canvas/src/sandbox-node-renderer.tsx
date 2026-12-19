@@ -17,7 +17,7 @@ import {
   type CanvasNodeDefinition,
   type CanvasSandboxedRendererDescriptor,
 } from "./node-registry.ts";
-import type { CanvasNode } from "./types.ts";
+import type { CanvasActorAction, CanvasNode } from "./types.ts";
 import type { CanvasNodeLabels } from "./nodes.tsx";
 
 /** Host-mediated callbacks and resolver supplied for sandboxed renderers. */
@@ -44,6 +44,10 @@ export interface CanvasSandboxHostOptions {
   readonly requestExport?: (request: {
     readonly node: CanvasNode;
     readonly format?: string;
+  }) => unknown | Promise<unknown>;
+  readonly dispatchAction?: (request: {
+    readonly node: CanvasNode;
+    readonly action: CanvasActorAction;
   }) => unknown | Promise<unknown>;
 }
 
@@ -212,6 +216,19 @@ export function SandboxedNodeRenderer(
         return latest.sandboxHost.requestExport({
           node: latest.node,
           ...(request.format !== undefined ? { format: request.format } : {}),
+        });
+      },
+      dispatchAction: (action) => {
+        const latest = latestRef.current;
+        if (latest.readOnly) {
+          return { ok: false, error: "Canvas node is read-only." };
+        }
+        if (latest.sandboxHost?.dispatchAction === undefined) {
+          return { ok: false, error: "Action dispatch is not available." };
+        }
+        return latest.sandboxHost.dispatchAction({
+          node: latest.node,
+          action,
         });
       },
       onRendererError: (message) => {

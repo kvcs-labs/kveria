@@ -477,6 +477,156 @@ export interface CanvasTranslationCatalog {
   readonly canvasNodeGeneratedLive: string;
   /** Baked generated node badge. */
   readonly canvasNodeGeneratedBaked: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActionAddControl: string;
+  /** Localized actor/control UI label. */
+  readonly canvasNodeControlTitle: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorInspectorLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorAddConfig: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorRemoveConfig: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorEnabledLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorTagsLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorTagsPlaceholder: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorInitialStateLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorStateLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorStateInvalid: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorStateEmpty: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorWorldLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorWorldVariablesLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorWorldVariablesInvalid: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorTickRateLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorMaxActionsLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorMaxEventsLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorDiagnosticsLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorDiagnosticsEmpty: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorReset: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorResetAnnounce: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorLifecycleLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorSpawnAtLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorDespawnAtLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorBehaviorLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorBehaviorNone: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorBehaviorDsl: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorBehaviorPlugin: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorBehaviorProgramLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorSeedLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorPluginDescriptorLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorPluginNotFound: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorPluginRoleDenied: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorPluginUnavailable: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorPluginInvokeFailed: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorPluginConfigLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorPluginFieldsLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorPluginSchemaEmpty: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorPluginFieldInvalid: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorPluginJsonInvalid: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorControlsLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorControlAdd: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorControlRemove: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorControlApply: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorControlIdLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorControlLabelLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorControlKindLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorControlKindButton: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorControlKindToggle: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorControlStateVariableLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorActionLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorActionTypeLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorActionTargetLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorActionTargetSelf: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorActionPropertyLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorActionValueLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorActionNameLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorActionPayloadLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorActionTimeMsLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorActionFrameLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorActionZoomLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorActionDurationLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorActionDeltaLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorActionInvalid: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorActionUnsupported: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorNodeControlsLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorControlAnnounceFormat: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorPanelLabel: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorPanelToggle: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorPanelHide: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorControlInvalid: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorWorldInvalid: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorActorInvalid: string;
+  /** Localized actor/control UI label. */
+  readonly canvasActorBehaviorInvalid: string;
 }
 
 const EN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
@@ -801,6 +951,91 @@ const EN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasGeneratorBakeError: "Unable to bake generator output.",
   canvasNodeGeneratedLive: "Generated (live)",
   canvasNodeGeneratedBaked: "Generated (baked)",
+  canvasActionAddControl: "Add control",
+  canvasNodeControlTitle: "Control",
+  canvasActorInspectorLabel: "Actor settings",
+  canvasActorAddConfig: "Add actor configuration",
+  canvasActorRemoveConfig: "Remove actor configuration",
+  canvasActorEnabledLabel: "Enabled",
+  canvasActorTagsLabel: "Tags (comma-separated)",
+  canvasActorTagsPlaceholder: "hero, enemy",
+  canvasActorInitialStateLabel: "Initial state (JSON)",
+  canvasActorStateLabel: "Runtime state",
+  canvasActorStateInvalid: "State must be a valid bounded JSON object.",
+  canvasActorStateEmpty: "No actor runtime state yet.",
+  canvasActorWorldLabel: "Actor world settings",
+  canvasActorWorldVariablesLabel: "World variables (JSON)",
+  canvasActorWorldVariablesInvalid:
+    "World variables must be a valid bounded JSON object.",
+  canvasActorTickRateLabel: "Tick rate (1–60)",
+  canvasActorMaxActionsLabel: "Max actions per tick",
+  canvasActorMaxEventsLabel: "Max events per tick",
+  canvasActorDiagnosticsLabel: "Actor diagnostics",
+  canvasActorDiagnosticsEmpty: "No actor diagnostics.",
+  canvasActorReset: "Reset runtime",
+  canvasActorResetAnnounce: "Actor runtime reset",
+  canvasActorLifecycleLabel: "Lifecycle",
+  canvasActorSpawnAtLabel: "Spawn at (ms)",
+  canvasActorDespawnAtLabel: "Despawn at (ms)",
+  canvasActorBehaviorLabel: "Behavior",
+  canvasActorBehaviorNone: "None",
+  canvasActorBehaviorDsl: "Behavior DSL",
+  canvasActorBehaviorPlugin: "Plugin behavior",
+  canvasActorBehaviorProgramLabel: "Behavior program",
+  canvasActorSeedLabel: "Seed",
+  canvasActorPluginDescriptorLabel: "Plugin descriptor",
+  canvasActorPluginNotFound:
+    "No active plugin behavior node matches this descriptor.",
+  canvasActorPluginRoleDenied:
+    "This plugin motion node does not allow behavior mode.",
+  canvasActorPluginUnavailable:
+    "Plugin motion host is unavailable; behavior fails closed.",
+  canvasActorPluginInvokeFailed: "Plugin behavior invocation failed.",
+  canvasActorPluginConfigLabel: "Behavior config (JSON)",
+  canvasActorPluginFieldsLabel: "Plugin behavior configuration",
+  canvasActorPluginSchemaEmpty:
+    "This plugin behavior node declares no config fields.",
+  canvasActorPluginFieldInvalid:
+    "Plugin behavior field value is invalid or out of range.",
+  canvasActorPluginJsonInvalid: "Plugin behavior config JSON is invalid.",
+  canvasActorControlsLabel: "Controls",
+  canvasActorControlAdd: "Add control",
+  canvasActorControlRemove: "Delete control",
+  canvasActorControlApply: "Apply control",
+  canvasActorControlIdLabel: "Control ID",
+  canvasActorControlLabelLabel: "Control label",
+  canvasActorControlKindLabel: "Control kind",
+  canvasActorControlKindButton: "Button",
+  canvasActorControlKindToggle: "Toggle",
+  canvasActorControlStateVariableLabel: "State variable",
+  canvasActorActionLabel: "Action",
+  canvasActorActionTypeLabel: "Action type",
+  canvasActorActionTargetLabel: "Target",
+  canvasActorActionTargetSelf: "Self (source node)",
+  canvasActorActionPropertyLabel: "Property",
+  canvasActorActionValueLabel: "Value",
+  canvasActorActionNameLabel: "Name",
+  canvasActorActionPayloadLabel: "Payload (JSON)",
+  canvasActorActionTimeMsLabel: "Time (ms)",
+  canvasActorActionFrameLabel: "Frame",
+  canvasActorActionZoomLabel: "Zoom",
+  canvasActorActionDurationLabel: "Duration (ms)",
+  canvasActorActionDeltaLabel: "Delta",
+  canvasActorActionInvalid: "Action is invalid; previous value kept.",
+  canvasActorActionUnsupported:
+    "This action type cannot be edited in the form builder.",
+  canvasActorNodeControlsLabel: "Actor controls",
+  canvasActorControlAnnounceFormat: "Control {label} activated",
+  canvasActorPanelLabel: "Actor world and debug",
+  canvasActorPanelToggle: "Toggle actor panel",
+  canvasActorPanelHide: "Hide actor panel",
+  canvasActorControlInvalid:
+    "Control definition is invalid; previous value kept.",
+  canvasActorWorldInvalid: "World settings are invalid; previous value kept.",
+  canvasActorActorInvalid:
+    "Actor configuration is invalid; previous value kept.",
+  canvasActorBehaviorInvalid:
+    "Behavior program is invalid; previous value kept.",
 };
 
 const ZH_CN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
@@ -1107,6 +1342,81 @@ const ZH_CN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasGeneratorBakeError: "无法烘焙生成器输出。",
   canvasNodeGeneratedLive: "已生成（实时）",
   canvasNodeGeneratedBaked: "已生成（烘焙）",
+  canvasActionAddControl: "添加控件",
+  canvasNodeControlTitle: "控件",
+  canvasActorInspectorLabel: "Actor 设置",
+  canvasActorAddConfig: "添加 Actor 配置",
+  canvasActorRemoveConfig: "移除 Actor 配置",
+  canvasActorEnabledLabel: "启用",
+  canvasActorTagsLabel: "标签（逗号分隔）",
+  canvasActorTagsPlaceholder: "主角, 敌人",
+  canvasActorInitialStateLabel: "初始状态（JSON）",
+  canvasActorStateLabel: "运行时状态",
+  canvasActorStateInvalid: "状态必须是有效的有界 JSON 对象。",
+  canvasActorStateEmpty: "暂无 Actor 运行时状态。",
+  canvasActorWorldLabel: "Actor 世界设置",
+  canvasActorWorldVariablesLabel: "世界变量（JSON）",
+  canvasActorWorldVariablesInvalid: "世界变量必须是有效的有界 JSON 对象。",
+  canvasActorTickRateLabel: "Tick 频率（1–60）",
+  canvasActorMaxActionsLabel: "每 Tick 最大动作数",
+  canvasActorMaxEventsLabel: "每 Tick 最大事件数",
+  canvasActorDiagnosticsLabel: "Actor 诊断",
+  canvasActorDiagnosticsEmpty: "暂无 Actor 诊断。",
+  canvasActorReset: "重置运行时",
+  canvasActorResetAnnounce: "Actor 运行时已重置",
+  canvasActorLifecycleLabel: "生命周期",
+  canvasActorSpawnAtLabel: "出现时间（毫秒）",
+  canvasActorDespawnAtLabel: "消失时间（毫秒）",
+  canvasActorBehaviorLabel: "行为",
+  canvasActorBehaviorNone: "无",
+  canvasActorBehaviorDsl: "行为 DSL",
+  canvasActorBehaviorPlugin: "插件行为",
+  canvasActorBehaviorProgramLabel: "行为程序",
+  canvasActorSeedLabel: "种子",
+  canvasActorPluginDescriptorLabel: "插件描述",
+  canvasActorPluginNotFound: "没有启用的插件行为节点匹配该描述。",
+  canvasActorPluginRoleDenied: "该插件动效节点不支持行为模式。",
+  canvasActorPluginUnavailable: "插件动效宿主不可用；行为已安全失败。",
+  canvasActorPluginInvokeFailed: "插件行为调用失败。",
+  canvasActorPluginConfigLabel: "行为配置（JSON）",
+  canvasActorPluginFieldsLabel: "插件行为配置",
+  canvasActorPluginSchemaEmpty: "该插件行为节点未声明配置字段。",
+  canvasActorPluginFieldInvalid: "插件行为字段值无效或超出范围。",
+  canvasActorPluginJsonInvalid: "插件行为配置 JSON 无效。",
+  canvasActorControlsLabel: "控件",
+  canvasActorControlAdd: "添加控件",
+  canvasActorControlRemove: "删除控件",
+  canvasActorControlApply: "应用控件",
+  canvasActorControlIdLabel: "控件 ID",
+  canvasActorControlLabelLabel: "控件标签",
+  canvasActorControlKindLabel: "控件类型",
+  canvasActorControlKindButton: "按钮",
+  canvasActorControlKindToggle: "开关",
+  canvasActorControlStateVariableLabel: "状态变量",
+  canvasActorActionLabel: "动作",
+  canvasActorActionTypeLabel: "动作类型",
+  canvasActorActionTargetLabel: "目标",
+  canvasActorActionTargetSelf: "自身（源节点）",
+  canvasActorActionPropertyLabel: "属性",
+  canvasActorActionValueLabel: "值",
+  canvasActorActionNameLabel: "名称",
+  canvasActorActionPayloadLabel: "载荷（JSON）",
+  canvasActorActionTimeMsLabel: "时间（毫秒）",
+  canvasActorActionFrameLabel: "帧",
+  canvasActorActionZoomLabel: "缩放",
+  canvasActorActionDurationLabel: "时长（毫秒）",
+  canvasActorActionDeltaLabel: "增量",
+  canvasActorActionInvalid: "动作无效；已保留原值。",
+  canvasActorActionUnsupported: "此动作类型无法在表单编辑器中编辑。",
+  canvasActorNodeControlsLabel: "Actor 控件",
+  canvasActorControlAnnounceFormat: "控件 {label} 已激活",
+  canvasActorPanelLabel: "Actor 世界与调试",
+  canvasActorPanelToggle: "切换 Actor 面板",
+  canvasActorPanelHide: "隐藏 Actor 面板",
+  canvasActorControlInvalid: "控件定义无效；已保留原值。",
+  canvasActorWorldInvalid: "世界设置无效；已保留原值。",
+  canvasActorActorInvalid: "Actor 配置无效；已保留原值。",
+  canvasActorBehaviorInvalid: "行为程序无效；已保留原值。",
 };
 
 const CANVAS_I18N_DICTIONARY: Readonly<

@@ -38,7 +38,7 @@ import {
 } from "./export-svg.ts";
 import { serializeCanvasPngExport } from "./export-png.ts";
 import { serializeCanvasVideoExport } from "./export-webm.ts";
-import { evaluateCanvasMotion } from "./motion.ts";
+import { createCanvasFrameEvaluator } from "./canvas-actors.ts";
 /** Adapter registry exposing built-in serializers and future format hooks. */
 export class CanvasExportAdapterRegistry {
   private readonly adapters = new Map<string, CanvasExportAdapter>();
@@ -303,16 +303,21 @@ function prepareExport(
   let exportDocument = validDocument;
   const motionWarnings: string[] = [];
   if (normalized.format === "svg" || normalized.format === "png") {
-    const frame = evaluateCanvasMotion(validDocument, normalized.timeMs);
-    exportDocument = frame.document;
-    for (const warning of frame.warnings) {
-      pushUniqueWarning(motionWarnings, warning);
-    }
-    for (const error of frame.generatorErrors) {
-      pushUniqueWarning(
-        motionWarnings,
-        `Generator "${error.nodeId}" failed: ${error.code}: ${error.message}`,
-      );
+    const evaluator = createCanvasFrameEvaluator(validDocument);
+    try {
+      const frame = evaluator.evaluate(normalized.timeMs);
+      exportDocument = frame.document;
+      for (const warning of frame.warnings) {
+        pushUniqueWarning(motionWarnings, warning);
+      }
+      for (const error of frame.generatorErrors) {
+        pushUniqueWarning(
+          motionWarnings,
+          `Generator "${error.nodeId}" failed: ${error.code}: ${error.message}`,
+        );
+      }
+    } finally {
+      evaluator.dispose();
     }
   }
   const scoped = buildScopedCanvasDocument(

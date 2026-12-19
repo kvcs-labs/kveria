@@ -26,6 +26,8 @@ const RESERVED_NODE_TYPES: ReadonlySet<string> = new Set([
   "visual-reference",
   "evidence",
   "group",
+  "generator",
+  "control",
 ]);
 const VALID_CONFIG_FIELD_TYPES: ReadonlySet<string> = new Set([
   "text",
@@ -69,6 +71,7 @@ const VALID_SANDBOX_CAPABILITIES: ReadonlySet<string> = new Set([
   "media.read",
   "approval.request",
   "export.request",
+  "action.dispatch",
 ]);
 const VALID_STATUS: ReadonlySet<string> = new Set([
   "stable",
