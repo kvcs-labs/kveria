@@ -565,7 +565,9 @@ export function createKveriaMcpServer(
             idempotentHint:
               !isWrite ||
               descriptor.name === "canvas_auto_layout" ||
-              descriptor.name === "canvas_export",
+              descriptor.name === "canvas_export" ||
+              descriptor.name === "canvas_add_keyframe" ||
+              descriptor.name === "canvas_bake_generator",
             openWorldHint: false,
           },
         },

@@ -268,6 +268,8 @@ export const RESERVED_WORKFLOW_NODE_TYPES: readonly string[] = [
   "vault.read_note",
   "vault.write_note",
   "canvas.add_evidence",
+  "canvas.generate_nodes",
+  "canvas.render_motion",
   "mcp.tool",
   "plugin.tool",
   "data.template",

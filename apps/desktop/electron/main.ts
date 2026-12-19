@@ -2625,6 +2625,7 @@ export function createKveriaMainHost(
           getActiveProfile: () => readSafeProfileForPlugins("default"),
           getAgentRunner: () => agentRunner,
           pluginManager,
+          pluginMotionBridge: ensurePluginMotionBridge(),
           fetchFn: credentialAwareFetch,
           hostScopedFetch,
           attachCredential: (input) => {

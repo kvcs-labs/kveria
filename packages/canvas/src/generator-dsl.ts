@@ -5708,6 +5708,104 @@ export function executeCanvasGeneratorProgram(
   };
 }
 
+function isGeneratedBySource(
+  extensions: Readonly<Record<string, unknown>> | undefined,
+  sourceNodeId: string,
+): boolean {
+  if (!isPlainRecord(extensions)) {
+    return false;
+  }
+  const raw = extensions["kveria.generated"];
+  return isPlainRecord(raw) && raw.generatorNodeId === sourceNodeId;
+}
+
+function documentWithoutOwnGeneratedOutputs(
+  document: CanvasDocument,
+  sourceNodeId: string,
+): CanvasDocument {
+  const removedNodeIds = new Set<string>(
+    document.nodes
+      .filter(
+        (node) =>
+          node.id !== sourceNodeId &&
+          isGeneratedBySource(node.extensions, sourceNodeId),
+      )
+      .map((node) => node.id),
+  );
+  const removedEdgeIds = new Set<string>(
+    document.edges
+      .filter((edge) => isGeneratedBySource(edge.extensions, sourceNodeId))
+      .map((edge) => edge.id),
+  );
+  const removedStrokeIds = new Set<string>(
+    document.strokes
+      .filter((stroke) => isGeneratedBySource(stroke.extensions, sourceNodeId))
+      .map((stroke) => stroke.id),
+  );
+  const nodes = document.nodes
+    .filter((node) => !removedNodeIds.has(node.id))
+    .map((node) =>
+      node.parentId !== undefined && removedNodeIds.has(node.parentId)
+        ? (() => {
+            const { parentId: _removedParent, ...rest } = node;
+            return rest as CanvasNode;
+          })()
+        : node,
+    );
+  const edges = document.edges.filter(
+    (edge) =>
+      !removedEdgeIds.has(edge.id) &&
+      !removedNodeIds.has(edge.source) &&
+      !removedNodeIds.has(edge.target),
+  );
+  const strokes = document.strokes.filter((stroke) => {
+    if (removedStrokeIds.has(stroke.id)) {
+      return false;
+    }
+    if (stroke.target === undefined) {
+      return true;
+    }
+    if (stroke.target.kind === "node") {
+      return !removedNodeIds.has(stroke.target.id);
+    }
+    if (stroke.target.kind === "edge") {
+      return !removedEdgeIds.has(stroke.target.id);
+    }
+    return true;
+  });
+  let timeline: CanvasTimeline | undefined = document.timeline;
+  if (timeline !== undefined) {
+    const tracks = timeline.tracks.filter((track) => {
+      if (isGeneratedBySource(track.extensions, sourceNodeId)) {
+        return false;
+      }
+      if (track.target.id === undefined) {
+        return true;
+      }
+      if (track.target.kind === "node") {
+        return !removedNodeIds.has(track.target.id);
+      }
+      if (track.target.kind === "edge") {
+        return !removedEdgeIds.has(track.target.id);
+      }
+      if (track.target.kind === "stroke") {
+        return !removedStrokeIds.has(track.target.id);
+      }
+      return true;
+    });
+    if (tracks.length !== timeline.tracks.length) {
+      timeline = { ...timeline, tracks };
+    }
+  }
+  return {
+    ...document,
+    nodes,
+    edges,
+    strokes,
+    ...(timeline !== undefined ? { timeline } : {}),
+  };
+}
+
 function effectiveSeed(data: CanvasGeneratorData): number {
   return typeof data.seed === "number" && Number.isFinite(data.seed)
     ? data.seed
@@ -5800,6 +5898,10 @@ export function runCanvasGeneratorNode(
   const engine = data.engine;
   const mode = data.mode;
   const seedValue = effectiveSeed(data);
+  const baseDocument = documentWithoutOwnGeneratedOutputs(
+    validated,
+    sourceNodeId,
+  );
   if (engine === "dsl") {
     const result = executeCanvasGeneratorProgram(data.program ?? "", {
       sourceNodeId,
@@ -5808,7 +5910,7 @@ export function runCanvasGeneratorNode(
       fps,
       durationMs,
       seed: seedValue,
-      existingNodeIds: validated.nodes.map((item) => item.id),
+      existingNodeIds: baseDocument.nodes.map((item) => item.id),
     });
     const execution: CanvasGeneratorNodeRunExecution = {
       sourceNodeId,
@@ -5867,7 +5969,7 @@ export function runCanvasGeneratorNode(
   }
   const normalized = normalizeCanvasGeneratorOutput(options.pluginOutput, {
     sourceNodeId,
-    document: validated,
+    document: baseDocument,
   });
   const execution: CanvasGeneratorNodeRunExecution = {
     sourceNodeId,

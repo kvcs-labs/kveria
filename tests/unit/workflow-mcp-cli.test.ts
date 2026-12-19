@@ -27,6 +27,12 @@ import {
   type KveriaMcpVaultAcl,
 } from "@kveria/mcp";
 import {
+  createCanvasNode,
+  createEmptyCanvasDocument,
+  serializeCanvasDocument,
+  validateCanvasDocument,
+} from "@kveria/canvas/core";
+import {
   assertValidWorkflowDocument,
   serializeWorkflowDocument,
   type WorkflowDocument,
@@ -463,6 +469,144 @@ describe("workflow Local MCP parity", () => {
     }
   });
 
+  test("runs motion generation and SVG rendering workflow nodes through Local MCP with ACL capabilities", async () => {
+    const fixture = await createFixture();
+    const motionDocument = validateCanvasDocument({
+      ...createEmptyCanvasDocument({
+        id: "motion-flow-canvas",
+        title: "Motion",
+      }),
+      nodes: [
+        createCanvasNode("generator", {
+          id: "gen-1",
+          title: "Generator",
+          generator: {
+            title: "Generator",
+            engine: "dsl",
+            mode: "live",
+            seed: 5,
+            program:
+              'emit.node({ id: "a", x: 40, y: 50, width: 120, height: 80, title: "Generated", text: "Workflow" });',
+          },
+        }),
+      ],
+    });
+    if (!motionDocument.valid || motionDocument.document === null) {
+      throw new Error(motionDocument.errors.join("; "));
+    }
+    writeFileSync(
+      join(fixture.notesDir, "motion.kvcanvas"),
+      serializeCanvasDocument(motionDocument.document),
+      "utf8",
+    );
+    const generateDoc = makeDoc("motion-generate-flow", [
+      {
+        id: "generate",
+        type: "canvas.generate_nodes",
+        config: {
+          canvasPath: "motion.kvcanvas",
+          sourceNodeId: "gen-1",
+          timeMs: 500,
+        },
+      },
+      {
+        id: "render",
+        type: "canvas.render_motion",
+        config: {
+          canvasPath: "motion.kvcanvas",
+          format: "svg",
+          timeMs: 0,
+          theme: "dark",
+        },
+      },
+    ]);
+    const renderOnlyDoc = makeDoc("motion-render-flow", [
+      {
+        id: "render",
+        type: "canvas.render_motion",
+        config: {
+          canvasPath: "motion.kvcanvas",
+          format: "svg",
+        },
+      },
+    ]);
+    writeFileSync(
+      join(fixture.notesDir, "motion-generate-flow.kvflow"),
+      serializeWorkflowDocument(generateDoc),
+      "utf8",
+    );
+    writeFileSync(
+      join(fixture.notesDir, "motion-render-flow.kvflow"),
+      serializeWorkflowDocument(renderOnlyDoc),
+      "utf8",
+    );
+    let approvals = 0;
+    const mcp = createKveriaMcpServer({
+      manifest: fixture.manifest,
+      vaultDir: fixture.root,
+      database: fixture.database,
+      ledger: fixture.ledger,
+      acl: makeAcl(fixture),
+      env: fixture.env,
+      onWorkflowApproval: () => {
+        approvals += 1;
+        return true;
+      },
+    });
+    handles.push({ close: () => mcp.close() });
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair();
+    const client = new Client({
+      name: "workflow-mcp-motion",
+      version: "0.0.1",
+    });
+    await Promise.all([
+      mcp.server.connect(serverTransport),
+      client.connect(clientTransport),
+    ]);
+    try {
+      const runRes = await client.callTool({
+        name: "workflow_run",
+        arguments: {
+          workflowId: "motion-generate-flow",
+          wait: true,
+          waitMs: 5000,
+        },
+      });
+      expect(runRes.isError).toBeUndefined();
+      const runPayload = parseToolJson<{
+        readonly ok: boolean;
+        readonly runId: string;
+        readonly status: string;
+      }>(runRes);
+      expect(runPayload.ok).toBe(true);
+      expect(runPayload.status).toBe("completed");
+      expect(approvals).toBe(1);
+      const generated = JSON.parse(
+        readFileSync(join(fixture.notesDir, "motion.kvcanvas"), "utf8"),
+      ) as {
+        nodes: Array<{ id: string; extensions?: Record<string, unknown> }>;
+      };
+      expect(generated.nodes.some((node) => node.id === "gen-1:a")).toBe(true);
+
+      const statusRes = await client.callTool({
+        name: "workflow_get_run",
+        arguments: {
+          runId: (runPayload as unknown as { runId: string }).runId,
+        },
+      });
+      expect(statusRes.isError).toBeUndefined();
+      const statusPayload = parseToolJson<{
+        readonly ok: boolean;
+        readonly run: { readonly outputPreview: string };
+      }>(statusRes);
+      expect(statusPayload.ok).toBe(true);
+      expect(statusPayload.run.outputPreview).toContain("<svg");
+    } finally {
+      await client.close();
+    }
+  });
+
   test("fails closed with APPROVAL_REQUIRED when Local MCP has no host workflow approval callback", async () => {
     const fixture = await createFixture();
     const mcp = createKveriaMcpServer({
@@ -629,5 +773,117 @@ describe("workflow CLI parity", () => {
       runId: slowPayload.runId,
       status: "cancelled",
     });
+  });
+
+  test("runs Canvas motion generation and SVG rendering workflows through the CLI capability boundary", async () => {
+    const fixture = await createFixture();
+    const motionDocument = validateCanvasDocument({
+      ...createEmptyCanvasDocument({
+        id: "motion-cli-canvas",
+        title: "Motion CLI",
+      }),
+      nodes: [
+        createCanvasNode("generator", {
+          id: "gen-1",
+          title: "Generator",
+          generator: {
+            title: "Generator",
+            engine: "dsl",
+            mode: "live",
+            seed: 7,
+            program:
+              'emit.node({ id: "a", x: 10, y: 20, width: 120, height: 80, title: "Generated", text: "CLI" });',
+          },
+        }),
+      ],
+    });
+    if (!motionDocument.valid || motionDocument.document === null) {
+      throw new Error(motionDocument.errors.join("; "));
+    }
+    writeFileSync(
+      join(fixture.notesDir, "motion.kvcanvas"),
+      serializeCanvasDocument(motionDocument.document),
+      "utf8",
+    );
+    const generateDoc = makeDoc("motion-generate-flow", [
+      {
+        id: "generate",
+        type: "canvas.generate_nodes",
+        config: {
+          canvasPath: "motion.kvcanvas",
+          sourceNodeId: "gen-1",
+          timeMs: 500,
+        },
+      },
+      {
+        id: "render",
+        type: "canvas.render_motion",
+        config: {
+          canvasPath: "motion.kvcanvas",
+          format: "svg",
+          theme: "light",
+        },
+      },
+    ]);
+    writeFileSync(
+      join(fixture.notesDir, "motion-generate-flow.kvflow"),
+      serializeWorkflowDocument(generateDoc),
+      "utf8",
+    );
+    fixture.ledger.close();
+    fixture.database.close();
+    const runCli = (args: readonly string[]): Promise<CliExecutionResult> =>
+      runCliAsync(args, fixture.env, fixture.root);
+
+    const unapproved = await runCli([
+      "workflow",
+      "run",
+      fixture.manifest.id,
+      "motion-generate-flow",
+      "--wait",
+      "--json",
+    ]);
+    expect(unapproved.exitCode).toBe(1);
+    expect(JSON.parse(unapproved.stderr)).toMatchObject({
+      ok: false,
+      error: { code: "APPROVAL_REQUIRED" },
+    });
+
+    const approved = await runCli([
+      "workflow",
+      "run",
+      fixture.manifest.id,
+      "motion-generate-flow",
+      "--approve-writes",
+      "--wait",
+      "--json",
+    ]);
+    expect(approved.exitCode).toBe(0);
+    const approvedPayload = JSON.parse(approved.stdout) as {
+      ok: boolean;
+      runId: string;
+      status: string;
+    };
+    expect(approvedPayload.ok).toBe(true);
+    expect(approvedPayload.status).toBe("completed");
+    const generated = JSON.parse(
+      readFileSync(join(fixture.notesDir, "motion.kvcanvas"), "utf8"),
+    ) as { nodes: Array<{ id: string }> };
+    expect(generated.nodes.some((node) => node.id === "gen-1:a")).toBe(true);
+
+    const status = await runCli([
+      "workflow",
+      "status",
+      fixture.manifest.id,
+      approvedPayload.runId,
+      "--json",
+    ]);
+    expect(status.exitCode).toBe(0);
+    const statusPayload = JSON.parse(status.stdout) as {
+      ok: boolean;
+      run: { outputPreview: string };
+    };
+    expect(statusPayload.ok).toBe(true);
+    expect(statusPayload.run.outputPreview).toContain("<svg");
   });
 });

@@ -149,6 +149,34 @@ function makeHost(
         text: request.text,
       },
     }),
+    generateCanvasNodes: (request) => ({
+      output: {
+        ok: true,
+        canvasPath: request.canvasPath,
+        generatorNodeId: request.sourceNodeId,
+        ...(request.timeMs !== undefined ? { timeMs: request.timeMs } : {}),
+        ...(request.expectedSha256 !== undefined
+          ? { expectedSha256: request.expectedSha256 }
+          : {}),
+      },
+    }),
+    renderCanvasMotion: (request) => ({
+      output: {
+        format: request.format,
+        mimeType: "image/svg+xml",
+        byteLength: 6,
+        content: "<svg/>",
+        warnings: [],
+        ...(request.timeMs !== undefined ? { timeMs: request.timeMs } : {}),
+        ...(request.frameRate !== undefined
+          ? { frameRate: request.frameRate }
+          : {}),
+        ...(request.durationMs !== undefined
+          ? { durationMs: request.durationMs }
+          : {}),
+        ...(request.theme !== undefined ? { theme: request.theme } : {}),
+      },
+    }),
     callMcpTool: (request) => ({
       output: {
         server: request.server ?? "",
@@ -203,6 +231,8 @@ describe("core workflow node pack v1", () => {
       "vault.read_note",
       "vault.write_note",
       "canvas.add_evidence",
+      "canvas.generate_nodes",
+      "canvas.render_motion",
       "mcp.tool",
       "plugin.tool",
       "data.template",
@@ -221,6 +251,37 @@ describe("core workflow node pack v1", () => {
     expect(writeNote?.sideEffectful).toBe(true);
     expect(writeNote?.requiredCapabilities).toContain("vault.write");
     expect(writeNote?.ports.some((port) => port.id === "approval")).toBe(true);
+    const generateNodes = DEFAULT_WORKFLOW_REGISTRY.get(
+      "canvas.generate_nodes",
+      1,
+    );
+    expect(generateNodes?.category).toBe("canvas");
+    expect(generateNodes?.sideEffectful).toBe(true);
+    expect(generateNodes?.cacheable).toBe(false);
+    expect(generateNodes?.requiredCapabilities).toContain("canvas.write");
+    expect(
+      generateNodes?.configSchema?.fields.find(
+        (item) => item.key === "canvasPath",
+      )?.required,
+    ).toBe(true);
+    expect(
+      generateNodes?.configSchema?.fields.find(
+        (item) => item.key === "sourceNodeId",
+      )?.required,
+    ).toBe(true);
+    const renderMotion = DEFAULT_WORKFLOW_REGISTRY.get(
+      "canvas.render_motion",
+      1,
+    );
+    expect(renderMotion?.category).toBe("canvas");
+    expect(renderMotion?.sideEffectful).toBe(false);
+    expect(renderMotion?.cacheable).toBe(true);
+    expect(renderMotion?.requiredCapabilities).toContain("vault.read");
+    expect(
+      renderMotion?.configSchema?.fields
+        .find((item) => item.key === "format")
+        ?.options?.map((option) => option.value),
+    ).toEqual(["svg", "animated-svg"]);
   });
 
   test("rejects unsafe or malformed core pack configuration with structured validation issues", () => {
@@ -254,6 +315,101 @@ describe("core workflow node pack v1", () => {
       issueCodes(
         rawDoc(
           [node("w", "canvas.add_evidence", { canvasPath: "boards/a.md" })],
+          [],
+        ),
+      ),
+    ).toContain("INVALID_CONFIG");
+    expect(
+      issueCodes(
+        rawDoc(
+          [
+            node("g", "canvas.generate_nodes", {
+              canvasPath: "boards/a.md",
+              sourceNodeId: "gen",
+            }),
+          ],
+          [],
+        ),
+      ),
+    ).toContain("INVALID_CONFIG");
+    expect(
+      issueCodes(
+        rawDoc(
+          [
+            node("g", "canvas.generate_nodes", {
+              canvasPath: "boards/a.kvcanvas",
+              sourceNodeId: "../bad id",
+            }),
+          ],
+          [],
+        ),
+      ),
+    ).toContain("INVALID_CONFIG");
+    expect(
+      issueCodes(
+        rawDoc(
+          [
+            node("g", "canvas.generate_nodes", {
+              canvasPath: "boards/a.kvcanvas",
+              sourceNodeId: "gen",
+              expectedSha256: "not-a-digest",
+            }),
+          ],
+          [],
+        ),
+      ),
+    ).toContain("INVALID_CONFIG");
+    expect(
+      issueCodes(
+        rawDoc(
+          [
+            node("r", "canvas.render_motion", {
+              canvasPath: "boards/a.kvcanvas",
+              format: "video",
+            }),
+          ],
+          [],
+        ),
+      ),
+    ).toContain("INVALID_CONFIG");
+    expect(
+      issueCodes(
+        rawDoc(
+          [
+            node("r", "canvas.render_motion", {
+              canvasPath: "boards/a.kvcanvas",
+              format: "svg",
+              frameRate: 61,
+            }),
+          ],
+          [],
+        ),
+      ),
+    ).toContain("INVALID_CONFIG");
+    expect(
+      issueCodes(
+        rawDoc(
+          [
+            node("r", "canvas.render_motion", {
+              canvasPath: "boards/a.kvcanvas",
+              format: "animated-svg",
+              durationMs: 0,
+            }),
+          ],
+          [],
+        ),
+      ),
+    ).toContain("INVALID_CONFIG");
+    expect(
+      issueCodes(
+        rawDoc(
+          [
+            node("r", "canvas.render_motion", {
+              canvasPath: "boards/a.kvcanvas",
+              format: "svg",
+              theme: "neon",
+            }),
+          ],
           [],
         ),
       ),
@@ -466,6 +622,56 @@ describe("core workflow node pack v1", () => {
         },
       },
       {
+        id: "canvas-generate",
+        nodes: [
+          node("a", "canvas.generate_nodes", {
+            canvasPath: "boards/animation.kvcanvas",
+            sourceNodeId: "gen-1",
+            timeMs: 1200,
+            expectedSha256: "a".repeat(64),
+          }),
+          node("e", "end"),
+        ],
+        edges: [edge("e1", "a", "e")],
+        expected: (output) => {
+          expect(output).toEqual({
+            ok: true,
+            canvasPath: "boards/animation.kvcanvas",
+            generatorNodeId: "gen-1",
+            timeMs: 1200,
+            expectedSha256: "a".repeat(64),
+          });
+        },
+      },
+      {
+        id: "canvas-render",
+        nodes: [
+          node("a", "canvas.render_motion", {
+            canvasPath: "boards/animation.kvcanvas",
+            format: "animated-svg",
+            timeMs: 500,
+            frameRate: 24,
+            durationMs: 1500,
+            theme: "dark",
+          }),
+          node("e", "end"),
+        ],
+        edges: [edge("e1", "a", "e")],
+        expected: (output) => {
+          expect(output).toEqual({
+            format: "animated-svg",
+            mimeType: "image/svg+xml",
+            byteLength: 6,
+            content: "<svg/>",
+            warnings: [],
+            timeMs: 500,
+            frameRate: 24,
+            durationMs: 1500,
+            theme: "dark",
+          });
+        },
+      },
+      {
         id: "mcp",
         nodes: [
           node("a", "mcp.tool", {
@@ -634,6 +840,109 @@ describe("core workflow node pack v1", () => {
     });
     expect(overBudget.status).toBe("failed");
     expect(overBudget.error?.code).toBe("BUDGET_EXCEEDED");
+  });
+
+  test("gates Canvas motion workflow nodes by capability and preserves host error codes", async () => {
+    const generateDoc = validDoc(
+      [
+        node("gen", "canvas.generate_nodes", {
+          canvasPath: "boards/animation.kvcanvas",
+          sourceNodeId: "generator-1",
+        }),
+        node("end", "end"),
+      ],
+      [edge("e1", "gen", "end")],
+    );
+    const renderDoc = validDoc(
+      [
+        node("render", "canvas.render_motion", {
+          canvasPath: "boards/animation.kvcanvas",
+          format: "svg",
+          timeMs: 0,
+        }),
+        node("end", "end"),
+      ],
+      [edge("e1", "render", "end")],
+    );
+    const noCanvasWrite = new Set(
+      [...ALL_CAPABILITIES].filter((item) => item !== "canvas.write"),
+    );
+    const deniedGenerate = await executeWorkflow({
+      document: generateDoc,
+      runId: "run-canvas-generate-denied",
+      host: makeHost(),
+      capabilities: noCanvasWrite,
+    });
+    expect(deniedGenerate.status).toBe("failed");
+    expect(deniedGenerate.error?.code).toBe("CAPABILITY_DENIED");
+    expect(deniedGenerate.nodeTraces[0]?.status).toBe("failed");
+
+    const noVaultRead = new Set(
+      [...ALL_CAPABILITIES].filter((item) => item !== "vault.read"),
+    );
+    const deniedRender = await executeWorkflow({
+      document: renderDoc,
+      runId: "run-canvas-render-denied",
+      host: makeHost(),
+      capabilities: noVaultRead,
+    });
+    expect(deniedRender.status).toBe("failed");
+    expect(deniedRender.error?.code).toBe("CAPABILITY_DENIED");
+
+    const missingHost = await executeWorkflow({
+      document: generateDoc,
+      runId: "run-canvas-generate-missing-host",
+      host: makeHost({ generateCanvasNodes: undefined }),
+      capabilities: ALL_CAPABILITIES,
+    });
+    expect(missingHost.status).toBe("failed");
+    expect(missingHost.error?.code).toBe("CAPABILITY_DENIED");
+
+    const conflictHost = makeHost({
+      generateCanvasNodes: () => {
+        throw Object.assign(new Error("Canvas changed on disk."), {
+          code: "CONFLICT",
+        });
+      },
+    });
+    const conflict = await executeWorkflow({
+      document: generateDoc,
+      runId: "run-canvas-generate-conflict",
+      host: conflictHost,
+      capabilities: ALL_CAPABILITIES,
+    });
+    expect(conflict.status).toBe("failed");
+    expect(conflict.error?.code).toBe("CONFLICT");
+
+    const invalidHost = makeHost({
+      renderCanvasMotion: () => {
+        throw Object.assign(new Error("Invalid canvas document."), {
+          code: "INVALID_INPUT",
+        });
+      },
+    });
+    const invalid = await executeWorkflow({
+      document: renderDoc,
+      runId: "run-canvas-render-invalid",
+      host: invalidHost,
+      capabilities: ALL_CAPABILITIES,
+    });
+    expect(invalid.status).toBe("failed");
+    expect(invalid.error?.code).toBe("INVALID_INPUT");
+
+    const failedHost = makeHost({
+      renderCanvasMotion: () => {
+        throw new Error("unexpected failure");
+      },
+    });
+    const failed = await executeWorkflow({
+      document: renderDoc,
+      runId: "run-canvas-render-failed",
+      host: failedHost,
+      capabilities: ALL_CAPABILITIES,
+    });
+    expect(failed.status).toBe("failed");
+    expect(failed.error?.code).toBe("NODE_FAILED");
   });
 
   test("reuses canvas exporters for export.markdown and export.svg nodes", async () => {

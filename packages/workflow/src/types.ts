@@ -349,6 +349,27 @@ export interface WorkflowNodeHostCanvasEvidenceRequest extends WorkflowNodeHostR
   readonly sourcePath?: string;
 }
 
+/** Host request for baking a Canvas generator node into a `.kvcanvas` file. */
+export interface WorkflowNodeHostCanvasGenerateRequest extends WorkflowNodeHostRequestBase {
+  readonly canvasPath: string;
+  readonly sourceNodeId: string;
+  readonly timeMs?: number;
+  readonly expectedSha256?: string;
+}
+
+/** Supported pure-text Canvas motion render formats for workflow execution. */
+export type WorkflowCanvasRenderMotionFormat = "svg" | "animated-svg";
+
+/** Host request for rendering a `.kvcanvas` motion timeline as SVG text. */
+export interface WorkflowNodeHostCanvasRenderRequest extends WorkflowNodeHostRequestBase {
+  readonly canvasPath: string;
+  readonly format: WorkflowCanvasRenderMotionFormat;
+  readonly timeMs?: number;
+  readonly frameRate?: number;
+  readonly durationMs?: number;
+  readonly theme?: "light" | "dark" | "auto";
+}
+
 /** Host request for capability-gated MCP and plugin tool calls. */
 export interface WorkflowNodeHostToolRequest extends WorkflowNodeHostRequestBase {
   readonly kind: "mcp.tool" | "plugin.tool";
@@ -393,6 +414,12 @@ export interface WorkflowNodeExecutionHost {
   ) => Promise<WorkflowNodeHostResult> | WorkflowNodeHostResult;
   readonly addCanvasEvidence?: (
     request: WorkflowNodeHostCanvasEvidenceRequest,
+  ) => Promise<WorkflowNodeHostResult> | WorkflowNodeHostResult;
+  readonly generateCanvasNodes?: (
+    request: WorkflowNodeHostCanvasGenerateRequest,
+  ) => Promise<WorkflowNodeHostResult> | WorkflowNodeHostResult;
+  readonly renderCanvasMotion?: (
+    request: WorkflowNodeHostCanvasRenderRequest,
   ) => Promise<WorkflowNodeHostResult> | WorkflowNodeHostResult;
   readonly callMcpTool?: (
     request: WorkflowNodeHostToolRequest,

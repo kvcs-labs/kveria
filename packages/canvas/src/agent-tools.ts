@@ -2,17 +2,25 @@ import type { LocaleId } from "@kveria/core";
 import {
   CANVAS_EDGE_TYPES,
   CANVAS_LIMITS,
+  CANVAS_MOTION_LIMITS,
   CANVAS_STROKE_TOOLS,
 } from "./limits.ts";
 import type {
   CanvasDocument,
   CanvasEdge,
+  CanvasGeneratorData,
+  CanvasMotionEasing,
+  CanvasMotionProperty,
+  CanvasMotionTarget,
+  CanvasMotionTargetKind,
+  CanvasMotionValue,
   CanvasNode,
   CanvasNodeStyle,
   CanvasPortDefinition,
   CanvasResourceRef,
   CanvasStroke,
   CanvasStrokePoint,
+  CanvasTimeline,
 } from "./types.ts";
 import { CanvasDocumentError } from "./types.ts";
 import {
@@ -21,6 +29,8 @@ import {
   isSafeRelativeVaultPath,
   isValidCanvasColor,
   isValidCanvasId,
+  isValidCanvasMotionEasing,
+  isValidCanvasMotionPropertyValue,
   validateCanvasDocument,
 } from "./validation.ts";
 import {
@@ -38,7 +48,23 @@ import {
   type CanvasNodePatch,
 } from "./history.ts";
 import { buildCanvasAgentAnnotationPlan } from "./export-hooks.ts";
-import { createCanvasEdge, createCanvasStroke } from "./builders.ts";
+import {
+  createCanvasEdge,
+  createCanvasStroke,
+  createCanvasTimeline,
+} from "./builders.ts";
+import { CANVAS_MOTION_DEFAULT_FPS } from "./motion.ts";
+import {
+  CANVAS_MOTION_EASING_TYPES,
+  CANVAS_MOTION_TARGET_KINDS,
+  getCanvasMotionPropertiesForTarget,
+  upsertCanvasMotionKeyframe,
+} from "./motion-timeline.ts";
+import {
+  CANVAS_MOTION_DSL_LANGUAGE,
+  parseCanvasGeneratorProgram,
+  runCanvasGeneratorNode,
+} from "./generator-dsl.ts";
 import { exportCanvasDocument, type CanvasExportOptions } from "./export.ts";
 import {
   CANVAS_EXPORT_FORMATS,
@@ -55,6 +81,7 @@ export const CANVAS_AGENT_READ_TOOLS = [
   "canvas_get_selection",
   "canvas_get_node_details",
   "canvas_find_path",
+  "canvas_get_timeline",
 ] as const;
 
 /** Ordered write Canvas Agent tool names (require `vault:write` and approval). */
@@ -70,6 +97,8 @@ export const CANVAS_AGENT_WRITE_TOOLS = [
   "canvas_export",
   "canvas_annotate",
   "canvas_add_strokes",
+  "canvas_add_keyframe",
+  "canvas_bake_generator",
 ] as const;
 
 /** Complete set of validated Canvas Agent tool names. */
@@ -144,6 +173,18 @@ export const CANVAS_AGENT_LIMITS = {
   maxPathHops: 12,
   /** Maximum nodes returned in `canvas_get` summary sample. */
   maxSummaryNodes: 20,
+  /** Default number of tracks returned by `canvas_get_timeline`. */
+  defaultTimelineTracks: 24,
+  /** Maximum number of tracks returned by `canvas_get_timeline`. */
+  maxTimelineTracks: 64,
+  /** Default keyframe previews returned per track by `canvas_get_timeline`. */
+  defaultTimelineKeyframes: 8,
+  /** Maximum keyframe previews returned per track by `canvas_get_timeline`. */
+  maxTimelineKeyframes: 64,
+  /** Maximum markers returned by `canvas_get_timeline`. */
+  maxTimelineMarkers: 32,
+  /** Maximum generator nodes returned by `canvas_get_timeline`. */
+  maxTimelineGenerators: 32,
 } as const;
 
 /** Machine-readable structured error codes emitted by Canvas Agent tools. */
@@ -200,6 +241,7 @@ export interface CanvasAgentTranslationCatalog {
   readonly approvalToolLabel: string;
   readonly approvalTarget: string;
   readonly previewSummary: string;
+  readonly previewUpdated: string;
   readonly errorPrefix: string;
   readonly toolTitles: Readonly<Record<CanvasAgentToolName, string>>;
 }
@@ -209,6 +251,7 @@ const EN_CANVAS_AGENT_TRANSLATIONS: CanvasAgentTranslationCatalog = {
   approvalToolLabel: "Tool",
   approvalTarget: "Canvas",
   previewSummary: "{added} added · {updated} updated · {removed} removed",
+  previewUpdated: "Canvas updated",
   errorPrefix: "Canvas Agent tool failed",
   toolTitles: {
     canvas_get: "Read canvas overview",
@@ -217,6 +260,7 @@ const EN_CANVAS_AGENT_TRANSLATIONS: CanvasAgentTranslationCatalog = {
     canvas_get_selection: "Read active selection",
     canvas_get_node_details: "Inspect canvas node",
     canvas_find_path: "Find canvas path",
+    canvas_get_timeline: "Read canvas timeline",
     canvas_add_nodes: "Add canvas nodes",
     canvas_update_node: "Update canvas node",
     canvas_add_edges: "Connect canvas nodes",
@@ -228,6 +272,8 @@ const EN_CANVAS_AGENT_TRANSLATIONS: CanvasAgentTranslationCatalog = {
     canvas_export: "Export canvas",
     canvas_annotate: "Annotate canvas",
     canvas_add_strokes: "Add bounded canvas strokes",
+    canvas_add_keyframe: "Add canvas keyframe",
+    canvas_bake_generator: "Bake canvas generator",
   },
 };
 
@@ -236,6 +282,7 @@ const ZH_CANVAS_AGENT_TRANSLATIONS: CanvasAgentTranslationCatalog = {
   approvalToolLabel: "工具",
   approvalTarget: "画布",
   previewSummary: "新增 {added} · 更新 {updated} · 删除 {removed}",
+  previewUpdated: "画布已更新",
   errorPrefix: "画布 Agent 工具执行失败",
   toolTitles: {
     canvas_get: "读取画布概览",
@@ -244,6 +291,7 @@ const ZH_CANVAS_AGENT_TRANSLATIONS: CanvasAgentTranslationCatalog = {
     canvas_get_selection: "读取当前选区",
     canvas_get_node_details: "查看画布节点详情",
     canvas_find_path: "查找画布路径",
+    canvas_get_timeline: "读取画布时间线",
     canvas_add_nodes: "添加画布节点",
     canvas_update_node: "更新画布节点",
     canvas_add_edges: "连接画布节点",
@@ -255,6 +303,8 @@ const ZH_CANVAS_AGENT_TRANSLATIONS: CanvasAgentTranslationCatalog = {
     canvas_export: "导出画布",
     canvas_annotate: "标注画布",
     canvas_add_strokes: "添加受限画布笔迹",
+    canvas_add_keyframe: "添加画布关键帧",
+    canvas_bake_generator: "烘焙画布生成器",
   },
 };
 
@@ -770,6 +820,22 @@ export const CANVAS_AGENT_TOOL_DESCRIPTORS: readonly CanvasAgentToolDescriptor[]
       ["fromNodeId", "toNodeId"],
     ),
     buildToolDescriptor(
+      "canvas_get_timeline",
+      "Read a bounded motion timeline summary (fps, duration, loop, markers, bounded tracks/keyframes) and generator node metadata.",
+      {
+        maxTracks: {
+          type: "integer",
+          minimum: 1,
+          maximum: CANVAS_AGENT_LIMITS.maxTimelineTracks,
+        },
+        maxKeyframes: {
+          type: "integer",
+          minimum: 1,
+          maximum: CANVAS_AGENT_LIMITS.maxTimelineKeyframes,
+        },
+      },
+    ),
+    buildToolDescriptor(
       "canvas_add_nodes",
       `Add up to ${CANVAS_AGENT_LIMITS.maxAddNodes} typed, registry-validated nodes with finite coordinates and safe Vault resource references.`,
       {
@@ -1020,6 +1086,63 @@ export const CANVAS_AGENT_TOOL_DESCRIPTORS: readonly CanvasAgentToolDescriptor[]
         },
       },
       ["strokes"],
+    ),
+    buildToolDescriptor(
+      "canvas_add_keyframe",
+      "Insert or update one motion keyframe on a validated timeline track for a node, edge, stroke, layer or camera target.",
+      {
+        target: {
+          type: "object",
+          additionalProperties: false,
+          required: ["kind"],
+          properties: {
+            kind: {
+              type: "string",
+              enum: [...CANVAS_MOTION_TARGET_KINDS],
+            },
+            id: { type: "string" },
+          },
+        },
+        property: { type: "string" },
+        timeMs: {
+          type: "number",
+          minimum: 0,
+          maximum: CANVAS_MOTION_LIMITS.maxDurationMs,
+        },
+        value: { type: ["number", "string", "boolean"] },
+        easing: {
+          type: "object",
+          additionalProperties: false,
+          required: ["type"],
+          properties: {
+            type: {
+              type: "string",
+              enum: [...CANVAS_MOTION_EASING_TYPES],
+            },
+            bezier: {
+              type: "array",
+              minItems: 4,
+              maxItems: 4,
+              items: { type: "number" },
+            },
+          },
+        },
+        id: { type: "string" },
+      },
+      ["target", "property", "timeMs", "value"],
+    ),
+    buildToolDescriptor(
+      "canvas_bake_generator",
+      "Deterministically bake a built-in DSL generator node into a generator/bake command. Plugin generator engines fail closed in the core tool path.",
+      {
+        generatorNodeId: { type: "string" },
+        timeMs: {
+          type: "number",
+          minimum: 0,
+          maximum: CANVAS_MOTION_LIMITS.maxDurationMs,
+        },
+      },
+      ["generatorNodeId"],
     ),
   ];
 
@@ -1610,10 +1733,13 @@ function buildChangePreview(
       removed += 1;
     }
   }
-  const summary = catalog.previewSummary
-    .replace("{added}", String(added))
-    .replace("{updated}", String(updated))
-    .replace("{removed}", String(removed));
+  const summary =
+    changes.length === 0
+      ? catalog.previewUpdated
+      : catalog.previewSummary
+          .replace("{added}", String(added))
+          .replace("{updated}", String(updated))
+          .replace("{removed}", String(removed));
   return {
     summary,
     added,
@@ -1696,6 +1822,10 @@ export function describeCanvasAgentToolApproval(
     added = countArray(args.annotations);
   } else if (name === "canvas_add_strokes") {
     added = countArray(args.strokes);
+  } else if (name === "canvas_add_keyframe") {
+    updated = 1;
+  } else if (name === "canvas_bake_generator") {
+    updated = 1;
   }
   const hasCounts = added + updated + removed > 0;
   return {
@@ -1822,7 +1952,7 @@ function writeResult(
   const nextDocument = history.execute(command, { label });
   const entry = history.peekUndo();
   const changes = entry?.diff.changes ?? [];
-  if (changes.length === 0 || entry === undefined) {
+  if (entry === undefined || entry.diff.unchanged) {
     return {
       tool,
       mutates: false,
@@ -2407,6 +2537,8 @@ function allowedToolSpecificKeys(tool: string): readonly string[] {
       return ["nodeId", "includeEdges"];
     case "canvas_find_path":
       return ["fromNodeId", "toNodeId", "maxHops", "maxPaths", "direction"];
+    case "canvas_get_timeline":
+      return ["maxTracks", "maxKeyframes"];
     case "canvas_add_nodes":
       return ["nodes"];
     case "canvas_update_node":
@@ -2455,6 +2587,10 @@ function allowedToolSpecificKeys(tool: string): readonly string[] {
       return ["annotations"];
     case "canvas_add_strokes":
       return ["strokes"];
+    case "canvas_add_keyframe":
+      return ["target", "property", "timeMs", "value", "easing", "id"];
+    case "canvas_bake_generator":
+      return ["generatorNodeId", "timeMs"];
     default:
       return [];
   }
@@ -4003,6 +4139,496 @@ function handleAddStrokes(
   );
 }
 
+function summarizeGeneratorNode(
+  node: CanvasNode,
+): Readonly<Record<string, unknown>> {
+  const data = node.data as unknown as Partial<CanvasGeneratorData>;
+  const engine = data.engine === "plugin" ? "plugin" : "dsl";
+  const mode = data.mode === "bake" ? "bake" : "live";
+  const seed =
+    typeof data.seed === "number" && Number.isFinite(data.seed) ? data.seed : 1;
+  const title =
+    typeof data.title === "string" && data.title.trim().length > 0
+      ? truncateText(data.title.trim(), 160)
+      : node.id;
+  if (engine === "dsl") {
+    const program = typeof data.program === "string" ? data.program : "";
+    const parsed = parseCanvasGeneratorProgram(program);
+    return {
+      id: node.id,
+      title,
+      engine,
+      mode,
+      seed,
+      language:
+        typeof data.language === "string" && data.language.length > 0
+          ? data.language
+          : CANVAS_MOTION_DSL_LANGUAGE,
+      programChars: program.length,
+      status: parsed.ok ? "ready" : "invalid",
+      diagnostics: parsed.diagnostics
+        .slice(0, 4)
+        .map((item) =>
+          truncateText(
+            `${item.code} (${item.line}:${item.column}): ${item.message}`,
+            240,
+          ),
+        ),
+    };
+  }
+  const pluginValid =
+    typeof data.pluginId === "string" &&
+    data.pluginId.length > 0 &&
+    typeof data.nodeType === "string" &&
+    data.nodeType.length > 0 &&
+    typeof data.typeVersion === "number" &&
+    Number.isInteger(data.typeVersion) &&
+    data.typeVersion >= 1;
+  return {
+    id: node.id,
+    title,
+    engine,
+    mode,
+    seed,
+    ...(typeof data.pluginId === "string" ? { pluginId: data.pluginId } : {}),
+    ...(typeof data.nodeType === "string" ? { nodeType: data.nodeType } : {}),
+    ...(typeof data.typeVersion === "number"
+      ? { typeVersion: data.typeVersion }
+      : {}),
+    status: pluginValid ? "ready" : "invalid",
+    diagnostics: pluginValid
+      ? []
+      : [
+          "INVALID_GENERATOR (0:0): Plugin generator node is missing pluginId, nodeType or typeVersion.",
+        ],
+  };
+}
+
+function handleGetTimeline(
+  args: Record<string, unknown>,
+  context: CanvasAgentToolContext,
+): CanvasAgentToolExecution {
+  const maxTracks =
+    args.maxTracks !== undefined
+      ? assertFiniteNumber(args.maxTracks, "maxTracks", {
+          min: 1,
+          max: CANVAS_AGENT_LIMITS.maxTimelineTracks,
+          integer: true,
+        })
+      : CANVAS_AGENT_LIMITS.defaultTimelineTracks;
+  const maxKeyframes =
+    args.maxKeyframes !== undefined
+      ? assertFiniteNumber(args.maxKeyframes, "maxKeyframes", {
+          min: 1,
+          max: CANVAS_AGENT_LIMITS.maxTimelineKeyframes,
+          integer: true,
+        })
+      : CANVAS_AGENT_LIMITS.defaultTimelineKeyframes;
+  const document = context.document;
+  const timeline = document.timeline;
+  const warnings: string[] = [];
+  const allTracks = timeline?.tracks ?? [];
+  const trackCount = allTracks.length;
+  const keyframeCount = allTracks.reduce(
+    (total, track) => total + track.keyframes.length,
+    0,
+  );
+  const tracks = allTracks.slice(0, maxTracks).map((track) => ({
+    id: track.id,
+    target:
+      track.target.kind === "camera"
+        ? { kind: "camera" as const }
+        : {
+            kind: track.target.kind,
+            ...(track.target.id !== undefined ? { id: track.target.id } : {}),
+          },
+    property: track.property,
+    keyframeCount: track.keyframes.length,
+    keyframes: track.keyframes.slice(0, maxKeyframes).map((keyframe) => ({
+      id: keyframe.id,
+      timeMs: keyframe.timeMs,
+      value: keyframe.value,
+      ...(keyframe.easing !== undefined ? { easing: keyframe.easing } : {}),
+    })),
+  }));
+  if (trackCount > tracks.length) {
+    warnings.push(
+      `Returned first ${tracks.length} of ${trackCount} motion tracks.`,
+    );
+  }
+  if (allTracks.some((track) => track.keyframes.length > maxKeyframes)) {
+    warnings.push(
+      `Keyframe previews are limited to ${maxKeyframes} per track.`,
+    );
+  }
+  const allMarkers = timeline?.markers ?? [];
+  const markers = allMarkers
+    .slice(0, CANVAS_AGENT_LIMITS.maxTimelineMarkers)
+    .map((marker) => ({
+      id: marker.id,
+      timeMs: marker.timeMs,
+      ...(marker.label !== undefined
+        ? { label: truncateText(marker.label, 160) }
+        : {}),
+    }));
+  if (allMarkers.length > markers.length) {
+    warnings.push(
+      `Returned first ${markers.length} of ${allMarkers.length} markers.`,
+    );
+  }
+  const generatorNodes = document.nodes.filter(
+    (node) => node.type === "generator",
+  );
+  const generators = generatorNodes
+    .slice(0, CANVAS_AGENT_LIMITS.maxTimelineGenerators)
+    .map(summarizeGeneratorNode);
+  if (generatorNodes.length > generators.length) {
+    warnings.push(
+      `Returned first ${generators.length} of ${generatorNodes.length} generator nodes.`,
+    );
+  }
+  if (generatorNodes.some((node) => node.data.engine === "plugin")) {
+    warnings.push(
+      "Plugin generator nodes are evaluated only when a plugin motion host provides outputs.",
+    );
+  }
+  if (timeline === undefined) {
+    warnings.push("Canvas has no motion timeline.");
+  }
+  return readResult(
+    "canvas_get_timeline",
+    context,
+    {
+      present: timeline !== undefined,
+      fps: timeline?.fps ?? CANVAS_MOTION_DEFAULT_FPS,
+      durationMs: timeline?.durationMs ?? 0,
+      loop: timeline?.loop === true,
+      ...(timeline?.width !== undefined ? { width: timeline.width } : {}),
+      ...(timeline?.height !== undefined ? { height: timeline.height } : {}),
+      ...(timeline?.background !== undefined
+        ? { background: timeline.background }
+        : {}),
+      markerCount: allMarkers.length,
+      markers,
+      trackCount,
+      keyframeCount,
+      tracks,
+      generatorCount: generatorNodes.length,
+      generators,
+    },
+    warnings,
+  );
+}
+
+function handleAddKeyframe(
+  args: Record<string, unknown>,
+  context: CanvasAgentToolContext,
+): CanvasAgentToolExecution {
+  if (args.target === undefined) {
+    fail("INVALID_ARGUMENT", "target is required.");
+  }
+  const targetRecord = assertPlainObject(args.target, "target");
+  assertAllowedKeys(targetRecord, ["kind", "id"], "target");
+  if (targetRecord.kind === undefined) {
+    fail("INVALID_ARGUMENT", "target.kind is required.");
+  }
+  const kind = assertSafeText(targetRecord.kind, "target.kind", 32, {
+    allowEmpty: false,
+  });
+  if (!(CANVAS_MOTION_TARGET_KINDS as readonly string[]).includes(kind)) {
+    fail(
+      "INVALID_ARGUMENT",
+      `target.kind must be one of: ${CANVAS_MOTION_TARGET_KINDS.join(", ")}.`,
+    );
+  }
+  const targetKind = kind as CanvasMotionTargetKind;
+  let target: CanvasMotionTarget;
+  if (targetKind === "camera") {
+    if (targetRecord.id !== undefined) {
+      fail("INVALID_ARGUMENT", "camera target must not include an id.");
+    }
+    target = { kind: "camera" };
+  } else {
+    if (targetRecord.id === undefined) {
+      fail(
+        "INVALID_ARGUMENT",
+        `target.id is required for ${targetKind} targets.`,
+      );
+    }
+    const targetId = assertSafeId(targetRecord.id, "target.id");
+    const exists =
+      targetKind === "node"
+        ? context.document.nodes.some((node) => node.id === targetId)
+        : targetKind === "edge"
+          ? context.document.edges.some((edge) => edge.id === targetId)
+          : targetKind === "stroke"
+            ? context.document.strokes.some((stroke) => stroke.id === targetId)
+            : context.document.layers.some((layer) => layer.id === targetId);
+    if (!exists) {
+      fail(
+        "NOT_FOUND",
+        `target.id references missing ${targetKind} "${targetId}".`,
+      );
+    }
+    target = { kind: targetKind, id: targetId };
+  }
+  if (args.property === undefined) {
+    fail("INVALID_ARGUMENT", "property is required.");
+  }
+  const propertyText = assertSafeText(args.property, "property", 64, {
+    allowEmpty: false,
+  });
+  const allowedProperties = getCanvasMotionPropertiesForTarget(targetKind);
+  if (!(allowedProperties as readonly string[]).includes(propertyText)) {
+    fail(
+      "INVALID_ARGUMENT",
+      `property "${propertyText}" is not animatable for ${targetKind} targets; allowed: ${allowedProperties.join(", ")}.`,
+    );
+  }
+  const property = propertyText as CanvasMotionProperty;
+  if (args.timeMs === undefined) {
+    fail("INVALID_ARGUMENT", "timeMs is required.");
+  }
+  const timeMs = assertFiniteNumber(args.timeMs, "timeMs", {
+    min: 0,
+    max: CANVAS_MOTION_LIMITS.maxDurationMs,
+  });
+  if (args.value === undefined) {
+    fail("INVALID_ARGUMENT", "value is required.");
+  }
+  let value: CanvasMotionValue;
+  if (typeof args.value === "number" || typeof args.value === "boolean") {
+    value = args.value;
+  } else if (typeof args.value === "string") {
+    value = assertSafeText(args.value, "value", CANVAS_LIMITS.maxTitleChars);
+  } else {
+    fail(
+      "INVALID_ARGUMENT",
+      "value must be a finite number, string or boolean.",
+    );
+  }
+  if (!isValidCanvasMotionPropertyValue(targetKind, property, value)) {
+    fail(
+      "INVALID_ARGUMENT",
+      `value is not valid for ${targetKind} property "${property}".`,
+    );
+  }
+  let easing: CanvasMotionEasing | undefined;
+  if (args.easing !== undefined) {
+    const easingRecord = assertPlainObject(args.easing, "easing");
+    assertAllowedKeys(easingRecord, ["type", "bezier"], "easing");
+    if (easingRecord.type === undefined) {
+      fail("INVALID_ARGUMENT", "easing.type is required.");
+    }
+    const easingType = assertSafeText(easingRecord.type, "easing.type", 32, {
+      allowEmpty: false,
+    });
+    if (
+      !(CANVAS_MOTION_EASING_TYPES as readonly string[]).includes(easingType)
+    ) {
+      fail(
+        "INVALID_ARGUMENT",
+        `easing.type must be one of: ${CANVAS_MOTION_EASING_TYPES.join(", ")}.`,
+      );
+    }
+    let bezier: readonly number[] | undefined;
+    if (easingRecord.bezier !== undefined) {
+      const coords = assertArray(easingRecord.bezier, "easing.bezier", 4, 4);
+      bezier = coords.map((item, index) =>
+        assertFiniteNumber(item, `easing.bezier[${index}]`),
+      );
+    }
+    const candidate = {
+      type: easingType,
+      ...(bezier !== undefined ? { bezier } : {}),
+    } as CanvasMotionEasing;
+    if (!isValidCanvasMotionEasing(candidate)) {
+      fail(
+        "INVALID_ARGUMENT",
+        "easing is invalid; cubicBezier requires four finite bezier coordinates and other easings must not include bezier.",
+      );
+    }
+    easing = candidate;
+  }
+  const keyframeId =
+    args.id !== undefined ? assertSafeId(args.id, "id") : undefined;
+  const existingTimeline = context.document.timeline;
+  let timeline: CanvasTimeline;
+  let createdTimeline = false;
+  if (existingTimeline === undefined) {
+    const durationMs = Math.min(
+      CANVAS_MOTION_LIMITS.maxDurationMs,
+      Math.max(5000, Math.ceil(timeMs)),
+    );
+    timeline = createCanvasTimeline({
+      fps: CANVAS_MOTION_DEFAULT_FPS,
+      durationMs,
+      loop: false,
+    });
+    createdTimeline = true;
+  } else {
+    if (timeMs > existingTimeline.durationMs) {
+      fail(
+        "INVALID_ARGUMENT",
+        `timeMs ${timeMs} exceeds the existing timeline duration ${existingTimeline.durationMs} ms.`,
+        { durationMs: existingTimeline.durationMs },
+      );
+    }
+    timeline = existingTimeline;
+  }
+  const result = upsertCanvasMotionKeyframe(timeline, {
+    target,
+    property,
+    timeMs,
+    value,
+    ...(easing !== undefined ? { easing } : {}),
+    ...(keyframeId !== undefined ? { keyframeId } : {}),
+  });
+  if (!result.ok) {
+    const code =
+      result.code === "TRACK_LIMIT" || result.code === "KEYFRAME_LIMIT"
+        ? "LIMIT_EXCEEDED"
+        : "INVALID_ARGUMENT";
+    fail(code, result.message, { motionCode: result.code });
+  }
+  const nextTimeline = result.timeline;
+  const command: CanvasCommand = {
+    type: "timeline/replace",
+    timeline: nextTimeline,
+  };
+  const totalKeyframes = nextTimeline.tracks.reduce(
+    (total, track) => total + track.keyframes.length,
+    0,
+  );
+  return writeResult(
+    "canvas_add_keyframe",
+    context,
+    command,
+    result.updated
+      ? "Agent: update motion keyframe"
+      : "Agent: add motion keyframe",
+    {
+      target,
+      property,
+      timeMs,
+      value,
+      ...(easing !== undefined ? { easing } : {}),
+      trackId: result.trackId,
+      keyframeId: result.keyframeId,
+      updated: result.updated,
+      createdTimeline,
+      timeline: {
+        fps: nextTimeline.fps,
+        durationMs: nextTimeline.durationMs,
+        loop: nextTimeline.loop === true,
+        trackCount: nextTimeline.tracks.length,
+        keyframeCount: totalKeyframes,
+      },
+    },
+  );
+}
+
+function handleBakeGenerator(
+  args: Record<string, unknown>,
+  context: CanvasAgentToolContext,
+): CanvasAgentToolExecution {
+  if (args.generatorNodeId === undefined) {
+    fail("INVALID_ARGUMENT", "generatorNodeId is required.");
+  }
+  const generatorNodeId = assertSafeId(args.generatorNodeId, "generatorNodeId");
+  const node = context.document.nodes.find(
+    (item) => item.id === generatorNodeId,
+  );
+  if (node === undefined) {
+    fail("NOT_FOUND", `Generator node "${generatorNodeId}" does not exist.`, {
+      generatorNodeId,
+    });
+  }
+  if (node.type !== "generator") {
+    fail(
+      "INVALID_ARGUMENT",
+      `Node "${generatorNodeId}" is not a built-in generator node.`,
+      { generatorNodeId },
+    );
+  }
+  const data = node.data as unknown as CanvasGeneratorData;
+  if (data.engine === "plugin") {
+    fail(
+      "CAPABILITY_DENIED",
+      "Plugin generator nodes require a host plugin motion bridge and cannot be baked by the core Canvas Agent tool path.",
+      { generatorNodeId, engine: "plugin" },
+    );
+  }
+  if (data.engine !== "dsl") {
+    fail("INVALID_NODE_DATA", "Generator node has an unsupported engine.", {
+      generatorNodeId,
+    });
+  }
+  const timeMs =
+    args.timeMs !== undefined
+      ? assertFiniteNumber(args.timeMs, "timeMs", {
+          min: 0,
+          max: CANVAS_MOTION_LIMITS.maxDurationMs,
+        })
+      : undefined;
+  const run = runCanvasGeneratorNode(
+    context.document,
+    generatorNodeId,
+    timeMs !== undefined ? { timeMs } : {},
+  );
+  if (
+    !run.ok ||
+    run.command === undefined ||
+    run.command.type !== "generator/bake"
+  ) {
+    const diagnostics = run.execution.diagnostics;
+    const first = diagnostics[0];
+    const code = diagnostics.some((item) => item.code === "LIMIT_EXCEEDED")
+      ? "LIMIT_EXCEEDED"
+      : "INVALID_ARGUMENT";
+    fail(
+      code,
+      `Generator "${generatorNodeId}" failed: ${
+        first !== undefined
+          ? `${first.code}: ${first.message}`
+          : "execution failed"
+      }`,
+      {
+        generatorNodeId,
+        diagnostics: diagnostics
+          .slice(0, 4)
+          .map((item) =>
+            truncateText(
+              `${item.code} (${item.line}:${item.column}): ${item.message}`,
+              240,
+            ),
+          ),
+      },
+    );
+  }
+  const command = run.command;
+  return writeResult(
+    "canvas_bake_generator",
+    context,
+    command,
+    "Agent: bake canvas generator",
+    {
+      generatorNodeId,
+      engine: "dsl",
+      mode: "bake",
+      timeMs: run.execution.timeMs,
+      frame: run.execution.frame,
+      fps: run.execution.fps,
+      durationMs: run.execution.durationMs,
+      seed: run.execution.seed,
+      addedNodes: command.output.nodes.length,
+      addedEdges: command.output.edges.length,
+      addedStrokes: command.output.strokes.length,
+      addedTracks: command.output.tracks.length,
+    },
+  );
+}
+
 async function handleExport(
   args: Record<string, unknown>,
   context: CanvasAgentToolContext,
@@ -4282,6 +4908,8 @@ export async function executeCanvasAgentTool(
         return handleGetNodeDetails(validatedArgs, normalizedContext, registry);
       case "canvas_find_path":
         return handleFindPath(validatedArgs, normalizedContext);
+      case "canvas_get_timeline":
+        return handleGetTimeline(validatedArgs, normalizedContext);
       case "canvas_add_nodes":
         return handleAddNodes(validatedArgs, normalizedContext, registry);
       case "canvas_update_node":
@@ -4312,6 +4940,10 @@ export async function executeCanvasAgentTool(
         return handleAnnotate(validatedArgs, normalizedContext);
       case "canvas_add_strokes":
         return handleAddStrokes(validatedArgs, normalizedContext);
+      case "canvas_add_keyframe":
+        return handleAddKeyframe(validatedArgs, normalizedContext);
+      case "canvas_bake_generator":
+        return handleBakeGenerator(validatedArgs, normalizedContext);
       default: {
         const exhaustive: never = canonicalTool;
         fail(

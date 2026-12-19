@@ -76,6 +76,8 @@ const ZH_NODE_LABELS: Readonly<Record<string, string>> = {
   "vault.read_note": "读取笔记",
   "vault.write_note": "写入笔记",
   "canvas.add_evidence": "添加画布证据",
+  "canvas.generate_nodes": "生成画布节点",
+  "canvas.render_motion": "渲染画布动效",
   "mcp.tool": "MCP 工具",
   "plugin.tool": "插件工具",
   "data.template": "模板",

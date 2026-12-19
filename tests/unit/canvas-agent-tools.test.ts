@@ -13,6 +13,7 @@ import { join } from "node:path";
 import {
   CANVAS_AGENT_LIMITS,
   CANVAS_AGENT_TOOL_NAMES,
+  CANVAS_MOTION_LIMITS,
   CanvasAgentToolError,
   CanvasCommandHistory,
   buildCanvasSelectionSummary,
@@ -796,6 +797,648 @@ describe("Canvas Agent tool protocol (core)", () => {
       "INVALID_ARGUMENT",
     );
     expect(error.details).toBeDefined();
+  });
+
+  test("canvas_get_timeline returns bounded timeline and generator metadata with capability metadata", async () => {
+    const readDescriptor = getCanvasAgentToolDescriptor("canvas_get_timeline");
+    expect(readDescriptor).toMatchObject({
+      name: "canvas_get_timeline",
+      operationKind: "vault_read",
+      capability: "vault:read",
+      requiresApproval: false,
+    });
+    const base = makeDocument();
+    const motionDoc = validateCanvasDocument({
+      ...base,
+      nodes: [
+        ...base.nodes,
+        createCanvasNode("generator", {
+          id: "gen-ready",
+          generator: {
+            title: "Ready Generator",
+            program: "emit.node({ x: 0, y: 0 });",
+            mode: "live",
+            seed: 5,
+          },
+        }),
+        createCanvasNode("generator", {
+          id: "gen-invalid",
+          generator: {
+            title: "Broken Generator",
+            program: "emit.node({",
+            mode: "bake",
+            seed: 2,
+          },
+        }),
+        createCanvasNode("generator", {
+          id: "gen-plugin",
+          generator: {
+            title: "Plugin Generator",
+            engine: "plugin",
+            mode: "live",
+            seed: 3,
+            pluginId: "org.kveria.motion",
+            nodeType: "org.kveria.motion.waves",
+            typeVersion: 2,
+            config: { amplitude: 1 },
+          },
+        }),
+      ],
+      timeline: {
+        schemaVersion: 1,
+        fps: 24,
+        durationMs: 3000,
+        loop: true,
+        width: 640,
+        height: 360,
+        markers: [{ id: "marker-1", timeMs: 500, label: "Half" }],
+        tracks: [
+          {
+            id: "track-opacity",
+            target: { kind: "node", id: "note-a" },
+            property: "opacity",
+            keyframes: [
+              { id: "kf-1", timeMs: 0, value: 1 },
+              { id: "kf-2", timeMs: 1000, value: 0.5 },
+            ],
+          },
+          {
+            id: "track-camera",
+            target: { kind: "camera" },
+            property: "zoom",
+            keyframes: [{ id: "kf-3", timeMs: 0, value: 1 }],
+          },
+        ],
+      },
+    });
+    if (!motionDoc.valid || motionDoc.document === null) {
+      throw new Error(motionDoc.errors.join("; "));
+    }
+    const context = makeContext({ document: motionDoc.document });
+    const result = await executeCanvasAgentTool(
+      "canvas_get_timeline",
+      { maxTracks: 1, maxKeyframes: 1 },
+      context,
+    );
+    expect(result.mutates).toBe(false);
+    expect(result.result.data).toMatchObject({
+      present: true,
+      fps: 24,
+      durationMs: 3000,
+      loop: true,
+      width: 640,
+      height: 360,
+      markerCount: 1,
+      trackCount: 2,
+      keyframeCount: 3,
+      generatorCount: 3,
+    });
+    const tracks = result.result.data.tracks as Array<{
+      id: string;
+      target: { kind: string; id?: string };
+      property: string;
+      keyframeCount: number;
+      keyframes: Array<{ id: string }>;
+    }>;
+    expect(tracks).toHaveLength(1);
+    expect(tracks[0]).toMatchObject({
+      id: "track-opacity",
+      target: { kind: "node", id: "note-a" },
+      property: "opacity",
+      keyframeCount: 2,
+    });
+    expect(tracks[0]?.keyframes.map((item) => item.id)).toEqual(["kf-1"]);
+    const generators = result.result.data.generators as Array<
+      Record<string, unknown>
+    >;
+    expect(generators[0]).toMatchObject({
+      id: "gen-ready",
+      title: "Ready Generator",
+      engine: "dsl",
+      mode: "live",
+      seed: 5,
+      status: "ready",
+      diagnostics: [],
+    });
+    expect(typeof generators[0]?.programChars).toBe("number");
+    expect(generators[0]?.program).toBeUndefined();
+    expect(generators[1]).toMatchObject({
+      id: "gen-invalid",
+      engine: "dsl",
+      mode: "bake",
+      status: "invalid",
+    });
+    expect((generators[1]?.diagnostics as string[]).length).toBeGreaterThan(0);
+    expect(generators[2]).toMatchObject({
+      id: "gen-plugin",
+      engine: "plugin",
+      mode: "live",
+      seed: 3,
+      pluginId: "org.kveria.motion",
+      nodeType: "org.kveria.motion.waves",
+      typeVersion: 2,
+      status: "ready",
+    });
+    expect(result.result.warnings).toEqual(
+      expect.arrayContaining([
+        "Returned first 1 of 2 motion tracks.",
+        "Keyframe previews are limited to 1 per track.",
+        expect.stringContaining("Plugin generator nodes"),
+      ]),
+    );
+
+    const empty = await executeCanvasAgentTool(
+      "canvas_get_timeline",
+      {},
+      makeContext(),
+    );
+    expect(empty.result.data).toMatchObject({
+      present: false,
+      fps: 30,
+      durationMs: 0,
+      loop: false,
+      trackCount: 0,
+      keyframeCount: 0,
+      tracks: [],
+      markers: [],
+      generatorCount: 0,
+      generators: [],
+    });
+    expect(empty.result.warnings).toContain("Canvas has no motion timeline.");
+    await expectToolError(
+      executeCanvasAgentTool("canvas_get_timeline", { maxTracks: 0 }, context),
+      "INVALID_ARGUMENT",
+    );
+    await expectToolError(
+      executeCanvasAgentTool(
+        "canvas_get_timeline",
+        { maxKeyframes: CANVAS_AGENT_LIMITS.maxTimelineKeyframes + 1 },
+        context,
+      ),
+      "LIMIT_EXCEEDED",
+    );
+  });
+
+  test("canvas_add_keyframe creates or updates validated timeline keyframes as undoable commands", async () => {
+    const writeDescriptor = getCanvasAgentToolDescriptor("canvas_add_keyframe");
+    expect(writeDescriptor).toMatchObject({
+      name: "canvas_add_keyframe",
+      operationKind: "vault_write",
+      capability: "vault:write",
+      requiresApproval: true,
+    });
+    expect(writeDescriptor?.parametersSchema.required).toEqual([
+      "target",
+      "property",
+      "timeMs",
+      "value",
+    ]);
+    const context = makeContext();
+    const added = await executeCanvasAgentTool(
+      "canvas_add_keyframe",
+      {
+        target: { kind: "node", id: "note-a" },
+        property: "opacity",
+        timeMs: 6000,
+        value: 0.5,
+        easing: { type: "easeInOut" },
+        id: "kf-custom",
+      },
+      context,
+    );
+    if (added.nextDocument === undefined) {
+      throw new Error("Expected nextDocument for keyframe write.");
+    }
+    expect(added.mutates).toBe(true);
+    expect(added.result.undoable).toBe(true);
+    expect(added.command).toEqual({
+      type: "timeline/replace",
+      timeline: added.nextDocument.timeline!,
+    });
+    expect(added.result.undoable).toBe(true);
+    expect(added.result.undoCommandIds).toHaveLength(1);
+    expect(added.result.preview?.summary).toBe("Canvas updated");
+    expect(added.result.data).toMatchObject({
+      trackId: expect.any(String),
+      keyframeId: "kf-custom",
+      createdTimeline: true,
+      updated: false,
+      timeline: {
+        fps: 30,
+        durationMs: 6000,
+        loop: false,
+        trackCount: 1,
+        keyframeCount: 1,
+      },
+    });
+    const timeline = added.nextDocument.timeline;
+    expect(timeline?.fps).toBe(30);
+    expect(timeline?.durationMs).toBe(6000);
+    expect(timeline?.tracks[0]?.target).toEqual({
+      kind: "node",
+      id: "note-a",
+    });
+    expect(timeline?.tracks[0]?.keyframes[0]).toEqual({
+      id: "kf-custom",
+      timeMs: 6000,
+      value: 0.5,
+      easing: { type: "easeInOut" },
+    });
+
+    const context2 = makeContext({ document: added.nextDocument });
+    const second = await executeCanvasAgentTool(
+      "canvas_add_keyframe",
+      {
+        target: { kind: "camera" },
+        property: "zoom",
+        timeMs: 3000,
+        value: 2,
+        easing: { type: "cubicBezier", bezier: [0.1, 0.2, 0.3, 0.4] },
+      },
+      context2,
+    );
+    expect(second.nextDocument?.timeline?.tracks).toHaveLength(2);
+    const context3 = makeContext({ document: second.nextDocument! });
+    const updated = await executeCanvasAgentTool(
+      "canvas_add_keyframe",
+      {
+        target: { kind: "node", id: "note-a" },
+        property: "opacity",
+        timeMs: 6000,
+        value: 0.25,
+      },
+      context3,
+    );
+    expect(updated.result.data).toMatchObject({
+      updated: true,
+      keyframeId: "kf-custom",
+      createdTimeline: false,
+    });
+    const updatedKeyframe = updated.nextDocument?.timeline?.tracks.find(
+      (track) => track.id === (added.result.data.trackId as string),
+    )?.keyframes[0];
+    expect(updatedKeyframe).toEqual({
+      id: "kf-custom",
+      timeMs: 6000,
+      value: 0.25,
+    });
+
+    const layerAdded = await executeCanvasAgentTool(
+      "canvas_add_keyframe",
+      {
+        target: { kind: "layer", id: context.document.layers[0]!.id },
+        property: "visible",
+        timeMs: 0,
+        value: false,
+      },
+      makeContext({ document: updated.nextDocument! }),
+    );
+    expect(layerAdded.nextDocument?.timeline?.tracks).toHaveLength(3);
+
+    await expectToolError(
+      executeCanvasAgentTool(
+        "canvas_add_keyframe",
+        {
+          target: { kind: "node", id: "note-a" },
+          property: "opacity",
+          timeMs: 7000,
+          value: 0.5,
+        },
+        makeContext({ document: updated.nextDocument! }),
+      ),
+      "INVALID_ARGUMENT",
+    );
+    await expectToolError(
+      executeCanvasAgentTool(
+        "canvas_add_keyframe",
+        { target: { kind: "node" }, property: "opacity", timeMs: 0, value: 1 },
+        context,
+      ),
+      "INVALID_ARGUMENT",
+    );
+    await expectToolError(
+      executeCanvasAgentTool(
+        "canvas_add_keyframe",
+        {
+          target: { kind: "camera", id: "note-a" },
+          property: "zoom",
+          timeMs: 0,
+          value: 1,
+        },
+        context,
+      ),
+      "INVALID_ARGUMENT",
+    );
+    await expectToolError(
+      executeCanvasAgentTool(
+        "canvas_add_keyframe",
+        {
+          target: { kind: "node", id: "missing" },
+          property: "opacity",
+          timeMs: 0,
+          value: 1,
+        },
+        context,
+      ),
+      "NOT_FOUND",
+    );
+    await expectToolError(
+      executeCanvasAgentTool(
+        "canvas_add_keyframe",
+        {
+          target: { kind: "node", id: "note-a" },
+          property: "zoom",
+          timeMs: 0,
+          value: 1,
+        },
+        context,
+      ),
+      "INVALID_ARGUMENT",
+    );
+    await expectToolError(
+      executeCanvasAgentTool(
+        "canvas_add_keyframe",
+        {
+          target: { kind: "node", id: "note-a" },
+          property: "opacity",
+          timeMs: 0,
+          value: 2,
+        },
+        context,
+      ),
+      "INVALID_ARGUMENT",
+    );
+    await expectToolError(
+      executeCanvasAgentTool(
+        "canvas_add_keyframe",
+        {
+          target: { kind: "node", id: "note-a" },
+          property: "opacity",
+          timeMs: 0,
+          value: 1,
+          easing: { type: "cubicBezier" },
+        },
+        context,
+      ),
+      "INVALID_ARGUMENT",
+    );
+    await expectToolError(
+      executeCanvasAgentTool(
+        "canvas_add_keyframe",
+        {
+          target: { kind: "node", id: "note-a" },
+          property: "opacity",
+          timeMs: CANVAS_MOTION_LIMITS.maxDurationMs + 1,
+          value: 1,
+        },
+        context,
+      ),
+      "LIMIT_EXCEEDED",
+    );
+    await expectToolError(
+      executeCanvasAgentTool(
+        "canvas_add_keyframe",
+        {
+          target: { kind: "node", id: "note-a" },
+          property: "opacity",
+          timeMs: 0,
+          value: 1,
+          id: "kf-custom",
+        },
+        makeContext({ document: added.nextDocument }),
+      ),
+      "INVALID_ARGUMENT",
+    );
+  });
+
+  test("canvas_bake_generator bakes DSL generators, re-bakes atomically, and fails closed for plugin engines", async () => {
+    const bakeDescriptor = getCanvasAgentToolDescriptor(
+      "canvas_bake_generator",
+    );
+    expect(bakeDescriptor).toMatchObject({
+      name: "canvas_bake_generator",
+      operationKind: "vault_write",
+      capability: "vault:write",
+      requiresApproval: true,
+    });
+    expect(bakeDescriptor?.parametersSchema.required).toEqual([
+      "generatorNodeId",
+    ]);
+    const base = makeDocument();
+    const program = `
+      emit.node({ id: "a", x: 40, y: 50, width: 120, height: 80, title: "Baked", text: "Generated" });
+      emit.track({
+        id: "t",
+        targetKind: "node",
+        target: "a",
+        property: "opacity",
+        keyframes: [
+          { timeMs: 0, value: 0.2 },
+          { timeMs: 1000, value: 1 }
+        ]
+      });
+    `;
+    const motionDoc = validateCanvasDocument({
+      ...base,
+      nodes: [
+        ...base.nodes,
+        createCanvasNode("generator", {
+          id: "gen-dsl",
+          generator: {
+            title: "DSL",
+            program,
+            mode: "live",
+            seed: 4,
+          },
+        }),
+        createCanvasNode("generator", {
+          id: "gen-broken",
+          generator: {
+            title: "Broken",
+            program: "emit.node({",
+            mode: "live",
+          },
+        }),
+        createCanvasNode("generator", {
+          id: "gen-plugin",
+          generator: {
+            title: "Plugin",
+            engine: "plugin",
+            mode: "live",
+            pluginId: "org.kveria.motion",
+            nodeType: "org.kveria.motion.waves",
+            typeVersion: 1,
+            config: {},
+          },
+        }),
+      ],
+      timeline: {
+        schemaVersion: 1,
+        fps: 20,
+        durationMs: 2000,
+        loop: false,
+        tracks: [],
+      },
+    });
+    if (!motionDoc.valid || motionDoc.document === null) {
+      throw new Error(motionDoc.errors.join("; "));
+    }
+    const context = makeContext({ document: motionDoc.document });
+    const baked = await executeCanvasAgentTool(
+      "canvas_bake_generator",
+      { generatorNodeId: "gen-dsl", timeMs: 5000 },
+      context,
+    );
+    if (baked.nextDocument === undefined) {
+      throw new Error("Expected nextDocument for generator bake.");
+    }
+    expect(baked.mutates).toBe(true);
+    expect(baked.result.undoable).toBe(true);
+    expect(baked.command?.type).toBe("generator/bake");
+    expect(baked.result.data).toMatchObject({
+      generatorNodeId: "gen-dsl",
+      engine: "dsl",
+      mode: "bake",
+      timeMs: 2000,
+      frame: 40,
+      fps: 20,
+      durationMs: 2000,
+      seed: 4,
+      addedNodes: 1,
+      addedEdges: 0,
+      addedStrokes: 0,
+      addedTracks: 1,
+    });
+    const generated = baked.nextDocument.nodes.find(
+      (node) => node.id === "gen-dsl:a",
+    );
+    expect(generated?.extensions?.["kveria.generated"]).toMatchObject({
+      generatorNodeId: "gen-dsl",
+      engine: "dsl",
+      mode: "bake",
+      seed: 4,
+      timeMs: 2000,
+      frame: 40,
+    });
+    expect(
+      baked.nextDocument.timeline?.tracks.some(
+        (track) => track.id === "gen-dsl:t",
+      ),
+    ).toBe(true);
+
+    const rebaked = await executeCanvasAgentTool(
+      "canvas_bake_generator",
+      { generatorNodeId: "gen-dsl", timeMs: 1000 },
+      makeContext({ document: baked.nextDocument }),
+    );
+    expect(rebaked.mutates).toBe(true);
+    expect(
+      rebaked.nextDocument?.nodes.filter((node) => node.id === "gen-dsl:a"),
+    ).toHaveLength(1);
+    expect(
+      rebaked.nextDocument?.timeline?.tracks.filter(
+        (track) => track.id === "gen-dsl:t",
+      ),
+    ).toHaveLength(1);
+
+    await expectToolError(
+      executeCanvasAgentTool(
+        "canvas_bake_generator",
+        { generatorNodeId: "gen-plugin" },
+        context,
+      ),
+      "CAPABILITY_DENIED",
+    );
+    await expectToolError(
+      executeCanvasAgentTool(
+        "canvas_bake_generator",
+        { generatorNodeId: "gen-broken" },
+        context,
+      ),
+      "INVALID_ARGUMENT",
+    );
+    await expectToolError(
+      executeCanvasAgentTool(
+        "canvas_bake_generator",
+        { generatorNodeId: "note-a" },
+        context,
+      ),
+      "INVALID_ARGUMENT",
+    );
+    await expectToolError(
+      executeCanvasAgentTool(
+        "canvas_bake_generator",
+        { generatorNodeId: "missing" },
+        context,
+      ),
+      "NOT_FOUND",
+    );
+    await expectToolError(
+      executeCanvasAgentTool(
+        "canvas_bake_generator",
+        {
+          generatorNodeId: "gen-dsl",
+          timeMs: CANVAS_MOTION_LIMITS.maxDurationMs + 1,
+        },
+        context,
+      ),
+      "LIMIT_EXCEEDED",
+    );
+  });
+
+  test("localizes approval summaries for motion timeline and generator tools", () => {
+    const enKeyframe = describeCanvasAgentToolApproval(
+      "canvas_add_keyframe",
+      {
+        target: { kind: "node", id: "note-a" },
+        property: "opacity",
+        timeMs: 0,
+        value: 1,
+      },
+      "en",
+      "boards/agent.kvcanvas",
+    );
+    expect(enKeyframe?.summary).toContain("Allow Canvas Agent tool");
+    expect(enKeyframe?.summary).toContain("Add canvas keyframe");
+    expect(enKeyframe?.summary).toContain("boards/agent.kvcanvas");
+    expect(enKeyframe?.preview?.updated).toBe(1);
+    const zhKeyframe = describeCanvasAgentToolApproval(
+      "canvas_add_keyframe",
+      {
+        target: { kind: "node", id: "note-a" },
+        property: "opacity",
+        timeMs: 0,
+        value: 1,
+      },
+      "zh-CN",
+      "boards/agent.kvcanvas",
+    );
+    expect(zhKeyframe?.summary).toContain("允许画布 Agent 工具");
+    expect(zhKeyframe?.summary).toContain("添加画布关键帧");
+    expect(zhKeyframe?.preview?.summary).toContain("更新 1");
+    const enBake = describeCanvasAgentToolApproval(
+      "canvas_bake_generator",
+      { generatorNodeId: "gen-1" },
+      "en",
+      "boards/agent.kvcanvas",
+    );
+    expect(enBake?.summary).toContain("Bake canvas generator");
+    expect(enBake?.requiresApproval).toBe(true);
+    const zhBake = describeCanvasAgentToolApproval(
+      "canvas_bake_generator",
+      { generatorNodeId: "gen-1" },
+      "zh-CN",
+      "boards/agent.kvcanvas",
+    );
+    expect(zhBake?.summary).toContain("烘焙画布生成器");
+    const zhRead = describeCanvasAgentToolApproval(
+      "canvas_get_timeline",
+      {},
+      "zh-CN",
+      "boards/agent.kvcanvas",
+    );
+    expect(zhRead?.requiresApproval).toBe(false);
+    expect(zhRead?.summary).toContain("读取画布时间线");
   });
 });
 
