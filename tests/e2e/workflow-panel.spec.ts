@@ -26,6 +26,19 @@ async function installWorkflowBridge(
     const PROFILE_KEY = "__kveriaWorkflowE2eProfile";
     const FAIL_NEXT_KEY = "__kveriaWorkflowE2eFailNext";
     const runListeners = new Set<(event: unknown) => void>();
+    const agentListeners = new Set<(event: Record<string, unknown>) => void>();
+    const workflowAgentApprovals: Array<Record<string, unknown>> = [];
+    let workflowAgentRunSeq = 0;
+    let activeWorkflowAgentRun: {
+      readonly runId: string;
+      readonly sessionId: string;
+      readonly approvalId: string;
+    } | null = null;
+    const emitAgentEvent = (event: Record<string, unknown>): void => {
+      for (const listener of [...agentListeners]) {
+        listener(event);
+      }
+    };
     const calls: string[] = [];
     const manifest = {
       schemaVersion: 1,
@@ -757,8 +770,298 @@ async function installWorkflowBridge(
       onPtyExit() {
         return () => undefined;
       },
-      onAgentEvent() {
-        return () => undefined;
+      onAgentEvent(listener: (event: Record<string, unknown>) => void) {
+        agentListeners.add(listener);
+        return () => {
+          agentListeners.delete(listener);
+        };
+      },
+      startAgentRun(request: Record<string, unknown>) {
+        workflowAgentRunSeq += 1;
+        const runId = `run-wf-${workflowAgentRunSeq}`;
+        const sessionId =
+          typeof request.sessionId === "string"
+            ? request.sessionId
+            : "sess-workflow-main";
+        const now = "2026-12-19T09:00:00.000Z";
+        const approvalId = `apr-workflow-${workflowAgentRunSeq}`;
+        activeWorkflowAgentRun = { runId, sessionId, approvalId };
+        const emitToolResult = (
+          toolCallId: string,
+          toolName: string,
+          outputPreview: string,
+        ): void => {
+          emitAgentEvent({
+            type: "tool_result",
+            runId,
+            vaultId: "workflow-vault",
+            sessionId,
+            turnId: 1,
+            toolCallId,
+            toolName,
+            status: "ok",
+            outputPreview,
+            durationMs: 4,
+            timestamp: now,
+          });
+        };
+        queueMicrotask(() => {
+          emitAgentEvent({
+            type: "turn_start",
+            runId,
+            vaultId: "workflow-vault",
+            sessionId,
+            turnId: 1,
+            questionPreview: "Generate and run a Vault summary workflow",
+            providerId: "builtin-local",
+            model: "qwen2.5-coder",
+            timestamp: now,
+          });
+          emitAgentEvent({
+            type: "cost_estimate",
+            runId,
+            vaultId: "workflow-vault",
+            sessionId,
+            turnId: 1,
+            costEstimate: {
+              tier: "local-free",
+              displayBadge: "$0.00 (Local / Intranet)",
+              estimatedInputTokens: 120,
+              estimatedOutputTokens: 512,
+              estimatedMinUsd: 0,
+              estimatedWorstCaseUsd: 0,
+            },
+            timestamp: now,
+          });
+          emitAgentEvent({
+            type: "tool_call",
+            runId,
+            vaultId: "workflow-vault",
+            sessionId,
+            turnId: 1,
+            toolCall: {
+              id: `tc-list-${workflowAgentRunSeq}`,
+              name: "workflow_list",
+              argumentsJson: "{}",
+            },
+            step: 1,
+            timestamp: now,
+          });
+          emitToolResult(
+            `tc-list-${workflowAgentRunSeq}`,
+            "workflow_list",
+            JSON.stringify({ ok: true, count: 1 }),
+          );
+          emitAgentEvent({
+            type: "tool_call",
+            runId,
+            vaultId: "workflow-vault",
+            sessionId,
+            turnId: 1,
+            toolCall: {
+              id: `tc-draft-${workflowAgentRunSeq}`,
+              name: "workflow_draft",
+              argumentsJson: JSON.stringify({
+                description: "Summarize Vault notes",
+                name: "Vault Summary",
+              }),
+            },
+            step: 1,
+            timestamp: now,
+          });
+          emitToolResult(
+            `tc-draft-${workflowAgentRunSeq}`,
+            "workflow_draft",
+            JSON.stringify({
+              ok: true,
+              summary: { workflowId: "workflow-vault-summary", nodeCount: 5 },
+            }),
+          );
+          emitAgentEvent({
+            type: "tool_call",
+            runId,
+            vaultId: "workflow-vault",
+            sessionId,
+            turnId: 1,
+            toolCall: {
+              id: `tc-run-${workflowAgentRunSeq}`,
+              name: "workflow_run",
+              argumentsJson: JSON.stringify({
+                workflowId: "workflow-vault-summary",
+                inputs: { topic: "Kveria" },
+              }),
+            },
+            step: 2,
+            timestamp: now,
+          });
+          emitAgentEvent({
+            type: "approval_required",
+            runId,
+            vaultId: "workflow-vault",
+            sessionId,
+            turnId: 1,
+            approval: {
+              approvalId,
+              turnId: 1,
+              operationKind: "vault_write",
+              capability: "vault:write",
+              toolCallId: `tc-run-${workflowAgentRunSeq}`,
+              toolName: "workflow_run",
+              summary:
+                'Run workflow "Vault Summary" (5 nodes; side-effect nodes: write:vault.write_note)',
+              target: "vault-summary.kvflow",
+              argumentsPreview: {
+                workflowId: "workflow-vault-summary",
+                inputs: { topic: "Kveria" },
+              },
+              preview: {
+                summary: "Side effects · 2 capabilities",
+                updated: 5,
+              },
+            },
+            timestamp: now,
+          });
+        });
+        return Promise.resolve({
+          runId,
+          sessionId,
+          vaultId: "workflow-vault",
+          status: "running",
+          startedAt: now,
+        });
+      },
+      resolveAgentApproval(request: {
+        readonly runId: string;
+        readonly approvalId: string;
+        readonly decision: string;
+      }) {
+        workflowAgentApprovals.push(request);
+        const active = activeWorkflowAgentRun;
+        const now = "2026-12-19T09:00:02.000Z";
+        if (active === null) {
+          return Promise.resolve({ ...request, resolved: true });
+        }
+        const { runId, sessionId } = active;
+        const emitToolResult = (
+          toolCallId: string,
+          toolName: string,
+          status: "ok" | "denied",
+          outputPreview: string,
+        ): void => {
+          emitAgentEvent({
+            type: "tool_result",
+            runId,
+            vaultId: "workflow-vault",
+            sessionId,
+            turnId: 1,
+            toolCallId,
+            toolName,
+            status,
+            outputPreview,
+            durationMs: 6,
+            timestamp: now,
+          });
+        };
+        queueMicrotask(() => {
+          if (request.decision === "deny") {
+            emitToolResult(
+              `tc-run-${workflowAgentRunSeq}`,
+              "workflow_run",
+              "denied",
+              JSON.stringify({ ok: false, error: { code: "APPROVAL_DENIED" } }),
+            );
+            emitAgentEvent({
+              type: "turn_end",
+              runId,
+              vaultId: "workflow-vault",
+              sessionId,
+              turnId: 1,
+              answer: "Workflow execution denied.",
+              degradedToL0Fts5: false,
+              toolLoopSteps: 2,
+              zone1Sha256: "e2e-workflow-sha",
+              zone1CacheHit: true,
+              timestamp: now,
+            });
+            return;
+          }
+          emitToolResult(
+            `tc-run-${workflowAgentRunSeq}`,
+            "workflow_run",
+            "ok",
+            JSON.stringify({
+              ok: true,
+              runId: "wfrun-e2e-1",
+              status: "running",
+            }),
+          );
+          emitAgentEvent({
+            type: "tool_call",
+            runId,
+            vaultId: "workflow-vault",
+            sessionId,
+            turnId: 1,
+            toolCall: {
+              id: `tc-status-${workflowAgentRunSeq}`,
+              name: "workflow_get_run",
+              argumentsJson: JSON.stringify({ runId: "wfrun-e2e-1" }),
+            },
+            step: 3,
+            timestamp: now,
+          });
+          emitToolResult(
+            `tc-status-${workflowAgentRunSeq}`,
+            "workflow_get_run",
+            "ok",
+            JSON.stringify({
+              ok: true,
+              run: {
+                runId: "wfrun-e2e-1",
+                status: "running",
+                traceSummary: { total: 2, succeeded: 1 },
+              },
+            }),
+          );
+          emitAgentEvent({
+            type: "tool_call",
+            runId,
+            vaultId: "workflow-vault",
+            sessionId,
+            turnId: 1,
+            toolCall: {
+              id: `tc-cancel-${workflowAgentRunSeq}`,
+              name: "workflow_cancel",
+              argumentsJson: JSON.stringify({ runId: "wfrun-e2e-1" }),
+            },
+            step: 3,
+            timestamp: now,
+          });
+          emitToolResult(
+            `tc-cancel-${workflowAgentRunSeq}`,
+            "workflow_cancel",
+            "ok",
+            JSON.stringify({
+              ok: true,
+              runId: "wfrun-e2e-1",
+              cancelled: true,
+              status: "cancelled",
+            }),
+          );
+          emitAgentEvent({
+            type: "turn_end",
+            runId,
+            vaultId: "workflow-vault",
+            sessionId,
+            turnId: 1,
+            answer: "Workflow generated, approved, traced, and cancelled.",
+            degradedToL0Fts5: false,
+            toolLoopSteps: 3,
+            zone1Sha256: "e2e-workflow-sha",
+            zone1CacheHit: true,
+            timestamp: now,
+          });
+        });
+        return Promise.resolve({ ...request, resolved: true });
       },
       onPanelDockedBack() {
         return () => undefined;
@@ -784,6 +1087,7 @@ async function installWorkflowBridge(
       __kveriaWorkflowCalls?: string[];
       __kveriaWorkflowFiles?: () => Record<string, string>;
       __kveriaWorkflowFailNext?: () => void;
+      __kveriaWorkflowAgentApprovals?: ReadonlyArray<Record<string, unknown>>;
     };
     host.kveria = bridge;
     host.__kveriaWorkflowCalls = calls;
@@ -791,6 +1095,7 @@ async function installWorkflowBridge(
     host.__kveriaWorkflowFailNext = () => {
       localStorage.setItem(FAIL_NEXT_KEY, "template");
     };
+    host.__kveriaWorkflowAgentApprovals = workflowAgentApprovals;
   }, options);
 }
 
@@ -1081,6 +1386,75 @@ nodes:
     ).toHaveCount(0);
     await expect(page.getByTestId("kveria-workflow-node-report")).toBeVisible();
 
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
+
+  test("Agent workflow tools show inline approval, run/trace/cancel results, and zero CSP/console errors", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installWorkflowBridge(page, { locale: "en", theme: "light" });
+    await page.goto("/");
+    await expect(
+      page.getByTestId("kveria-explorer-vault-switcher"),
+    ).toContainText("Workflow Vault");
+
+    await page.getByTestId("kveria-ribbon-palette").click();
+    const palette = page.getByTestId("kveria-command-palette");
+    await expect(palette).toBeVisible();
+    await palette.getByRole("searchbox").fill("Switch to Agent Multiplexer");
+    await expect(palette).toContainText("Switch to Agent Multiplexer");
+    await page.keyboard.press("Enter");
+    await expect(palette).not.toBeVisible();
+
+    const agentPanel = page.getByTestId("kveria-agents-panel").first();
+    await expect(agentPanel).toBeVisible();
+    const composer = agentPanel.getByTestId("kveria-agent-composer-input");
+    await composer.fill("Generate and run a Vault summary workflow");
+    await agentPanel.getByTestId("kveria-agent-send-button").click();
+
+    const approval = agentPanel.getByTestId(
+      "kveria-agent-approval-apr-workflow-1",
+    );
+    await expect(approval).toBeVisible();
+    await expect(approval).toContainText("Vault Summary");
+    await expect(
+      approval.getByTestId("kveria-agent-approval-preview-apr-workflow-1"),
+    ).toContainText("Side effects");
+    await approval
+      .getByTestId("kveria-agent-approval-approve-once-apr-workflow-1")
+      .click();
+
+    await expect(
+      agentPanel.getByTestId("kveria-agent-tool-call-tc-list-1"),
+    ).toContainText("workflow_list");
+    await expect(
+      agentPanel.getByTestId("kveria-agent-tool-call-tc-draft-1"),
+    ).toContainText("workflow_draft");
+    await expect(
+      agentPanel.getByTestId("kveria-agent-tool-call-tc-run-1"),
+    ).toContainText("workflow_run");
+    await expect(
+      agentPanel.getByTestId("kveria-agent-tool-call-tc-status-1"),
+    ).toContainText("workflow_get_run");
+    await expect(
+      agentPanel.getByTestId("kveria-agent-tool-call-tc-cancel-1"),
+    ).toContainText("workflow_cancel");
+    await expect(
+      agentPanel.getByTestId("kveria-agent-msg-assistant").last(),
+    ).toContainText("Workflow generated, approved, traced, and cancelled.");
+    const approvals = await page.evaluate(() => {
+      const win = window as unknown as {
+        readonly __kveriaWorkflowAgentApprovals?: ReadonlyArray<{
+          readonly decision?: string;
+        }>;
+      };
+      return win.__kveriaWorkflowAgentApprovals ?? [];
+    });
+    expect(approvals.some((entry) => entry.decision === "approve_once")).toBe(
+      true,
+    );
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });

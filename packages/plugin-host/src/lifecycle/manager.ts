@@ -54,6 +54,7 @@ import type {
   PluginLlmInvokeOutput,
   PluginRuntimeBindingOptions,
   PluginToolInvokeContext,
+  PluginWorkflowNodeInvokeContext,
   PluginViewerAvailabilityHint,
   ProfilePluginEntry,
   ProfilePluginPolicyConfig,
@@ -1118,6 +1119,8 @@ export class PluginLifecycleManager {
       [];
     const canvasNodes: ActivePluginContributionsCatalog["canvasNodes"][number][] =
       [];
+    const workflowNodes: ActivePluginContributionsCatalog["workflowNodes"][number][] =
+      [];
 
     const sortedIds = [...this.activeContributions.keys()].sort();
     for (const pluginId of sortedIds) {
@@ -1192,6 +1195,17 @@ export class PluginLifecycleManager {
           ...(allowedSourceRefIds !== undefined ? { allowedSourceRefIds } : {}),
         });
       }
+      for (const node of entry.contributes.workflowNodes ?? []) {
+        workflowNodes.push({
+          pluginId: entry.pluginId,
+          pluginName: entry.pluginName,
+          pluginVersion: entry.pluginVersion,
+          runtime: entry.runtime,
+          node,
+          grantedCapabilities,
+          ...(allowedSourceRefIds !== undefined ? { allowedSourceRefIds } : {}),
+        });
+      }
       if (
         entry.contributes.nodeStyleDefaults !== undefined ||
         entry.contributes.layoutHints !== undefined
@@ -1217,6 +1231,7 @@ export class PluginLifecycleManager {
       tools,
       graphDefaults,
       canvasNodes,
+      workflowNodes,
     };
   }
 
@@ -1716,6 +1731,119 @@ export class PluginLifecycleManager {
         ? { sourceRefId: ctx.sourceRefId }
         : {}),
       ...(ctx?.timeoutMs !== undefined ? { timeoutMs: ctx.timeoutMs } : {}),
+    });
+  }
+
+  /**
+   * Invokes a contributed plugin workflow node executor inside its isolated
+   * plugin runtime after enforcing every declared capability, offline/air-gap
+   * lockout, explicit approval flag, and SourceRef confinement.
+   *
+   * @param pluginId Reverse-DNS plugin identifier.
+   * @param nodeType Contributed workflow node type token.
+   * @param typeVersion Registered integer type version.
+   * @param params Bounded node execution parameters.
+   * @param ctx Optional Vault/session/approval execution context.
+   * @returns Raw runtime result to be validated by the workflow node bridge.
+   * @throws {PluginHostError} On capability denial, approval requirement, confinement violation, or runtime fault.
+   */
+  async invokePluginWorkflowNode(
+    pluginId: string,
+    nodeType: string,
+    typeVersion: number,
+    params: Record<string, unknown>,
+    ctx?: PluginWorkflowNodeInvokeContext,
+  ): Promise<unknown> {
+    const active = this.requireActiveContributionEntry(pluginId);
+    const node = active.contributes.workflowNodes?.find(
+      (item) => item.type === nodeType && item.typeVersion === typeVersion,
+    );
+    if (node === undefined) {
+      throw new PluginHostError(
+        "PLUGIN_NOT_FOUND",
+        `Workflow node "${nodeType}@${typeVersion}" is not registered by active plugin "${pluginId}".`,
+      );
+    }
+    if (node.requiresApproval === true && ctx?.approvalGranted !== true) {
+      throw new PluginHostError(
+        "CAPABILITY_APPROVAL_REQUIRED",
+        `Plugin workflow node "${pluginId}/${nodeType}" requires explicit host approval before execution.`,
+        {
+          blockingLayer: "profileGrantMode",
+          reasonCode: "WORKFLOW_NODE_APPROVAL_REQUIRED",
+        },
+      );
+    }
+    for (const cap of node.requiredCapabilities) {
+      if (
+        cap === "network:outbound" &&
+        (this.profilePolicy.airGapped === true ||
+          active.effectivePolicy.offlineMode)
+      ) {
+        throw new PluginHostError(
+          "NETWORK_NOT_ALLOWED",
+          `Plugin workflow node "${pluginId}/${nodeType}" outbound network access is blocked in offline/Air-Gapped mode.`,
+          {
+            blockingLayer: "runtimeSandboxPassed",
+            reasonCode: "OFFLINE_MODE_BLOCKED",
+          },
+        );
+      }
+      const grant = getSafeEntry(active.effectivePolicy.grants, cap) ?? "deny";
+      if (grant === "deny") {
+        throw new PluginHostError(
+          "CAPABILITY_DENIED",
+          `Plugin "${pluginId}" lacks "${cap}" grant for workflow node "${nodeType}".`,
+          {
+            blockingLayer: "profileGrantMode",
+            reasonCode: "PROFILE_CAPABILITY_DENIED",
+          },
+        );
+      }
+      if (
+        grant === "prompt" &&
+        !(ctx?.approvedCapabilities?.includes(cap) ?? false)
+      ) {
+        throw new PluginHostError(
+          "CAPABILITY_APPROVAL_REQUIRED",
+          `Plugin workflow node "${pluginId}/${nodeType}" requires interactive approval for "${cap}".`,
+          {
+            blockingLayer: "profileGrantMode",
+            reasonCode: "PROFILE_APPROVAL_REQUIRED",
+          },
+        );
+      }
+    }
+    if (ctx?.sourceRefId !== undefined) {
+      const accessKind = node.requiredCapabilities.includes("vault:write")
+        ? "write"
+        : "read";
+      assertPluginSourceRefAccess(
+        active.effectivePolicy,
+        ctx.sourceRefId,
+        accessKind,
+        this.vaultPolicy,
+      );
+    }
+    const timeoutMs = ctx?.timeoutMs ?? node.executor.timeoutMs;
+    return await this.invokePlugin(pluginId, {
+      method: node.executor.method,
+      params: {
+        nodeType,
+        typeVersion,
+        ...params,
+        ...(ctx?.vaultId !== undefined ? { vaultId: ctx.vaultId } : {}),
+        ...(ctx?.sessionId !== undefined ? { sessionId: ctx.sessionId } : {}),
+        ...(ctx?.sourceRefId !== undefined
+          ? { sourceRefId: ctx.sourceRefId }
+          : {}),
+      },
+      requiredCapabilities: node.requiredCapabilities,
+      ...(ctx?.vaultId !== undefined ? { vaultId: ctx.vaultId } : {}),
+      ...(ctx?.sourceRefId !== undefined
+        ? { sourceRefId: ctx.sourceRefId }
+        : {}),
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     });
   }
 

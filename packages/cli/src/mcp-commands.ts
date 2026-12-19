@@ -7,6 +7,7 @@ import {
   type VaultManifest,
 } from "@kveria/core";
 import { CANVAS_AGENT_TOOL_NAMES } from "@kveria/canvas/core";
+import { MCP_WORKFLOW_TOOL_NAMES } from "@kveria/mcp";
 import {
   MAX_MCP_SPAN_BYTES,
   startKveriaMcpStdioServer,
@@ -321,6 +322,7 @@ export async function runMcpServeCommand(
           "vault_grep",
           "vault_fuzzy_find",
           ...CANVAS_AGENT_TOOL_NAMES,
+          ...MCP_WORKFLOW_TOOL_NAMES,
         ],
       };
       const stdout = asJson

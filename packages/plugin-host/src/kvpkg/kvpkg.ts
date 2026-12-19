@@ -451,11 +451,29 @@ function parseAndValidateManifest(
     }
   }
 
+  const contributesContext = {
+    ...(Array.isArray(record.capabilities) &&
+    record.capabilities.every((item) => typeof item === "string")
+      ? { declaredCapabilities: record.capabilities as readonly string[] }
+      : {}),
+    ...(Array.isArray(record.networkAllow) &&
+    record.networkAllow.every((item) => typeof item === "string")
+      ? { networkAllow: record.networkAllow as readonly string[] }
+      : {}),
+  };
   if (record.contributes !== undefined) {
-    parsePluginContributesField(record.contributes, "contributes");
+    parsePluginContributesField(
+      record.contributes,
+      "contributes",
+      contributesContext,
+    );
   }
   if (record.extensions !== undefined) {
-    parsePluginContributesField(record.extensions, "extensions");
+    parsePluginContributesField(
+      record.extensions,
+      "extensions",
+      contributesContext,
+    );
   }
 
   if (errors.length > 0) {

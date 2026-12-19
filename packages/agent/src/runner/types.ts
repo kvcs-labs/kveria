@@ -16,6 +16,11 @@ import type {
   PluginLifecycleManager,
 } from "@kveria/plugin-host";
 import type {
+  WorkflowRuntime,
+  WorkflowToolBudgetOverride,
+  WorkflowToolApprovalHandler,
+} from "@kveria/workflow";
+import type {
   CompactionLogRecord,
   ContextRefRecord,
   DecisionRecord,
@@ -129,6 +134,8 @@ export interface AgentStartRunRequest {
   readonly temperature?: number;
   readonly allowDegradedFallback?: boolean;
   readonly enableBuiltInTools?: boolean;
+  /** When false, disables Built-in workflow tools for nested/workflow-spawned runs. */
+  readonly workflowTools?: boolean;
   readonly stream?: boolean;
   readonly l0SpanTopK?: number;
   readonly l0SpanBudgetBytes?: number;
@@ -496,6 +503,17 @@ export interface AgentSessionRunnerOptions {
   }) => Promise<ReconcileVaultResult> | ReconcileVaultResult;
   /** Optional lifecycle manager wiring active `LlmProvider` and `Tool` plugin contributions. */
   readonly pluginManager?: PluginLifecycleManager;
+  /** Lazy durable workflow runtime provider enabling Built-in Agent workflow tools. */
+  readonly getWorkflowRuntime?: () =>
+    Promise<WorkflowRuntime> | WorkflowRuntime;
+  /** Host-allowed workflow capability identifiers (defaults to full core pack set). */
+  readonly workflowCapabilities?: readonly string[];
+  /** Host-level maximum workflow budgets that tool overrides cannot exceed. */
+  readonly workflowHostBudgetCaps?: WorkflowToolBudgetOverride;
+  /** Optional user-selected/published workflow id filter for the Agent catalog. */
+  readonly selectedWorkflowIds?: readonly string[];
+  /** Optional explicit host approval handler for workflow tool side-effect hooks. */
+  readonly workflowRequestApproval?: WorkflowToolApprovalHandler;
 }
 
 /** Shared Core Session Runner backed by per-Vault `harness.sqlite` (`v5`). */

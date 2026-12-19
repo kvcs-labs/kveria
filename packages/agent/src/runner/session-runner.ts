@@ -111,6 +111,7 @@ import {
   buildCanvasAgentTools,
   type CanvasToolActiveContext,
 } from "./canvas-tools.ts";
+import { buildWorkflowAgentTools } from "@kveria/workflow";
 import {
   buildVaultTools,
   collectTouchedWritableSourceIds,
@@ -2575,6 +2576,44 @@ export function createAgentSessionRunner(
             locale: request.locale ?? "en",
             knownSecrets,
           });
+    const builtInWorkflowTools =
+      request.enableBuiltInTools === false ||
+      request.workflowTools === false ||
+      options.getWorkflowRuntime === undefined
+        ? []
+        : await buildWorkflowAgentTools({
+            getRuntime: options.getWorkflowRuntime,
+            vault,
+            env,
+            store: options.store,
+            sessionCaps,
+            checkLatticeCapability,
+            locale: request.locale ?? "en",
+            knownSecrets,
+            ...(builtInCanvasContext !== undefined
+              ? {
+                  canvasContext: {
+                    sourceRefId: builtInCanvasContext.sourceRefId,
+                    relativePath: builtInCanvasContext.relativePath,
+                    ...(builtInCanvasContext.selection !== undefined
+                      ? { selection: builtInCanvasContext.selection }
+                      : {}),
+                  },
+                }
+              : {}),
+            ...(options.workflowCapabilities !== undefined
+              ? { capabilities: options.workflowCapabilities }
+              : {}),
+            ...(options.workflowHostBudgetCaps !== undefined
+              ? { hostBudgetCaps: options.workflowHostBudgetCaps }
+              : {}),
+            ...(options.selectedWorkflowIds !== undefined
+              ? { selectedWorkflowIds: options.selectedWorkflowIds }
+              : {}),
+            ...(options.workflowRequestApproval !== undefined
+              ? { requestApproval: options.workflowRequestApproval }
+              : {}),
+          });
     const tools =
       request.enableBuiltInTools === false
         ? combinedExtraTools
@@ -2593,7 +2632,11 @@ export function createAgentSessionRunner(
             processSpawnExecutor: options.processSpawnExecutor,
             externalFetchExecutor: options.externalFetchExecutor,
             fetchFn: options.externalFetchFn ?? options.hostScopedFetch,
-            extraTools: [...combinedExtraTools, ...builtInCanvasTools],
+            extraTools: [
+              ...combinedExtraTools,
+              ...builtInCanvasTools,
+              ...builtInWorkflowTools,
+            ],
           });
 
     const resolvedActiveSkills: SkillDescriptor[] = [];

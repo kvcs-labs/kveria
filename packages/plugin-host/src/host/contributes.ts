@@ -94,6 +94,10 @@ export function resolvePluginHostContributes(
     ...(primary?.canvasNodes ?? []),
     ...(legacy?.canvasNodes ?? []),
   ];
+  const workflowNodes = [
+    ...(primary?.workflowNodes ?? []),
+    ...(legacy?.workflowNodes ?? []),
+  ];
   const nodeStyleDefaults = {
     ...(legacy?.nodeStyleDefaults ?? {}),
     ...(primary?.nodeStyleDefaults ?? {}),
@@ -109,6 +113,7 @@ export function resolvePluginHostContributes(
     ...(ingestors.length > 0 ? { ingestors } : {}),
     ...(tools.length > 0 ? { tools } : {}),
     ...(canvasNodes.length > 0 ? { canvasNodes } : {}),
+    ...(workflowNodes.length > 0 ? { workflowNodes } : {}),
     ...(Object.keys(nodeStyleDefaults).length > 0 ? { nodeStyleDefaults } : {}),
     ...(Object.keys(layoutHints).length > 0 ? { layoutHints } : {}),
   };

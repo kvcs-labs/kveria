@@ -26,6 +26,7 @@ import {
   runVaultReconcileCommand,
 } from "./vault-commands.ts";
 import { runVaultMountsCommand } from "./vault-mount-commands.ts";
+import { runWorkflowCommand } from "./workflow-commands.ts";
 
 export type { CliExecutionResult } from "./types.ts";
 export {
@@ -74,6 +75,7 @@ export {
   type VaultDoctorWarning,
 } from "./vault-commands.ts";
 export { runVaultMountsCommand } from "./vault-mount-commands.ts";
+export { runWorkflowCommand } from "./workflow-commands.ts";
 
 const HELP_TEXT = [
   "kveria - Kveria Knowledge Workbench CLI (v0.0.1)",
@@ -109,6 +111,16 @@ const HELP_TEXT = [
   "                                 Start an interactive or piped Kveria agent REPL sharing harness.sqlite",
   "  kveria mcp serve --vault <vault> [--horizon <int>] [--as-of <YYYY-MM-DD>] [--read-only] [--source-id <id>] [--check] [--json]",
   "                                 Serve the scoped Kveria Local MCP Server over stdio",
+  "  kveria workflow list <vault> [--json]",
+  "                                 List validated .kvflow workflows in the active Vault catalog",
+  "  kveria workflow validate <vault> <workflowId|path> [--inputs <json>] [--document <file>] [--json]",
+  "                                 Validate a .kvflow workflow and optional input variables",
+  "  kveria workflow run <vault> <workflowId|path> [--inputs <json>] [--budget-cost <usd>] [--budget-tokens <n>] [--budget-duration-ms <n>] [--wait|--no-wait] [--stream] [--timeout-ms <n>] [--approve-writes] [--json]",
+  "                                 Run a workflow with budget caps, approvals, and structured output",
+  "  kveria workflow status <vault> <runId> [--json]",
+  "                                 Inspect a workflow run trace, logs, artifacts, and cost/tokens",
+  "  kveria workflow cancel <vault> <runId> [--json]",
+  "                                 Cancel a running or paused workflow run",
   "  kveria plugin pack [dir] [-o|--output <file.kvpkg>] [--json]",
   "                                 Validate manifest, generate CHECKSUMS.sha256, and pack .kvpkg",
   "  kveria plugin verify <file.kvpkg> [--expected-sha256 <hex>] [--json]",
@@ -221,6 +233,7 @@ export function runCli(
     command === "query" ||
     command === "plugin" ||
     command === "mcp" ||
+    command === "workflow" ||
     command === "ask" ||
     command === "chat"
   ) {
@@ -272,6 +285,10 @@ export async function runCliAsync(
 
   if (command === "plugin") {
     return runPluginCommand(argv.slice(1), env, cwd);
+  }
+
+  if (command === "workflow") {
+    return runWorkflowCommand(argv.slice(1), env, cwd, hooks);
   }
 
   if (command === "vault") {

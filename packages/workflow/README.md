@@ -109,3 +109,88 @@ untrusted plugin JavaScript.
   streamed run state, `kveria:workflow:listRuns` IPC, ribbon/command palette
   entries, template gallery, DSL validation/preview/import, and Playwright E2E
   coverage.
+
+## Workflow Tools (Built-in Agent / Local MCP / CLI)
+
+The main entry exports `createWorkflowToolService()`, `scanWorkflowCatalog()`,
+and `buildWorkflowAgentTools()`:
+
+- **Catalog**: scans active Vault `SourceRef` roots for `.kvflow` files
+  (symlink-free, bounded depth/count/size, strict registry validation) and
+  resolves workflows by `workflowId` or confined Vault-relative path.
+- **Built-in Agent tools**: `workflow_list`, `workflow_validate`,
+  `workflow_run`, `workflow_get_run`, `workflow_cancel`, and bounded authoring
+  tools `workflow_draft`, `workflow_repair`, `workflow_save`. Per-workflow
+  `workflow_run_<slug>` tools derive JSON-schema inputs directly from declared
+  workflow variables, and generic `workflow_run` embeds per-workflow input
+  schemas under `x-workflow-input-schemas`. Read-only list/validate/draft/repair
+  need no write approval; side-effectful runs and saves request inline approval
+  with node/target/preview metadata and respect the capability lattice.
+- **Run semantics**: variables are resolved with defaults/validation before
+  start; required capabilities are enforced against host-allowed capabilities;
+  budget overrides are clamped to `min(workflowPolicy, hostCap, override)` and
+  can never raise caps; runs stream/poll events and return structured
+  status/output preview/artifacts/usage/cost/trace summary/redacted logs;
+  cancellation propagates cooperatively through the runtime.
+- **Authoring bounds**: drafts accept a description, bundled template id, or
+  allowlisted structured plan; unknown, plugin/MCP, script, or HTML content is
+  rejected; structural repairs fill missing positions/defaults and diagnose
+  failed run traces; saves require explicit approval and enforce confinement,
+  writable SourceRefs, and `expectedSha256` conflict rules.
+- **Canvas context**: explicit active canvas/selection context supplied by the
+  host can seed matching workflow variables (`canvasPath`, `sourceRefId`,
+  `selection`); nothing is inferred from the DOM.
+- **MCP parity**: Kveria Local MCP exposes `workflow_list`, `workflow_validate`,
+  `workflow_run`, `workflow_get_run`, and `workflow_cancel` with ACL-derived
+  capabilities, SourceRef confinement, clamped budgets, structured error codes,
+  and mandatory host approval for side effects (external MCP/ACP callers cannot
+  self-approve). Polling/long-polling (`workflow_get_run { runId, waitMs? }`) is
+  the streaming contract, with cancel via `workflow_cancel`.
+- **CLI parity**: `kveria workflow list|validate|run|status|cancel <vault> ...`
+  uses the same service, budgets, approvals (`--approve-writes`), JSON output,
+  and error codes.
+- **Trust distinction**: Built-in Agent approvals are inline in the session
+  transcript with capability-lattice gating and host-injected tools; external
+  MCP/ACP callers are `Vault-Confined MCP Tool` clients that require an explicit
+  host approval callback in-process and fail closed when absent; CLI requires
+  explicit flags/interactive confirmation and runs in the local user's terminal
+  trust boundary.
+
+## Live Host Adapters
+
+`createAgentWorkflowExecutionHost()` in `@kveria/agent` provides the injected
+`WorkflowNodeExecutionHost` used by Electron Main and CLI:
+
+- `agent.builtin` / `agent.acp` reuse `AgentSessionRunner` (provider bindings,
+  ACP clients/sessions, tool approvals, cancellation, usage/cost, quota and
+  billing metadata); workflow-spawned runs disable nested workflow tools.
+- `llm.complete` reuses profile/plugin provider bindings, credential references
+  through host scoped fetch, OpenAI-compatible streaming/abort, Air-Gap/network
+  validation, and measured token/cost caps.
+- `vault.search` / `qcce.query` / `vault.read_note` / `vault.write_note` reuse
+  confined Vault mounts, source writability, KVCS/QCCE retrieval, and
+  redaction; `canvas.add_evidence` reuses validated Canvas Agent commands and
+  atomic `expectedSha256` persistence; `mcp.tool` / `plugin.tool` delegate to
+  injected MCP/plugin host boundaries and fail closed when unconfigured.
+
+## Plugin Workflow Node Packs
+
+Plugins declare `contributes.workflowNodes` with typed ports, config schemas
+and defaults, capability requirements (`manifest.capabilities` must declare
+them; `network:outbound` requires `networkAllow`), approval hints, bounded
+JSON-RPC executor descriptors (`method`, timeout, concurrency, payload and
+per-run call limits, optional cancel method), optional declarative/sandboxed UI
+trust descriptors, export capabilities, Agent metadata, and basic
+`manual`/`agent`/`mcp`/`cli` triggers (`schedule`/`file-watch`/`webhook` are
+reserved future extension points and rejected in manifests). Reserved bundled
+node types and prefixes are rejected.
+
+`createPluginWorkflowNodeRegistrations()` / `mergePluginWorkflowNodeRegistry()`
+merge deterministically sorted active plugin nodes into the default registry.
+`PluginWorkflowNodeExecutorBridge` in `@kveria/plugin-host` validates bounded
+JSON payloads, enforces per-run call limits, per-node concurrency slots,
+timeouts, cancellation with optional cancel RPC, normalized output/usage, and
+isolated runtime execution via `PluginLifecycleManager.invokePluginWorkflowNode`
+(same lifecycle/capability/SourceRef/hot-teardown boundaries as other plugin
+contributions). Failures surface as structured workflow errors without leaking
+plugin crashes into the host.

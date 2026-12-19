@@ -41,6 +41,7 @@ import {
   type McpVaultGrepResult,
 } from "@kveria/mcp";
 import { CANVAS_AGENT_TOOL_NAMES } from "@kveria/canvas/core";
+import { MCP_WORKFLOW_TOOL_NAMES } from "@kveria/mcp";
 import {
   runCli,
   runCliAsync,
@@ -61,6 +62,7 @@ const EXPECTED_LOCAL_MCP_TOOLS = [
   "vault_grep",
   "vault_read_span",
   ...CANVAS_AGENT_TOOL_NAMES,
+  ...MCP_WORKFLOW_TOOL_NAMES,
 ].sort();
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
@@ -990,6 +992,7 @@ describe("Kveria Local MCP Server & kveria mcp serve CLI", () => {
       "vault_grep",
       "vault_fuzzy_find",
       ...CANVAS_AGENT_TOOL_NAMES,
+      ...MCP_WORKFLOW_TOOL_NAMES,
     ]);
 
     // Invalid horizon or date fails closed
