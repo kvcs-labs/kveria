@@ -742,4 +742,128 @@ test.describe("Canvas motion timeline and generator E2E", () => {
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });
+
+  test("exports animated SVG from the export dialog using timeline motion options and previews warnings", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await page.goto("/canvas-motion-fixture.html");
+    await expect(page.getByTestId("kveria-canvas-timeline-init")).toBeVisible();
+    await page.getByTestId("kveria-canvas-timeline-init").click();
+    await fillNumberAndCommit(page, "kveria-canvas-timeline-duration", "1000");
+    await fillNumberAndCommit(page, "kveria-canvas-timeline-fps", "10");
+    await expect
+      .poll(async () => {
+        const timeline = (await getFixtureDocument(page)).document.timeline;
+        return timeline !== undefined
+          ? `${timeline.durationMs}:${timeline.fps}`
+          : "";
+      })
+      .toBe("1000:10");
+
+    // Add a rotation track so animated frames visibly differ over time.
+    await page
+      .getByTestId("kveria-canvas-timeline-target-kind")
+      .selectOption("node");
+    await page
+      .getByTestId("kveria-canvas-timeline-target-id")
+      .selectOption("node-a");
+    await page
+      .getByTestId("kveria-canvas-timeline-property")
+      .selectOption("rotation");
+    await setRangeValue(page, "kveria-canvas-timeline-scrub", 0);
+    await page.getByTestId("kveria-canvas-timeline-value").fill("0");
+    await page.getByTestId("kveria-canvas-timeline-keyframe-add").click();
+    await setRangeValue(page, "kveria-canvas-timeline-scrub", 1000);
+    await page.getByTestId("kveria-canvas-timeline-value").fill("90");
+    await page.getByTestId("kveria-canvas-timeline-keyframe-add").click();
+    await expect
+      .poll(async () =>
+        (await getFixtureDocument(page)).document.timeline?.tracks.some(
+          (track) =>
+            track.target.id === "node-a" && track.property === "rotation",
+        ),
+      )
+      .toBe(true);
+
+    await page.getByTestId("kveria-canvas-export").click();
+    const dialog = page.getByTestId("kveria-canvas-export-dialog");
+    await expect(dialog).toBeVisible();
+    await page
+      .getByTestId("kveria-canvas-export-format")
+      .selectOption("animated-svg");
+    await expect(page.getByTestId("kveria-canvas-export-theme")).toBeVisible();
+    await expect(page.getByTestId("kveria-canvas-export-time")).toHaveCount(0);
+    await expect(
+      page.getByTestId("kveria-canvas-export-frame-rate"),
+    ).toHaveValue("10");
+    await expect(page.getByTestId("kveria-canvas-export-duration")).toHaveValue(
+      "1",
+    );
+    await page
+      .getByTestId("kveria-canvas-export-file-name")
+      .fill("motion-export");
+    await expect
+      .poll(
+        async () =>
+          (await page
+            .getByTestId("kveria-canvas-export-summary")
+            .textContent()) ?? "",
+      )
+      .toContain("animated-svg");
+    await expect(
+      page.getByTestId("kveria-canvas-export-preview-error"),
+    ).toHaveCount(0);
+    await page.getByTestId("kveria-canvas-export-confirm").click();
+    await expect(dialog).not.toBeVisible();
+
+    const exported = await page.evaluate(() => {
+      const raw = localStorage.getItem("__kveriaCanvasMotionExports");
+      if (raw === null) {
+        return null;
+      }
+      const parsed = JSON.parse(raw) as Record<
+        string,
+        {
+          readonly format: string;
+          readonly fileName: string;
+          readonly encoding: string;
+          readonly content: string;
+        }
+      >;
+      return parsed["motion-export.svg"] ?? null;
+    });
+    expect(exported).not.toBeNull();
+    expect(exported?.format).toBe("animated-svg");
+    expect(exported?.fileName).toBe("motion-export.svg");
+    expect(exported?.encoding).toBe("utf8");
+    const svg = exported?.content ?? "";
+    expect(svg.startsWith("<svg")).toBe(true);
+    expect(svg).toContain('data-export-animated="true"');
+    expect(svg).toContain('data-export-frames="10"');
+    expect(svg).toContain('data-export-fps="10"');
+    expect(svg).toContain('data-export-loop="false"');
+    expect(svg).toContain("@keyframes kveria-frame");
+    expect(svg).toContain("rotate(");
+    expect(svg).not.toMatch(/<script/i);
+    expect(svg).not.toMatch(/\bhref\s*=/i);
+    expect(svg).not.toMatch(/\son[a-z]+\s*=/i);
+
+    // Video format exposes motion options and either previews or fails closed.
+    await page.getByTestId("kveria-canvas-export").click();
+    await expect(dialog).toBeVisible();
+    await page.getByTestId("kveria-canvas-export-format").selectOption("video");
+    await expect(page.getByTestId("kveria-canvas-export-scale")).toBeVisible();
+    await expect(
+      page.getByTestId("kveria-canvas-export-frame-rate"),
+    ).toBeVisible();
+    await expect(
+      page.getByTestId("kveria-canvas-export-duration"),
+    ).toBeVisible();
+    await page.getByTestId("kveria-canvas-export-cancel").click();
+    await expect(dialog).not.toBeVisible();
+
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
 });

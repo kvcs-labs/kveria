@@ -163,6 +163,18 @@ export interface CanvasTranslationCatalog {
   readonly canvasExportFormatSvg: string;
   /** PNG format label. */
   readonly canvasExportFormatPng: string;
+  /** Animated SVG format label. */
+  readonly canvasExportFormatAnimatedSvg: string;
+  /** WebM video format label. */
+  readonly canvasExportFormatVideo: string;
+  /** Single-frame export time label. */
+  readonly canvasExportTimeLabel: string;
+  /** Motion/video frame rate label. */
+  readonly canvasExportFrameRateLabel: string;
+  /** Motion/video duration label. */
+  readonly canvasExportDurationLabel: string;
+  /** Motion export defaults/limits hint. */
+  readonly canvasExportMotionHint: string;
   /** Export file name label. */
   readonly canvasExportFileNameLabel: string;
   /** Export file name placeholder. */
@@ -597,6 +609,13 @@ const EN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasExportFormatMermaid: "Mermaid (.mmd)",
   canvasExportFormatSvg: "SVG snapshot (.svg)",
   canvasExportFormatPng: "PNG snapshot (.png)",
+  canvasExportFormatAnimatedSvg: "Animated SVG (.svg)",
+  canvasExportFormatVideo: "WebM video (.webm)",
+  canvasExportTimeLabel: "Frame time (seconds)",
+  canvasExportFrameRateLabel: "Frame rate (fps)",
+  canvasExportDurationLabel: "Duration (seconds)",
+  canvasExportMotionHint:
+    "Defaults to the canvas timeline; video is limited to 120 seconds.",
   canvasExportFileNameLabel: "File name",
   canvasExportFileNamePlaceholder: "canvas-export",
   canvasExportThemeLegend: "Theme",
@@ -627,9 +646,9 @@ const EN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasExportErrorEmptySelection:
     "Nothing is selected; select nodes, edges or Ink strokes before exporting a selection.",
   canvasExportErrorTooLarge:
-    "Export exceeds size limits; reduce nodes, Ink or PNG scale.",
+    "Export exceeds size limits; reduce nodes, Ink, scale, frame rate or duration.",
   canvasExportErrorRasterUnavailable:
-    "PNG export is unavailable in this environment.",
+    "PNG or WebM export is unavailable in this environment.",
   canvasExportErrorUnsupported: "This export format is not supported.",
   canvasExportErrorUnavailable: "Canvas export is unavailable in this host.",
   canvasExportErrorPath: "Export path is outside the active Vault or unsafe.",
@@ -898,6 +917,12 @@ const ZH_CN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasExportFormatMermaid: "Mermaid (.mmd)",
   canvasExportFormatSvg: "SVG 快照 (.svg)",
   canvasExportFormatPng: "PNG 快照 (.png)",
+  canvasExportFormatAnimatedSvg: "动画 SVG (.svg)",
+  canvasExportFormatVideo: "WebM 视频 (.webm)",
+  canvasExportTimeLabel: "帧时间（秒）",
+  canvasExportFrameRateLabel: "帧率 (fps)",
+  canvasExportDurationLabel: "时长（秒）",
+  canvasExportMotionHint: "默认使用画布时间轴；视频最长 120 秒。",
   canvasExportFileNameLabel: "文件名",
   canvasExportFileNamePlaceholder: "canvas-export",
   canvasExportThemeLegend: "主题",
@@ -927,8 +952,8 @@ const ZH_CN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasExportErrorEmptySelection:
     "当前没有所选内容；请先选择节点、连线或墨迹再导出所选范围。",
   canvasExportErrorTooLarge:
-    "导出内容超出大小限制；请减少节点、墨迹或 PNG 缩放比例。",
-  canvasExportErrorRasterUnavailable: "当前环境无法导出 PNG。",
+    "导出内容超出大小限制；请减少节点、墨迹、缩放比例、帧率或时长。",
+  canvasExportErrorRasterUnavailable: "当前环境无法导出 PNG 或 WebM 视频。",
   canvasExportErrorUnsupported: "不支持此导出格式。",
   canvasExportErrorUnavailable: "当前宿主无法导出画布。",
   canvasExportErrorPath: "导出路径位于当前 Vault 之外或不安全。",

@@ -1824,6 +1824,11 @@ export const MAX_CANVAS_EXPORT_BINARY_BYTES = 16 * 1024 * 1024;
 /** Maximum base64-encoded PNG export payload length. */
 export const MAX_CANVAS_EXPORT_BASE64_LENGTH =
   Math.ceil(MAX_CANVAS_EXPORT_BINARY_BYTES / 3) * 4 + 4;
+/** Maximum binary WebM video export payload accepted from the renderer (64 MiB). */
+export const MAX_CANVAS_EXPORT_VIDEO_BYTES = 64 * 1024 * 1024;
+/** Maximum base64-encoded WebM video export payload length. */
+export const MAX_CANVAS_EXPORT_VIDEO_BASE64_LENGTH =
+  Math.ceil(MAX_CANVAS_EXPORT_VIDEO_BYTES / 3) * 4 + 4;
 /** Supported Canvas export format identifiers accepted by export IPC. */
 export const CANVAS_EXPORT_FORMAT_IDS = [
   "kvcanvas",
@@ -1832,6 +1837,8 @@ export const CANVAS_EXPORT_FORMAT_IDS = [
   "mermaid",
   "svg",
   "png",
+  "animated-svg",
+  "video",
 ] as const;
 /** Canvas export format identifier accepted by export IPC. */
 export type CanvasExportFormatIpc = (typeof CANVAS_EXPORT_FORMAT_IDS)[number];
@@ -1845,6 +1852,8 @@ export const CANVAS_EXPORT_FORMAT_EXTENSIONS: Readonly<
   mermaid: ".mmd",
   svg: ".svg",
   png: ".png",
+  "animated-svg": ".svg",
+  video: ".webm",
 };
 
 /** Maximum UTF-8 byte size accepted when saving or reading a `.kvflow` file (4 MiB). */
@@ -4952,14 +4961,15 @@ export function validateVaultExportCanvasRequest(
     );
   }
   const encoding = encodingRaw as "utf8" | "base64";
-  if (format === "png" && encoding !== "base64") {
+  const requiresBase64 = format === "png" || format === "video";
+  if (requiresBase64 && encoding !== "base64") {
     throw new IpcProtocolError(
       "INVALID_PAYLOAD",
-      "PNG export content must use base64 encoding.",
+      `${format === "png" ? "PNG" : "WebM video"} export content must use base64 encoding.`,
       channel,
     );
   }
-  if (format !== "png" && encoding !== "utf8") {
+  if (!requiresBase64 && encoding !== "utf8") {
     throw new IpcProtocolError(
       "INVALID_PAYLOAD",
       `Export format "${format}" must use utf8 encoding.`,
@@ -4983,8 +4993,16 @@ export function validateVaultExportCanvasRequest(
     );
   }
   if (encoding === "base64") {
+    const binaryLimit =
+      format === "video"
+        ? MAX_CANVAS_EXPORT_VIDEO_BYTES
+        : MAX_CANVAS_EXPORT_BINARY_BYTES;
+    const base64Limit =
+      format === "video"
+        ? MAX_CANVAS_EXPORT_VIDEO_BASE64_LENGTH
+        : MAX_CANVAS_EXPORT_BASE64_LENGTH;
     if (
-      content.length > MAX_CANVAS_EXPORT_BASE64_LENGTH ||
+      content.length > base64Limit ||
       content.length % 4 !== 0 ||
       !STRICT_BASE64_RE.test(content)
     ) {
@@ -4995,13 +5013,10 @@ export function validateVaultExportCanvasRequest(
       );
     }
     const decoded = Buffer.from(content, "base64");
-    if (
-      decoded.byteLength === 0 ||
-      decoded.byteLength > MAX_CANVAS_EXPORT_BINARY_BYTES
-    ) {
+    if (decoded.byteLength === 0 || decoded.byteLength > binaryLimit) {
       throw new IpcProtocolError(
         "INVALID_PAYLOAD",
-        `Binary export content exceeds ${MAX_CANVAS_EXPORT_BINARY_BYTES} bytes or is empty.`,
+        `Binary export content exceeds ${binaryLimit} bytes or is empty.`,
         channel,
       );
     }

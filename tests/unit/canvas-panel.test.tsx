@@ -343,6 +343,8 @@ describe("CanvasPanel hybrid component", () => {
     expect(html).toContain("JSON Canvas (.canvas)");
     expect(html).toContain("Mermaid (.mmd)");
     expect(html).toContain("PNG snapshot (.png)");
+    expect(html).toContain("Animated SVG (.svg)");
+    expect(html).toContain("WebM video (.webm)");
     expect(html).toContain("Fidelity warnings");
 
     const zh = renderPanel({
@@ -358,5 +360,7 @@ describe("CanvasPanel hybrid component", () => {
     expect(zh).toContain("导出画布");
     expect(zh).toContain("保真度警告");
     expect(zh).toContain("整个画布");
+    expect(zh).toContain("动画 SVG (.svg)");
+    expect(zh).toContain("WebM 视频 (.webm)");
   });
 });

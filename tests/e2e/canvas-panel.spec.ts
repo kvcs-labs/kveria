@@ -289,6 +289,8 @@ async function installCanvasBridge(
           mermaid: ".mmd",
           svg: ".svg",
           png: ".png",
+          "animated-svg": ".svg",
+          video: ".webm",
         };
         const extension = extensionByFormat[request.format] ?? "";
         const baseName = request.fileName.toLowerCase().endsWith(extension)
@@ -1246,6 +1248,7 @@ test.describe("Hybrid Canvas Panel E2E", () => {
     await expect(dialog).toBeVisible();
     await page.getByTestId("kveria-canvas-export-format").selectOption("svg");
     await expect(page.getByTestId("kveria-canvas-export-theme")).toBeVisible();
+    await expect(page.getByTestId("kveria-canvas-export-time")).toBeVisible();
     await page.getByTestId("kveria-canvas-export-theme").selectOption("dark");
     await page.getByTestId("kveria-canvas-export-file-name").fill("e2e-vector");
     await expect(
@@ -1269,6 +1272,7 @@ test.describe("Hybrid Canvas Panel E2E", () => {
     await expect(dialog).toBeVisible();
     await page.getByTestId("kveria-canvas-export-format").selectOption("png");
     await expect(page.getByTestId("kveria-canvas-export-scale")).toBeVisible();
+    await expect(page.getByTestId("kveria-canvas-export-time")).toBeVisible();
     await page.getByTestId("kveria-canvas-export-scale").selectOption("2");
     await page.getByTestId("kveria-canvas-export-file-name").fill("e2e-raster");
     await expect(

@@ -9,6 +9,8 @@ export const CANVAS_EXPORT_FORMATS = [
   "mermaid",
   "svg",
   "png",
+  "animated-svg",
+  "video",
 ] as const;
 
 /** Built-in Canvas export/import format identifier. */
@@ -18,7 +20,6 @@ export type CanvasExportFormat = (typeof CANVAS_EXPORT_FORMATS)[number];
 export const CANVAS_PLANNED_EXPORT_FORMATS = [
   "pdf",
   "html",
-  "video",
   "excalidraw",
   "drawio",
 ] as const;
@@ -68,6 +69,28 @@ export const CANVAS_EXPORT_LIMITS = {
   maxRasterDimension: 8192,
   /** Maximum total PNG pixels (`width * height`). */
   maxRasterPixels: 16_777_216,
+  /** Maximum number of frames in an animated SVG export. */
+  maxAnimatedFrames: 300,
+  /** Maximum bytes for an animated SVG export payload (16 MiB). */
+  maxAnimatedSvgBytes: 16 * 1024 * 1024,
+  /** Maximum WebM video duration in milliseconds (120 seconds). */
+  maxVideoDurationMs: 120_000,
+  /** Default motion export frame rate used when no timeline exists. */
+  defaultMotionFps: 30,
+  /** Minimum motion export frame rate in frames per second. */
+  minMotionFps: 1,
+  /** Maximum motion/video export frame rate in frames per second. */
+  maxVideoFps: 60,
+  /** Maximum number of frames in a WebM video export. */
+  maxVideoFrames: 1800,
+  /** Maximum binary bytes for a WebM video export (64 MiB). */
+  maxVideoBytes: 64 * 1024 * 1024,
+  /** Minimum encoder bitrate in bits per second. */
+  minVideoBitrateBps: 100_000,
+  /** Maximum encoder bitrate in bits per second. */
+  maxVideoBitrateBps: 20_000_000,
+  /** Regular keyframe interval for video encoding in frames. */
+  videoKeyframeIntervalFrames: 30,
   /** Export layout padding in world pixels. */
   paddingPx: 32,
 } as const;
@@ -94,7 +117,7 @@ export interface CanvasExportRequest {
   readonly theme?: CanvasExportThemeMode;
   /** Background mode or safe explicit color for SVG/PNG snapshots. */
   readonly background?: CanvasExportBackground;
-  /** PNG raster scale multiplier (`1` or `2`). */
+  /** PNG/video raster scale multiplier (`1` or `2`). */
   readonly scale?: 1 | 2;
   /** Include strokes on hidden layers (defaults to `false` for snapshots). */
   readonly includeHiddenLayers?: boolean;
@@ -102,6 +125,18 @@ export interface CanvasExportRequest {
   readonly title?: string;
   /** Wrap Mermaid output in a Markdown `mermaid` fenced block when true. */
   readonly mermaidFence?: boolean;
+  /** Single-frame SVG/PNG timeline time in milliseconds (defaults to `0`). */
+  readonly timeMs?: number;
+  /**
+   * Motion/video frame rate in frames per second (`1..60`). Defaults to the
+   * timeline frame rate clamped to the supported range.
+   */
+  readonly frameRate?: number;
+  /**
+   * Motion/video duration in milliseconds. Defaults to the timeline duration
+   * and is clamped to {@link CANVAS_EXPORT_LIMITS.maxVideoDurationMs}.
+   */
+  readonly durationMs?: number;
 }
 
 /** Node-level compatibility issue reported for an export. */
@@ -136,6 +171,12 @@ export interface CanvasResolvedExportOptions {
   readonly title?: string;
   /** Whether Mermaid export is wrapped in a Markdown fence. */
   readonly mermaidFence: boolean;
+  /** Single-frame snapshot time in milliseconds. */
+  readonly timeMs: number;
+  /** Effective motion/video frame rate in frames per second. */
+  readonly frameRate: number;
+  /** Effective motion/video duration in milliseconds. */
+  readonly durationMs: number;
 }
 
 /** Context passed into a registered export adapter. */

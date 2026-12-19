@@ -361,6 +361,8 @@ async function installCanvasAgentBridge(
           mermaid: ".mmd",
           svg: ".svg",
           png: ".png",
+          "animated-svg": ".svg",
+          video: ".webm",
         };
         const extension = extensionByFormat[request.format] ?? "";
         const baseName = request.fileName.toLowerCase().endsWith(extension)

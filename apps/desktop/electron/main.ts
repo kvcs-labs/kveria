@@ -4543,7 +4543,7 @@ export function createKveriaMainHost(
       }
       return;
     }
-    if (format === "svg") {
+    if (format === "svg" || format === "animated-svg") {
       if (
         !content.trimStart().startsWith("<svg") ||
         /<\s*script\b/i.test(content) ||
@@ -4551,11 +4551,87 @@ export function createKveriaMainHost(
         /javascript\s*:/i.test(content) ||
         /data\s*:\s*text\/html/i.test(content) ||
         /\son[a-z]+\s*=/i.test(content) ||
-        /\bhref\s*=/i.test(content)
+        /\bhref\s*=/i.test(content) ||
+        /\burl\s*\(/i.test(content)
       ) {
         throw new IpcProtocolError(
           "INVALID_PAYLOAD",
           "SVG export content failed sanitization validation.",
+          channel,
+        );
+      }
+      return;
+    }
+    if (format === "video") {
+      const ebmlMagic = [0x1a, 0x45, 0xdf, 0xa3];
+      if (bytes.byteLength < 12) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          "WebM export content is too small to contain an EBML header.",
+          channel,
+        );
+      }
+      for (let index = 0; index < ebmlMagic.length; index += 1) {
+        if (bytes[index] !== ebmlMagic[index]) {
+          throw new IpcProtocolError(
+            "INVALID_PAYLOAD",
+            "WebM export content has an invalid EBML header signature.",
+            channel,
+          );
+        }
+      }
+      const firstSizeByte = bytes[4];
+      if (firstSizeByte === undefined || firstSizeByte === 0) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          "WebM export content has an invalid EBML header size.",
+          channel,
+        );
+      }
+      let width = 1;
+      let marker = 0x80;
+      while ((firstSizeByte & marker) === 0) {
+        width += 1;
+        marker >>= 1;
+        if (width > 8) {
+          break;
+        }
+      }
+      if (width > 8 || 4 + width > bytes.byteLength) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          "WebM export content has an invalid EBML header size.",
+          channel,
+        );
+      }
+      let headerSize = firstSizeByte & (marker - 1);
+      for (let index = 1; index < width; index += 1) {
+        headerSize = headerSize * 256 + (bytes[4 + index] ?? 0);
+      }
+      const headerEnd = 4 + width + headerSize;
+      if (headerSize <= 0 || headerEnd > bytes.byteLength) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          "WebM export content has a truncated EBML header.",
+          channel,
+        );
+      }
+      const headerBytes = bytes.subarray(4 + width, headerEnd);
+      const docTypeMarker = Buffer.from([0x42, 0x82]);
+      const docTypeIndex = headerBytes.indexOf(docTypeMarker);
+      const webmDocType = headerBytes.indexOf(Buffer.from("webm", "ascii"));
+      if (docTypeIndex < 0 || webmDocType < 0 || webmDocType < docTypeIndex) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          "WebM export content is missing the EBML webm DocType.",
+          channel,
+        );
+      }
+      const segmentMarker = Buffer.from([0x18, 0x53, 0x80, 0x67]);
+      if (bytes.subarray(headerEnd).indexOf(segmentMarker) < 0) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          "WebM export content is missing a Segment element.",
           channel,
         );
       }

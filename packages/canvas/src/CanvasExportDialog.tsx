@@ -10,7 +10,10 @@ import type { LocaleId } from "@kveria/core";
 import { exportCanvasDocument } from "./export.ts";
 import {
   CANVAS_EXPORT_FORMATS,
+  CANVAS_EXPORT_LIMITS,
   type CanvasExportFormat,
+  type CanvasExportFormatId,
+  type CanvasExportRequest,
   type CanvasExportResult,
 } from "./export-types.ts";
 import type { CanvasDocument } from "./types.ts";
@@ -66,7 +69,47 @@ const EXPORT_EXTENSIONS: Readonly<Record<CanvasExportFormat, string>> = {
   mermaid: ".mmd",
   svg: ".svg",
   png: ".png",
+  "animated-svg": ".svg",
+  video: ".webm",
 };
+
+function formatOptionLabel(
+  format: CanvasExportFormatId,
+  t: CanvasTranslationCatalog,
+): string {
+  switch (format) {
+    case "kvcanvas":
+      return t.canvasExportFormatKvCanvas;
+    case "canvas":
+      return t.canvasExportFormatCanvas;
+    case "markdown":
+      return t.canvasExportFormatMarkdown;
+    case "mermaid":
+      return t.canvasExportFormatMermaid;
+    case "svg":
+      return t.canvasExportFormatSvg;
+    case "png":
+      return t.canvasExportFormatPng;
+    case "animated-svg":
+      return t.canvasExportFormatAnimatedSvg;
+    case "video":
+      return t.canvasExportFormatVideo;
+    default:
+      return format;
+  }
+}
+
+function parseFiniteNumber(raw: string, fallback: number): number {
+  if (raw.trim().length === 0) {
+    return fallback;
+  }
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : fallback;
+}
+
+function clampNumber(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
 
 /**
  * Resolves a localized Canvas export error message from a structured code.
@@ -183,6 +226,11 @@ export function CanvasExportDialog({
     "theme",
   );
   const [scale, setScale] = useState<1 | 2>(1);
+  const [timeSeconds, setTimeSeconds] = useState("0");
+  const [frameRate, setFrameRate] = useState(
+    String(CANVAS_EXPORT_LIMITS.defaultMotionFps),
+  );
+  const [durationSeconds, setDurationSeconds] = useState("0");
   const [fileName, setFileName] = useState("Canvas");
   const fileNameTouchedRef = useRef(false);
   const [preview, setPreview] = useState<CanvasExportResult | null>(null);
@@ -221,6 +269,24 @@ export function CanvasExportDialog({
       setTheme(defaultTheme);
       setBackground("theme");
       setScale(1);
+      const timeline = document.timeline;
+      setTimeSeconds("0");
+      setFrameRate(
+        String(
+          timeline !== undefined
+            ? clampNumber(
+                timeline.fps,
+                CANVAS_EXPORT_LIMITS.minMotionFps,
+                CANVAS_EXPORT_LIMITS.maxVideoFps,
+              )
+            : CANVAS_EXPORT_LIMITS.defaultMotionFps,
+        ),
+      );
+      setDurationSeconds(
+        timeline !== undefined
+          ? String(Number((timeline.durationMs / 1000).toFixed(3)))
+          : "0",
+      );
       setFileName(defaultExportName(document, title));
       fileNameTouchedRef.current = false;
       setPreview(null);
@@ -272,7 +338,33 @@ export function CanvasExportDialog({
           theme,
           background,
           scale,
-        });
+          ...(format === "svg" || format === "png"
+            ? {
+                timeMs: Math.round(
+                  Math.max(0, parseFiniteNumber(timeSeconds, 0)) * 1000,
+                ),
+              }
+            : {}),
+          ...(format === "animated-svg" || format === "video"
+            ? {
+                frameRate: clampNumber(
+                  parseFiniteNumber(
+                    frameRate,
+                    CANVAS_EXPORT_LIMITS.defaultMotionFps,
+                  ),
+                  CANVAS_EXPORT_LIMITS.minMotionFps,
+                  CANVAS_EXPORT_LIMITS.maxVideoFps,
+                ),
+                durationMs: Math.round(
+                  clampNumber(
+                    parseFiniteNumber(durationSeconds, 0),
+                    0,
+                    CANVAS_EXPORT_LIMITS.maxVideoDurationMs / 1000,
+                  ) * 1000,
+                ),
+              }
+            : {}),
+        } satisfies CanvasExportRequest);
         if (cancelled) {
           return;
         }
@@ -316,12 +408,22 @@ export function CanvasExportDialog({
     theme,
     background,
     scale,
+    timeSeconds,
+    frameRate,
+    durationSeconds,
     selectionKey,
     selectionCount,
     documentKey,
   ]);
 
-  const needsSnapshotOptions = format === "svg" || format === "png";
+  const needsSnapshotOptions =
+    format === "svg" ||
+    format === "png" ||
+    format === "animated-svg" ||
+    format === "video";
+  const needsSingleFrameTime = format === "svg" || format === "png";
+  const needsMotionOptions = format === "animated-svg" || format === "video";
+  const needsScaleOption = format === "png" || format === "video";
   const showPreviewWarnings =
     preview !== null &&
     (preview.warnings.length > 0 ||
@@ -347,6 +449,32 @@ export function CanvasExportDialog({
         theme,
         background,
         scale,
+        ...(format === "svg" || format === "png"
+          ? {
+              timeMs: Math.round(
+                Math.max(0, parseFiniteNumber(timeSeconds, 0)) * 1000,
+              ),
+            }
+          : {}),
+        ...(format === "animated-svg" || format === "video"
+          ? {
+              frameRate: clampNumber(
+                parseFiniteNumber(
+                  frameRate,
+                  CANVAS_EXPORT_LIMITS.defaultMotionFps,
+                ),
+                CANVAS_EXPORT_LIMITS.minMotionFps,
+                CANVAS_EXPORT_LIMITS.maxVideoFps,
+              ),
+              durationMs: Math.round(
+                clampNumber(
+                  parseFiniteNumber(durationSeconds, 0),
+                  0,
+                  CANVAS_EXPORT_LIMITS.maxVideoDurationMs / 1000,
+                ) * 1000,
+              ),
+            }
+          : {}),
       });
       const finalName = ensureExtension(
         fileName.trim().length > 0 ? fileName : result.fileName,
@@ -506,17 +634,7 @@ export function CanvasExportDialog({
               >
                 {CANVAS_EXPORT_FORMATS.map((item) => (
                   <option key={item} value={item}>
-                    {item === "kvcanvas"
-                      ? t.canvasExportFormatKvCanvas
-                      : item === "canvas"
-                        ? t.canvasExportFormatCanvas
-                        : item === "markdown"
-                          ? t.canvasExportFormatMarkdown
-                          : item === "mermaid"
-                            ? t.canvasExportFormatMermaid
-                            : item === "svg"
-                              ? t.canvasExportFormatSvg
-                              : t.canvasExportFormatPng}
+                    {formatOptionLabel(item, t)}
                   </option>
                 ))}
               </select>
@@ -597,7 +715,7 @@ export function CanvasExportDialog({
                   </option>
                 </select>
               </label>
-              {format === "png" && (
+              {needsScaleOption && (
                 <label className="block">
                   <span className="mb-1 block font-semibold">
                     {t.canvasExportScaleLegend}
@@ -621,6 +739,83 @@ export function CanvasExportDialog({
                   </select>
                 </label>
               )}
+            </div>
+          )}
+
+          {needsSingleFrameTime && (
+            <div className="grid gap-3 sm:grid-cols-3">
+              <label className="block">
+                <span className="mb-1 block font-semibold">
+                  {t.canvasExportTimeLabel}
+                </span>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.1"
+                  data-testid="kveria-canvas-export-time"
+                  value={timeSeconds}
+                  disabled={busy}
+                  onChange={(event) => setTimeSeconds(event.target.value)}
+                  className="min-h-8 w-full rounded-lg border px-2 py-1 text-xs"
+                  style={{
+                    backgroundColor: "var(--surface-canvas)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-primary)",
+                  }}
+                />
+              </label>
+            </div>
+          )}
+
+          {needsMotionOptions && (
+            <div className="space-y-1.5">
+              <div className="grid gap-3 sm:grid-cols-3">
+                <label className="block">
+                  <span className="mb-1 block font-semibold">
+                    {t.canvasExportFrameRateLabel}
+                  </span>
+                  <input
+                    type="number"
+                    min={CANVAS_EXPORT_LIMITS.minMotionFps}
+                    max={CANVAS_EXPORT_LIMITS.maxVideoFps}
+                    step="1"
+                    data-testid="kveria-canvas-export-frame-rate"
+                    value={frameRate}
+                    disabled={busy}
+                    onChange={(event) => setFrameRate(event.target.value)}
+                    className="min-h-8 w-full rounded-lg border px-2 py-1 text-xs"
+                    style={{
+                      backgroundColor: "var(--surface-canvas)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block font-semibold">
+                    {t.canvasExportDurationLabel}
+                  </span>
+                  <input
+                    type="number"
+                    min="0"
+                    max={CANVAS_EXPORT_LIMITS.maxVideoDurationMs / 1000}
+                    step="0.1"
+                    data-testid="kveria-canvas-export-duration"
+                    value={durationSeconds}
+                    disabled={busy}
+                    onChange={(event) => setDurationSeconds(event.target.value)}
+                    className="min-h-8 w-full rounded-lg border px-2 py-1 text-xs"
+                    style={{
+                      backgroundColor: "var(--surface-canvas)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                  />
+                </label>
+              </div>
+              <p style={{ color: "var(--text-muted)" }}>
+                {t.canvasExportMotionHint}
+              </p>
             </div>
           )}
 

@@ -20,6 +20,7 @@ import {
   validateCanvasDocument,
 } from "./validation.ts";
 import { exportCanvasInkStrokes } from "./export-hooks.ts";
+import { readCanvasMotionFrameExtension } from "./motion.ts";
 import {
   CANVAS_EXPORT_LIMITS,
   type CanvasExportAdapterContext,
@@ -285,14 +286,68 @@ export function resolveExportBackground(
   return resolveExportColor(background, palette, palette.background);
 }
 
-/** Normalizes a raw export request into concrete options. */
+function clampFinite(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+/**
+ * Normalizes a raw export request into concrete options.
+ *
+ * Motion frame rate and duration default to the optional document timeline and
+ * are clamped to the deterministic export limits.
+ *
+ * @param request Raw export request.
+ * @param document Optional validated document used for timeline defaults.
+ * @returns Concrete export options for adapters.
+ */
 export function normalizeCanvasExportOptions(
   request: CanvasExportRequest,
+  document?: CanvasDocument,
 ): CanvasResolvedExportOptions {
   const scope = request.scope ?? "canvas";
   const selection = request.selection ?? {};
   const theme = request.theme === "dark" ? "dark" : "light";
   const scale = request.scale === 2 ? 2 : 1;
+  const timeline = document?.timeline;
+  const defaultFrameRate =
+    timeline !== undefined
+      ? clampFinite(
+          timeline.fps,
+          CANVAS_EXPORT_LIMITS.minMotionFps,
+          CANVAS_EXPORT_LIMITS.maxVideoFps,
+        )
+      : CANVAS_EXPORT_LIMITS.defaultMotionFps;
+  const frameRate =
+    typeof request.frameRate === "number" && Number.isFinite(request.frameRate)
+      ? clampFinite(
+          request.frameRate,
+          CANVAS_EXPORT_LIMITS.minMotionFps,
+          CANVAS_EXPORT_LIMITS.maxVideoFps,
+        )
+      : defaultFrameRate;
+  const defaultDurationMs =
+    timeline !== undefined
+      ? clampFinite(
+          timeline.durationMs,
+          1,
+          CANVAS_EXPORT_LIMITS.maxVideoDurationMs,
+        )
+      : 0;
+  const durationMs =
+    typeof request.durationMs === "number" &&
+    Number.isFinite(request.durationMs)
+      ? clampFinite(
+          request.durationMs,
+          0,
+          CANVAS_EXPORT_LIMITS.maxVideoDurationMs,
+        )
+      : defaultDurationMs;
+  const timeMs =
+    typeof request.timeMs === "number" &&
+    Number.isFinite(request.timeMs) &&
+    request.timeMs >= 0
+      ? request.timeMs
+      : 0;
   return {
     format: request.format,
     scope,
@@ -320,6 +375,9 @@ export function normalizeCanvasExportOptions(
         }
       : {}),
     mermaidFence: request.mermaidFence === true,
+    timeMs,
+    frameRate,
+    durationMs,
   };
 }
 
@@ -641,6 +699,12 @@ export interface CanvasExportSceneNode {
   readonly lines: readonly string[];
   /** Deterministic draw order. */
   readonly order: number;
+  /** Effective layer opacity in `[0, 1]`. */
+  readonly layerOpacity: number;
+  /** Derived motion rotation in degrees applied around the node center. */
+  readonly motionRotation?: number;
+  /** Derived motion scale applied around the node center. */
+  readonly motionScale?: number;
 }
 
 /** A stroke drawn in a deterministic visual export scene. */
@@ -683,10 +747,42 @@ export function computeCanvasExportBounds(
   let maxX = Number.NEGATIVE_INFINITY;
   let maxY = Number.NEGATIVE_INFINITY;
   for (const node of nodes) {
-    minX = Math.min(minX, node.position.x);
-    minY = Math.min(minY, node.position.y);
-    maxX = Math.max(maxX, node.position.x + node.size.width);
-    maxY = Math.max(maxY, node.position.y + node.size.height);
+    const motion = readCanvasMotionFrameExtension(node.extensions);
+    const scale =
+      motion?.scale !== undefined && Number.isFinite(motion.scale)
+        ? Math.abs(motion.scale)
+        : 1;
+    const rotationDeg =
+      motion?.rotation !== undefined && Number.isFinite(motion.rotation)
+        ? motion.rotation
+        : 0;
+    if (scale === 1 && rotationDeg === 0) {
+      minX = Math.min(minX, node.position.x);
+      minY = Math.min(minY, node.position.y);
+      maxX = Math.max(maxX, node.position.x + node.size.width);
+      maxY = Math.max(maxY, node.position.y + node.size.height);
+      continue;
+    }
+    const cx = node.position.x + node.size.width / 2;
+    const cy = node.position.y + node.size.height / 2;
+    const halfWidth = (node.size.width / 2) * scale;
+    const halfHeight = (node.size.height / 2) * scale;
+    if (rotationDeg === 0) {
+      minX = Math.min(minX, cx - halfWidth);
+      minY = Math.min(minY, cy - halfHeight);
+      maxX = Math.max(maxX, cx + halfWidth);
+      maxY = Math.max(maxY, cy + halfHeight);
+      continue;
+    }
+    const radians = (rotationDeg * Math.PI) / 180;
+    const cos = Math.abs(Math.cos(radians));
+    const sin = Math.abs(Math.sin(radians));
+    const extentX = halfWidth * cos + halfHeight * sin;
+    const extentY = halfWidth * sin + halfHeight * cos;
+    minX = Math.min(minX, cx - extentX);
+    minY = Math.min(minY, cy - extentY);
+    maxX = Math.max(maxX, cx + extentX);
+    maxY = Math.max(maxY, cy + extentY);
   }
   for (const stroke of strokes) {
     if (!Number.isFinite(stroke.bounds.minX)) {
@@ -905,11 +1001,26 @@ export function resolveCanvasNodeColors(
   };
 }
 
-/** Builds the shared deterministic visual scene for SVG/PNG adapters. */
-export function buildCanvasExportScene(
+/** Options accepted by {@link tryBuildCanvasExportScene}. */
+export interface BuildCanvasExportSceneOptions {
+  /** Return an empty scene instead of throwing when no visible content exists. */
+  readonly allowEmpty?: boolean;
+}
+
+/**
+ * Builds the shared deterministic visual scene for SVG/PNG adapters, honoring
+ * derived motion-frame transforms, hidden flags, layer opacity and Ink draw
+ * progress. Returns `null` for empty content unless `allowEmpty` is true.
+ *
+ * @param context Export adapter context with the resolved frame document.
+ * @param options Optional empty-scene behavior.
+ * @returns Deterministic visual scene or `null` when nothing is visible.
+ */
+export function tryBuildCanvasExportScene(
   context: CanvasExportAdapterContext,
-): CanvasExportScene {
-  const { document, options, registry } = context;
+  options: BuildCanvasExportSceneOptions = {},
+): CanvasExportScene | null {
+  const { document, options: exportOptions, registry } = context;
   const layerOrderEntries = [...document.layers]
     .sort((left, right) => left.order - right.order)
     .map((layer, index) => [layer.id, index] as const);
@@ -918,7 +1029,11 @@ export function buildCanvasExportScene(
     document.layers.map((layer) => [layer.id, layer] as const),
   );
   const visibleNodes = document.nodes.filter((node) => {
-    if (options.includeHiddenLayers) {
+    const motion = readCanvasMotionFrameExtension(node.extensions);
+    if (motion?.hidden === true) {
+      return false;
+    }
+    if (exportOptions.includeHiddenLayers) {
       return true;
     }
     const layer =
@@ -926,14 +1041,32 @@ export function buildCanvasExportScene(
     return layer === undefined || layer.visible;
   });
   const vectorStrokes = exportCanvasInkStrokes(document, {
-    includeHiddenLayers: options.includeHiddenLayers,
+    includeHiddenLayers: exportOptions.includeHiddenLayers,
     includeLockedLayers: true,
+    respectMotionFrame: true,
   });
   if (visibleNodes.length === 0 && vectorStrokes.length === 0) {
-    throw new CanvasDocumentError(
-      "EMPTY_CANVAS",
-      "Canvas has no visible content to render.",
-    );
+    if (options.allowEmpty !== true) {
+      return null;
+    }
+    const emptyBounds: CanvasBounds = {
+      minX: 0,
+      minY: 0,
+      maxX: 0,
+      maxY: 0,
+      width: 0,
+      height: 0,
+    };
+    return {
+      bounds: emptyBounds,
+      width: 0,
+      height: 0,
+      padding: CANVAS_EXPORT_LIMITS.paddingPx,
+      nodes: [],
+      strokes: [],
+      layerById,
+      layerOrder,
+    };
   }
   const bounds = computeCanvasExportBounds(visibleNodes, vectorStrokes);
   const padding = CANVAS_EXPORT_LIMITS.paddingPx;
@@ -968,6 +1101,11 @@ export function buildCanvasExportScene(
     .map(({ node }, order): CanvasExportSceneNode => {
       const resolution = registry.resolveNode(node);
       const title = getCanvasNodeTitle(node, registry);
+      const motion = readCanvasMotionFrameExtension(node.extensions);
+      const layerOpacity = Math.min(
+        1,
+        Math.max(0, layerById.get(node.layerId ?? "")?.opacity ?? 1),
+      );
       return {
         node,
         title,
@@ -975,6 +1113,11 @@ export function buildCanvasExportScene(
         placeholder: resolution.definition === null,
         lines: buildCanvasNodeVisualLines(node, title, registry),
         order,
+        layerOpacity,
+        ...(motion?.rotation !== undefined
+          ? { motionRotation: motion.rotation }
+          : {}),
+        ...(motion?.scale !== undefined ? { motionScale: motion.scale } : {}),
       };
     });
   const orderedStrokes = vectorStrokes
@@ -1005,6 +1148,76 @@ export function buildCanvasExportScene(
     layerById,
     layerOrder,
   };
+}
+
+/**
+ * Builds the shared deterministic visual scene for SVG/PNG adapters.
+ *
+ * @param context Export adapter context.
+ * @returns Deterministic visual scene.
+ * @throws {CanvasDocumentError} With `EMPTY_CANVAS` when nothing is visible.
+ */
+export function buildCanvasExportScene(
+  context: CanvasExportAdapterContext,
+): CanvasExportScene {
+  const scene = tryBuildCanvasExportScene(context);
+  if (scene === null) {
+    throw new CanvasDocumentError(
+      "EMPTY_CANVAS",
+      "Canvas has no visible content to render.",
+    );
+  }
+  return scene;
+}
+
+/**
+ * Computes the union bounds across multiple scenes for stable animated frames.
+ *
+ * @param scenes Visible scenes contributing to the union.
+ * @returns Union bounds, or `null` when no scene has content.
+ */
+export function computeCanvasExportSceneUnionBounds(
+  scenes: readonly CanvasExportScene[],
+): CanvasBounds | null {
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  let found = false;
+  for (const scene of scenes) {
+    if (scene.nodes.length === 0 && scene.strokes.length === 0) {
+      continue;
+    }
+    found = true;
+    minX = Math.min(minX, scene.bounds.minX);
+    minY = Math.min(minY, scene.bounds.minY);
+    maxX = Math.max(maxX, scene.bounds.maxX);
+    maxY = Math.max(maxY, scene.bounds.maxY);
+  }
+  if (!found) {
+    return null;
+  }
+  return {
+    minX,
+    minY,
+    maxX,
+    maxY,
+    width: Math.max(1, maxX - minX),
+    height: Math.max(1, maxY - minY),
+  };
+}
+
+/**
+ * Clamps a layer color opacity to the deterministic `[0, 1]` range.
+ *
+ * @param value Opacity value.
+ * @returns Clamped opacity.
+ */
+export function clampCanvasExportOpacity(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 1;
+  }
+  return Math.min(1, Math.max(0, value));
 }
 
 /** Converts a stroke's outline points to a deterministic path string. */
