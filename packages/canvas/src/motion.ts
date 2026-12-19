@@ -40,6 +40,51 @@ export const CANVAS_MOTION_FRAME_EXTENSION_KEY = "kveria.motionFrame" as const;
 /** Extension key storing deterministic generator provenance. */
 export const CANVAS_GENERATED_EXTENSION_KEY = "kveria.generated" as const;
 
+/**
+ * Reads and validates the derived `extensions["kveria.motionFrame"]` payload.
+ *
+ * @param extensions Element extension bag.
+ * @returns Validated motion frame extension, or `null` when absent/invalid.
+ */
+export function readCanvasMotionFrameExtension(
+  extensions?: CanvasExtensionBag | Readonly<Record<string, unknown>>,
+): CanvasMotionFrameExtension | null {
+  if (!isPlainRecord(extensions)) {
+    return null;
+  }
+  const raw = extensions[CANVAS_MOTION_FRAME_EXTENSION_KEY];
+  if (!isPlainRecord(raw)) {
+    return null;
+  }
+  const rotation =
+    typeof raw.rotation === "number" && Number.isFinite(raw.rotation)
+      ? raw.rotation
+      : undefined;
+  const scale =
+    typeof raw.scale === "number" && Number.isFinite(raw.scale)
+      ? raw.scale
+      : undefined;
+  const hidden = typeof raw.hidden === "boolean" ? raw.hidden : undefined;
+  const drawProgress =
+    typeof raw.drawProgress === "number" && Number.isFinite(raw.drawProgress)
+      ? raw.drawProgress
+      : undefined;
+  if (
+    rotation === undefined &&
+    scale === undefined &&
+    hidden === undefined &&
+    drawProgress === undefined
+  ) {
+    return null;
+  }
+  return {
+    ...(rotation !== undefined ? { rotation } : {}),
+    ...(scale !== undefined ? { scale } : {}),
+    ...(hidden !== undefined ? { hidden } : {}),
+    ...(drawProgress !== undefined ? { drawProgress } : {}),
+  };
+}
+
 /** Options accepted by {@link evaluateCanvasMotion}. */
 export interface CanvasMotionEvaluateOptions {
   /** Optional plugin generator outputs keyed by generator node id. */

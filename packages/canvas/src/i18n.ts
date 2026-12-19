@@ -249,6 +249,206 @@ export interface CanvasTranslationCatalog {
   readonly canvasImportErrorInvalid: string;
   /** Import unavailable error. */
   readonly canvasImportErrorUnavailable: string;
+  /** Motion timeline dock accessible label. */
+  readonly canvasTimelineDockLabel: string;
+  /** Initialize default timeline button. */
+  readonly canvasTimelineInitialize: string;
+  /** Timeline initialized announcement. */
+  readonly canvasTimelineInitializeAnnounce: string;
+  /** Play timeline button. */
+  readonly canvasTimelinePlay: string;
+  /** Pause timeline button. */
+  readonly canvasTimelinePause: string;
+  /** Previous frame step button. */
+  readonly canvasTimelineStepBack: string;
+  /** Next frame step button. */
+  readonly canvasTimelineStepForward: string;
+  /** Timeline scrubber accessible label. */
+  readonly canvasTimelineScrub: string;
+  /** Timeline time/frame readout template. */
+  readonly canvasTimelineTimeFormat: string;
+  /** Timeline FPS input label. */
+  readonly canvasTimelineFps: string;
+  /** Timeline duration input label. */
+  readonly canvasTimelineDuration: string;
+  /** Timeline loop checkbox label. */
+  readonly canvasTimelineLoop: string;
+  /** Timeline playback speed label. */
+  readonly canvasTimelineSpeed: string;
+  /** Motion target group label. */
+  readonly canvasTimelineTargetLabel: string;
+  /** Target kind select label. */
+  readonly canvasTimelineTargetKindLabel: string;
+  /** Target element select label. */
+  readonly canvasTimelineTargetIdLabel: string;
+  /** Camera target toggle label. */
+  readonly canvasTimelineTargetCamera: string;
+  /** Node target kind label. */
+  readonly canvasTimelineTargetNode: string;
+  /** Edge target kind label. */
+  readonly canvasTimelineTargetEdge: string;
+  /** Ink stroke target kind label. */
+  readonly canvasTimelineTargetStroke: string;
+  /** Layer target kind label. */
+  readonly canvasTimelineTargetLayer: string;
+  /** Motion property select label. */
+  readonly canvasTimelinePropertyLabel: string;
+  /** Motion value input label. */
+  readonly canvasTimelineValueLabel: string;
+  /** Motion easing select label. */
+  readonly canvasTimelineEasingLabel: string;
+  /** Add/update keyframe button label. */
+  readonly canvasTimelineKeyframeAdd: string;
+  /** Keyframe added announcement template. */
+  readonly canvasTimelineKeyframeAdded: string;
+  /** Keyframe updated announcement template. */
+  readonly canvasTimelineKeyframeUpdated: string;
+  /** Keyframe deleted announcement. */
+  readonly canvasTimelineKeyframeDeleted: string;
+  /** Track deleted announcement. */
+  readonly canvasTimelineTrackDeleted: string;
+  /** Tracks list accessible label. */
+  readonly canvasTimelineTracksLabel: string;
+  /** Empty tracks placeholder. */
+  readonly canvasTimelineNoTracks: string;
+  /** Delete track button label. */
+  readonly canvasTimelineDeleteTrack: string;
+  /** Delete keyframe button label. */
+  readonly canvasTimelineDeleteKeyframe: string;
+  /** Jump to keyframe button label. */
+  readonly canvasTimelineSeekKeyframe: string;
+  /** Timeline settings updated announcement. */
+  readonly canvasTimelineUpdated: string;
+  /** Invalid FPS error. */
+  readonly canvasTimelineErrorInvalidFps: string;
+  /** Invalid duration error. */
+  readonly canvasTimelineErrorInvalidDuration: string;
+  /** Invalid motion value error. */
+  readonly canvasTimelineErrorInvalidValue: string;
+  /** Invalid easing error. */
+  readonly canvasTimelineErrorInvalidEasing: string;
+  /** Missing target error. */
+  readonly canvasTimelineErrorMissingTarget: string;
+  /** Missing timeline error. */
+  readonly canvasTimelineErrorMissingTimeline: string;
+  /** Keyframe limit error. */
+  readonly canvasTimelineErrorKeyframeLimit: string;
+  /** Track limit error. */
+  readonly canvasTimelineErrorTrackLimit: string;
+  /** Keyframe time error. */
+  readonly canvasTimelineErrorKeyframeTime: string;
+  /** Timeline command failure fallback. */
+  readonly canvasTimelineErrorCommandFailed: string;
+  /** Linear easing label. */
+  readonly canvasTimelineEasingLinear: string;
+  /** Ease-in easing label. */
+  readonly canvasTimelineEasingEaseIn: string;
+  /** Ease-out easing label. */
+  readonly canvasTimelineEasingEaseOut: string;
+  /** Ease-in-out easing label. */
+  readonly canvasTimelineEasingEaseInOut: string;
+  /** Hold easing label. */
+  readonly canvasTimelineEasingHold: string;
+  /** Cubic bezier easing label. */
+  readonly canvasTimelineEasingCubicBezier: string;
+  /** Position X property label. */
+  readonly canvasMotionPropertyPositionX: string;
+  /** Position Y property label. */
+  readonly canvasMotionPropertyPositionY: string;
+  /** Width property label. */
+  readonly canvasMotionPropertyWidth: string;
+  /** Height property label. */
+  readonly canvasMotionPropertyHeight: string;
+  /** Rotation property label. */
+  readonly canvasMotionPropertyRotation: string;
+  /** Scale property label. */
+  readonly canvasMotionPropertyScale: string;
+  /** Opacity property label. */
+  readonly canvasMotionPropertyOpacity: string;
+  /** Fill property label. */
+  readonly canvasMotionPropertyFill: string;
+  /** Stroke property label. */
+  readonly canvasMotionPropertyStroke: string;
+  /** Text color property label. */
+  readonly canvasMotionPropertyTextColor: string;
+  /** Font size property label. */
+  readonly canvasMotionPropertyFontSize: string;
+  /** Visible property label. */
+  readonly canvasMotionPropertyVisible: string;
+  /** Stroke width property label. */
+  readonly canvasMotionPropertyStrokeWidth: string;
+  /** Draw progress property label. */
+  readonly canvasMotionPropertyDrawProgress: string;
+  /** Camera X property label. */
+  readonly canvasMotionPropertyPanX: string;
+  /** Camera Y property label. */
+  readonly canvasMotionPropertyPanY: string;
+  /** Camera zoom property label. */
+  readonly canvasMotionPropertyZoom: string;
+  /** Add generator toolbar button. */
+  readonly canvasActionAddGenerator: string;
+  /** Generator inspector accessible label. */
+  readonly canvasGeneratorInspectorLabel: string;
+  /** Generator title display label. */
+  readonly canvasGeneratorTitleLabel: string;
+  /** Generator engine display label. */
+  readonly canvasGeneratorEngineLabel: string;
+  /** Generator mode select label. */
+  readonly canvasGeneratorModeLabel: string;
+  /** Live generator mode option. */
+  readonly canvasGeneratorModeLive: string;
+  /** Bake generator mode option. */
+  readonly canvasGeneratorModeBake: string;
+  /** Generator seed input label. */
+  readonly canvasGeneratorSeedLabel: string;
+  /** Generator program textarea label. */
+  readonly canvasGeneratorProgramLabel: string;
+  /** Run and bake generator button. */
+  readonly canvasGeneratorBake: string;
+  /** Clear generator output button. */
+  readonly canvasGeneratorClear: string;
+  /** Generator status accessible label. */
+  readonly canvasGeneratorStatusLabel: string;
+  /** Generator idle status. */
+  readonly canvasGeneratorStatusIdle: string;
+  /** Generator live status. */
+  readonly canvasGeneratorStatusLive: string;
+  /** Generator baked status. */
+  readonly canvasGeneratorStatusBaked: string;
+  /** Generator output cleared status. */
+  readonly canvasGeneratorStatusCleared: string;
+  /** Generator error status. */
+  readonly canvasGeneratorStatusError: string;
+  /** Generator bake success summary template. */
+  readonly canvasGeneratorBakeSuccessFormat: string;
+  /** Plugin generator unavailable message. */
+  readonly canvasGeneratorPluginUnavailable: string;
+  /** Plugin engine display label. */
+  readonly canvasGeneratorEnginePluginLabel: string;
+  /** Plugin generator info heading. */
+  readonly canvasGeneratorPluginInfoLabel: string;
+  /** Plugin id label. */
+  readonly canvasGeneratorPluginIdLabel: string;
+  /** Plugin node type label. */
+  readonly canvasGeneratorNodeTypeLabel: string;
+  /** Plugin type version label. */
+  readonly canvasGeneratorTypeVersionLabel: string;
+  /** Plugin config label. */
+  readonly canvasGeneratorConfigLabel: string;
+  /** Generator update error fallback. */
+  readonly canvasGeneratorUpdateError: string;
+  /** Invalid generator seed error. */
+  readonly canvasGeneratorSeedError: string;
+  /** Generator output cleared announcement. */
+  readonly canvasGeneratorClearSuccess: string;
+  /** Generator clear error fallback. */
+  readonly canvasGeneratorClearError: string;
+  /** Generator bake error fallback. */
+  readonly canvasGeneratorBakeError: string;
+  /** Live generated node badge. */
+  readonly canvasNodeGeneratedLive: string;
+  /** Baked generated node badge. */
+  readonly canvasNodeGeneratedBaked: string;
 }
 
 const EN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
@@ -447,6 +647,112 @@ const EN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasImportErrorInvalid:
     "The selected file is not a valid JSON Canvas document.",
   canvasImportErrorUnavailable: "Canvas import is unavailable in this host.",
+  canvasTimelineDockLabel: "Motion timeline",
+  canvasTimelineInitialize: "Initialize timeline",
+  canvasTimelineInitializeAnnounce: "Timeline initialized",
+  canvasTimelinePlay: "Play",
+  canvasTimelinePause: "Pause",
+  canvasTimelineStepBack: "Previous frame",
+  canvasTimelineStepForward: "Next frame",
+  canvasTimelineScrub: "Timeline position",
+  canvasTimelineTimeFormat: "{time}s · frame {frame}",
+  canvasTimelineFps: "FPS",
+  canvasTimelineDuration: "Duration (ms)",
+  canvasTimelineLoop: "Loop",
+  canvasTimelineSpeed: "Speed",
+  canvasTimelineTargetLabel: "Target",
+  canvasTimelineTargetKindLabel: "Target type",
+  canvasTimelineTargetIdLabel: "Target element",
+  canvasTimelineTargetCamera: "Target camera",
+  canvasTimelineTargetNode: "Node",
+  canvasTimelineTargetEdge: "Edge",
+  canvasTimelineTargetStroke: "Ink stroke",
+  canvasTimelineTargetLayer: "Layer",
+  canvasTimelinePropertyLabel: "Property",
+  canvasTimelineValueLabel: "Value",
+  canvasTimelineEasingLabel: "Easing",
+  canvasTimelineKeyframeAdd: "Add keyframe",
+  canvasTimelineKeyframeAdded: "Keyframe added at {time}ms",
+  canvasTimelineKeyframeUpdated: "Keyframe updated at {time}ms",
+  canvasTimelineKeyframeDeleted: "Keyframe deleted",
+  canvasTimelineTrackDeleted: "Track deleted",
+  canvasTimelineTracksLabel: "Motion tracks",
+  canvasTimelineNoTracks: "No keyframes yet",
+  canvasTimelineDeleteTrack: "Delete track",
+  canvasTimelineDeleteKeyframe: "Delete keyframe",
+  canvasTimelineSeekKeyframe: "Jump to keyframe",
+  canvasTimelineUpdated: "Timeline updated",
+  canvasTimelineErrorInvalidFps: "FPS must be an integer between 1 and 120.",
+  canvasTimelineErrorInvalidDuration:
+    "Duration must be between 1 and 3600000 ms.",
+  canvasTimelineErrorInvalidValue:
+    "Value is invalid for the selected property.",
+  canvasTimelineErrorInvalidEasing: "Easing is invalid.",
+  canvasTimelineErrorMissingTarget:
+    "Select a node, edge, ink stroke or layer first.",
+  canvasTimelineErrorMissingTimeline: "Initialize a timeline first.",
+  canvasTimelineErrorKeyframeLimit: "Track keyframe limit reached.",
+  canvasTimelineErrorTrackLimit: "Timeline track limit reached.",
+  canvasTimelineErrorKeyframeTime:
+    "Keyframe time must be within the timeline duration.",
+  canvasTimelineErrorCommandFailed: "Timeline update failed.",
+  canvasTimelineEasingLinear: "Linear",
+  canvasTimelineEasingEaseIn: "Ease in",
+  canvasTimelineEasingEaseOut: "Ease out",
+  canvasTimelineEasingEaseInOut: "Ease in-out",
+  canvasTimelineEasingHold: "Hold",
+  canvasTimelineEasingCubicBezier: "Cubic Bézier",
+  canvasMotionPropertyPositionX: "Position X",
+  canvasMotionPropertyPositionY: "Position Y",
+  canvasMotionPropertyWidth: "Width",
+  canvasMotionPropertyHeight: "Height",
+  canvasMotionPropertyRotation: "Rotation",
+  canvasMotionPropertyScale: "Scale",
+  canvasMotionPropertyOpacity: "Opacity",
+  canvasMotionPropertyFill: "Fill",
+  canvasMotionPropertyStroke: "Stroke",
+  canvasMotionPropertyTextColor: "Text color",
+  canvasMotionPropertyFontSize: "Font size",
+  canvasMotionPropertyVisible: "Visible",
+  canvasMotionPropertyStrokeWidth: "Stroke width",
+  canvasMotionPropertyDrawProgress: "Draw progress",
+  canvasMotionPropertyPanX: "Camera X",
+  canvasMotionPropertyPanY: "Camera Y",
+  canvasMotionPropertyZoom: "Zoom",
+  canvasActionAddGenerator: "Add Generator",
+  canvasGeneratorInspectorLabel: "Generator settings",
+  canvasGeneratorTitleLabel: "Title",
+  canvasGeneratorEngineLabel: "Engine",
+  canvasGeneratorModeLabel: "Mode",
+  canvasGeneratorModeLive: "Live",
+  canvasGeneratorModeBake: "Bake",
+  canvasGeneratorSeedLabel: "Seed",
+  canvasGeneratorProgramLabel: "Program",
+  canvasGeneratorBake: "Run & Bake",
+  canvasGeneratorClear: "Clear Output",
+  canvasGeneratorStatusLabel: "Generator status",
+  canvasGeneratorStatusIdle: "No output yet",
+  canvasGeneratorStatusLive: "Live output",
+  canvasGeneratorStatusBaked: "Baked output",
+  canvasGeneratorStatusCleared: "Output cleared",
+  canvasGeneratorStatusError: "Generator error",
+  canvasGeneratorBakeSuccessFormat:
+    "Baked {nodes} nodes · {edges} edges · {strokes} strokes · {tracks} tracks",
+  canvasGeneratorPluginUnavailable:
+    "Plugin motion host is unavailable; install or enable the plugin host to run this generator.",
+  canvasGeneratorEnginePluginLabel: "Plugin",
+  canvasGeneratorPluginInfoLabel: "Plugin descriptor",
+  canvasGeneratorPluginIdLabel: "Plugin ID",
+  canvasGeneratorNodeTypeLabel: "Node type",
+  canvasGeneratorTypeVersionLabel: "Type version",
+  canvasGeneratorConfigLabel: "Config",
+  canvasGeneratorUpdateError: "Generator update failed.",
+  canvasGeneratorSeedError: "Seed must be a non-negative integer.",
+  canvasGeneratorClearSuccess: "Generator output cleared",
+  canvasGeneratorClearError: "Unable to clear generator output.",
+  canvasGeneratorBakeError: "Unable to bake generator output.",
+  canvasNodeGeneratedLive: "Generated (live)",
+  canvasNodeGeneratedBaked: "Generated (baked)",
 };
 
 const ZH_CN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
@@ -637,6 +943,108 @@ const ZH_CN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasImportErrorTooLarge: "所选 .canvas 文件超过 16 MiB。",
   canvasImportErrorInvalid: "所选文件不是有效的 JSON Canvas 文档。",
   canvasImportErrorUnavailable: "当前宿主无法导入画布。",
+  canvasTimelineDockLabel: "动效时间轴",
+  canvasTimelineInitialize: "初始化时间轴",
+  canvasTimelineInitializeAnnounce: "时间轴已初始化",
+  canvasTimelinePlay: "播放",
+  canvasTimelinePause: "暂停",
+  canvasTimelineStepBack: "上一帧",
+  canvasTimelineStepForward: "下一帧",
+  canvasTimelineScrub: "时间轴位置",
+  canvasTimelineTimeFormat: "{time} 秒 · 第 {frame} 帧",
+  canvasTimelineFps: "帧率",
+  canvasTimelineDuration: "时长（毫秒）",
+  canvasTimelineLoop: "循环",
+  canvasTimelineSpeed: "速度",
+  canvasTimelineTargetLabel: "目标",
+  canvasTimelineTargetKindLabel: "目标类型",
+  canvasTimelineTargetIdLabel: "目标元素",
+  canvasTimelineTargetCamera: "目标镜头",
+  canvasTimelineTargetNode: "节点",
+  canvasTimelineTargetEdge: "连线",
+  canvasTimelineTargetStroke: "墨迹",
+  canvasTimelineTargetLayer: "图层",
+  canvasTimelinePropertyLabel: "属性",
+  canvasTimelineValueLabel: "值",
+  canvasTimelineEasingLabel: "缓动",
+  canvasTimelineKeyframeAdd: "添加关键帧",
+  canvasTimelineKeyframeAdded: "已在 {time} 毫秒处添加关键帧",
+  canvasTimelineKeyframeUpdated: "已更新 {time} 毫秒处的关键帧",
+  canvasTimelineKeyframeDeleted: "关键帧已删除",
+  canvasTimelineTrackDeleted: "轨道已删除",
+  canvasTimelineTracksLabel: "动效轨道",
+  canvasTimelineNoTracks: "暂无关键帧",
+  canvasTimelineDeleteTrack: "删除轨道",
+  canvasTimelineDeleteKeyframe: "删除关键帧",
+  canvasTimelineSeekKeyframe: "跳转到关键帧",
+  canvasTimelineUpdated: "时间轴已更新",
+  canvasTimelineErrorInvalidFps: "帧率必须为 1 到 120 之间的整数。",
+  canvasTimelineErrorInvalidDuration: "时长必须在 1 到 3600000 毫秒之间。",
+  canvasTimelineErrorInvalidValue: "该值对所选属性无效。",
+  canvasTimelineErrorInvalidEasing: "缓动无效。",
+  canvasTimelineErrorMissingTarget: "请先选择节点、连线、墨迹或图层。",
+  canvasTimelineErrorMissingTimeline: "请先初始化时间轴。",
+  canvasTimelineErrorKeyframeLimit: "轨道关键帧数量已达上限。",
+  canvasTimelineErrorTrackLimit: "时间轴轨道数量已达上限。",
+  canvasTimelineErrorKeyframeTime: "关键帧时间必须在时间轴时长范围内。",
+  canvasTimelineErrorCommandFailed: "时间轴更新失败。",
+  canvasTimelineEasingLinear: "线性",
+  canvasTimelineEasingEaseIn: "缓入",
+  canvasTimelineEasingEaseOut: "缓出",
+  canvasTimelineEasingEaseInOut: "缓入缓出",
+  canvasTimelineEasingHold: "保持",
+  canvasTimelineEasingCubicBezier: "三次贝塞尔",
+  canvasMotionPropertyPositionX: "位置 X",
+  canvasMotionPropertyPositionY: "位置 Y",
+  canvasMotionPropertyWidth: "宽度",
+  canvasMotionPropertyHeight: "高度",
+  canvasMotionPropertyRotation: "旋转",
+  canvasMotionPropertyScale: "缩放",
+  canvasMotionPropertyOpacity: "不透明度",
+  canvasMotionPropertyFill: "填充",
+  canvasMotionPropertyStroke: "描边",
+  canvasMotionPropertyTextColor: "文字颜色",
+  canvasMotionPropertyFontSize: "字体大小",
+  canvasMotionPropertyVisible: "可见",
+  canvasMotionPropertyStrokeWidth: "描边宽度",
+  canvasMotionPropertyDrawProgress: "绘制进度",
+  canvasMotionPropertyPanX: "镜头 X",
+  canvasMotionPropertyPanY: "镜头 Y",
+  canvasMotionPropertyZoom: "缩放",
+  canvasActionAddGenerator: "添加生成器",
+  canvasGeneratorInspectorLabel: "生成器设置",
+  canvasGeneratorTitleLabel: "标题",
+  canvasGeneratorEngineLabel: "引擎",
+  canvasGeneratorModeLabel: "模式",
+  canvasGeneratorModeLive: "实时",
+  canvasGeneratorModeBake: "烘焙",
+  canvasGeneratorSeedLabel: "种子",
+  canvasGeneratorProgramLabel: "程序",
+  canvasGeneratorBake: "运行并烘焙",
+  canvasGeneratorClear: "清除输出",
+  canvasGeneratorStatusLabel: "生成器状态",
+  canvasGeneratorStatusIdle: "暂无输出",
+  canvasGeneratorStatusLive: "实时输出",
+  canvasGeneratorStatusBaked: "已烘焙输出",
+  canvasGeneratorStatusCleared: "输出已清除",
+  canvasGeneratorStatusError: "生成器错误",
+  canvasGeneratorBakeSuccessFormat:
+    "已烘焙 {nodes} 个节点 · {edges} 条连线 · {strokes} 条墨迹 · {tracks} 条轨道",
+  canvasGeneratorPluginUnavailable:
+    "插件动效宿主不可用；请安装或启用插件宿主以运行此生成器。",
+  canvasGeneratorEnginePluginLabel: "插件",
+  canvasGeneratorPluginInfoLabel: "插件描述",
+  canvasGeneratorPluginIdLabel: "插件 ID",
+  canvasGeneratorNodeTypeLabel: "节点类型",
+  canvasGeneratorTypeVersionLabel: "类型版本",
+  canvasGeneratorConfigLabel: "配置",
+  canvasGeneratorUpdateError: "生成器更新失败。",
+  canvasGeneratorSeedError: "种子必须为非负整数。",
+  canvasGeneratorClearSuccess: "生成器输出已清除",
+  canvasGeneratorClearError: "无法清除生成器输出。",
+  canvasGeneratorBakeError: "无法烘焙生成器输出。",
+  canvasNodeGeneratedLive: "已生成（实时）",
+  canvasNodeGeneratedBaked: "已生成（烘焙）",
 };
 
 const CANVAS_I18N_DICTIONARY: Readonly<

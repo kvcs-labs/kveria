@@ -56,6 +56,46 @@ closed.
   `generator/clear` removes only that generator's outputs/tracks.
 - `timeline/replace` validates and updates or removes the document timeline.
 
+### Playback, timeline UI & generator controls
+
+- `CanvasMotionPlayer` (`@kveria/canvas/core`, browser-safe, no rAF/DOM)
+  exposes `play/pause/toggle/seek/tick(deltaMs)/setSpeed/setLoop/syncFromDocument/getState/subscribe/dispose`.
+  Playback is deterministic: ticks advance only while playing, wrap modulo
+  duration when `loop` is enabled, otherwise stop at `durationMs`; speed is
+  clamped to `[0.1, 4]`; playback state is ephemeral and never persisted.
+- `CanvasPanel` renders a timeline dock whenever a timeline or generator node
+  exists and offers `Initialize timeline` (`kveria-canvas-timeline-init`) for
+  documents without one. The dock drives `CanvasMotionPlayer` from
+  `requestAnimationFrame` (stopped on pause/unmount), supports play/pause,
+  frame stepping, scrubbing, fps/duration/loop edits, speed control and
+  target/property/value/easing keyframe editing. All document edits flow
+  through `timeline/replace` so undo/redo/dirty tracking stay canonical.
+  `prefers-reduced-motion` never autoplays.
+- Timeline/keyframe editing helpers (`motion-timeline.ts`) keep tracks unique
+  per `(target, property)`, keyframes strictly time-sorted with globally unique
+  ids, validate values/easings, and trim keyframes/markers when duration
+  shrinks.
+- `CanvasRuntime.setMotionFrame(frame | null)` holds a transient derived frame
+  (`evaluateCanvasMotion`) used by `getRenderableDocument()` /
+  `getRenderableStrokes()` without mutating the canonical document or history.
+  React Flow nodes/edges rebuild from the derived document each frame: derived
+  node rotation/scale/opacity/visibility apply to trusted/declarative/sandboxed
+  cards, edge `drawProgress` uses normalized SVG `pathLength` + dash preview,
+  Ink strokes render deterministic partial outlines
+  (`sliceCanvasStrokePoints`/`computePartialStrokeOutline`), layers apply
+  opacity/visibility, and camera tracks preview on the runtime viewport without
+  touching the persisted document. Live generated content is non-draggable,
+  non-editable, marked with a generated badge, and hidden when absent from the
+  derived frame.
+- Selecting a `generator` node opens an inspector for title/engine/mode/seed,
+  DSL program editing, `Run & Bake` (`generator/bake`), `Clear Output`
+  (`generator/clear`) and status/diagnostics. Plugin-engine generators show a
+  read-only descriptor/config summary and fail closed with a clear diagnostic
+  until a plugin motion host is wired in (KVR-0107). Adding a generator creates
+  a deterministic default timeline when none exists.
+- Timeline/generator labels, tooltips, status and validation errors ship in
+  both `en` and `zh-CN` dictionaries in `packages/canvas/src/i18n.ts`.
+
 ## Node Extension SDK
 
 ### Typed definition contract
