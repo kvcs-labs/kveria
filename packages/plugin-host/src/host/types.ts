@@ -100,6 +100,7 @@ export type PluginHostCapabilityName =
   | "network:outbound"
   | "pty:spawn"
   | "ui:panel"
+  | "ui:theme"
   | "process:spawn";
 
 /** Custom LLM provider contribution declared in a plugin manifest. */
@@ -541,6 +542,123 @@ export interface PluginHostMotionNodeContribution {
   readonly status?: "stable" | "preview" | "deprecated";
 }
 
+/** Surface colors for a host-validated plugin theme contribution. */
+export interface PluginHostThemeSurfaceTokens {
+  readonly window: string;
+  readonly panel: string;
+  readonly canvas: string;
+  readonly elevated: string;
+  readonly hover: string;
+  readonly active: string;
+}
+
+/** Text colors for a host-validated plugin theme contribution. */
+export interface PluginHostThemeTextTokens {
+  readonly primary: string;
+  readonly secondary: string;
+  readonly muted: string;
+  readonly inverse: string;
+  readonly accent: string;
+}
+
+/** Border colors for a host-validated plugin theme contribution. */
+export interface PluginHostThemeBorderTokens {
+  readonly subtle: string;
+  readonly strong: string;
+  readonly focus: string;
+}
+
+/** Accent colors for a host-validated plugin theme contribution. */
+export interface PluginHostThemeAccentTokens {
+  readonly primary: string;
+  readonly hover: string;
+  readonly active: string;
+  readonly container: string;
+  readonly onContainer: string;
+}
+
+/** Foreground/background status color pair for a plugin theme contribution. */
+export interface PluginHostThemeStatusColorPair {
+  readonly fg: string;
+  readonly bg: string;
+}
+
+/** Status colors for a host-validated plugin theme contribution. */
+export interface PluginHostThemeStatusTokens {
+  readonly success: PluginHostThemeStatusColorPair;
+  readonly warning: PluginHostThemeStatusColorPair;
+  readonly danger: PluginHostThemeStatusColorPair;
+  readonly info: PluginHostThemeStatusColorPair;
+}
+
+/** Shadow/focus effect tokens for a host-validated plugin theme contribution. */
+export interface PluginHostThemeEffectTokens {
+  readonly shadowStrength: number;
+  readonly focusRingWidth: number;
+  readonly focusRingOpacity: number;
+}
+
+/** Allowlisted font family ids for a host-validated plugin theme contribution. */
+export interface PluginHostThemeFontFamilies {
+  readonly ui: "system" | "sans" | "serif" | "mono" | "rounded";
+  readonly editor: "system" | "sans" | "serif" | "mono" | "rounded";
+  readonly mono: "system" | "sans" | "serif" | "mono" | "rounded";
+}
+
+/** Closed semantic token set for one light/dark plugin theme appearance. */
+export interface PluginHostThemeTokens {
+  readonly surfaces: PluginHostThemeSurfaceTokens;
+  readonly text: PluginHostThemeTextTokens;
+  readonly borders: PluginHostThemeBorderTokens;
+  readonly accent: PluginHostThemeAccentTokens;
+  readonly status: PluginHostThemeStatusTokens;
+  readonly effects: PluginHostThemeEffectTokens;
+  readonly radiusScale: number;
+  readonly densityScale: number;
+  readonly fontFamilies: PluginHostThemeFontFamilies;
+  readonly motionDurationScale: number;
+}
+
+/** Partial allowlisted editor syntax token colors. */
+export type PluginHostThemeSyntaxTokens = Readonly<
+  Partial<
+    Record<
+      | "keyword"
+      | "string"
+      | "number"
+      | "comment"
+      | "function"
+      | "type"
+      | "variable"
+      | "constant"
+      | "operator"
+      | "punctuation"
+      | "heading"
+      | "link",
+      string
+    >
+  >
+>;
+
+/** Optional light/dark editor syntax token colors for a plugin theme. */
+export interface PluginHostThemeEditorSyntax {
+  readonly light?: PluginHostThemeSyntaxTokens;
+  readonly dark?: PluginHostThemeSyntaxTokens;
+}
+
+/** Safe token-only plugin theme contribution declared in `contributes.themes`. */
+export interface PluginHostThemeContribution {
+  readonly id: string;
+  readonly name: string;
+  readonly description?: string;
+  readonly appearance: "light" | "dark" | "both";
+  readonly light?: PluginHostThemeTokens;
+  readonly dark?: PluginHostThemeTokens;
+  readonly editorSyntax?: PluginHostThemeEditorSyntax;
+  readonly author?: string;
+  readonly status?: "stable" | "preview" | "deprecated";
+}
+
 /** Optional v0.1.0 extension point contributions declared by a plugin manifest. */
 export interface PluginHostContributes {
   /** Contributed custom LLM providers (`LlmProvider`). */
@@ -563,6 +681,8 @@ export interface PluginHostContributes {
   readonly workflowNodes?: readonly PluginHostWorkflowNodeContribution[];
   /** Contributed sandboxed motion/generator node definitions. */
   readonly motionNodes?: readonly PluginHostMotionNodeContribution[];
+  /** Contributed safe token-only desktop appearance themes. */
+  readonly themes?: readonly PluginHostThemeContribution[];
 }
 
 /**

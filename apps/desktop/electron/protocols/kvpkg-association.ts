@@ -166,6 +166,11 @@ export const CAPABILITY_LABELS: Readonly<
       description:
         "Can display its own custom panel or view inside the app window.",
     },
+    "ui:theme": {
+      label: "Add safe color themes",
+      description:
+        "Can contribute token-only desktop appearance themes to the workbench.",
+    },
     "process:spawn": {
       label: "Run a background program",
       description: "Can launch a local helper program bundled with the plugin.",
@@ -207,6 +212,11 @@ export const CAPABILITY_LABELS: Readonly<
       description:
         "\u53ef\u4ee5\u5728\u5e94\u7528\u7a97\u53e3\u4e2d\u5c55\u793a\u63d2\u4ef6\u81ea\u5df1\u7684\u81ea\u5b9a\u4e49\u9762\u677f\u6216\u89c6\u56fe\u3002",
     },
+    "ui:theme": {
+      label: "\u6dfb\u52a0\u5b89\u5168\u914d\u8272\u4e3b\u9898",
+      description:
+        "\u53ef\u4ee5\u5411\u5de5\u4f5c\u53f0\u63d0\u4f9b\u4ec5\u5305\u542b\u8bbe\u8ba1\u4ee4\u724c\u7684\u684c\u9762\u5916\u89c2\u4e3b\u9898\u3002",
+    },
     "process:spawn": {
       label: "\u8fd0\u884c\u540e\u53f0\u7a0b\u5e8f",
       description:
@@ -225,6 +235,7 @@ const CAPABILITY_RISK_LEVELS: Readonly<
   "network:outbound": "high",
   "pty:spawn": "high",
   "ui:panel": "low",
+  "ui:theme": "low",
   "process:spawn": "high",
 };
 

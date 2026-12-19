@@ -2204,3 +2204,33 @@ dialog.kveria-map-folders-dialog[open] {
   width: 100% !important;
   height: 100% !important;
 }
+
+/* Plugin-contributed token-only theme cards (source badge + appearance) */
+.kveria-plugin-theme-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+  font-size: 0.65rem;
+  line-height: 1.2;
+  color: var(--text-muted);
+}
+
+.kveria-plugin-theme-source {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kveria-plugin-theme-appearance {
+  flex-shrink: 0;
+  border-radius: var(--kveria-radius-pill);
+  border: 1px solid var(--border-subtle);
+  padding: 0.05rem 0.35rem;
+  color: var(--text-secondary);
+}
+
+.kveria-plugin-theme-option[aria-pressed="true"] .kveria-plugin-theme-meta {
+  color: inherit;
+}

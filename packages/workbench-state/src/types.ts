@@ -40,6 +40,7 @@ import type {
   GraphProjectResponse,
 } from "@kveria/vault-graph";
 import type { K5CitationSpan } from "@kveria/editor";
+import type { PluginThemeContribution } from "@kveria/plugin-sdk";
 import type {
   EbookDocument,
   EbookParseErrorCode,
@@ -1128,6 +1129,20 @@ export interface PluginInvokeMotionNodeResultUi {
   }>[];
 }
 
+/** UI mirror of a validated token-only plugin theme contribution. */
+export type PluginThemeContributionUi = PluginThemeContribution;
+
+/** Active validated token-only plugin theme entry returned by `getActivePluginContributions`. */
+export interface ActivePluginThemeEntryUi {
+  readonly pluginId: string;
+  readonly pluginName: string;
+  readonly pluginVersion: string;
+  readonly runtime: PluginRuntimeKind;
+  readonly theme: PluginThemeContribution;
+  readonly grantedCapabilities: readonly string[];
+  readonly allowedSourceRefIds?: readonly string[];
+}
+
 /** Aggregated active plugin contributions catalog exposed to the workbench. */
 /** Active Graph/Canvas defaults contributed by one plugin. */
 export interface ActivePluginGraphDefaultsEntryUi {
@@ -1151,6 +1166,8 @@ export interface ActivePluginContributionsUi {
   readonly canvasNodes?: readonly unknown[];
   /** Active plugin motion/generator node entries when provided by the host. */
   readonly motionNodes?: readonly ActivePluginMotionNodeEntryUi[];
+  /** Active validated token-only plugin theme entries when granted `ui:theme`. */
+  readonly themes?: readonly ActivePluginThemeEntryUi[];
 }
 
 /** Hint describing an installed but inactive or confined plugin viewer. */

@@ -4,7 +4,7 @@ import { IconCheck } from "./Icons.tsx";
 /** Props accepted by `ThemePicker`. */
 export interface ThemePickerProps {
   readonly locale: LocaleId;
-  readonly selectedTheme: ThemeMode;
+  readonly selectedTheme: ThemeMode | null;
   readonly labels: Readonly<Record<ThemeMode, string>>;
   readonly ariaLabel: string;
   readonly testIdPrefix?: string;

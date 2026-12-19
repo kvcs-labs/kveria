@@ -4,6 +4,7 @@ import { validatePluginGraphDefaults } from "@kveria/core";
 import { validatePluginCanvasNodesContribution } from "./canvas-nodes.ts";
 import { validatePluginWorkflowNodesContribution } from "./workflow-nodes.ts";
 import { validatePluginMotionNodesContribution } from "./motion-nodes.ts";
+import { validatePluginThemesContribution } from "./themes.ts";
 
 /** Supported plugin runtime roles within Kveria. */
 export type PluginKind =
@@ -161,6 +162,7 @@ export function resolvePluginContributes(
     ...(primary?.motionNodes ?? []),
     ...(legacy?.motionNodes ?? []),
   ];
+  const themes = [...(primary?.themes ?? []), ...(legacy?.themes ?? [])];
   const nodeStyleDefaults = {
     ...(legacy?.nodeStyleDefaults ?? {}),
     ...(primary?.nodeStyleDefaults ?? {}),
@@ -178,6 +180,7 @@ export function resolvePluginContributes(
     ...(canvasNodes.length > 0 ? { canvasNodes } : {}),
     ...(workflowNodes.length > 0 ? { workflowNodes } : {}),
     ...(motionNodes.length > 0 ? { motionNodes } : {}),
+    ...(themes.length > 0 ? { themes } : {}),
     ...(Object.keys(nodeStyleDefaults).length > 0 ? { nodeStyleDefaults } : {}),
     ...(Object.keys(layoutHints).length > 0 ? { layoutHints } : {}),
   };
@@ -777,6 +780,16 @@ function validateContributesSection(
       errors.push(error);
     }
   }
+  if (contributes.themes !== undefined) {
+    const themesReport = validatePluginThemesContribution(
+      contributes.themes,
+      fieldName,
+      declaredCapabilities,
+    );
+    for (const error of themesReport.errors) {
+      errors.push(error);
+    }
+  }
   if (contributes.nodeStyleDefaults !== undefined) {
     const rawDefaults: unknown = contributes.nodeStyleDefaults;
     if (
@@ -991,6 +1004,17 @@ export function validatePluginManifest(
           );
         }
         seenNodes.add(key);
+      }
+    }
+    if (merged.themes !== undefined) {
+      const seenThemes = new Set<string>();
+      for (const theme of merged.themes) {
+        if (seenThemes.has(theme.id)) {
+          errors.push(
+            `Duplicate themes id "${theme.id}" across contributes and extensions.`,
+          );
+        }
+        seenThemes.add(theme.id);
       }
     }
   }

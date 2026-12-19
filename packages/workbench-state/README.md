@@ -18,8 +18,9 @@ Portable Zustand workbench state for Kveria desktop UI and tests.
 ## Slices
 
 - `hydrate` — profile, vault, plugin, credential, and graph hydration from host.
-- `profile-workspace` — profile appearance, workspace layout, splits, floating
-  panels, scratchpad, and graph panel actions.
+- `profile-workspace` — profile appearance (including persisted plugin theme
+  selection `appearance.themeId` and built-in theme fallback clearing), workspace
+  layout, splits, floating panels, scratchpad, and graph panel actions.
 - `onboarding` — first-launch onboarding, keymap overrides, hardware acceleration.
 - `notes` — editor buffers, serialized note save queue, conflict recovery, attachments.
 - `canvas` — `.kvcanvas` document load/create/save, optimistic concurrency, conflict recovery, tab opening, watcher reconciliation, validated export save bridge (`exportCanvas`), saved Vault Graph views (snapshot/linked `.kvcanvas` persistence, linked live materialization/refresh, and no automatic writes for the live graph projection), explicit bounded Canvas selection context for Agent Chat chips/Ask Agent handoff, plus changed-node highlights and a bounded undo stack for approved Agent canvas changes. Agent writes pass explicit canvas context (`filePath`/selection IDs/summary) through the validated host bridge; selection context is never inferred from DOM or host globals.
@@ -37,3 +38,13 @@ Portable Zustand workbench state for Kveria desktop UI and tests.
 - `plugins` — plugin lifecycle, consent, enablement, bridge refresh.
 - `agent-sessions` — session selection, fork, rewind, compaction, history.
 - `agent-runtime` — context inspection, streaming events, prompts, approvals.
+
+## Plugin theme selection helpers
+
+`helpers/plugin-themes.ts` exposes `resolveActivePluginThemeState()` and
+`compileActivePluginTheme()` which resolve persisted `plugin:<pluginId>:<themeId>`
+selection ids against the active granted `activePluginContributions.themes`
+catalog, report missing/invalid fallback state, and compile validated tokens to
+the existing host CSS custom property map (with light/dark resolution for
+`appearance: "both"` and reduced-motion handling). No plugin code or raw CSS
+strings are evaluated in the renderer.

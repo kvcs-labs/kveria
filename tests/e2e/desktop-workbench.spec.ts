@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { EXAMPLE_THEME_CONTRIBUTION } from "../fixtures/plugin-theme-example.ts";
 
 interface RecordedBridgeState {
   readonly relocations: Array<{
@@ -6029,6 +6030,264 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
 
     await page.keyboard.press("Escape");
     await expect(reloadedDialog).not.toBeVisible();
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
+
+  test("KVR-0111 applies token-only plugin themes in Settings Appearance, persists across reload, and falls back with localized warning on disable/invalid", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installDeterministicKveriaBridge(page, { persistProfile: true });
+    await page.addInitScript((themeTemplate) => {
+      const host = window as unknown as {
+        kveria?: Record<string, unknown>;
+      };
+      const bridge = host.kveria;
+      if (bridge === undefined) {
+        return;
+      }
+      const readMode = (): "active" | "disabled" | "invalid" => {
+        const raw = localStorage.getItem("__kveriaE2eThemeMode");
+        return raw === "disabled" || raw === "invalid" ? raw : "active";
+      };
+      const buildPluginItem = () => {
+        const mode = readMode();
+        const enabled = mode !== "disabled";
+        return {
+          pluginId: "com.example.theme",
+          name: "Aurora Theme Plugin",
+          version: "1.0.0",
+          runtime: "js-utility",
+          license: "Apache-2.0",
+          bundleSha256: "d".repeat(64),
+          manifestSha256: "e".repeat(64),
+          trustLevel: "verified-local",
+          enabled,
+          status: enabled ? "active" : "disabled",
+          lifecycleState: enabled ? "active" : "disabled",
+          runtimeHealth: enabled ? "ready" : "unregistered",
+          requestedCapabilities: ["ui:theme"],
+          grantedCapabilities: enabled ? ["ui:theme"] : [],
+          consentSummary: [],
+          updatedAt: "2026-12-19T12:00:00.000Z",
+        };
+      };
+      const cloneTheme = (): Record<string, unknown> =>
+        JSON.parse(JSON.stringify(themeTemplate)) as Record<string, unknown>;
+      const buildCatalog = () => {
+        const mode = readMode();
+        const theme = cloneTheme();
+        if (mode === "invalid") {
+          const light = theme.light as Record<string, unknown>;
+          const surfaces = light.surfaces as Record<string, unknown>;
+          const text = light.text as Record<string, unknown>;
+          text.primary = surfaces.window;
+        }
+        return {
+          catalog: {
+            llmProviders: [],
+            fileViewers: [],
+            ingestors: [],
+            tools: [],
+            graphDefaults: [],
+            canvasNodes: [],
+            workflowNodes: [],
+            motionNodes: [],
+            themes:
+              mode === "disabled"
+                ? []
+                : [
+                    {
+                      pluginId: "com.example.theme",
+                      pluginName: "Aurora Theme Plugin",
+                      pluginVersion: "1.0.0",
+                      runtime: "js-utility",
+                      theme,
+                      grantedCapabilities: ["ui:theme"],
+                    },
+                  ],
+          },
+          viewerHints: [],
+        };
+      };
+      bridge.listPlugins = () =>
+        Promise.resolve({
+          profileId: "default",
+          globalPluginsEnabled: true,
+          airGapped: false,
+          plugins: [buildPluginItem()],
+        });
+      bridge.getActivePluginContributions = () =>
+        Promise.resolve(buildCatalog());
+      bridge.enablePlugin = () => {
+        localStorage.setItem("__kveriaE2eThemeMode", "active");
+        return Promise.resolve({
+          pluginId: "com.example.theme",
+          status: "active",
+          plugin: buildPluginItem(),
+        });
+      };
+      bridge.disablePlugin = () => {
+        localStorage.setItem("__kveriaE2eThemeMode", "disabled");
+        return Promise.resolve({
+          pluginId: "com.example.theme",
+          status: "disabled",
+          runtimeHealth: "unregistered",
+          plugin: buildPluginItem(),
+        });
+      };
+    }, EXAMPLE_THEME_CONTRIBUTION);
+    await completeOnboardingToQuickstart(page);
+
+    await page.getByRole("button", { name: "Settings & Plugins" }).click();
+    const dialog = page.getByTestId("kveria-settings-dialog");
+    await expect(dialog).toBeVisible();
+    await dialog.getByTestId("kveria-settings-nav-appearance").click();
+
+    // Plugin themes section lists active granted theme with source badge + swatches.
+    const pluginSection = dialog.getByTestId("kveria-plugin-themes-section");
+    await expect(pluginSection).toBeVisible();
+    await expect(pluginSection).toContainText("Plugin Themes");
+    const auroraOption = pluginSection.locator(
+      '[data-plugin-theme-id="aurora"]',
+    );
+    await expect(auroraOption).toBeVisible();
+    await expect(auroraOption).toContainText("Aurora Paper");
+    await expect(auroraOption).toContainText("From Aurora Theme Plugin");
+    await expect(auroraOption).toContainText("Light & Dark");
+    await expect(auroraOption).toHaveAttribute("aria-pressed", "false");
+    await auroraOption.click();
+    await expect(auroraOption).toHaveAttribute("aria-pressed", "true");
+    await expect(
+      dialog.getByTestId("kveria-theme-option-light"),
+    ).toHaveAttribute("aria-pressed", "false");
+
+    // Tokens compile to existing host CSS variables and apply live.
+    await expect(page.locator("html")).toHaveAttribute(
+      "data-plugin-theme",
+      "plugin:com.example.theme:aurora",
+    );
+    const applied = await page.evaluate(() => {
+      const root = document.documentElement;
+      return {
+        surface: root.style.getPropertyValue("--md-surface").trim(),
+        accent: root.style.getPropertyValue("--accent-primary").trim(),
+        bodyBg: getComputedStyle(document.body).backgroundColor,
+        datasetTheme: root.dataset.theme,
+      };
+    });
+    expect(applied.surface).toBe("#f7f8fb");
+    expect(applied.accent).toBe("#1d4ed8");
+    expect(applied.datasetTheme).toBe("light");
+    expect(applied.bodyBg).toBe("rgb(247, 248, 251)");
+    const persistedProfile = await page.evaluate(() => {
+      const raw = localStorage.getItem("__kveriaE2eProfile");
+      return raw === null ? null : (JSON.parse(raw) as Record<string, unknown>);
+    });
+    expect(
+      (persistedProfile?.appearance as Record<string, unknown> | undefined)
+        ?.themeId,
+    ).toBe("plugin:com.example.theme:aurora");
+
+    // zh-CN localized labels for plugin theme list/source/appearance.
+    await dialog.getByLabel("Interface Language").selectOption("zh-CN");
+    await expect(pluginSection).toContainText("插件主题");
+    await expect(auroraOption).toContainText("来自 Aurora Theme Plugin");
+    await expect(auroraOption).toContainText("浅色与深色");
+    await page.keyboard.press("Escape");
+    await expect(dialog).not.toBeVisible();
+
+    // Reload restores persisted plugin theme selection + active tokens.
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute(
+      "data-plugin-theme",
+      "plugin:com.example.theme:aurora",
+    );
+    const reloadedVars = await page.evaluate(() => ({
+      surface: document.documentElement.style
+        .getPropertyValue("--md-surface")
+        .trim(),
+      accent: document.documentElement.style
+        .getPropertyValue("--accent-primary")
+        .trim(),
+    }));
+    expect(reloadedVars).toEqual({ surface: "#f7f8fb", accent: "#1d4ed8" });
+
+    // prefers-reduced-motion disables the plugin theme motion duration scale.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute(
+      "data-plugin-theme",
+      "plugin:com.example.theme:aurora",
+    );
+    const reducedScale = await page.evaluate(() =>
+      document.documentElement.style
+        .getPropertyValue("--kveria-motion-scale")
+        .trim(),
+    );
+    expect(reducedScale).toBe("0");
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute(
+      "data-plugin-theme",
+      "plugin:com.example.theme:aurora",
+    );
+
+    // Disabling the plugin removes theme contributions immediately and falls back with warning.
+    await page.getByTestId("kveria-ribbon-settings").click();
+    const reloadedDialog = page.getByTestId("kveria-settings-dialog");
+    await expect(reloadedDialog).toBeVisible();
+    await reloadedDialog.getByTestId("kveria-settings-nav-plugins").click();
+    const toggle = reloadedDialog.getByRole("switch", {
+      name: /Aurora Theme Plugin/,
+    });
+    await expect(toggle).toHaveAttribute("aria-checked", "true");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-checked", "false");
+    await expect(page.locator("html")).not.toHaveAttribute(
+      "data-plugin-theme",
+      /.*/,
+    );
+    await expect(page.getByTestId("kveria-plugin-theme-warning")).toContainText(
+      "所选插件主题不可用，已改用内置主题。",
+    );
+    const fallbackVars = await page.evaluate(() => ({
+      surface: document.documentElement.style
+        .getPropertyValue("--md-surface")
+        .trim(),
+      theme: document.documentElement.dataset.theme,
+    }));
+    expect(fallbackVars.surface).toBe("");
+    expect(fallbackVars.theme).toBe("light");
+
+    // Re-enable restores the theme; invalid descriptor falls back with warning.
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-checked", "true");
+    await expect(page.locator("html")).toHaveAttribute(
+      "data-plugin-theme",
+      "plugin:com.example.theme:aurora",
+    );
+    await page.evaluate(() => {
+      localStorage.setItem("__kveriaE2eThemeMode", "invalid");
+    });
+    await page.reload();
+    await expect(page.getByTestId("kveria-plugin-theme-warning")).toContainText(
+      "所选插件主题不可用，已改用内置主题。",
+    );
+    await expect(page.locator("html")).not.toHaveAttribute(
+      "data-plugin-theme",
+      /.*/,
+    );
+    const invalidVars = await page.evaluate(() => ({
+      surface: document.documentElement.style
+        .getPropertyValue("--md-surface")
+        .trim(),
+      theme: document.documentElement.dataset.theme,
+    }));
+    expect(invalidVars.surface).toBe("");
+    expect(invalidVars.theme).toBe("light");
+
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });

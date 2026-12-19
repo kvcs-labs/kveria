@@ -1124,6 +1124,7 @@ export class PluginLifecycleManager {
       [];
     const motionNodes: ActivePluginContributionsCatalog["motionNodes"][number][] =
       [];
+    const themes: ActivePluginContributionsCatalog["themes"][number][] = [];
 
     const sortedIds = [...this.activeContributions.keys()].sort();
     for (const pluginId of sortedIds) {
@@ -1220,6 +1221,24 @@ export class PluginLifecycleManager {
           ...(allowedSourceRefIds !== undefined ? { allowedSourceRefIds } : {}),
         });
       }
+      const themeGranted =
+        entry.manifestCapabilities.includes("ui:theme") &&
+        entry.effectivePolicy.grants["ui:theme"] === "allow";
+      if (themeGranted) {
+        for (const theme of entry.contributes.themes ?? []) {
+          themes.push({
+            pluginId: entry.pluginId,
+            pluginName: entry.pluginName,
+            pluginVersion: entry.pluginVersion,
+            runtime: entry.runtime,
+            theme,
+            grantedCapabilities,
+            ...(allowedSourceRefIds !== undefined
+              ? { allowedSourceRefIds }
+              : {}),
+          });
+        }
+      }
       if (
         entry.contributes.nodeStyleDefaults !== undefined ||
         entry.contributes.layoutHints !== undefined
@@ -1247,6 +1266,7 @@ export class PluginLifecycleManager {
       canvasNodes,
       workflowNodes,
       motionNodes,
+      themes,
     };
   }
 

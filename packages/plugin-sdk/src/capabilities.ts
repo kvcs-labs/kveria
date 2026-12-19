@@ -7,6 +7,7 @@ export type CapabilityName =
   | "network:outbound"
   | "pty:spawn"
   | "ui:panel"
+  | "ui:theme"
   | "process:spawn";
 
 /** Ordered list of all canonical capability names recognized by `@kveria/plugin-sdk`. */
@@ -18,6 +19,7 @@ export const ALL_CAPABILITY_NAMES: readonly CapabilityName[] = [
   "network:outbound",
   "pty:spawn",
   "ui:panel",
+  "ui:theme",
   "process:spawn",
 ];
 
@@ -31,7 +33,8 @@ export const PluginCapabilityFlags = {
   NETWORK_OUTBOUND: 1 << 4,
   PTY_SPAWN: 1 << 5,
   UI_PANEL: 1 << 6,
-  PROCESS_SPAWN: 1 << 7,
+  UI_THEME: 1 << 7,
+  PROCESS_SPAWN: 1 << 8,
 } as const;
 
 const CAPABILITY_FLAG_MAP: Readonly<Record<CapabilityName, number>> = {
@@ -42,6 +45,7 @@ const CAPABILITY_FLAG_MAP: Readonly<Record<CapabilityName, number>> = {
   "network:outbound": PluginCapabilityFlags.NETWORK_OUTBOUND,
   "pty:spawn": PluginCapabilityFlags.PTY_SPAWN,
   "ui:panel": PluginCapabilityFlags.UI_PANEL,
+  "ui:theme": PluginCapabilityFlags.UI_THEME,
   "process:spawn": PluginCapabilityFlags.PROCESS_SPAWN,
 };
 

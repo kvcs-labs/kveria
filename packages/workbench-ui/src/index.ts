@@ -49,6 +49,11 @@ export {
 } from "./FileTypeIcon.tsx";
 export { ThemePicker, type ThemePickerProps } from "./ThemePicker.tsx";
 export {
+  PluginThemePicker,
+  type PluginThemePickerLabels,
+  type PluginThemePickerProps,
+} from "./PluginThemePicker.tsx";
+export {
   EvidenceCardListItem,
   EvidenceInspector,
   type EvidenceCardListItemProps,

@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import type { StoreApi } from "zustand/vanilla";
+import { compileActivePluginTheme } from "@kveria/workbench-state";
 import { parseFloatingWindowQuery } from "./layout/index.ts";
 import { OnboardingWizard } from "./onboarding.tsx";
 import {
@@ -78,11 +79,42 @@ export function KveriaApp({
     if (!state.hydrated) {
       return;
     }
+    const mediaQuery =
+      typeof window !== "undefined" && typeof window.matchMedia === "function"
+        ? (query: string) => window.matchMedia(query)
+        : undefined;
+    const prefersDark =
+      mediaQuery?.("(prefers-color-scheme: dark)").matches === true;
+    const prefersReducedMotion =
+      mediaQuery?.("(prefers-reduced-motion: reduce)").matches === true;
+    const compiledPluginTheme = compileActivePluginTheme(
+      state.appearance.themeId,
+      state.activePluginContributions.themes,
+      state.theme,
+      {
+        reducedMotion:
+          state.appearance.motionSpeed === "reduced" || prefersReducedMotion,
+        prefersDark,
+      },
+    );
     applyProfileAppearanceToDocument({
       theme: state.theme,
       appearance: state.appearance,
+      pluginTheme:
+        compiledPluginTheme !== undefined
+          ? {
+              selectionId: compiledPluginTheme.selectionId,
+              mode: compiledPluginTheme.mode,
+              variables: compiledPluginTheme.variables,
+            }
+          : null,
     });
-  }, [state.hydrated, state.theme, state.appearance]);
+  }, [
+    state.hydrated,
+    state.theme,
+    state.appearance,
+    state.activePluginContributions.themes,
+  ]);
 
   if (floatingParams !== null) {
     return <FloatingWindowShell state={state} params={floatingParams} />;

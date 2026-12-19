@@ -815,6 +815,7 @@ describe("Plugin motion node lifecycle catalog and runtime bridge", () => {
               grantedCapabilities: [],
             },
           ],
+          themes: [],
         }),
         invokePluginMotionNode: () =>
           Promise.reject(

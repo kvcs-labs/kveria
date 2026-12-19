@@ -4,6 +4,7 @@ import type { ProviderMessage } from "./provider.ts";
 import type { PluginCanvasNodeContribution } from "./canvas-nodes.ts";
 import type { PluginWorkflowNodeContribution } from "./workflow-nodes.ts";
 import type { PluginMotionNodeContribution } from "./motion-nodes.ts";
+import type { PluginThemeContribution } from "./themes.ts";
 import type {
   PluginGraphLayoutHint,
   PluginGraphNodeStyleDefault,
@@ -16,6 +17,7 @@ export type {
 export type { PluginCanvasNodeContribution } from "./canvas-nodes.ts";
 export type { PluginWorkflowNodeContribution } from "./workflow-nodes.ts";
 export type { PluginMotionNodeContribution } from "./motion-nodes.ts";
+export type { PluginThemeContribution } from "./themes.ts";
 
 /** Panel presentation mode advertised by a custom file-viewer plugin. */
 export type PluginFileViewerPanelKind = "file-viewer" | "custom-panel";
@@ -139,6 +141,8 @@ export interface PluginContributes {
   readonly workflowNodes?: readonly PluginWorkflowNodeContribution[];
   /** Contributed sandboxed motion/generator node definitions (`MotionNodeContribution`). */
   readonly motionNodes?: readonly PluginMotionNodeContribution[];
+  /** Contributed safe token-only desktop appearance themes (`ThemeContribution`). */
+  readonly themes?: readonly PluginThemeContribution[];
 }
 
 /** Serializable tool descriptor forwarded to plugin LLM providers. */

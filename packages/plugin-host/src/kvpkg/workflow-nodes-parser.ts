@@ -127,6 +127,7 @@ const VALID_CAPABILITIES: ReadonlySet<string> = new Set([
   "network:outbound",
   "pty:spawn",
   "ui:panel",
+  "ui:theme",
   "process:spawn",
 ]);
 

@@ -11,4 +11,5 @@ export * from "./helpers/provider-helpers.ts";
 export * from "./helpers/l1-extraction-helpers.ts";
 export * from "./helpers/file-kind.ts";
 export * from "./helpers/drop-import-messages.ts";
+export * from "./helpers/plugin-themes.ts";
 export * from "./helpers/reader-pdf.ts";
