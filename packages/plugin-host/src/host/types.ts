@@ -130,6 +130,16 @@ export interface PluginHostLlmProviderContribution {
   readonly method?: string;
 }
 
+/** Bounded Canvas projection RPC descriptor declared by a `canvas-projection` viewer. */
+export interface PluginHostCanvasProjectionDescriptor {
+  /** Runtime RPC method override (defaults to `"canvas.project"`). */
+  readonly method?: string;
+  /** Per-call timeout in milliseconds (default 10000, max 30000). */
+  readonly timeoutMs?: number;
+  /** Maximum projection response payload bytes (max 16 MiB). */
+  readonly maxPayloadBytes?: number;
+}
+
 /** Custom file-viewer or workbench panel contribution declared in a plugin manifest. */
 export interface PluginHostFileViewerContribution {
   /** Stable viewer identifier unique within the plugin manifest. */
@@ -140,12 +150,14 @@ export interface PluginHostFileViewerContribution {
   readonly extensions: readonly string[];
   /** Optional MIME media types handled. */
   readonly mediaTypes?: readonly string[];
-  /** Workbench presentation mode (`"file-viewer"` or `"custom-panel"`). */
-  readonly panelKind: "file-viewer" | "custom-panel";
+  /** Workbench presentation mode (`"file-viewer"`, `"custom-panel"`, or `"canvas-projection"`). */
+  readonly panelKind: "file-viewer" | "custom-panel" | "canvas-projection";
   /** Whether the viewer renders read-only previews. */
   readonly readOnly?: boolean;
   /** Optional runtime RPC method override (defaults to `"viewer.render"`). */
   readonly method?: string;
+  /** Optional bounded projection RPC descriptor for `"canvas-projection"` viewers. */
+  readonly projection?: PluginHostCanvasProjectionDescriptor;
 }
 
 /** Document format ingestor contribution declared in a plugin manifest. */

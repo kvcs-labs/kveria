@@ -85,6 +85,7 @@ export interface CanvasFlowActorRuntime {
 export interface CanvasFlowNodeData extends Record<string, unknown> {
   readonly node: CanvasNode;
   readonly readOnly: boolean;
+  readonly runtimeControlsReadOnly?: boolean;
   readonly labels: CanvasNodeLabels;
   readonly locale: LocaleId;
   readonly definition: CanvasNodeDefinition | null;
@@ -964,7 +965,7 @@ function CanvasFlowNodeCard({
       <ActorControls
         node={node}
         labels={labels}
-        readOnly={data.readOnly}
+        readOnly={data.runtimeControlsReadOnly === true}
         {...(data.actorRuntime !== undefined
           ? { actorRuntime: data.actorRuntime }
           : {})}

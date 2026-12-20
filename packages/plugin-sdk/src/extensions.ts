@@ -20,7 +20,8 @@ export type { PluginMotionNodeContribution } from "./motion-nodes.ts";
 export type { PluginThemeContribution } from "./themes.ts";
 
 /** Panel presentation mode advertised by a custom file-viewer plugin. */
-export type PluginFileViewerPanelKind = "file-viewer" | "custom-panel";
+export type PluginFileViewerPanelKind =
+  "file-viewer" | "custom-panel" | "canvas-projection";
 
 /** Deployment tier advertised by a plugin-contributed LLM provider. */
 export type PluginLlmProviderDeploymentKind = "local" | "intranet" | "cloud";
@@ -61,6 +62,32 @@ export interface PluginLlmProviderContribution {
   readonly method?: string;
 }
 
+/** Default RPC method used by `panelKind: "canvas-projection"` viewers. */
+export const PLUGIN_CANVAS_PROJECTION_DEFAULT_METHOD = "canvas.project";
+
+/** Default timeout in milliseconds for plugin Canvas projection RPC calls. */
+export const PLUGIN_CANVAS_PROJECTION_DEFAULT_TIMEOUT_MS = 10_000;
+
+/** Hard maximum timeout in milliseconds for plugin Canvas projection RPC calls. */
+export const PLUGIN_CANVAS_PROJECTION_MAX_TIMEOUT_MS = 30_000;
+
+/** Default maximum projection response payload size in bytes. */
+export const PLUGIN_CANVAS_PROJECTION_DEFAULT_MAX_PAYLOAD_BYTES =
+  8 * 1024 * 1024;
+
+/** Hard maximum projection response payload size in bytes. */
+export const PLUGIN_CANVAS_PROJECTION_MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
+
+/** Bounded Canvas projection RPC descriptor for a `canvas-projection` viewer. */
+export interface PluginCanvasProjectionDescriptor {
+  /** Runtime RPC method override (defaults to `"canvas.project"`). */
+  readonly method?: string;
+  /** Per-call timeout in milliseconds (default 10000, max 30000). */
+  readonly timeoutMs?: number;
+  /** Maximum projection response JSON payload bytes (max 16 MiB). */
+  readonly maxPayloadBytes?: number;
+}
+
 /** Custom file-viewer or panel contribution declared in `PluginManifest.contributes.fileViewers`. */
 export interface PluginFileViewerContribution {
   /** Stable viewer identifier unique within the plugin manifest. */
@@ -71,12 +98,14 @@ export interface PluginFileViewerContribution {
   readonly extensions: readonly string[];
   /** Optional MIME media types handled by this viewer. */
   readonly mediaTypes?: readonly string[];
-  /** Workbench presentation mode (`"file-viewer"` or `"custom-panel"`). */
+  /** Workbench presentation mode (`"file-viewer"`, `"custom-panel"`, or `"canvas-projection"`). */
   readonly panelKind: PluginFileViewerPanelKind;
   /** Whether the viewer renders strictly read-only previews (defaults to `true`). */
   readonly readOnly?: boolean;
   /** Optional runtime RPC method override (defaults to `"viewer.render"`). */
   readonly method?: string;
+  /** Optional bounded projection RPC descriptor for `"canvas-projection"` viewers. */
+  readonly projection?: PluginCanvasProjectionDescriptor;
 }
 
 /** Document format ingestor contribution declared in `PluginManifest.contributes.ingestors`. */

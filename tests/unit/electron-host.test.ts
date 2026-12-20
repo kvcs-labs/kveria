@@ -726,6 +726,7 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       "pauseWorkflowRun",
       "popoutPanel",
       "projectGraph",
+      "projectPluginCanvas",
       "queryQcce",
       "readAnnotations",
       "readCanvas",

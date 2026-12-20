@@ -94,6 +94,12 @@ import {
   type CanvasPluginMotionNodeDescriptor,
 } from "./core.ts";
 import { decodeCanvasSavedGraphViewMetadata } from "./graph-view.ts";
+import {
+  decodeCanvasLinkedViewMetadata,
+  evaluateCanvasLinkedViewStatus,
+  type CanvasLinkedViewDiagnosticCode,
+} from "./linked-view.ts";
+import type { CanvasLinkedViewHost } from "./linked-view-host.ts";
 import { CANVAS_FLOW_EDGE_TYPES, type CanvasFlowEdgeData } from "./edges.tsx";
 import {
   getCanvasTranslations,
@@ -237,6 +243,13 @@ export interface CanvasPanelProps {
   ) => void;
   /** Refreshes a linked saved graph view live from the active Vault Graph. */
   readonly onRefreshSavedGraphView?: () => void | Promise<void>;
+  /** Optional host callbacks/facts for generic plugin-driven linked Canvas projections. */
+  readonly linkedView?: CanvasLinkedViewHost;
+  /**
+   * Keeps runtime actor controls/behaviors interactive while document edits
+   * remain disabled under `readOnly` (used by read-only plugin projections).
+   */
+  readonly allowRuntimeControlsInReadOnly?: boolean;
   /** Optional typed node registry; defaults to bundled definitions. */
   readonly nodeRegistry?: CanvasNodeRegistry;
   /** Host-mediated sandbox renderer resolver and callbacks. */
@@ -511,6 +524,26 @@ function readGraphViewStatusMarker(value: unknown): "missing" | "stale" | null {
   return status === "missing" || status === "stale" ? status : null;
 }
 
+function linkedViewDiagnosticMessage(
+  code: CanvasLinkedViewDiagnosticCode,
+  t: CanvasTranslationCatalog,
+): string {
+  switch (code) {
+    case "SOURCE_TAMPERED":
+      return t.canvasLinkedViewDiagnosticSourceTampered;
+    case "MISSING_SOURCE":
+      return t.canvasLinkedViewDiagnosticMissingSource;
+    case "PLUGIN_UNAVAILABLE":
+      return t.canvasLinkedViewDiagnosticPluginUnavailable;
+    case "PROJECTION_UNAVAILABLE":
+      return t.canvasLinkedViewDiagnosticProjectionUnavailable;
+    case "OK":
+      return "";
+    default:
+      return "";
+  }
+}
+
 function collectSavedGraphViewStatusCounts(document: CanvasDocument): {
   readonly missing: number;
   readonly stale: number;
@@ -587,6 +620,7 @@ interface FlowNodeBuildContext {
   readonly highlightedIds: ReadonlySet<string>;
   readonly generatorErrorCounts: ReadonlyMap<string, number>;
   readonly actorRuntime?: CanvasFlowActorRuntime;
+  readonly allowRuntimeControlsInReadOnly?: boolean;
 }
 
 function buildFlowNodes(
@@ -609,6 +643,10 @@ function buildFlowNodes(
     const hidden = layer?.visible === false || motionFrame?.hidden === true;
     const effectivelyReadOnly =
       readOnly || layer?.locked === true || generatedLive;
+    const runtimeControlsReadOnly =
+      (readOnly && context.allowRuntimeControlsInReadOnly !== true) ||
+      layer?.locked === true ||
+      generatedLive;
     const resolution = context.registry.resolveNode(node);
     const rendererTier = resolution.definition?.renderer.tier;
     const simplified =
@@ -617,6 +655,7 @@ function buildFlowNodes(
     const data: CanvasFlowNodeData = {
       node,
       readOnly: effectivelyReadOnly,
+      runtimeControlsReadOnly,
       labels,
       locale: context.locale,
       definition: resolution.definition,
@@ -775,6 +814,8 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     onDismissConflict,
     onOpenResource,
     onRefreshSavedGraphView,
+    linkedView,
+    allowRuntimeControlsInReadOnly = false,
     nodeRegistry,
     sandboxHost,
     motionHost,
@@ -2191,7 +2232,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
 
   const handleDispatchActorAction = useCallback(
     (sourceNodeId: string, control: CanvasActorControl): void => {
-      if (readOnly) {
+      if (readOnly && !allowRuntimeControlsInReadOnly) {
         return;
       }
       const world = actorWorldRef.current;
@@ -2232,7 +2273,13 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
         );
       }
     },
-    [announce, processActorEffects, readOnly, t],
+    [
+      announce,
+      processActorEffects,
+      readOnly,
+      allowRuntimeControlsInReadOnly,
+      t,
+    ],
   );
 
   const resolvedSandboxHost = useMemo<
@@ -2244,7 +2291,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     return {
       ...sandboxHost,
       dispatchAction: ({ node, action }) => {
-        if (readOnly) {
+        if (readOnly && !allowRuntimeControlsInReadOnly) {
           return { ok: false, error: "Canvas is read-only." };
         }
         const world = actorWorldRef.current;
@@ -2289,7 +2336,12 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
         }
       },
     };
-  }, [sandboxHost, readOnly, processActorEffects]);
+  }, [
+    sandboxHost,
+    readOnly,
+    allowRuntimeControlsInReadOnly,
+    processActorEffects,
+  ]);
 
   const actorRuntimeKey = useMemo(
     () =>
@@ -2485,6 +2537,23 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     () => collectSavedGraphViewStatusCounts(document),
     [document],
   );
+  const savedLinkedView = useMemo(
+    () => decodeCanvasLinkedViewMetadata(document),
+    [document],
+  );
+  const savedLinkedViewStatus = useMemo(() => {
+    if (savedLinkedView.status !== "valid") {
+      return null;
+    }
+    return evaluateCanvasLinkedViewStatus(
+      savedLinkedView.metadata,
+      linkedView?.facts ?? {
+        sourceExists: true,
+        pluginActive: true,
+        projectionAvailable: true,
+      },
+    );
+  }, [savedLinkedView, linkedView?.facts]);
   const sandboxIframeIds = useMemo(() => {
     const ids = new Set<string>();
     let count = 0;
@@ -2747,6 +2816,9 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     generatorErrorCounts,
     ...(actorRuntimeView !== undefined
       ? { actorRuntime: actorRuntimeView }
+      : {}),
+    ...(allowRuntimeControlsInReadOnly
+      ? { allowRuntimeControlsInReadOnly: true }
       : {}),
   });
 
@@ -5230,6 +5302,174 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
           }}
         >
           {t.canvasSavedGraphViewUnsupported}
+        </div>
+      )}
+      {savedLinkedView.status === "valid" && (
+        <div
+          data-testid="kveria-canvas-linked-view-banner"
+          data-linked-view-mode={savedLinkedView.metadata.mode}
+          role="status"
+          className="flex flex-wrap items-center gap-2 border-b px-3 py-1.5 text-[11px]"
+          style={{
+            backgroundColor: "var(--surface-elevated)",
+            borderColor: "var(--border-subtle)",
+            color: "var(--text-primary)",
+          }}
+        >
+          <span
+            data-testid="kveria-canvas-linked-view-badge"
+            className="rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide"
+            style={{
+              borderColor: "var(--accent-primary)",
+              color: "var(--accent-primary)",
+            }}
+          >
+            {t.canvasLinkedViewBadge}
+          </span>
+          <span
+            data-testid="kveria-canvas-linked-view-mode"
+            className="rounded-full border px-2 py-0.5 text-[10px] font-semibold"
+            style={{
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-primary)",
+            }}
+          >
+            {savedLinkedView.metadata.mode === "linked"
+              ? t.canvasLinkedViewModeLinked
+              : t.canvasLinkedViewModeSnapshot}
+          </span>
+          <span
+            data-testid="kveria-canvas-linked-view-source"
+            className="max-w-full truncate font-mono text-[10px]"
+            title={`${savedLinkedView.metadata.binding.sourceRefId}/${savedLinkedView.metadata.binding.relativePath}`}
+            style={{ color: "var(--text-muted)" }}
+          >
+            {t.canvasLinkedViewSourceLabel}:{" "}
+            {savedLinkedView.metadata.binding.sourceRefId}/
+            {savedLinkedView.metadata.binding.relativePath}
+          </span>
+          <span
+            data-testid="kveria-canvas-linked-view-plugin"
+            className="max-w-full truncate font-mono text-[10px]"
+            title={`${savedLinkedView.metadata.binding.pluginId}/${savedLinkedView.metadata.binding.viewerId}`}
+            style={{ color: "var(--text-muted)" }}
+          >
+            {t.canvasLinkedViewPluginLabel}:{" "}
+            {savedLinkedView.metadata.binding.pluginId}/
+            {savedLinkedView.metadata.binding.viewerId}
+            {savedLinkedView.metadata.binding.pluginVersion !== undefined
+              ? `@${savedLinkedView.metadata.binding.pluginVersion}`
+              : ""}
+          </span>
+          <span
+            data-testid="kveria-canvas-linked-view-description"
+            style={{ color: "var(--text-muted)" }}
+          >
+            {savedLinkedView.metadata.mode === "linked"
+              ? t.canvasLinkedViewLinkedDescription
+              : t.canvasLinkedViewSnapshotDescription}
+          </span>
+          <div className="ml-auto flex flex-wrap items-center gap-1.5">
+            {savedLinkedView.metadata.mode === "linked" &&
+              linkedView?.onRefresh !== undefined && (
+                <button
+                  type="button"
+                  data-testid="kveria-canvas-linked-view-refresh"
+                  disabled={linkedView.refreshing === true}
+                  onClick={() => {
+                    if (linkedView.refreshing !== true) {
+                      void linkedView.onRefresh?.(savedLinkedView.metadata);
+                    }
+                  }}
+                  className="kveria-btn px-2 py-0.5 text-[11px] font-medium"
+                >
+                  {linkedView.refreshing === true
+                    ? t.canvasLinkedViewRefreshing
+                    : t.canvasLinkedViewRefresh}
+                </button>
+              )}
+            {linkedView?.onSaveSnapshot !== undefined && (
+              <button
+                type="button"
+                data-testid="kveria-canvas-linked-view-save-snapshot"
+                disabled={linkedView.refreshing === true}
+                onClick={() => {
+                  if (linkedView.refreshing !== true) {
+                    void linkedView.onSaveSnapshot?.(
+                      document,
+                      savedLinkedView.metadata,
+                    );
+                  }
+                }}
+                className="kveria-btn px-2 py-0.5 text-[11px] font-medium"
+              >
+                {t.canvasLinkedViewSaveSnapshot}
+              </button>
+            )}
+            {linkedView?.onSaveLinkedView !== undefined && (
+              <button
+                type="button"
+                data-testid="kveria-canvas-linked-view-save-linked"
+                disabled={linkedView.refreshing === true}
+                onClick={() => {
+                  if (linkedView.refreshing !== true) {
+                    void linkedView.onSaveLinkedView?.(
+                      document,
+                      savedLinkedView.metadata,
+                    );
+                  }
+                }}
+                className="kveria-btn px-2 py-0.5 text-[11px] font-medium"
+              >
+                {t.canvasLinkedViewSaveLinkedView}
+              </button>
+            )}
+          </div>
+          {savedLinkedViewStatus !== null &&
+            savedLinkedViewStatus.diagnostics.length > 0 && (
+              <div
+                role="alert"
+                data-testid="kveria-canvas-linked-view-diagnostics"
+                aria-label={t.canvasLinkedViewDiagnosticsLabel}
+                className="basis-full space-y-0.5 text-[11px] font-medium"
+                style={{ color: "var(--status-warning)" }}
+              >
+                {savedLinkedViewStatus.diagnostics.map((diagnostic) => (
+                  <div
+                    key={diagnostic.code}
+                    data-diagnostic-code={diagnostic.code}
+                  >
+                    {linkedViewDiagnosticMessage(diagnostic.code, t)}
+                  </div>
+                ))}
+              </div>
+            )}
+          {linkedView?.errorMessage !== undefined &&
+            linkedView.errorMessage !== null &&
+            linkedView.errorMessage.length > 0 && (
+              <div
+                role="alert"
+                data-testid="kveria-canvas-linked-view-error"
+                className="basis-full text-[11px] font-medium"
+                style={{ color: "var(--status-danger)" }}
+              >
+                {linkedView.errorMessage}
+              </div>
+            )}
+        </div>
+      )}
+      {savedLinkedView.status === "unsupported" && (
+        <div
+          data-testid="kveria-canvas-linked-view-unsupported"
+          role="alert"
+          className="border-b px-3 py-1.5 text-[11px]"
+          style={{
+            backgroundColor: "var(--surface-elevated)",
+            borderColor: "var(--border-subtle)",
+            color: "var(--status-warning)",
+          }}
+        >
+          {t.canvasLinkedViewUnsupported}
         </div>
       )}
       {readOnly && (

@@ -108,7 +108,11 @@ const FORBIDDEN_OBJECT_KEYS: ReadonlySet<string> = new Set([
 const VALID_PANEL_KINDS: ReadonlySet<string> = new Set([
   "file-viewer",
   "custom-panel",
+  "canvas-projection",
 ]);
+const PROJECTION_METHOD_RE = /^[A-Za-z][A-Za-z0-9._:-]{0,63}$/;
+const CANVAS_PROJECTION_MAX_TIMEOUT_MS = 30_000;
+const CANVAS_PROJECTION_MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
 const VALID_PROVIDER_DEPLOY_KINDS: ReadonlySet<string> = new Set([
   "local",
   "intranet",
@@ -607,6 +611,69 @@ function validateContributesSection(
           `${fieldName}.fileViewers["${safeIdLabel}"].extensions`,
           errors,
         );
+        if (viewer.projection !== undefined) {
+          if (
+            typeof viewer.projection !== "object" ||
+            viewer.projection === null ||
+            Array.isArray(viewer.projection)
+          ) {
+            errors.push(
+              `${fieldName}.fileViewers["${safeIdLabel}"].projection must be a plain object.`,
+            );
+          } else {
+            const projection = viewer.projection as Record<string, unknown>;
+            const projectionPath = `${fieldName}.fileViewers["${safeIdLabel}"].projection`;
+            if (
+              projection.method !== undefined &&
+              (typeof projection.method !== "string" ||
+                !PROJECTION_METHOD_RE.test(projection.method))
+            ) {
+              errors.push(
+                `${projectionPath}.method must be a safe RPC method token.`,
+              );
+            }
+            if (
+              projection.timeoutMs !== undefined &&
+              (typeof projection.timeoutMs !== "number" ||
+                !Number.isInteger(projection.timeoutMs) ||
+                projection.timeoutMs < 100 ||
+                projection.timeoutMs > CANVAS_PROJECTION_MAX_TIMEOUT_MS)
+            ) {
+              errors.push(
+                `${projectionPath}.timeoutMs must be an integer between 100 and ${CANVAS_PROJECTION_MAX_TIMEOUT_MS}.`,
+              );
+            }
+            if (
+              projection.maxPayloadBytes !== undefined &&
+              (typeof projection.maxPayloadBytes !== "number" ||
+                !Number.isInteger(projection.maxPayloadBytes) ||
+                projection.maxPayloadBytes < 1024 ||
+                projection.maxPayloadBytes >
+                  CANVAS_PROJECTION_MAX_PAYLOAD_BYTES)
+            ) {
+              errors.push(
+                `${projectionPath}.maxPayloadBytes must be an integer between 1024 and ${CANVAS_PROJECTION_MAX_PAYLOAD_BYTES}.`,
+              );
+            }
+            for (const key of Object.keys(projection)) {
+              if (
+                key !== "method" &&
+                key !== "timeoutMs" &&
+                key !== "maxPayloadBytes" &&
+                !FORBIDDEN_OBJECT_KEYS.has(key)
+              ) {
+                errors.push(
+                  `${projectionPath} contains unsupported field "${key}".`,
+                );
+              }
+              if (FORBIDDEN_OBJECT_KEYS.has(key)) {
+                errors.push(
+                  `${projectionPath} contains forbidden key "${key}".`,
+                );
+              }
+            }
+          }
+        }
       }
     }
   }

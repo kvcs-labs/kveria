@@ -121,6 +121,32 @@ or network access beyond declared mediated capabilities.
 See `tests/fixtures/plugin-motion-example.ts` for a complete manifest
 contribution and pure executor demonstrating the request/response contract.
 
+## Canvas projection file viewers
+
+`PluginManifest.contributes.fileViewers` (and `extensions.fileViewers`) accepts
+`panelKind: "canvas-projection"` with an optional bounded `projection`
+descriptor:
+
+- `method` (default `"canvas.project"`), `timeoutMs` (default 10000, max 30000),
+  `maxPayloadBytes` (max 16 MiB). The viewer declares safe extensions/MIME types
+  and `readOnly` behavior like other file viewers.
+- Host `PluginLifecycleManager.projectCanvasFileViewer(pluginId, viewerId,
+request)` enforces active contributions, `ui:panel` (and `vault:read` when the
+  plugin declares/uses source access), `allowedSourceRefIds` confinement,
+  capability grants/policy/air-gap rules, bounded 4 MiB source content, bounded
+  params, timeout, and payload limits.
+- The isolated runtime receives `{ viewerId, source: { path, relativePath?,
+extension, mimeType?, contentText?, contentBase64?, sourceSha256 }, params }`
+  and must return `{ document, warnings? }` where `document` is a `.kvcanvas`
+  object (no plugin-supplied host-managed `kveria.linkedView` metadata, no raw
+  HTML/CSS/JS). The host validates via `@kveria/canvas/core` and desktop IPC
+  (`kveria:plugin:projectCanvas`) attaches trusted linked/snapshot metadata.
+- Desktop workbench resolves matching files to a generic read-only projected
+  `CanvasPanel` surface with explicit refresh/snapshot actions and localized
+  stale/missing/plugin/projection diagnostics. See
+  `tests/fixtures/plugin-canvas-projection-example.ts` for a minimal generic
+  node-graph executor.
+
 ## Safe token-only desktop theme contributions
 
 `PluginManifest.contributes.themes` (and the `extensions.themes` alias) declares

@@ -135,6 +135,7 @@
       "version": "0.0.1",
       "dependencies": {
         "@kveria/agent": "workspace:*",
+        "@kveria/canvas": "workspace:*",
         "@kveria/core": "workspace:*",
         "@kveria/host-services": "workspace:*",
         "@kveria/plugin-host": "workspace:*",
@@ -199,6 +200,7 @@
       "name": "@kveria/plugin-host",
       "version": "0.0.1",
       "dependencies": {
+        "@kveria/canvas": "workspace:*",
         "@kveria/core": "workspace:*",
       },
     },

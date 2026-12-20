@@ -62,10 +62,15 @@ import {
   type VisualAnnotationSidecar,
 } from "@kveria/core";
 import {
+  attachLinkedCanvasView,
+  CANVAS_LINKED_VIEW_LIMITS,
   createEmptyCanvasDocument,
+  decodeCanvasLinkedViewMetadata,
   importJsonCanvasDocument,
+  isSafeRelativeVaultPath,
   parseCanvasDocument,
   serializeCanvasDocument,
+  type CanvasLinkedViewBinding,
 } from "@kveria/canvas/core";
 import {
   EbookParseError,
@@ -209,6 +214,8 @@ import {
   validatePluginGetContributionsRequest,
   validatePluginThemeCatalog,
   validatePluginRenderFileViewerRequest,
+  validatePluginProjectCanvasRequest,
+  validatePluginProjectCanvasResult,
   validatePluginInvokeMotionNodeRequest,
   validatePluginInvokeMotionNodeResult,
   validateProfileGetRequest,
@@ -303,6 +310,7 @@ import {
   type PluginRetryResult,
   type PluginGetContributionsResult,
   type PluginRenderFileViewerResult,
+  type PluginProjectCanvasResult,
   type PluginInvokeMotionNodeResult,
   type PopoutPanelKind,
   type ProfileGetResult,
@@ -8451,7 +8459,10 @@ export function createKveriaMainHost(
       return {
         pluginId: req.pluginId,
         viewerId: req.viewerId,
-        panelKind: viewerEntry?.viewer.panelKind ?? "file-viewer",
+        panelKind:
+          viewerEntry?.viewer.panelKind === "file-viewer"
+            ? "file-viewer"
+            : "custom-panel",
         payload: renderPayload,
       };
     } catch (error: unknown) {
@@ -8479,6 +8490,153 @@ export function createKveriaMainHost(
         throw new IpcProtocolError("INTERNAL_ERROR", error.message, channel);
       }
       throw error;
+    }
+  };
+
+  const handlePluginProjectCanvas = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<PluginProjectCanvasResult> => {
+    const channel = IPC_CHANNELS.pluginProjectCanvas;
+    const req = validatePluginProjectCanvasRequest(payload);
+    const { manifest, roots } = resolveActiveVaultAndRoots(
+      req.vaultId,
+      channel,
+    );
+    const { canonicalPath, root } = assertExistingNoteInsideVault(
+      req.filePath,
+      roots,
+      channel,
+    );
+    const resolvedSourceRefId = root.sourceRef.id;
+    if (
+      req.sourceRefId !== undefined &&
+      req.sourceRefId !== resolvedSourceRefId
+    ) {
+      throw new IpcProtocolError(
+        "VAULT_SCOPE_VIOLATION",
+        `SourceRef "${req.sourceRefId}" does not match file SourceRef "${resolvedSourceRefId}".`,
+        channel,
+      );
+    }
+    const relativePath = relative(root.canonicalRoot, canonicalPath)
+      .replace(/\\/g, "/")
+      .normalize("NFC");
+    if (!isSafeRelativeVaultPath(relativePath)) {
+      throw new IpcProtocolError(
+        "VAULT_SCOPE_VIOLATION",
+        "Resolved source path is outside the Vault SourceRef root.",
+        channel,
+      );
+    }
+    await ensurePluginsReconciled("default");
+    const extension = extname(canonicalPath).toLowerCase();
+    const rawBytes = readBoundedFileSync(
+      canonicalPath,
+      CANVAS_LINKED_VIEW_LIMITS.maxSourceBytes,
+      channel,
+      "Plugin Canvas projection input",
+    ).bytes;
+    const sourceSha256 = createHash("sha256").update(rawBytes).digest("hex");
+    try {
+      const projection = await pluginManager.projectCanvasFileViewer(
+        req.pluginId,
+        req.viewerId,
+        {
+          filePath: relativePath,
+          relativePath,
+          extension,
+          contentText: rawBytes.toString("utf8"),
+          contentBase64: rawBytes.toString("base64"),
+          mimeType: inferPluginFileMimeType(extension),
+          sourceSha256,
+          vaultId: manifest.id,
+          sourceRefId: resolvedSourceRefId,
+          ...(req.params !== undefined ? { params: req.params } : {}),
+          ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
+        },
+      );
+      const viewerEntry = pluginManager
+        .getActiveContributions()
+        .fileViewers.find(
+          (entry) =>
+            entry.pluginId === req.pluginId && entry.viewer.id === req.viewerId,
+        );
+      const attached = attachLinkedCanvasView(projection.document, {
+        mode: req.mode ?? "linked",
+        binding: {
+          pluginId: req.pluginId,
+          viewerId: req.viewerId,
+          sourceRefId: resolvedSourceRefId,
+          relativePath,
+          sourceSha256,
+          params: (req.params ?? {}) as CanvasLinkedViewBinding["params"],
+          ...(viewerEntry?.pluginVersion !== undefined
+            ? { pluginVersion: viewerEntry.pluginVersion }
+            : {}),
+          ...(viewerEntry?.viewer.label !== undefined
+            ? { label: viewerEntry.viewer.label }
+            : {}),
+        },
+      });
+      const decoded = decodeCanvasLinkedViewMetadata(attached);
+      if (decoded.status !== "valid") {
+        throw new IpcProtocolError(
+          "INTERNAL_ERROR",
+          "Projected canvas metadata failed validation.",
+          channel,
+        );
+      }
+      return validatePluginProjectCanvasResult({
+        pluginId: req.pluginId,
+        viewerId: req.viewerId,
+        binding: decoded.metadata.binding,
+        document: attached,
+        ...(projection.warnings.length > 0
+          ? { warnings: projection.warnings }
+          : {}),
+      });
+    } catch (error: unknown) {
+      if (error instanceof IpcProtocolError) {
+        throw error;
+      }
+      if (error instanceof PluginHostError) {
+        const mapCode = (code: PluginHostError["code"]): IpcErrorCode => {
+          switch (code) {
+            case "PLUGIN_NOT_FOUND":
+              return "PLUGIN_NOT_FOUND";
+            case "CAPABILITY_DENIED":
+            case "CAPABILITY_APPROVAL_REQUIRED":
+              return "CAPABILITY_DENIED";
+            case "NETWORK_NOT_ALLOWED":
+              return "AIR_GAP_BLOCKED";
+            case "PAYLOAD_TOO_LARGE":
+            case "LIMIT_EXCEEDED":
+              return "LIMIT_EXCEEDED";
+            case "RUNTIME_TIMEOUT":
+              return "TIMEOUT";
+            case "CANCELLED":
+              return "CANCELLED";
+            case "INVALID_PLUGIN_CONFIG":
+              return "INVALID_PAYLOAD";
+            default:
+              return "INTERNAL_ERROR";
+          }
+        };
+        throw new IpcProtocolError(mapCode(error.code), error.message, channel);
+      }
+      if (
+        error instanceof Error &&
+        "code" in error &&
+        (error as { readonly code?: unknown }).code === "FILE_TOO_LARGE"
+      ) {
+        throw new IpcProtocolError("LIMIT_EXCEEDED", error.message, channel);
+      }
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        error instanceof Error ? error.message : "Canvas projection failed.",
+        channel,
+      );
     }
   };
 
@@ -9406,6 +9564,7 @@ export function createKveriaMainHost(
     [IPC_CHANNELS.pluginRetry]: handlePluginRetry,
     [IPC_CHANNELS.pluginGetContributions]: handlePluginGetContributions,
     [IPC_CHANNELS.pluginRenderFileViewer]: handlePluginRenderFileViewer,
+    [IPC_CHANNELS.pluginProjectCanvas]: handlePluginProjectCanvas,
     [IPC_CHANNELS.pluginInvokeMotionNode]: handlePluginInvokeMotionNode,
     [IPC_CHANNELS.dialogOpenPath]: handleDialogOpenPath,
     [IPC_CHANNELS.profileGet]: handleProfileGet,

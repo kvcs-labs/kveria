@@ -1,13 +1,18 @@
 import {
   CANVAS_LIMITS,
   createEmptyCanvasDocument,
+  decodeCanvasLinkedViewMetadata,
   decodeCanvasSavedGraphViewMetadata,
   diffCanvasDocuments,
   parseCanvasDocument,
   serializeCanvasDocument,
   snapshotCanvasDocument,
+  validateCanvasDocument,
 } from "@kveria/canvas/core";
-import type { CanvasDocument } from "@kveria/canvas/core";
+import type {
+  CanvasDocument,
+  CanvasLinkedViewBinding,
+} from "@kveria/canvas/core";
 import {
   refreshLinkedGraphViewDocument,
   type GraphEvidenceCard,
@@ -49,6 +54,7 @@ type CanvasSlice = Pick<
   | "saveGraphViewAsCanvas"
   | "exportCanvas"
   | "refreshSavedGraphView"
+  | "refreshLinkedCanvasView"
   | "handleCanvasExternalChange"
 >;
 
@@ -78,6 +84,40 @@ function resolveCanvasIdForPath(filePath: string): string {
     .replace(/^-|-$/g, "")
     .slice(0, 48);
   return `canvas-${slug.length > 0 ? slug : "untitled"}`;
+}
+
+function findLinkedCanvasSourcePath(
+  explorerSources: readonly VaultExplorerNode[],
+  binding: CanvasLinkedViewBinding,
+): string | null {
+  const normalizedRel = binding.relativePath.replace(/\\/g, "/");
+  let rootCandidate: string | null = null;
+  let suffixCandidate: string | null = null;
+  const visit = (nodes: readonly VaultExplorerNode[]): void => {
+    for (const node of nodes) {
+      if (node.sourceRefId === binding.sourceRefId) {
+        const normalizedPath = node.path.replace(/\\/g, "/");
+        if (
+          rootCandidate === null &&
+          node.kind === "folder" &&
+          node.parentId === null
+        ) {
+          rootCandidate = `${normalizedPath.replace(/\/+$/, "")}/${normalizedRel}`;
+        }
+        if (
+          suffixCandidate === null &&
+          normalizedPath.endsWith(`/${normalizedRel}`)
+        ) {
+          suffixCandidate = node.path;
+        }
+      }
+      if (node.children !== undefined) {
+        visit(node.children);
+      }
+    }
+  };
+  visit(explorerSources);
+  return rootCandidate ?? suffixCandidate;
 }
 
 function safeCanvasShaOrUndefined(value: unknown): string | undefined {
@@ -1867,6 +1907,93 @@ export function createCanvasSlice(ctx: WorkbenchSliceContext): CanvasSlice {
             },
           };
         });
+        return false;
+      }
+    },
+
+    refreshLinkedCanvasView: async (filePath) => {
+      const state = get();
+      const entry = state.canvasDocumentsByPath[filePath];
+      if (entry === undefined || state.activeVault === null) {
+        return false;
+      }
+      const decoded = decodeCanvasLinkedViewMetadata(entry.document);
+      if (decoded.status !== "valid" || decoded.metadata.mode !== "linked") {
+        return false;
+      }
+      const binding = decoded.metadata.binding;
+      const t = getWorkbenchTranslations(state.locale);
+      const setEntryError = (message: string | null): void => {
+        set((prev) => {
+          const latest = prev.canvasDocumentsByPath[filePath];
+          if (latest === undefined) {
+            return prev;
+          }
+          return {
+            canvasDocumentsByPath: {
+              ...prev.canvasDocumentsByPath,
+              [filePath]: { ...latest, error: message },
+            },
+          };
+        });
+      };
+      if (entry.dirty) {
+        setEntryError(t.canvasLinkedViewRefreshDirty);
+        return false;
+      }
+      const bridge = getBridge();
+      if (bridge?.projectPluginCanvas === undefined) {
+        setEntryError(t.canvasLinkedViewRefreshFailed);
+        return false;
+      }
+      const sourcePath = findLinkedCanvasSourcePath(
+        state.explorerSources,
+        binding,
+      );
+      if (sourcePath === null) {
+        setEntryError(t.canvasLinkedViewSourceUnavailable);
+        return false;
+      }
+      const beforeSnapshot = snapshotCanvasDocument(entry.document);
+      try {
+        const result = await bridge.projectPluginCanvas({
+          pluginId: binding.pluginId,
+          viewerId: binding.viewerId,
+          filePath: sourcePath,
+          vaultId: state.activeVault.id,
+          sourceRefId: binding.sourceRefId,
+          params: binding.params,
+          mode: "linked",
+        });
+        const validated = validateCanvasDocument(result.document);
+        if (!validated.valid || validated.document === null) {
+          throw new Error(
+            validated.errors[0] ?? "Invalid refreshed canvas projection.",
+          );
+        }
+        const latestState = get();
+        if (latestState.activeVault?.id !== state.activeVault.id) {
+          return false;
+        }
+        const latestEntry = latestState.canvasDocumentsByPath[filePath];
+        if (
+          latestEntry === undefined ||
+          snapshotCanvasDocument(latestEntry.document) !== beforeSnapshot
+        ) {
+          setEntryError(t.canvasLinkedViewRefreshFailed);
+          return false;
+        }
+        setEntryError(null);
+        get().setCanvasDocument(filePath, validated.document);
+        if (latestEntry.readOnly) {
+          return true;
+        }
+        return await get().saveCanvasFile(filePath, validated.document);
+      } catch (error: unknown) {
+        setEntryError(
+          sanitizeUserErrorMessage(error, state.locale) ??
+            t.canvasLinkedViewRefreshFailed,
+        );
         return false;
       }
     },
