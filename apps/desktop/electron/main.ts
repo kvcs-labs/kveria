@@ -185,6 +185,7 @@ import {
   MAX_DROPPED_IMPORT_TOTAL_BYTES,
   MAX_NOTE_CONTENT_BYTES,
   MAX_PLUGIN_VIEWER_FILE_BYTES,
+  MAX_PLUGIN_CANVAS_NODE_RENDERER_BYTES,
   MAX_CANVAS_CONTENT_BYTES,
   MAX_WORKFLOW_CONTENT_BYTES,
   validateAgentCancelRunRequest,
@@ -212,10 +213,12 @@ import {
   validatePluginGrantCapabilitiesRequest,
   validatePluginRetryRequest,
   validatePluginGetContributionsRequest,
+  validatePluginCanvasNodeCatalog,
   validatePluginThemeCatalog,
   validatePluginRenderFileViewerRequest,
   validatePluginProjectCanvasRequest,
   validatePluginProjectCanvasResult,
+  validatePluginReadCanvasNodeRendererRequest,
   validatePluginInvokeMotionNodeRequest,
   validatePluginInvokeMotionNodeResult,
   validateProfileGetRequest,
@@ -311,6 +314,7 @@ import {
   type PluginGetContributionsResult,
   type PluginRenderFileViewerResult,
   type PluginProjectCanvasResult,
+  type PluginReadCanvasNodeRendererResult,
   type PluginInvokeMotionNodeResult,
   type PopoutPanelKind,
   type ProfileGetResult,
@@ -8383,6 +8387,12 @@ export function createKveriaMainHost(
       // Fail closed: invalid theme descriptors are never exposed to renderer.
       catalog = { ...rawCatalog, themes: [] };
     }
+    try {
+      catalog = validatePluginCanvasNodeCatalog(catalog);
+    } catch {
+      // Fail closed: invalid Canvas node descriptors are never exposed.
+      catalog = { ...catalog, canvasNodes: [] };
+    }
     const viewerHints = pluginManager.findInstalledFileViewerHints(
       req.extension,
       req.sourceRefId !== undefined
@@ -8638,6 +8648,124 @@ export function createKveriaMainHost(
         channel,
       );
     }
+  };
+
+  const handlePluginReadCanvasNodeRenderer = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<PluginReadCanvasNodeRendererResult> => {
+    const channel = IPC_CHANNELS.pluginReadCanvasNodeRenderer;
+    const req = validatePluginReadCanvasNodeRendererRequest(payload);
+    await ensurePluginsReconciled("default");
+    const activeEntry = pluginManager
+      .getActiveContributions()
+      .canvasNodes.find(
+        (entry) =>
+          entry.pluginId === req.pluginId &&
+          entry.node.type === req.nodeType &&
+          entry.node.typeVersion === req.typeVersion,
+      );
+    if (
+      activeEntry === undefined ||
+      activeEntry.node.renderer.tier !== "sandboxed"
+    ) {
+      throw new IpcProtocolError(
+        "PLUGIN_NOT_FOUND",
+        `Active sandboxed Canvas node renderer "${req.pluginId}/${req.nodeType}@${req.typeVersion}" was not found.`,
+        channel,
+      );
+    }
+    const renderer = activeEntry.node.renderer;
+    if (
+      !isSafeRelativeVaultPath(renderer.entry) ||
+      !/\.html?$/i.test(renderer.entry)
+    ) {
+      throw new IpcProtocolError(
+        "UNSAFE_CONTENT",
+        "Plugin Canvas node renderer entry must be a safe relative .html asset.",
+        channel,
+      );
+    }
+    const record = pluginManager
+      .getRegistry()
+      .getInstalledPlugin(req.pluginId, activeEntry.pluginVersion);
+    if (record === undefined) {
+      throw new IpcProtocolError(
+        "PLUGIN_NOT_FOUND",
+        `Installed plugin record for "${req.pluginId}" was not found.`,
+        channel,
+      );
+    }
+    let installRoot: string;
+    try {
+      installRoot = realpathSync(record.installDir);
+    } catch {
+      throw new IpcProtocolError(
+        "PLUGIN_NOT_FOUND",
+        `Installed plugin directory for "${req.pluginId}" is unavailable.`,
+        channel,
+      );
+    }
+    let cursor = installRoot;
+    for (const segment of renderer.entry.split("/")) {
+      cursor = join(cursor, segment);
+      let stat: ReturnType<typeof lstatSync>;
+      try {
+        stat = lstatSync(cursor);
+      } catch {
+        throw new IpcProtocolError(
+          "SOURCE_NOT_FOUND",
+          "Plugin Canvas node renderer asset is missing.",
+          channel,
+        );
+      }
+      if (stat.isSymbolicLink()) {
+        throw new IpcProtocolError(
+          "UNSAFE_CONTENT",
+          "Plugin Canvas node renderer asset must not traverse symbolic links.",
+          channel,
+        );
+      }
+    }
+    let canonicalPath: string;
+    try {
+      canonicalPath = realpathSync(cursor);
+    } catch {
+      throw new IpcProtocolError(
+        "SOURCE_NOT_FOUND",
+        "Plugin Canvas node renderer asset is unavailable.",
+        channel,
+      );
+    }
+    if (!canonicalPath.startsWith(`${installRoot}${sep}`)) {
+      throw new IpcProtocolError(
+        "UNSAFE_CONTENT",
+        "Plugin Canvas node renderer asset escapes the plugin package.",
+        channel,
+      );
+    }
+    const file = readBoundedFileSync(
+      canonicalPath,
+      MAX_PLUGIN_CANVAS_NODE_RENDERER_BYTES,
+      channel,
+      "Plugin Canvas node renderer",
+    );
+    const sha256 = createHash("sha256").update(file.bytes).digest("hex");
+    if (sha256 !== renderer.sha256.toLowerCase()) {
+      throw new IpcProtocolError(
+        "UNSAFE_CONTENT",
+        "Plugin Canvas node renderer asset failed SHA-256 integrity verification.",
+        channel,
+      );
+    }
+    return {
+      pluginId: req.pluginId,
+      nodeType: req.nodeType,
+      typeVersion: req.typeVersion,
+      entry: renderer.entry,
+      sha256,
+      html: file.bytes.toString("utf8"),
+    };
   };
 
   const handlePluginInvokeMotionNode = async (
@@ -9565,6 +9693,8 @@ export function createKveriaMainHost(
     [IPC_CHANNELS.pluginGetContributions]: handlePluginGetContributions,
     [IPC_CHANNELS.pluginRenderFileViewer]: handlePluginRenderFileViewer,
     [IPC_CHANNELS.pluginProjectCanvas]: handlePluginProjectCanvas,
+    [IPC_CHANNELS.pluginReadCanvasNodeRenderer]:
+      handlePluginReadCanvasNodeRenderer,
     [IPC_CHANNELS.pluginInvokeMotionNode]: handlePluginInvokeMotionNode,
     [IPC_CHANNELS.dialogOpenPath]: handleDialogOpenPath,
     [IPC_CHANNELS.profileGet]: handleProfileGet,

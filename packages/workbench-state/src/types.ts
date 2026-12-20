@@ -41,7 +41,10 @@ import type {
   GraphProjectResponse,
 } from "@kveria/vault-graph";
 import type { K5CitationSpan } from "@kveria/editor";
-import type { PluginThemeContribution } from "@kveria/plugin-sdk";
+import type {
+  PluginCanvasNodeContribution,
+  PluginThemeContribution,
+} from "@kveria/plugin-sdk";
 import type {
   EbookDocument,
   EbookParseErrorCode,
@@ -1152,6 +1155,20 @@ export interface ActivePluginThemeEntryUi {
   readonly allowedSourceRefIds?: readonly string[];
 }
 
+/** UI mirror of a validated plugin Canvas node contribution. */
+export type PluginCanvasNodeContributionUi = PluginCanvasNodeContribution;
+
+/** Active plugin Canvas node entry returned by `getActivePluginContributions`. */
+export interface ActivePluginCanvasNodeEntryUi {
+  readonly pluginId: string;
+  readonly pluginName: string;
+  readonly pluginVersion: string;
+  readonly runtime: PluginRuntimeKind;
+  readonly node: PluginCanvasNodeContributionUi;
+  readonly grantedCapabilities: readonly string[];
+  readonly allowedSourceRefIds?: readonly string[];
+}
+
 /** Aggregated active plugin contributions catalog exposed to the workbench. */
 /** Active Graph/Canvas defaults contributed by one plugin. */
 export interface ActivePluginGraphDefaultsEntryUi {
@@ -1172,7 +1189,7 @@ export interface ActivePluginContributionsUi {
   readonly tools: readonly ActivePluginToolEntryUi[];
   readonly graphDefaults?: readonly ActivePluginGraphDefaultsEntryUi[];
   /** Active plugin Canvas node type definitions when provided by the host. */
-  readonly canvasNodes?: readonly unknown[];
+  readonly canvasNodes?: readonly ActivePluginCanvasNodeEntryUi[];
   /** Active plugin motion/generator node entries when provided by the host. */
   readonly motionNodes?: readonly ActivePluginMotionNodeEntryUi[];
   /** Active validated token-only plugin theme entries when granted `ui:theme`. */
@@ -1243,6 +1260,16 @@ export interface PluginProjectCanvasResultUi {
   readonly binding: CanvasLinkedViewBinding;
   readonly document: CanvasDocument;
   readonly warnings?: readonly string[];
+}
+
+/** Bounded verified plugin Canvas sandbox renderer HTML asset returned by IPC. */
+export interface PluginReadCanvasNodeRendererResultUi {
+  readonly pluginId: string;
+  readonly nodeType: string;
+  readonly typeVersion: number;
+  readonly entry: string;
+  readonly sha256: string;
+  readonly html: string;
 }
 
 /** Eight navigation sections rendered inside `SettingsDialog`. */
@@ -2255,6 +2282,11 @@ export interface KveriaRendererBridge {
     readonly mode?: "linked" | "snapshot";
     readonly timeoutMs?: number;
   }) => Promise<PluginProjectCanvasResultUi>;
+  readonly readPluginCanvasNodeRenderer?: (request: {
+    readonly pluginId: string;
+    readonly nodeType: string;
+    readonly typeVersion: number;
+  }) => Promise<PluginReadCanvasNodeRendererResultUi>;
   readonly invokePluginMotionNode?: (
     request: PluginInvokeMotionNodeRequestUi,
   ) => Promise<PluginInvokeMotionNodeResultUi>;

@@ -1313,16 +1313,23 @@ export class PluginLifecycleManager {
           ...(allowedSourceRefIds !== undefined ? { allowedSourceRefIds } : {}),
         });
       }
-      for (const node of entry.contributes.canvasNodes ?? []) {
-        canvasNodes.push({
-          pluginId: entry.pluginId,
-          pluginName: entry.pluginName,
-          pluginVersion: entry.pluginVersion,
-          runtime: entry.runtime,
-          node,
-          grantedCapabilities,
-          ...(allowedSourceRefIds !== undefined ? { allowedSourceRefIds } : {}),
-        });
+      const canvasNodesGranted =
+        entry.manifestCapabilities.includes("ui:panel") &&
+        entry.effectivePolicy.grants["ui:panel"] === "allow";
+      if (canvasNodesGranted) {
+        for (const node of entry.contributes.canvasNodes ?? []) {
+          canvasNodes.push({
+            pluginId: entry.pluginId,
+            pluginName: entry.pluginName,
+            pluginVersion: entry.pluginVersion,
+            runtime: entry.runtime,
+            node,
+            grantedCapabilities,
+            ...(allowedSourceRefIds !== undefined
+              ? { allowedSourceRefIds }
+              : {}),
+          });
+        }
       }
       for (const node of entry.contributes.workflowNodes ?? []) {
         workflowNodes.push({

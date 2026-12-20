@@ -17,6 +17,11 @@ import {
   type WorkbenchState,
 } from "@kveria/workbench-state";
 import { getKveriaBridge } from "./workbench/types.ts";
+import {
+  buildWorkbenchPluginCanvasRegistry,
+  createWorkbenchPluginCanvasMediaResolver,
+  createWorkbenchPluginCanvasSandboxHost,
+} from "./plugin-canvas-runtime.ts";
 
 /** Props accepted by the plugin-driven Canvas projection surface. */
 export interface PluginCanvasProjectionSurfaceProps {
@@ -170,6 +175,48 @@ export function PluginCanvasProjectionSurface({
       },
     };
   }, [state.activePluginContributions.motionNodes]);
+
+  const pluginCanvasRuntime = useMemo(
+    () =>
+      buildWorkbenchPluginCanvasRegistry(
+        state.activePluginContributions.canvasNodes ?? [],
+      ),
+    [state.activePluginContributions.canvasNodes],
+  );
+  const pluginCanvasSandboxHost = useMemo(
+    () =>
+      createWorkbenchPluginCanvasSandboxHost({
+        conversion: pluginCanvasRuntime,
+        vaultId: state.activeVault?.id ?? null,
+        explorerSources: state.explorerSources,
+        vaultMountReport: state.vaultMountReport,
+        activeVaultSources: state.activeVault?.sources,
+      }),
+    [
+      pluginCanvasRuntime,
+      state.activeVault?.id,
+      state.activeVault?.sources,
+      state.explorerSources,
+      state.vaultMountReport,
+    ],
+  );
+  const pluginCanvasMediaResolver = useMemo(
+    () =>
+      createWorkbenchPluginCanvasMediaResolver({
+        conversion: pluginCanvasRuntime,
+        vaultId: state.activeVault?.id ?? null,
+        explorerSources: state.explorerSources,
+        vaultMountReport: state.vaultMountReport,
+        activeVaultSources: state.activeVault?.sources,
+      }),
+    [
+      pluginCanvasRuntime,
+      state.activeVault?.id,
+      state.activeVault?.sources,
+      state.explorerSources,
+      state.vaultMountReport,
+    ],
+  );
 
   const handleRefresh = async (metadata: CanvasLinkedViewMetadata) => {
     if (refreshing) {
@@ -337,6 +384,9 @@ export function PluginCanvasProjectionSurface({
         canvasConfig={state.appearance.canvas}
         graphConfig={state.appearance.graph}
         motionHost={motionHost}
+        nodeRegistry={pluginCanvasRuntime.registry}
+        sandboxHost={pluginCanvasSandboxHost}
+        resolveMediaUrl={pluginCanvasMediaResolver}
         status="ready"
         readOnly={true}
         allowRuntimeControlsInReadOnly={true}

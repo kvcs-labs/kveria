@@ -12,6 +12,7 @@ export * from "./linked-view.ts";
 export * from "./linked-view-document.ts";
 export * from "./node-registry.ts";
 export * from "./builtin-node-definitions.ts";
+export * from "./plugin-node-definitions.ts";
 export * from "./sandbox-bridge.ts";
 export * from "./validation.ts";
 export * from "./migrations.ts";

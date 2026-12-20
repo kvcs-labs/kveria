@@ -731,6 +731,7 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       "readAnnotations",
       "readCanvas",
       "readNote",
+      "readPluginCanvasNodeRenderer",
       "readVisualDocument",
       "readWorkflow",
       "reconcileVault",

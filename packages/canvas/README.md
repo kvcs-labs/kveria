@@ -340,6 +340,50 @@ manifest capabilities). Active definitions appear in
 `getActiveContributions().canvasNodes` and are removed immediately on hot
 disable, revocation, Vault switch, or uninstall.
 
+### Runtime workbench wiring
+
+- `@kveria/canvas/core` exports the browser-safe adapter
+  `createCanvasNodeDefinitionFromPluginContribution(entry)` and registry
+  composer `createCanvasNodeRegistryFromPluginContributions(entries, options?)`
+  returning `{ registry, definitions, registrations, diagnostics }`. The
+  adapter maps localized `en`/`zh-CN` labels, typed ports, config schema fields
+  and options, safe `defaultData`, declarative/sandboxed renderer descriptors,
+  export/Agent metadata, declarative migrations, style/layout hints and status,
+  then validates through `validateCanvasNodeDefinition`.
+- Reserved built-in types, `trusted` tiers, executable migration `transform`
+  fields and invalid entries are rejected without throwing. Sandboxed
+  capabilities are intersected with the plugin's effective `grantedCapabilities`
+  (`ui:panel` for node/approval/export/action, `vault:read` for vault/media
+  reads, `vault:write` for vault writes). Entries are processed in deterministic
+  `pluginId`, node type/version order; conflicts with bundled or already
+  registered definitions are skipped with deterministic diagnostics; the global
+  singleton registry is never mutated.
+- The desktop workbench composes this registry from the typed
+  `activePluginContributions.canvasNodes` catalog and passes
+  `nodeRegistry`/`sandboxHost`/`resolveMediaUrl` to every `CanvasPanel` surface
+  (normal workbench, plugin canvas-projection, linked views and floating
+  windows). Catalog refresh after enable/disable/revoke/Vault switch replaces
+  the memoized registry immediately; disabled or unavailable plugin nodes fall
+  back to the existing localized unknown-node placeholder.
+- Desktop IPC validates the active Canvas node catalog through the canonical
+  plugin-host parser (`validatePluginCanvasNodeCatalog`), requires a `ui:panel`
+  grant, bounds entry counts and fails closed to `canvasNodes: []` on invalid
+  payloads. Sandboxed renderer HTML is loaded through the narrow
+  `kveria:plugin:readCanvasNodeRenderer` bridge method: only active
+  contributions are accepted, the relative `.html` entry is confined to the
+  installed package without symlinks, read is bounded to 512 KiB and the
+  SHA-256 checksum must match before mounting via isolated
+  `srcDoc` (`sandbox="allow-scripts"`, no same-origin). Host `vault.read` and
+  `media.resolve` callbacks require descriptor capabilities plus plugin grants,
+  enforce active Vault scope and `allowedSourceRefIds` confinement;
+  `approval.request`/`export.request` fail closed with `METHOD_UNAVAILABLE`;
+  `action.dispatch` remains wired through `CanvasPanel`.
+- Limitation: `srcDoc` iframes inherit the strict desktop CSP
+  (`script-src 'self'`), so inline scripts in a sandboxed plugin entry are
+  blocked by the browser today. Declarative node views are fully supported;
+  sandboxed nodes mount structurally with safe capability callbacks ready for a
+  future dedicated plugin-asset scheme.
+
 ### Authoring guide & examples
 
 - Declarative node pack: declare `contributes.canvasNodes` with

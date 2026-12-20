@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,8 +18,10 @@ import {
 } from "@kveria/plugin-host";
 import {
   IPC_CHANNELS,
+  validatePluginCanvasNodeCatalog,
   validatePluginProjectCanvasRequest,
   validatePluginProjectCanvasResult,
+  validatePluginReadCanvasNodeRendererRequest,
 } from "@kveria/desktop-ipc";
 import {
   createKveriaMainHost,
@@ -232,6 +235,69 @@ function buildProjectionPluginKvpkg(): Uint8Array {
   ]).bundleBytes;
 }
 
+function buildCanvasNodePluginKvpkg(): {
+  readonly bundleBytes: Uint8Array;
+  readonly html: string;
+  readonly sha256: string;
+} {
+  const html = "<!doctype html><html><body>sandbox node</body></html>";
+  const sha256 = createHash("sha256").update(html).digest("hex");
+  const manifest = {
+    id: PROJECTION_PLUGIN_ID,
+    name: "Projection Plugin",
+    version: "0.1.0",
+    kind: "workbench-panel",
+    runtime: "js-utility",
+    entryPoint: "dist/plugin.js",
+    minKveriaVersion: "0.0.1",
+    license: "Apache-2.0",
+    capabilities: ["ui:panel"],
+    networkAllow: [],
+    contributes: {
+      canvasNodes: [
+        {
+          type: "org.kveria.projection.widget",
+          typeVersion: 1,
+          label: "Projection Widget",
+          description: "Sandboxed Canvas widget.",
+          category: "plugins",
+          icon: "widget",
+          inputs: [],
+          outputs: [],
+          configSchema: { fields: [] },
+          defaultData: {},
+          renderer: {
+            tier: "sandboxed",
+            entry: "ui/renderer.html",
+            sha256,
+            capabilities: ["node.read"],
+          },
+          exportCapabilities: [],
+          agentDescription: "Sandboxed projection widget node.",
+        },
+      ],
+    },
+  };
+  const bundleBytes = packKvpkgFromEntries([
+    {
+      path: "manifest.json",
+      data: new TextEncoder().encode(`${JSON.stringify(manifest, null, 2)}\n`),
+      mode: 0o644,
+    },
+    {
+      path: "dist/plugin.js",
+      data: new TextEncoder().encode("// stub utility entry\n"),
+      mode: 0o644,
+    },
+    {
+      path: "ui/renderer.html",
+      data: new TextEncoder().encode(html),
+      mode: 0o644,
+    },
+  ]).bundleBytes;
+  return { bundleBytes, html, sha256 };
+}
+
 describe("Plugin Canvas projection IPC protocol validation", () => {
   test("validates projectCanvas requests and rejects bad params/mode/bounds", () => {
     const base = {
@@ -320,6 +386,76 @@ describe("Plugin Canvas projection IPC protocol validation", () => {
         leaked: true,
       }),
     ).toThrow();
+  });
+  test("validates readCanvasNodeRenderer requests and catalog descriptors", () => {
+    expect(
+      validatePluginReadCanvasNodeRendererRequest({
+        pluginId: "org.kveria.projection",
+        nodeType: "org.kveria.projection.widget",
+        typeVersion: 1,
+      }),
+    ).toEqual({
+      pluginId: "org.kveria.projection",
+      nodeType: "org.kveria.projection.widget",
+      typeVersion: 1,
+    });
+    for (const bad of [
+      {
+        pluginId: "Bad/Id",
+        nodeType: "org.kveria.projection.widget",
+        typeVersion: 1,
+      },
+      { pluginId: "org.kveria.projection", nodeType: "1bad", typeVersion: 1 },
+      {
+        pluginId: "org.kveria.projection",
+        nodeType: "org.kveria.projection.widget",
+        typeVersion: 0,
+      },
+    ]) {
+      expect(() => validatePluginReadCanvasNodeRendererRequest(bad)).toThrow();
+    }
+    const { html, sha256 } = buildCanvasNodePluginKvpkg();
+    expect(html.length).toBeGreaterThan(0);
+    expect(sha256).toHaveLength(64);
+    const catalog = validatePluginCanvasNodeCatalog({
+      llmProviders: [],
+      fileViewers: [],
+      ingestors: [],
+      tools: [],
+      graphDefaults: [],
+      workflowNodes: [],
+      motionNodes: [],
+      themes: [],
+      canvasNodes: [
+        {
+          pluginId: "org.kveria.projection",
+          pluginName: "Projection Plugin",
+          pluginVersion: "0.1.0",
+          runtime: "js-utility",
+          grantedCapabilities: ["ui:panel"],
+          node: {
+            type: "org.kveria.projection.widget",
+            typeVersion: 1,
+            label: "Projection Widget",
+            category: "plugins",
+            icon: "widget",
+            inputs: [],
+            outputs: [],
+            configSchema: { fields: [] },
+            defaultData: {},
+            renderer: {
+              tier: "sandboxed",
+              entry: "ui/renderer.html",
+              sha256,
+              capabilities: ["node.read"],
+            },
+            exportCapabilities: [],
+            agentDescription: "Sandboxed projection widget node.",
+          },
+        },
+      ],
+    } as unknown as Parameters<typeof validatePluginCanvasNodeCatalog>[0]);
+    expect(catalog.canvasNodes).toHaveLength(1);
   });
 });
 
@@ -477,6 +613,101 @@ describe("Plugin Canvas projection Electron IPC wiring", () => {
       );
       expect(IPC_CHANNELS.pluginProjectCanvas).toBe(
         "kveria:plugin:projectCanvas",
+      );
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  test("reads verified sandboxed Canvas node renderer HTML and fails closed on tamper or inactive plugin", async () => {
+    const root = makeTempDir();
+    const env = makeIsolatedEnv(root);
+    const { factory } = createProjectionUtilityFactory();
+    const host = createKveriaMainHost({
+      env,
+      nowIso: () => "2026-12-20T12:00:00.000Z",
+      watcherOptions: { enabled: false },
+      pluginOptions: {
+        offlineMode: false,
+        dispatcherOptions: { utilityProcessFactory: factory },
+      },
+    });
+    try {
+      const pair = createInMemoryIpcPair();
+      registerIpcHandlers(pair.ipcMain, host);
+      const api = createKveriaPreloadApi(pair.ipcRenderer);
+      const bundle = buildCanvasNodePluginKvpkg();
+      const bundlePath = join(root, "canvas-node.kvpkg");
+      writeFileSync(bundlePath, bundle.bundleBytes);
+      const installed = (await api.installLocalPlugin({
+        bundlePath,
+      })) as unknown as { readonly installDir?: string };
+      await api.enablePlugin({
+        pluginId: PROJECTION_PLUGIN_ID,
+        scope: "profile",
+      });
+      await api.grantPluginCapabilities({
+        pluginId: PROJECTION_PLUGIN_ID,
+        capabilities: ["ui:panel"],
+        autoActivate: true,
+      });
+      const contributions = await api.getActivePluginContributions();
+      const validatedCatalog = validatePluginCanvasNodeCatalog(
+        contributions.catalog as unknown as Parameters<
+          typeof validatePluginCanvasNodeCatalog
+        >[0],
+      );
+      expect(validatedCatalog.canvasNodes).toHaveLength(1);
+      expect(validatedCatalog.canvasNodes[0]?.node.type).toBe(
+        "org.kveria.projection.widget",
+      );
+      const asset = await api.readPluginCanvasNodeRenderer({
+        pluginId: PROJECTION_PLUGIN_ID,
+        nodeType: "org.kveria.projection.widget",
+        typeVersion: 1,
+      });
+      expect(asset.entry).toBe("ui/renderer.html");
+      expect(asset.sha256).toBe(bundle.sha256);
+      expect(asset.html).toBe(bundle.html);
+      await expectProtocolError(
+        api.readPluginCanvasNodeRenderer({
+          pluginId: PROJECTION_PLUGIN_ID,
+          nodeType: "org.kveria.projection.unknown",
+          typeVersion: 1,
+        }),
+        "PLUGIN_NOT_FOUND",
+      );
+      expect(typeof installed.installDir).toBe("string");
+      if (typeof installed.installDir !== "string") {
+        throw new Error("Expected installed plugin directory");
+      }
+      writeFileSync(
+        join(installed.installDir, "ui", "renderer.html"),
+        "<!doctype html><body>tampered</body>",
+        "utf8",
+      );
+      await expectProtocolError(
+        api.readPluginCanvasNodeRenderer({
+          pluginId: PROJECTION_PLUGIN_ID,
+          nodeType: "org.kveria.projection.widget",
+          typeVersion: 1,
+        }),
+        "UNSAFE_CONTENT",
+      );
+      await api.disablePlugin({
+        pluginId: PROJECTION_PLUGIN_ID,
+        scope: "profile",
+      });
+      await expectProtocolError(
+        api.readPluginCanvasNodeRenderer({
+          pluginId: PROJECTION_PLUGIN_ID,
+          nodeType: "org.kveria.projection.widget",
+          typeVersion: 1,
+        }),
+        "PLUGIN_NOT_FOUND",
+      );
+      expect(IPC_CHANNELS.pluginReadCanvasNodeRenderer).toBe(
+        "kveria:plugin:readCanvasNodeRenderer",
       );
     } finally {
       await host.dispose();
