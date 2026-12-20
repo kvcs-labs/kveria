@@ -28,6 +28,19 @@ bounded declarative actor actions mediated by the host Canvas actor world
 (`{ action }` payloads validated against the closed `CanvasActorAction` union);
 built-in `generator` and `control` node types are reserved and rejected for
 plugin contributions.
+Runtime consumption: active contributions are exposed through the typed
+`activePluginContributions.canvasNodes` catalog
+(`ActivePluginCanvasNodeEntryUi`: plugin metadata, validated contribution,
+`grantedCapabilities`, optional `allowedSourceRefIds`) and converted in the
+workbench by `@kveria/canvas/core` into validated `CanvasNodeDefinition`s for
+the Canvas Panel and projected/linked views. Desktop IPC validates each active
+entry with the same canonical parser and requires the `ui:panel` grant.
+Sandboxed renderer capabilities are intersected with effective plugin grants
+at conversion time, and host `vault.read`/`media.read` callbacks additionally
+enforce `vault:read` plus `allowedSourceRefIds` confinement; approval/export
+requests fail closed until a safe host dialog integration exists. Hot plugin
+disable/revoke/Vault switch immediately removes definitions so existing nodes
+fall back to the localized unknown-node placeholder.
 See `@kveria/canvas` README for the definition contract, bridge protocol,
 security checklist, and authoring guide.
 

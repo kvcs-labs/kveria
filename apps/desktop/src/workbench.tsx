@@ -121,6 +121,11 @@ import {
   type VaultExplorerNode,
 } from "./workbench/index.ts";
 import { PluginCanvasProjectionSurface } from "./plugin-canvas-projection.tsx";
+import {
+  buildWorkbenchPluginCanvasRegistry,
+  createWorkbenchPluginCanvasMediaResolver,
+  createWorkbenchPluginCanvasSandboxHost,
+} from "./plugin-canvas-runtime.ts";
 
 function linkedProjectionFileName(
   relativePath: string,
@@ -241,6 +246,47 @@ function CanvasWorkbenchSurface({
       },
     };
   }, [state.activePluginContributions.motionNodes]);
+  const pluginCanvasRuntime = useMemo(
+    () =>
+      buildWorkbenchPluginCanvasRegistry(
+        state.activePluginContributions.canvasNodes ?? [],
+      ),
+    [state.activePluginContributions.canvasNodes],
+  );
+  const pluginCanvasSandboxHost = useMemo(
+    () =>
+      createWorkbenchPluginCanvasSandboxHost({
+        conversion: pluginCanvasRuntime,
+        vaultId: state.activeVault?.id ?? null,
+        explorerSources: state.explorerSources,
+        vaultMountReport: state.vaultMountReport,
+        activeVaultSources: state.activeVault?.sources,
+      }),
+    [
+      pluginCanvasRuntime,
+      state.activeVault?.id,
+      state.activeVault?.sources,
+      state.explorerSources,
+      state.vaultMountReport,
+    ],
+  );
+  const pluginCanvasMediaResolver = useMemo(
+    () =>
+      createWorkbenchPluginCanvasMediaResolver({
+        conversion: pluginCanvasRuntime,
+        vaultId: state.activeVault?.id ?? null,
+        explorerSources: state.explorerSources,
+        vaultMountReport: state.vaultMountReport,
+        activeVaultSources: state.activeVault?.sources,
+      }),
+    [
+      pluginCanvasRuntime,
+      state.activeVault?.id,
+      state.activeVault?.sources,
+      state.explorerSources,
+      state.vaultMountReport,
+    ],
+  );
   const decodedLinkedView = useMemo(
     () => decodeCanvasLinkedViewMetadata(document),
     [document],
@@ -338,6 +384,9 @@ function CanvasWorkbenchSurface({
       canvasConfig={state.appearance.canvas}
       graphConfig={state.appearance.graph}
       motionHost={motionHost}
+      nodeRegistry={pluginCanvasRuntime.registry}
+      sandboxHost={pluginCanvasSandboxHost}
+      resolveMediaUrl={pluginCanvasMediaResolver}
       status={status}
       statusMessage={entry?.error ?? null}
       readOnly={

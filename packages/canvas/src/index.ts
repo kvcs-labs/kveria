@@ -10,5 +10,6 @@ export * from "./layers.ts";
 export * from "./test-hooks.ts";
 export * from "./nodes.tsx";
 export * from "./CanvasPanel.tsx";
+export type { CanvasSandboxHostOptions } from "./sandbox-node-renderer.tsx";
 export * from "./CanvasExportDialog.tsx";
 export * from "./linked-view-host.ts";

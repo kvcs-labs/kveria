@@ -107,8 +107,13 @@ import type {
   ReaderPageItem,
   ReadingDirection,
 } from "@kveria/reader";
-import { validatePluginHostThemeContribution } from "@kveria/plugin-host";
+import {
+  KvpkgError,
+  parseCanvasNodesField,
+  validatePluginHostThemeContribution,
+} from "@kveria/plugin-host";
 import type {
+  ActivePluginCanvasNodeEntry,
   ActivePluginContributionsCatalog,
   ActivePluginThemeEntry,
   CapabilityConsentSummaryItem,
@@ -1671,6 +1676,23 @@ export interface PluginProjectCanvasResult {
   readonly warnings?: readonly string[];
 }
 
+/** Request payload accepted by `kveria:plugin:readCanvasNodeRenderer`. */
+export interface PluginReadCanvasNodeRendererRequest {
+  readonly pluginId: string;
+  readonly nodeType: string;
+  readonly typeVersion: number;
+}
+
+/** Response returned by `kveria:plugin:readCanvasNodeRenderer`. */
+export interface PluginReadCanvasNodeRendererResult {
+  readonly pluginId: string;
+  readonly nodeType: string;
+  readonly typeVersion: number;
+  readonly entry: string;
+  readonly sha256: string;
+  readonly html: string;
+}
+
 /** Request payload accepted by `kveria:plugin:invokeMotionNode`. */
 export interface PluginInvokeMotionNodeRequest {
   readonly pluginId: string;
@@ -1939,6 +1961,9 @@ const WORKFLOW_RUN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
 /** Maximum raw byte size handed to a plugin file viewer before UTF-8/base64 encoding (16 MiB). */
 export const MAX_PLUGIN_VIEWER_FILE_BYTES = 16 * 1024 * 1024;
+
+/** Maximum raw byte size for one verified plugin Canvas sandbox renderer HTML asset (512 KiB). */
+export const MAX_PLUGIN_CANVAS_NODE_RENDERER_BYTES = 512 * 1024;
 const FORBIDDEN_PROTO_KEYS: ReadonlySet<string> = new Set([
   "__proto__",
   "constructor",
@@ -3416,6 +3441,35 @@ function validateMotionPayloadSize(
 }
 
 /**
+ * Validates payload for `kveria:plugin:readCanvasNodeRenderer`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `PluginReadCanvasNodeRendererRequest`.
+ * @throws {IpcProtocolError} If `pluginId`, `nodeType`, or `typeVersion` is invalid.
+ */
+export function validatePluginReadCanvasNodeRendererRequest(
+  payload: unknown,
+): PluginReadCanvasNodeRendererRequest {
+  const channel = IPC_CHANNELS.pluginReadCanvasNodeRenderer;
+  const record = assertPlainObject(payload, channel);
+  const pluginId = requirePluginId(record, channel);
+  const nodeType = requireScopedIdentifier(
+    record,
+    "nodeType",
+    /^[A-Za-z][A-Za-z0-9._:-]{0,63}$/,
+    channel,
+  );
+  const typeVersion = requireBoundedInt(
+    record,
+    "typeVersion",
+    1,
+    100_000,
+    channel,
+  );
+  return { pluginId, nodeType, typeVersion };
+}
+
+/**
  * Validates payload for `kveria:plugin:invokeMotionNode`.
  *
  * @param payload Raw IPC request payload.
@@ -4349,6 +4403,134 @@ export function validatePluginThemeCatalog(
     });
   }
   return { ...catalog, themes };
+}
+
+/**
+ * Validates the active plugin Canvas node descriptors returned inside a
+ * `kveria:plugin:getContributions` catalog, enforcing bounded metadata,
+ * canonical manifest contribution validation, `ui:panel` grants, reserved type
+ * rejection and duplicate detection per plugin.
+ *
+ * Time Complexity: O(N * F), where N is active Canvas nodes and F schema fields.
+ * Space Complexity: O(N * F) for normalized contributions.
+ *
+ * @param catalog Active plugin contributions catalog from the host.
+ * @returns Sanitized catalog with validated Canvas node descriptors.
+ * @throws {IpcProtocolError} If the Canvas node list or any descriptor is invalid.
+ */
+export function validatePluginCanvasNodeCatalog(
+  catalog: ActivePluginContributionsCatalog,
+): ActivePluginContributionsCatalog {
+  const channel = IPC_CHANNELS.pluginGetContributions;
+  const rawNodes: unknown = (
+    catalog as unknown as { readonly canvasNodes?: unknown }
+  ).canvasNodes;
+  if (rawNodes === undefined) {
+    return { ...catalog, canvasNodes: [] };
+  }
+  if (!Array.isArray(rawNodes)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "Plugin Canvas node contributions catalog must be an array.",
+      channel,
+    );
+  }
+  if (rawNodes.length > 1024) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "Plugin Canvas node contributions catalog exceeds maximum entry count.",
+      channel,
+    );
+  }
+  const seen = new Set<string>();
+  const canvasNodes: ActivePluginCanvasNodeEntry[] = [];
+  for (let index = 0; index < rawNodes.length; index += 1) {
+    const item: unknown = rawNodes[index];
+    if (typeof item !== "object" || item === null || Array.isArray(item)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Plugin Canvas node catalog entry ${index} must be an object.`,
+        channel,
+      );
+    }
+    const record = item as Record<string, unknown>;
+    const pluginId = record.pluginId;
+    const pluginName = record.pluginName;
+    const pluginVersion = record.pluginVersion;
+    const runtime = record.runtime;
+    const grantedCapabilities = record.grantedCapabilities;
+    const allowedSourceRefIds = record.allowedSourceRefIds;
+    if (
+      typeof pluginId !== "string" ||
+      !/^[a-z0-9]+(\.[a-z0-9-]+){1,5}$/.test(pluginId) ||
+      typeof pluginName !== "string" ||
+      pluginName.length === 0 ||
+      pluginName.length > 256 ||
+      typeof pluginVersion !== "string" ||
+      pluginVersion.length === 0 ||
+      pluginVersion.length > 64 ||
+      (runtime !== "js-utility" &&
+        runtime !== "wasm" &&
+        runtime !== "sidecar" &&
+        runtime !== "remote") ||
+      !Array.isArray(grantedCapabilities) ||
+      !grantedCapabilities.every((cap) => typeof cap === "string") ||
+      !grantedCapabilities.includes("ui:panel")
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Plugin Canvas node catalog entry ${index} has invalid metadata or lacks ui:panel grant.`,
+        channel,
+      );
+    }
+    if (
+      allowedSourceRefIds !== undefined &&
+      (!Array.isArray(allowedSourceRefIds) ||
+        !allowedSourceRefIds.every((id) => typeof id === "string"))
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Plugin Canvas node catalog entry ${index} has invalid allowedSourceRefIds.`,
+        channel,
+      );
+    }
+    let node;
+    try {
+      const parsed = parseCanvasNodesField([record.node], "contributes");
+      if (parsed === undefined || parsed.length !== 1) {
+        throw new KvpkgError(
+          "MANIFEST_INVALID",
+          "Canvas node contribution is missing.",
+        );
+      }
+      node = parsed[0]!;
+    } catch (error: unknown) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Invalid plugin Canvas node contribution: ${error instanceof Error ? error.message : "unknown error"}`,
+        channel,
+      );
+    }
+    const key = `${pluginId}:${node.type}@${node.typeVersion}`;
+    if (seen.has(key)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Duplicate plugin Canvas node descriptor "${key}".`,
+        channel,
+      );
+    }
+    seen.add(key);
+    canvasNodes.push({
+      pluginId,
+      pluginName,
+      pluginVersion,
+      runtime,
+      node,
+      grantedCapabilities,
+      ...(allowedSourceRefIds !== undefined ? { allowedSourceRefIds } : {}),
+    });
+  }
+  return { ...catalog, canvasNodes };
 }
 
 function validateEditorBehaviorUpdate(

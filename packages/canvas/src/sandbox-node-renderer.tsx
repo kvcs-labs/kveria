@@ -26,6 +26,11 @@ export interface CanvasSandboxHostOptions {
     descriptor: CanvasSandboxedRendererDescriptor,
     context: { readonly node: CanvasNode },
   ) => string | null;
+  /** Host-resolved verified renderer HTML mounted via isolated `srcDoc`. */
+  readonly resolveRendererSrcDoc?: (
+    descriptor: CanvasSandboxedRendererDescriptor,
+    context: { readonly node: CanvasNode },
+  ) => string | null | Promise<string | null>;
   readonly vaultRead?: (request: {
     readonly node: CanvasNode;
     readonly path: string;
@@ -105,11 +110,24 @@ export function SandboxedNodeRenderer(
     sandboxHost,
     onUpdateData,
   } = props;
+  let url: string | null = null;
+  if (iframeAllowed) {
+    try {
+      url = sandboxHost?.resolveRendererUrl?.(renderer, { node }) ?? null;
+    } catch {
+      url = null;
+    }
+  }
+  const resolveSrcDoc = sandboxHost?.resolveRendererSrcDoc;
   const [reloadKey, setReloadKey] = useState(0);
   const [status, setStatus] = useState<
     "loading" | "ready" | "error" | "unavailable"
   >("loading");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [resolvedSrcDoc, setResolvedSrcDoc] = useState<string | null>(null);
+  const [srcDocPending, setSrcDocPending] = useState<boolean>(
+    iframeAllowed && url === null && resolveSrcDoc !== undefined,
+  );
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const bridgeRef = useRef<CanvasSandboxBridge | null>(null);
   const latestRef = useRef({
@@ -126,15 +144,7 @@ export function SandboxedNodeRenderer(
     sandboxHost,
     onUpdateData,
   };
-
-  let url: string | null = null;
-  if (iframeAllowed) {
-    try {
-      url = sandboxHost?.resolveRendererUrl?.(renderer, { node }) ?? null;
-    } catch {
-      url = null;
-    }
-  }
+  const hasRendererSource = url !== null || resolvedSrcDoc !== null;
 
   const disposeBridge = useCallback((): void => {
     bridgeRef.current?.dispose();
@@ -280,12 +290,51 @@ export function SandboxedNodeRenderer(
   }, [disposeBridge]);
 
   useEffect(() => {
-    if (url === null) {
+    if (!iframeAllowed || url !== null) {
+      setResolvedSrcDoc(null);
+      setSrcDocPending(false);
+      return;
+    }
+    if (resolveSrcDoc === undefined) {
+      setResolvedSrcDoc(null);
+      setSrcDocPending(false);
+      return;
+    }
+    let cancelled = false;
+    setSrcDocPending(true);
+    setResolvedSrcDoc(null);
+    void Promise.resolve()
+      .then(() => resolveSrcDoc(renderer, { node: latestRef.current.node }))
+      .then(
+        (html) => {
+          if (cancelled) {
+            return;
+          }
+          setResolvedSrcDoc(
+            typeof html === "string" && html.length > 0 ? html : null,
+          );
+          setSrcDocPending(false);
+        },
+        () => {
+          if (cancelled) {
+            return;
+          }
+          setResolvedSrcDoc(null);
+          setSrcDocPending(false);
+        },
+      );
+    return () => {
+      cancelled = true;
+    };
+  }, [iframeAllowed, node.id, renderer, resolveSrcDoc, url]);
+
+  useEffect(() => {
+    if (!iframeAllowed || (!hasRendererSource && !srcDocPending)) {
       setStatus("unavailable");
     } else if (status === "unavailable") {
       setStatus("loading");
     }
-  }, [status, url]);
+  }, [hasRendererSource, iframeAllowed, srcDocPending, status]);
 
   useEffect(() => {
     const bridge = bridgeRef.current;
@@ -297,7 +346,7 @@ export function SandboxedNodeRenderer(
 
   const handleFrameLoad = (event: SyntheticEvent<HTMLIFrameElement>): void => {
     void event;
-    if (url === null) {
+    if (!hasRendererSource) {
       return;
     }
     const bridge = createBridge();
@@ -352,7 +401,7 @@ export function SandboxedNodeRenderer(
           {`${labels.canvasNodeExportFormatsLabel}: ${exportFormats.join(", ")}`}
         </span>
       </div>
-      {url === null || status === "unavailable" ? (
+      {!hasRendererSource || status === "unavailable" ? (
         <div
           data-testid={`kveria-canvas-sandbox-fallback-${node.id}`}
           role="note"
@@ -392,12 +441,14 @@ export function SandboxedNodeRenderer(
       ) : (
         <div className="relative min-h-0 flex-1 overflow-hidden rounded border border-dashed">
           <iframe
-            key={`${node.id}-${reloadKey}-${url}`}
+            key={`${node.id}-${reloadKey}-${url ?? `srcdoc-${resolvedSrcDoc?.length ?? 0}`}`}
             ref={frameRef}
             data-testid={`kveria-canvas-sandbox-iframe-${node.id}`}
             title={`${label}: ${labels.canvasNodeSandboxTitle}`}
             aria-label={`${label}: ${labels.canvasNodeSandboxTitle}`}
-            src={url}
+            {...(url !== null
+              ? { src: url }
+              : { srcDoc: resolvedSrcDoc ?? undefined })}
             sandbox="allow-scripts"
             referrerPolicy="no-referrer"
             loading="lazy"

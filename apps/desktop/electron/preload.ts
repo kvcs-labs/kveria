@@ -51,6 +51,8 @@ import type {
   PluginListResult,
   PluginProjectCanvasRequest,
   PluginProjectCanvasResult,
+  PluginReadCanvasNodeRendererRequest,
+  PluginReadCanvasNodeRendererResult,
   PluginRenderFileViewerRequest,
   PluginRenderFileViewerResult,
   PluginRetryRequest,
@@ -330,6 +332,9 @@ export interface KveriaPreloadApi {
   projectPluginCanvas(
     request: PluginProjectCanvasRequest,
   ): Promise<PluginProjectCanvasResult>;
+  readPluginCanvasNodeRenderer(
+    request: PluginReadCanvasNodeRendererRequest,
+  ): Promise<PluginReadCanvasNodeRendererResult>;
   invokePluginMotionNode(
     request: PluginInvokeMotionNodeRequest,
   ): Promise<PluginInvokeMotionNodeResult>;
@@ -728,6 +733,11 @@ export function createKveriaPreloadApi(
     projectPluginCanvas: (request) =>
       invokeChannel<PluginProjectCanvasResult>(
         IPC_CHANNELS.pluginProjectCanvas,
+        request,
+      ),
+    readPluginCanvasNodeRenderer: (request) =>
+      invokeChannel<PluginReadCanvasNodeRendererResult>(
+        IPC_CHANNELS.pluginReadCanvasNodeRenderer,
         request,
       ),
     invokePluginMotionNode: (request) =>

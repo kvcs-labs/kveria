@@ -4224,6 +4224,40 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
           JSON.stringify({ nodes: [{ id: "a", label: "Alpha" }], links: [] }),
         ],
       ]);
+      files.set(
+        "/mock-vault/notes/plugin-board.kvcanvas",
+        JSON.stringify({
+          format: "kveria.canvas",
+          schemaVersion: 2,
+          id: "plugin-board",
+          title: "Plugin Board",
+          nodes: [
+            {
+              id: "board-1",
+              type: "org.kveria.format-suite.board",
+              typeVersion: 1,
+              position: { x: 80, y: 80 },
+              size: { width: 300, height: 200 },
+              data: { title: "Plugin Board", note: "**Initial**" },
+            },
+          ],
+          edges: [],
+          layers: [
+            {
+              id: "layer-default",
+              name: "Default",
+              order: 0,
+              visible: true,
+              locked: false,
+              opacity: 1,
+              kind: "default",
+            },
+          ],
+          resources: [],
+          strokes: [],
+          extensions: {},
+        }),
+      );
 
       let suiteEnabled = false;
       let failNextXmindRender = true;
@@ -4449,6 +4483,14 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
                 text: `Horizon ${String(params.horizon ?? "default")}`,
               },
             },
+            {
+              id: "proj-board-1",
+              type: "org.kveria.format-suite.board",
+              typeVersion: 1,
+              position: { x: 300, y: 40 },
+              size: { width: 280, height: 180 },
+              data: { title: "Projected Plugin Board", note: "Read only" },
+            },
           ],
           edges: [],
           layers: [
@@ -4608,12 +4650,63 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
                 ],
                 ingestors: [],
                 tools: [],
+                canvasNodes: [
+                  {
+                    pluginId: "org.kveria.format-suite",
+                    pluginName: "Format & Local LLM Suite",
+                    pluginVersion: "0.1.0",
+                    runtime: "js-utility",
+                    grantedCapabilities: [
+                      "ui:panel",
+                      "vault:read",
+                      "llm:complete",
+                    ],
+                    node: {
+                      type: "org.kveria.format-suite.board",
+                      typeVersion: 1,
+                      label: "Plugin Board",
+                      labelI18n: { "zh-CN": "插件看板" },
+                      description: "Declarative plugin board node.",
+                      category: "plugins",
+                      icon: "board",
+                      inputs: [{ id: "in", dataType: "any" }],
+                      outputs: [{ id: "out", dataType: "any" }],
+                      configSchema: {
+                        fields: [
+                          {
+                            key: "title",
+                            type: "text",
+                            label: "Title",
+                            labelI18n: { "zh-CN": "标题" },
+                            required: true,
+                            maxLength: 128,
+                            defaultValue: "Plugin Board",
+                          },
+                          {
+                            key: "note",
+                            type: "textarea",
+                            label: "Note",
+                            maxLength: 2000,
+                            defaultValue: "",
+                          },
+                        ],
+                      },
+                      defaultData: { title: "Plugin Board", note: "" },
+                      renderer: { tier: "declarative", view: "form" },
+                      exportCapabilities: [
+                        { format: "markdown", kind: "semantic" },
+                      ],
+                      agentDescription: "Declarative plugin board node.",
+                    },
+                  },
+                ],
               }
             : {
                 llmProviders: [],
                 fileViewers: [],
                 ingestors: [],
                 tools: [],
+                canvasNodes: [],
               },
           viewerHints: suiteEnabled
             ? []
@@ -4716,6 +4809,37 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     ).toBeVisible();
     await expect(page.locator("script[data-injected]")).toHaveCount(0);
 
+    // 2b. Plugin declarative Canvas node renders/edits in Canvas Panel via undoable commands.
+    await explorer
+      .getByRole("button", { name: "plugin-board.kvcanvas" })
+      .click();
+    await expect(page.getByTestId("kveria-canvas-node-board-1")).toBeVisible();
+    await expect(
+      page.getByTestId("kveria-canvas-node-board-1"),
+    ).toHaveAttribute("data-node-trust-tier", "declarative");
+    const boardField = page.getByTestId(
+      "kveria-canvas-node-field-board-1-title",
+    );
+    await expect(boardField).toHaveValue("Plugin Board");
+    await boardField.fill("Edited Plugin Board");
+    await boardField.blur();
+    await page.getByTestId("kveria-canvas-save").click();
+    await expect
+      .poll(async () =>
+        page.evaluate(() =>
+          (
+            window as unknown as {
+              __kveriaProjectionMock: {
+                getFile: (path: string) => string | null;
+              };
+            }
+          ).__kveriaProjectionMock.getFile(
+            "/mock-vault/notes/plugin-board.kvcanvas",
+          ),
+        ),
+      )
+      .toContain("Edited Plugin Board");
+
     // 3. Open .xmind -> initial fault shows error + Retry button recovers cleanly.
     await explorer.getByRole("button", { name: "brainstorm.xmind" }).click();
     const viewerError = page.getByTestId("kveria-plugin-viewer-error");
@@ -4747,6 +4871,15 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     await expect(page.getByTestId("kveria-canvas-node-title-n1")).toHaveValue(
       "Projected 1",
     );
+    await expect(
+      page.getByTestId("kveria-canvas-node-proj-board-1"),
+    ).toBeVisible();
+    await expect(
+      page.getByTestId("kveria-canvas-node-field-proj-board-1-title"),
+    ).toBeDisabled();
+    await expect(
+      page.getByTestId("kveria-canvas-node-field-proj-board-1-title"),
+    ).toHaveValue("Projected Plugin Board");
     await expect(
       canvasPanel.getByTestId("kveria-canvas-linked-view-diagnostics"),
     ).toHaveCount(0);
@@ -4877,6 +5010,34 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     await expect(
       page.getByTestId("kveria-agent-plugin-provider-badge"),
     ).toContainText("Format & Local LLM Suite");
+
+    // 5. Hot disable removes plugin Canvas node definitions immediately -> unknown placeholder.
+    await explorer
+      .getByRole("button", { name: "plugin-board.kvcanvas" })
+      .click();
+    await expect(
+      page.getByTestId("kveria-canvas-declarative-board-1"),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Settings & Plugins" }).click();
+    const disableDialog = page.getByTestId("kveria-settings-dialog");
+    await expect(disableDialog).toBeVisible();
+    await expect(
+      disableDialog.getByTestId("kveria-settings-section-plugins"),
+    ).toBeVisible();
+    await disableDialog
+      .getByRole("switch", {
+        name: /Toggle Plugin: Format & Local LLM Suite/,
+      })
+      .click();
+    await disableDialog.getByRole("button", { name: "Close" }).click();
+    const unknownPluginNode = page.getByTestId("kveria-canvas-node-board-1");
+    await expect(unknownPluginNode).toBeVisible();
+    await expect(unknownPluginNode).toContainText(
+      "org.kveria.format-suite.board",
+    );
+    await expect(unknownPluginNode).toContainText(
+      "Preserved unknown node type",
+    );
 
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);

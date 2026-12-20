@@ -141,6 +141,24 @@ const MAX_PARAM_DEPTH = 16;
 const MAX_PARAM_ENTRIES = 1024;
 const DEFAULT_ALLOWED_ORIGINS: readonly string[] = ["null"];
 const MAX_ACTION_DISPATCH_RESULT_BYTES = 16 * 1024;
+const SANDBOX_BRIDGE_ERROR_CODES: ReadonlySet<string> =
+  new Set<CanvasSandboxBridgeErrorCode>([
+    "INVALID_MESSAGE",
+    "INVALID_ORIGIN",
+    "INVALID_SOURCE",
+    "INVALID_SESSION",
+    "NOT_READY",
+    "UNKNOWN_METHOD",
+    "CAPABILITY_DENIED",
+    "PAYLOAD_TOO_LARGE",
+    "INVALID_PARAMS",
+    "PATH_FORBIDDEN",
+    "RATE_LIMITED",
+    "TIMEOUT",
+    "METHOD_UNAVAILABLE",
+    "HANDLER_ERROR",
+    "DISPOSED",
+  ]);
 
 const METHOD_CAPABILITIES: Readonly<
   Record<CanvasSandboxMethod, CanvasSandboxCapability>
@@ -609,6 +627,26 @@ export class CanvasSandboxBridge {
         this.sendError(envelope.id, {
           code: error.code,
           message: error.message,
+        });
+        return;
+      }
+      const explicitCode =
+        error !== null &&
+        typeof error === "object" &&
+        "code" in error &&
+        typeof (error as { readonly code?: unknown }).code === "string"
+          ? ((error as { readonly code: string }).code as string)
+          : undefined;
+      if (
+        explicitCode !== undefined &&
+        SANDBOX_BRIDGE_ERROR_CODES.has(explicitCode)
+      ) {
+        this.sendError(envelope.id, {
+          code: explicitCode as CanvasSandboxBridgeErrorCode,
+          message:
+            error instanceof Error
+              ? error.message.slice(0, 512)
+              : "Host handler failed.",
         });
         return;
       }
