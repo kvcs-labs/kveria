@@ -133,6 +133,40 @@ export interface CanvasTranslationCatalog {
   readonly canvasSavedGraphViewUnsupported: string;
   /** Refresh linked saved graph view button label. */
   readonly canvasSavedGraphViewRefresh: string;
+  /** Generic linked Canvas projection banner badge. */
+  readonly canvasLinkedViewBadge: string;
+  /** Linked projection mode label. */
+  readonly canvasLinkedViewModeLinked: string;
+  /** Snapshot projection mode label. */
+  readonly canvasLinkedViewModeSnapshot: string;
+  /** Linked view source binding label. */
+  readonly canvasLinkedViewSourceLabel: string;
+  /** Linked view plugin binding label. */
+  readonly canvasLinkedViewPluginLabel: string;
+  /** Linked projection mode description. */
+  readonly canvasLinkedViewLinkedDescription: string;
+  /** Snapshot projection mode description. */
+  readonly canvasLinkedViewSnapshotDescription: string;
+  /** Explicit linked view refresh action. */
+  readonly canvasLinkedViewRefresh: string;
+  /** Explicit snapshot save action. */
+  readonly canvasLinkedViewSaveSnapshot: string;
+  /** Explicit linked view save action. */
+  readonly canvasLinkedViewSaveLinkedView: string;
+  /** Refreshing status label. */
+  readonly canvasLinkedViewRefreshing: string;
+  /** Unsupported linked-view metadata warning. */
+  readonly canvasLinkedViewUnsupported: string;
+  /** Diagnostics group label for linked views. */
+  readonly canvasLinkedViewDiagnosticsLabel: string;
+  /** Source tampered diagnostic. */
+  readonly canvasLinkedViewDiagnosticSourceTampered: string;
+  /** Missing source diagnostic. */
+  readonly canvasLinkedViewDiagnosticMissingSource: string;
+  /** Plugin unavailable diagnostic. */
+  readonly canvasLinkedViewDiagnosticPluginUnavailable: string;
+  /** Projection unavailable diagnostic. */
+  readonly canvasLinkedViewDiagnosticProjectionUnavailable: string;
   /** Canvas export toolbar action. */
   readonly canvasActionExport: string;
   /** Canvas import toolbar action. */
@@ -759,6 +793,30 @@ const EN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasSavedGraphViewUnsupported:
     "Saved graph view metadata uses an unsupported schema version and is preserved read-only.",
   canvasSavedGraphViewRefresh: "Refresh from Vault Graph",
+  canvasLinkedViewBadge: "Linked Canvas View",
+  canvasLinkedViewModeLinked: "Linked",
+  canvasLinkedViewModeSnapshot: "Snapshot",
+  canvasLinkedViewSourceLabel: "Source",
+  canvasLinkedViewPluginLabel: "Plugin",
+  canvasLinkedViewLinkedDescription:
+    "Projected from a bound source file; refresh explicitly to update from the source and plugin.",
+  canvasLinkedViewSnapshotDescription:
+    "Self-contained snapshot copy independent of its source file and plugin.",
+  canvasLinkedViewRefresh: "Refresh from source",
+  canvasLinkedViewSaveSnapshot: "Save snapshot",
+  canvasLinkedViewSaveLinkedView: "Save linked view",
+  canvasLinkedViewRefreshing: "Refreshing…",
+  canvasLinkedViewUnsupported:
+    "Linked canvas view metadata uses an unsupported schema version and is preserved read-only.",
+  canvasLinkedViewDiagnosticsLabel: "Linked view diagnostics",
+  canvasLinkedViewDiagnosticSourceTampered:
+    "Bound source changed since projection; refresh explicitly to re-project.",
+  canvasLinkedViewDiagnosticMissingSource:
+    "Bound source file is missing from its SourceRef.",
+  canvasLinkedViewDiagnosticPluginUnavailable:
+    "Projection plugin is disabled, revoked, or unavailable.",
+  canvasLinkedViewDiagnosticProjectionUnavailable:
+    "Projection viewer is unavailable for this source binding.",
   canvasActionExport: "Export",
   canvasActionImport: "Import .canvas",
   canvasExportDialogTitle: "Export Canvas",
@@ -1165,6 +1223,29 @@ const ZH_CN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasSavedGraphViewUnsupported:
     "已保存图谱视图元数据架构版本不受支持，仅以只读方式保留。",
   canvasSavedGraphViewRefresh: "从 Vault 图谱刷新",
+  canvasLinkedViewBadge: "链接画布视图",
+  canvasLinkedViewModeLinked: "链接",
+  canvasLinkedViewModeSnapshot: "快照",
+  canvasLinkedViewSourceLabel: "来源",
+  canvasLinkedViewPluginLabel: "插件",
+  canvasLinkedViewLinkedDescription:
+    "由绑定的来源文件投影生成；请显式刷新以从来源与插件更新。",
+  canvasLinkedViewSnapshotDescription: "独立快照副本，不依赖来源文件或插件。",
+  canvasLinkedViewRefresh: "从来源刷新",
+  canvasLinkedViewSaveSnapshot: "保存快照",
+  canvasLinkedViewSaveLinkedView: "保存链接视图",
+  canvasLinkedViewRefreshing: "刷新中…",
+  canvasLinkedViewUnsupported:
+    "链接画布视图元数据架构版本不受支持，仅以只读方式保留。",
+  canvasLinkedViewDiagnosticsLabel: "链接视图诊断",
+  canvasLinkedViewDiagnosticSourceTampered:
+    "绑定的来源自投影以来已变更；请显式刷新以重新投影。",
+  canvasLinkedViewDiagnosticMissingSource:
+    "绑定的来源文件已从所属 SourceRef 中缺失。",
+  canvasLinkedViewDiagnosticPluginUnavailable:
+    "投影插件已禁用、被撤销或不可用。",
+  canvasLinkedViewDiagnosticProjectionUnavailable:
+    "此来源绑定对应的投影查看器不可用。",
   canvasActionExport: "导出",
   canvasActionImport: "导入 .canvas",
   canvasExportDialogTitle: "导出画布",

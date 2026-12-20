@@ -1,5 +1,13 @@
 import { isAbsolute } from "node:path";
 import {
+  decodeCanvasLinkedViewMetadata,
+  validateCanvasDocument,
+  validateCanvasLinkedViewMetadata,
+  validateCanvasLinkedViewParams,
+  type CanvasDocument,
+  type CanvasLinkedViewBinding,
+} from "@kveria/canvas/core";
+import {
   AcpClientError,
   validateAcpRegistryEntry,
   type AcpRegistryEntry,
@@ -1642,6 +1650,27 @@ export interface PluginRenderFileViewerResult {
   readonly payload: PluginViewerRenderPayload;
 }
 
+/** Request payload accepted by `kveria:plugin:projectCanvas`. */
+export interface PluginProjectCanvasRequest {
+  readonly pluginId: string;
+  readonly viewerId: string;
+  readonly filePath: string;
+  readonly vaultId?: string;
+  readonly sourceRefId?: string;
+  readonly params?: Readonly<Record<string, unknown>>;
+  readonly mode?: "linked" | "snapshot";
+  readonly timeoutMs?: number;
+}
+
+/** Response returned by `kveria:plugin:projectCanvas`. */
+export interface PluginProjectCanvasResult {
+  readonly pluginId: string;
+  readonly viewerId: string;
+  readonly binding: CanvasLinkedViewBinding;
+  readonly document: CanvasDocument;
+  readonly warnings?: readonly string[];
+}
+
 /** Request payload accepted by `kveria:plugin:invokeMotionNode`. */
 export interface PluginInvokeMotionNodeRequest {
   readonly pluginId: string;
@@ -3062,6 +3091,195 @@ export function validatePluginRenderFileViewerRequest(
     ...(vaultId !== undefined ? { vaultId } : {}),
     ...(sourceRefId !== undefined ? { sourceRefId } : {}),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:plugin:projectCanvas`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `PluginProjectCanvasRequest`.
+ * @throws {IpcProtocolError} If ids, path, params, mode, or bounds are invalid.
+ */
+export function validatePluginProjectCanvasRequest(
+  payload: unknown,
+): PluginProjectCanvasRequest {
+  const channel = IPC_CHANNELS.pluginProjectCanvas;
+  const record = assertPlainObject(payload, channel);
+  const pluginId = requirePluginId(record, channel);
+  const viewerId = requireScopedIdentifier(
+    record,
+    "viewerId",
+    PLUGIN_CONTRIBUTION_ID_RE,
+    channel,
+  );
+  const filePath = requireNonEmptyString(record, "filePath", channel);
+  const vaultId =
+    record.vaultId !== undefined
+      ? requireVaultId(record, "vaultId", channel)
+      : undefined;
+  const sourceRefId = optionalNonEmptyString(record, "sourceRefId", channel);
+  let params: Readonly<Record<string, unknown>> | undefined;
+  if (record.params !== undefined) {
+    const validated = validateCanvasLinkedViewParams(record.params, "params");
+    if (!validated.valid || validated.params === null) {
+      throw new IpcProtocolError(
+        validated.errors.some(
+          (item) => item.includes("exceed") || item.includes("bytes"),
+        )
+          ? "LIMIT_EXCEEDED"
+          : "INVALID_PAYLOAD",
+        validated.errors[0] ?? "params must be a bounded safe JSON object.",
+        channel,
+      );
+    }
+    params = validated.params as Readonly<Record<string, unknown>>;
+  }
+  const mode = record.mode;
+  if (mode !== undefined && mode !== "linked" && mode !== "snapshot") {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      'mode must be "linked" or "snapshot".',
+      channel,
+    );
+  }
+  const timeoutMs = optionalBoundedInt(
+    record,
+    "timeoutMs",
+    100,
+    30_000,
+    channel,
+  );
+  return {
+    pluginId,
+    viewerId,
+    filePath,
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    ...(sourceRefId !== undefined ? { sourceRefId } : {}),
+    ...(params !== undefined ? { params } : {}),
+    ...(mode !== undefined ? { mode } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+  };
+}
+
+const PROJECTION_RESULT_KEYS: ReadonlySet<string> = new Set([
+  "pluginId",
+  "viewerId",
+  "binding",
+  "document",
+  "warnings",
+]);
+
+/**
+ * Validates a `kveria:plugin:projectCanvas` response before it reaches the
+ * renderer, ensuring the document and attached linked-view metadata are valid.
+ *
+ * @param payload Raw projection result payload.
+ * @returns Validated `PluginProjectCanvasResult`.
+ * @throws {IpcProtocolError} On invalid bounds, document, binding, or metadata.
+ */
+export function validatePluginProjectCanvasResult(
+  payload: unknown,
+): PluginProjectCanvasResult {
+  const channel = IPC_CHANNELS.pluginProjectCanvas;
+  const record = assertPlainObject(payload, channel);
+  for (const key of Object.keys(record)) {
+    if (!PROJECTION_RESULT_KEYS.has(key)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `Unsupported projection result field "${key}".`,
+        channel,
+      );
+    }
+  }
+  const pluginId = requirePluginId(record, channel);
+  const viewerId = requireScopedIdentifier(
+    record,
+    "viewerId",
+    PLUGIN_CONTRIBUTION_ID_RE,
+    channel,
+  );
+  const parsedDocument = validateCanvasDocument(record.document);
+  if (!parsedDocument.valid || parsedDocument.document === null) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Invalid projected .kvcanvas document: ${parsedDocument.errors[0] ?? "validation failed"}`,
+      channel,
+    );
+  }
+  const decoded = decodeCanvasLinkedViewMetadata(parsedDocument.document);
+  if (decoded.status !== "valid") {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "Projected document is missing valid linked-view metadata.",
+      channel,
+    );
+  }
+  const bindingErrors: string[] = [];
+  const validatedBinding = validateCanvasLinkedViewMetadata(
+    {
+      schemaVersion: 1,
+      mode: decoded.metadata.mode,
+      binding: record.binding,
+    },
+    "binding",
+    bindingErrors,
+  );
+  if (validatedBinding === null) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `Invalid projection binding: ${bindingErrors[0] ?? "validation failed"}`,
+      channel,
+    );
+  }
+  const binding = validatedBinding.binding;
+  const expected = decoded.metadata.binding;
+  if (
+    binding.pluginId !== pluginId ||
+    binding.viewerId !== viewerId ||
+    binding.pluginId !== expected.pluginId ||
+    binding.viewerId !== expected.viewerId ||
+    binding.sourceRefId !== expected.sourceRefId ||
+    binding.relativePath !== expected.relativePath ||
+    binding.sourceSha256 !== expected.sourceSha256 ||
+    JSON.stringify(binding.params) !== JSON.stringify(expected.params)
+  ) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "Projection binding does not match attached linked-view metadata.",
+      channel,
+    );
+  }
+  let warnings: readonly string[] | undefined;
+  if (record.warnings !== undefined) {
+    if (
+      !Array.isArray(record.warnings) ||
+      record.warnings.length > 64 ||
+      record.warnings.some(
+        (item) =>
+          typeof item !== "string" ||
+          item.length === 0 ||
+          item.length > 512 ||
+          /[\u0000-\u001f\u007f]/.test(item) ||
+          /<\s*\/?\s*(?:script|iframe|object|embed|style|link|meta)\b|javascript\s*:|vbscript\s*:|data\s*:\s*text\/html/i.test(
+            item,
+          ),
+      )
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "Projection warnings must be bounded safe strings.",
+        channel,
+      );
+    }
+    warnings = record.warnings as readonly string[];
+  }
+  return {
+    pluginId,
+    viewerId,
+    binding,
+    document: parsedDocument.document,
+    ...(warnings !== undefined ? { warnings } : {}),
   };
 }
 

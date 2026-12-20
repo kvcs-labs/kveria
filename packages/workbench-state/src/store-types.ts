@@ -593,6 +593,7 @@ export interface WorkbenchState {
     request: CanvasExportSaveRequestUi,
   ) => Promise<CanvasExportSaveResultUi>;
   refreshSavedGraphView: (filePath: string) => Promise<boolean>;
+  refreshLinkedCanvasView: (filePath: string) => Promise<boolean>;
   setGraphSaveDialogOpen: (open: boolean) => void;
   setCanvasExportDialogOpen: (open: boolean) => void;
   handleCanvasExternalChange: (
@@ -1200,6 +1201,7 @@ export type WorkbenchActionKey =
   | "handleWorkflowExternalChange"
   | "exportCanvas"
   | "refreshSavedGraphView"
+  | "refreshLinkedCanvasView"
   | "setGraphSaveDialogOpen"
   | "setCanvasExportDialogOpen"
   | "handleCanvasExternalChange"

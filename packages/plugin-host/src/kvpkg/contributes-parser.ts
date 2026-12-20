@@ -31,7 +31,14 @@ const FORBIDDEN_KEYS: ReadonlySet<string> = new Set([
 ]);
 const CONTRIBUTION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const FILE_EXTENSION_RE = /^\.[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/;
-const VALID_PANEL_KINDS = new Set(["file-viewer", "custom-panel"]);
+const VALID_PANEL_KINDS = new Set([
+  "file-viewer",
+  "custom-panel",
+  "canvas-projection",
+]);
+const PROJECTION_METHOD_RE = /^[A-Za-z][A-Za-z0-9._:-]{0,63}$/;
+const MAX_PROJECTION_TIMEOUT_MS = 30_000;
+const MAX_PROJECTION_PAYLOAD_BYTES = 16 * 1024 * 1024;
 const VALID_PROVIDER_KINDS = new Set(["local", "intranet", "cloud"]);
 const VALID_TOOL_OPS = new Set([
   "vault_read",
@@ -587,6 +594,69 @@ export function parsePluginContributesField(
               `${fieldName}.fileViewers["${id}"].mediaTypes`,
             )
           : undefined;
+      let projection: PluginHostFileViewerContribution["projection"];
+      if (item.projection !== undefined) {
+        if (!isPlainObject(item.projection)) {
+          throw new KvpkgError(
+            "MANIFEST_INVALID",
+            `manifest.json ${fieldName}.fileViewers["${id}"].projection must be an object.`,
+          );
+        }
+        const projectionPath = `${fieldName}.fileViewers["${id}"].projection`;
+        for (const key of Object.keys(item.projection)) {
+          if (
+            key !== "method" &&
+            key !== "timeoutMs" &&
+            key !== "maxPayloadBytes"
+          ) {
+            throw new KvpkgError(
+              "MANIFEST_INVALID",
+              `Unsupported ${projectionPath} field "${key}".`,
+            );
+          }
+        }
+        const method = item.projection.method;
+        if (
+          method !== undefined &&
+          (typeof method !== "string" || !PROJECTION_METHOD_RE.test(method))
+        ) {
+          throw new KvpkgError(
+            "MANIFEST_INVALID",
+            `${projectionPath}.method must be a safe RPC method token.`,
+          );
+        }
+        const timeoutMs = item.projection.timeoutMs;
+        if (
+          timeoutMs !== undefined &&
+          (typeof timeoutMs !== "number" ||
+            !Number.isInteger(timeoutMs) ||
+            timeoutMs < 100 ||
+            timeoutMs > MAX_PROJECTION_TIMEOUT_MS)
+        ) {
+          throw new KvpkgError(
+            "MANIFEST_INVALID",
+            `${projectionPath}.timeoutMs must be an integer between 100 and ${MAX_PROJECTION_TIMEOUT_MS}.`,
+          );
+        }
+        const maxPayloadBytes = item.projection.maxPayloadBytes;
+        if (
+          maxPayloadBytes !== undefined &&
+          (typeof maxPayloadBytes !== "number" ||
+            !Number.isInteger(maxPayloadBytes) ||
+            maxPayloadBytes < 1024 ||
+            maxPayloadBytes > MAX_PROJECTION_PAYLOAD_BYTES)
+        ) {
+          throw new KvpkgError(
+            "MANIFEST_INVALID",
+            `${projectionPath}.maxPayloadBytes must be an integer between 1024 and ${MAX_PROJECTION_PAYLOAD_BYTES}.`,
+          );
+        }
+        projection = {
+          ...(method !== undefined ? { method } : {}),
+          ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+          ...(maxPayloadBytes !== undefined ? { maxPayloadBytes } : {}),
+        };
+      }
       fileViewers.push({
         id,
         label,
@@ -599,6 +669,7 @@ export function parsePluginContributesField(
         ...(typeof item.method === "string" && item.method.trim().length > 0
           ? { method: item.method.trim() }
           : {}),
+        ...(projection !== undefined ? { projection } : {}),
       });
     }
   }

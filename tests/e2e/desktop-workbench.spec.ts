@@ -4219,10 +4219,25 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
           JSON.stringify({ type: "excalidraw", version: 2, elements: [] }),
         ],
         ["/mock-vault/notes/brainstorm.xmind", "Root Idea\n  Child Concept\n"],
+        [
+          "/mock-vault/notes/graph.json",
+          JSON.stringify({ nodes: [{ id: "a", label: "Alpha" }], links: [] }),
+        ],
       ]);
 
       let suiteEnabled = false;
       let failNextXmindRender = true;
+      let projectionCount = 0;
+      let currentSourceSha = "c".repeat(64);
+      const hashHex = async (text: string): Promise<string> => {
+        const digest = await crypto.subtle.digest(
+          "SHA-256",
+          new TextEncoder().encode(text),
+        );
+        return [...new Uint8Array(digest)]
+          .map((byte) => byte.toString(16).padStart(2, "0"))
+          .join("");
+      };
 
       const buildPluginItem = () => ({
         pluginId: "org.kveria.format-suite",
@@ -4298,7 +4313,11 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
                   parentId: "source:notes",
                   name,
                   path: filePath,
-                  kind: "note",
+                  kind: name.endsWith(".kvcanvas")
+                    ? "canvas"
+                    : name.endsWith(".json")
+                      ? "file"
+                      : "note",
                   status: "synced",
                   sourceRefId: "notes",
                   access: "read-write",
@@ -4316,8 +4335,180 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
           content,
           byteSize: content.length,
           mtimeMs: 1000,
-          sha256: "c".repeat(64),
+          sha256: currentSourceSha,
         });
+      };
+
+      bridge.readCanvas = (req: { readonly filePath: string }) => {
+        const content = files.get(req.filePath);
+        if (content === undefined) {
+          return Promise.reject(
+            Object.assign(new Error("Canvas missing"), {
+              code: "FILE_NOT_FOUND",
+            }),
+          );
+        }
+        return hashHex(content).then((sha) => ({
+          vaultId: "quickstart",
+          filePath: req.filePath,
+          content,
+          byteSize: content.length,
+          mtimeMs: 1000,
+          sha256: sha,
+          readOnly: false,
+          sourceRefId: "notes",
+        }));
+      };
+
+      bridge.saveCanvas = async (req: {
+        readonly filePath: string;
+        readonly content: string;
+      }) => {
+        files.set(req.filePath, req.content);
+        return {
+          ok: true,
+          conflict: false,
+          vaultId: "quickstart",
+          filePath: req.filePath,
+          byteSize: req.content.length,
+          sha256: await hashHex(req.content),
+          reconciled: true,
+        };
+      };
+
+      bridge.createCanvas = (req: {
+        readonly fileName: string;
+        readonly parentDir?: string;
+        readonly content?: string;
+        readonly sourceRefId?: string;
+        readonly autoRenameOnCollision?: boolean;
+      }) => {
+        const dir = req.parentDir ?? "/mock-vault/notes";
+        const baseName = req.fileName.toLowerCase().endsWith(".kvcanvas")
+          ? req.fileName
+          : `${req.fileName}.kvcanvas`;
+        let finalName = baseName;
+        let seq = 1;
+        while (files.has(`${dir}/${finalName}`)) {
+          finalName = baseName.replace(/\.kvcanvas$/, ` ${seq}.kvcanvas`);
+          seq += 1;
+        }
+        const filePath = `${dir}/${finalName}`;
+        const content =
+          req.content ??
+          JSON.stringify({
+            format: "kveria.canvas",
+            schemaVersion: 2,
+            id: "created",
+          });
+        files.set(filePath, content);
+        return Promise.resolve({
+          vaultId: "quickstart",
+          filePath,
+          sourceRefId: req.sourceRefId ?? "notes",
+          relativePath: finalName,
+        });
+      };
+
+      bridge.projectPluginCanvas = (req: {
+        readonly pluginId: string;
+        readonly viewerId: string;
+        readonly filePath: string;
+        readonly sourceRefId?: string;
+        readonly params?: Record<string, unknown>;
+        readonly mode?: "linked" | "snapshot";
+      }) => {
+        projectionCount += 1;
+        const relativePath =
+          String(req.filePath).split("/").pop() ?? "graph.json";
+        const params = req.params ?? {};
+        const binding = {
+          pluginId: req.pluginId,
+          viewerId: req.viewerId,
+          sourceRefId: req.sourceRefId ?? "notes",
+          relativePath,
+          sourceSha256: currentSourceSha,
+          params,
+          pluginVersion: "0.1.0",
+          label: "Node Graph Projection",
+        };
+        const document = {
+          format: "kveria.canvas",
+          schemaVersion: 2,
+          id: "projected-node-graph",
+          title: "Projected Node Graph",
+          nodes: [
+            {
+              id: "n1",
+              type: "note",
+              typeVersion: 1,
+              position: { x: 40, y: 40 },
+              size: { width: 220, height: 100 },
+              data: {
+                title: `Projected ${projectionCount}`,
+                text: `Horizon ${String(params.horizon ?? "default")}`,
+              },
+            },
+          ],
+          edges: [],
+          layers: [
+            {
+              id: "layer-background",
+              name: "Background",
+              order: 0,
+              visible: true,
+              locked: false,
+              opacity: 1,
+              kind: "background",
+            },
+            {
+              id: "layer-default",
+              name: "Default",
+              order: 1,
+              visible: true,
+              locked: false,
+              opacity: 1,
+              kind: "default",
+            },
+            {
+              id: "layer-foreground",
+              name: "Foreground Ink",
+              order: 2,
+              visible: true,
+              locked: false,
+              opacity: 1,
+              kind: "foreground",
+            },
+          ],
+          resources: [],
+          strokes: [],
+          extensions: {
+            "kveria.linkedView": {
+              schemaVersion: 1,
+              mode: req.mode === "snapshot" ? "snapshot" : "linked",
+              binding,
+            },
+          },
+        };
+        return Promise.resolve({
+          pluginId: req.pluginId,
+          viewerId: req.viewerId,
+          binding,
+          document,
+          warnings: ["Projected visible node graph"],
+        });
+      };
+
+      (
+        window as unknown as {
+          __kveriaProjectionMock?: Record<string, unknown>;
+        }
+      ).__kveriaProjectionMock = {
+        getFile: (path: string) => files.get(path) ?? null,
+        setSourceSha: (sha: string) => {
+          currentSourceSha = sha;
+        },
+        getProjectionCount: () => projectionCount,
       };
 
       bridge.listPlugins = () =>
@@ -4394,6 +4585,24 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
                       extensions: [".xmind"],
                       panelKind: "custom-panel",
                       readOnly: true,
+                    },
+                  },
+                  {
+                    pluginId: "org.kveria.format-suite",
+                    pluginName: "Format & Local LLM Suite",
+                    pluginVersion: "0.1.0",
+                    runtime: "js-utility",
+                    viewer: {
+                      id: "node-graph",
+                      label: "Node Graph Projection",
+                      extensions: [".json"],
+                      panelKind: "canvas-projection",
+                      readOnly: true,
+                      projection: {
+                        method: "canvas.project",
+                        timeoutMs: 2000,
+                        maxPayloadBytes: 65536,
+                      },
                     },
                   },
                 ],
@@ -4515,6 +4724,137 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     const xmindTree = page.getByTestId("kveria-plugin-viewer-structured-tree");
     await expect(xmindTree).toBeVisible();
     await expect(xmindTree).toContainText("Child Concept");
+
+    // 3b. Open graph.json -> generic canvas-projection renders CanvasPanel with
+    // linked banner, explicit refresh, snapshot save, and tamper diagnostics.
+    await explorer.getByRole("button", { name: "graph.json" }).click();
+    const projection = page.getByTestId("kveria-plugin-canvas-projection");
+    await expect(projection).toBeVisible();
+    const canvasPanel = page.getByTestId("kveria-canvas-panel");
+    await expect(canvasPanel).toBeVisible();
+    await expect(
+      canvasPanel.getByTestId("kveria-canvas-linked-view-banner"),
+    ).toBeVisible();
+    await expect(
+      canvasPanel.getByTestId("kveria-canvas-linked-view-mode"),
+    ).toHaveText("Linked");
+    await expect(
+      canvasPanel.getByTestId("kveria-canvas-linked-view-source"),
+    ).toContainText("notes/graph.json");
+    await expect(
+      canvasPanel.getByTestId("kveria-canvas-linked-view-plugin"),
+    ).toContainText("org.kveria.format-suite/node-graph");
+    await expect(page.getByTestId("kveria-canvas-node-title-n1")).toHaveValue(
+      "Projected 1",
+    );
+    await expect(
+      canvasPanel.getByTestId("kveria-canvas-linked-view-diagnostics"),
+    ).toHaveCount(0);
+
+    // Explicit refresh re-projects through the validated bridge.
+    await canvasPanel.getByTestId("kveria-canvas-linked-view-refresh").click();
+    await expect(page.getByTestId("kveria-canvas-node-title-n1")).toHaveValue(
+      "Projected 2",
+    );
+
+    // Explicit snapshot save persists a self-contained .kvcanvas without overwriting source.
+    await canvasPanel
+      .getByTestId("kveria-canvas-linked-view-save-snapshot")
+      .click();
+    await expect
+      .poll(async () =>
+        page.evaluate(() =>
+          (
+            window as unknown as {
+              __kveriaProjectionMock: {
+                getFile: (path: string) => string | null;
+              };
+            }
+          ).__kveriaProjectionMock.getFile(
+            "/mock-vault/notes/graph.snapshot.kvcanvas",
+          ),
+        ),
+      )
+      .toContain('"mode": "snapshot"');
+    const snapshotContent = await page.evaluate(() =>
+      (
+        window as unknown as {
+          __kveriaProjectionMock: {
+            getFile: (path: string) => string | null;
+          };
+        }
+      ).__kveriaProjectionMock.getFile(
+        "/mock-vault/notes/graph.snapshot.kvcanvas",
+      ),
+    );
+    expect(snapshotContent).toContain('"kveria.linkedView"');
+    expect(snapshotContent).toContain("Projected 2");
+
+    // Re-open source, tamper the source hash, then save a linked view that
+    // surfaces explicit SOURCE_TAMPERED diagnostics and recovers on refresh.
+    await explorer.getByRole("button", { name: "graph.json" }).click();
+    await expect(page.getByTestId("kveria-canvas-node-title-n1")).toHaveValue(
+      "Projected 3",
+    );
+    await page.evaluate(() => {
+      (
+        window as unknown as {
+          __kveriaProjectionMock: {
+            setSourceSha: (sha: string) => void;
+          };
+        }
+      ).__kveriaProjectionMock.setSourceSha("d".repeat(64));
+    });
+    await page.getByTestId("kveria-canvas-linked-view-save-linked").click();
+    await expect
+      .poll(async () =>
+        page.evaluate(() =>
+          (
+            window as unknown as {
+              __kveriaProjectionMock: {
+                getFile: (path: string) => string | null;
+              };
+            }
+          ).__kveriaProjectionMock.getFile(
+            "/mock-vault/notes/graph.linked.kvcanvas",
+          ),
+        ),
+      )
+      .toContain('"mode": "linked"');
+    const savedLinkedPanel = page.getByTestId("kveria-canvas-panel");
+    await expect(
+      savedLinkedPanel.getByTestId("kveria-canvas-linked-view-mode"),
+    ).toHaveText("Linked");
+    await expect(
+      savedLinkedPanel.getByTestId("kveria-canvas-linked-view-diagnostics"),
+    ).toBeVisible();
+    await expect(
+      savedLinkedPanel.locator('[data-diagnostic-code="SOURCE_TAMPERED"]'),
+    ).toBeVisible();
+    await savedLinkedPanel
+      .getByTestId("kveria-canvas-linked-view-refresh")
+      .click();
+    await expect(page.getByTestId("kveria-canvas-node-title-n1")).toHaveValue(
+      "Projected 4",
+    );
+    await expect(
+      savedLinkedPanel.getByTestId("kveria-canvas-linked-view-diagnostics"),
+    ).toHaveCount(0);
+    await expect
+      .poll(async () =>
+        page.evaluate(() =>
+          (
+            window as unknown as {
+              __kveriaProjectionMock: {
+                getFile: (path: string) => string | null;
+              };
+            }
+          ).__kveriaProjectionMock.getFile(
+            "/mock-vault/notes/graph.linked.kvcanvas",
+          ),
+        ),
+      )
+      .toContain("d".repeat(64));
 
     // 4. Open Agents tab -> plugin LlmProvider is visible and selectable with badge.
     await page.keyboard.press("Control+Shift+P");

@@ -1,3 +1,4 @@
+import type { CanvasDocument } from "@kveria/canvas/core";
 import type {
   CapabilityGrantMode,
   EnvMap,
@@ -595,6 +596,40 @@ export interface PluginIngestorDocumentInput {
   readonly sourceRefId?: string;
   readonly ingestorId?: string;
   readonly timeoutMs?: number;
+}
+
+/** Input forwarded to `PluginLifecycleManager.projectCanvasFileViewer`. */
+export interface PluginCanvasProjectionInput {
+  /** Safe Vault-relative or canonical source path shown to the projection method. */
+  readonly filePath: string;
+  /** Optional explicit Vault-relative POSIX source path for projection params. */
+  readonly relativePath?: string;
+  /** Lowercase dot-prefixed file extension. */
+  readonly extension: string;
+  /** UTF-8 source text when decodable. */
+  readonly contentText?: string;
+  /** Base64 source bytes when applicable. */
+  readonly contentBase64?: string;
+  /** Optional detected MIME media type. */
+  readonly mimeType?: string;
+  /** Lowercase SHA-256 hex digest of the bound source bytes. */
+  readonly sourceSha256?: string;
+  /** Bounded safe JSON parameters forwarded to the projection method. */
+  readonly params?: Readonly<Record<string, unknown>>;
+  /** Active Vault identifier. */
+  readonly vaultId?: string;
+  /** Owning SourceRef identifier enforced against policy confinement. */
+  readonly sourceRefId?: string;
+  /** Optional per-call timeout override in milliseconds. */
+  readonly timeoutMs?: number;
+}
+
+/** Validated projected Canvas document returned by `projectCanvasFileViewer`. */
+export interface PluginCanvasProjectionResult {
+  /** Validated projected `.kvcanvas` document (no plugin-linked metadata attached). */
+  readonly document: CanvasDocument;
+  /** Bounded advisory warnings returned alongside the projection. */
+  readonly warnings: readonly string[];
 }
 
 /** Execution context forwarded to `PluginLifecycleManager.invokePluginTool`. */

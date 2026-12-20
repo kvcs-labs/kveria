@@ -31,9 +31,13 @@ import {
   type VimPreviewState,
 } from "@kveria/editor";
 import {
+  attachLinkedCanvasView,
   createEmptyCanvasDocument,
+  decodeCanvasLinkedViewMetadata,
   normalizeCanvasPluginMotionDescriptors,
   serializeCanvasDocument,
+  type CanvasLinkedViewBinding,
+  type CanvasLinkedViewFacts,
   type CanvasPluginMotionHost,
 } from "@kveria/canvas/core";
 import {
@@ -110,11 +114,62 @@ import {
   resolveActiveExtractionProvider,
   resolvePluginViewerTarget,
   useExternalFileDrop,
+  type ActivePluginFileViewerEntryUi,
   type CanvasPanelStatus,
   type CommandPaletteActionItem,
   type DroppedFileEntry,
   type VaultExplorerNode,
 } from "./workbench/index.ts";
+import { PluginCanvasProjectionSurface } from "./plugin-canvas-projection.tsx";
+
+function linkedProjectionFileName(
+  relativePath: string,
+  mode: "linked" | "snapshot",
+): string {
+  const base =
+    relativePath
+      .split("/")
+      .pop()
+      ?.replace(/\.[^.]+$/, "")
+      .replace(/[^A-Za-z0-9._ -]+/g, "-")
+      .trim()
+      .slice(0, 96) || "canvas";
+  return `${base}.${mode === "snapshot" ? "snapshot" : "linked"}.kvcanvas`;
+}
+
+function resolveLinkedCanvasSourcePath(
+  explorerSources: readonly VaultExplorerNode[],
+  binding: CanvasLinkedViewBinding,
+): string | null {
+  const normalizedRel = binding.relativePath.replace(/\\/g, "/");
+  let rootCandidate: string | null = null;
+  let suffixCandidate: string | null = null;
+  const visit = (nodes: readonly VaultExplorerNode[]): void => {
+    for (const node of nodes) {
+      if (node.sourceRefId === binding.sourceRefId) {
+        const normalizedPath = node.path.replace(/\\/g, "/");
+        if (
+          rootCandidate === null &&
+          node.kind === "folder" &&
+          node.parentId === null
+        ) {
+          rootCandidate = `${normalizedPath.replace(/\/+$/, "")}/${normalizedRel}`;
+        }
+        if (
+          suffixCandidate === null &&
+          normalizedPath.endsWith(`/${normalizedRel}`)
+        ) {
+          suffixCandidate = node.path;
+        }
+      }
+      if (node.children !== undefined) {
+        visit(node.children);
+      }
+    }
+  };
+  visit(explorerSources);
+  return rootCandidate ?? suffixCandidate;
+}
 
 /** Props accepted by the portable hybrid `CanvasWorkbenchSurface`. */
 interface CanvasWorkbenchSurfaceProps {
@@ -186,6 +241,94 @@ function CanvasWorkbenchSurface({
       },
     };
   }, [state.activePluginContributions.motionNodes]);
+  const decodedLinkedView = useMemo(
+    () => decodeCanvasLinkedViewMetadata(document),
+    [document],
+  );
+  const linkedViewMetadata =
+    decodedLinkedView.status === "valid" ? decodedLinkedView.metadata : null;
+  const linkedBindingKey =
+    linkedViewMetadata !== null
+      ? JSON.stringify(linkedViewMetadata.binding)
+      : "";
+  const [linkedFacts, setLinkedFacts] = useState<
+    CanvasLinkedViewFacts | undefined
+  >(undefined);
+  const [linkedRefreshing, setLinkedRefreshing] = useState(false);
+  useEffect(() => {
+    if (linkedViewMetadata === null || state.activeVault === null) {
+      setLinkedFacts(undefined);
+      return;
+    }
+    let cancelled = false;
+    const binding = linkedViewMetadata.binding;
+    const viewerEntry = state.activePluginContributions.fileViewers.find(
+      (item) =>
+        item.pluginId === binding.pluginId &&
+        item.viewer.id === binding.viewerId,
+    );
+    const sourceRefAllowed =
+      viewerEntry === undefined ||
+      viewerEntry.allowedSourceRefIds === undefined ||
+      viewerEntry.allowedSourceRefIds.includes(binding.sourceRefId);
+    const pluginActive = viewerEntry !== undefined && sourceRefAllowed;
+    const projectionAvailable =
+      pluginActive && viewerEntry.viewer.panelKind === "canvas-projection";
+    const applyFacts = (
+      sourceExists: boolean,
+      sourceSha256?: string | null,
+    ): void => {
+      if (cancelled) {
+        return;
+      }
+      setLinkedFacts({
+        sourceExists,
+        ...(sourceSha256 !== undefined ? { sourceSha256 } : {}),
+        pluginActive,
+        projectionAvailable,
+      });
+    };
+    const sourcePath = resolveLinkedCanvasSourcePath(
+      state.explorerSources,
+      binding,
+    );
+    if (sourcePath === null) {
+      applyFacts(false, null);
+      return () => {
+        cancelled = true;
+      };
+    }
+    const bridge = getKveriaBridge();
+    if (bridge?.readNote === undefined) {
+      applyFacts(true);
+      return () => {
+        cancelled = true;
+      };
+    }
+    void bridge
+      .readNote({ vaultId: state.activeVault.id, filePath: sourcePath })
+      .then(
+        (res) => {
+          applyFacts(
+            true,
+            typeof res.sha256 === "string" ? res.sha256 : undefined,
+          );
+        },
+        () => {
+          applyFacts(false, null);
+        },
+      );
+    return () => {
+      cancelled = true;
+    };
+    // linkedBindingKey captures the binding identity deterministically.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    linkedBindingKey,
+    state.activeVault?.id,
+    state.activePluginContributions.fileViewers,
+    state.explorerSources,
+  ]);
   return (
     <CanvasPanel
       filePath={filePath}
@@ -205,12 +348,67 @@ function CanvasWorkbenchSurface({
       conflict={conflict ?? null}
       deletedOnDisk={entry?.deletedOnDisk === true}
       saveError={
+        linkedViewMetadata === null &&
         entry?.error !== null &&
         entry?.error !== undefined &&
         entry.status === "ready"
           ? entry.error
           : null
       }
+      {...(linkedViewMetadata !== null
+        ? {
+            linkedView: {
+              ...(linkedFacts !== undefined ? { facts: linkedFacts } : {}),
+              refreshing: linkedRefreshing,
+              ...(entry?.error !== null && entry?.error !== undefined
+                ? { errorMessage: entry.error }
+                : {}),
+              onRefresh: async () => {
+                if (filePath === null || linkedRefreshing) {
+                  return;
+                }
+                setLinkedRefreshing(true);
+                try {
+                  await state.refreshLinkedCanvasView(filePath);
+                } finally {
+                  setLinkedRefreshing(false);
+                }
+              },
+              onSaveSnapshot: async (current, metadata) => {
+                const attached = attachLinkedCanvasView(current, {
+                  mode: "snapshot",
+                  binding: metadata.binding,
+                });
+                const content = serializeCanvasDocument(attached);
+                await state.createNewCanvas(
+                  linkedProjectionFileName(
+                    metadata.binding.relativePath,
+                    "snapshot",
+                  ),
+                  undefined,
+                  metadata.binding.sourceRefId,
+                  { content },
+                );
+              },
+              onSaveLinkedView: async (current, metadata) => {
+                const attached = attachLinkedCanvasView(current, {
+                  mode: "linked",
+                  binding: metadata.binding,
+                });
+                const content = serializeCanvasDocument(attached);
+                await state.createNewCanvas(
+                  linkedProjectionFileName(
+                    metadata.binding.relativePath,
+                    "linked",
+                  ),
+                  undefined,
+                  metadata.binding.sourceRefId,
+                  { content },
+                );
+              },
+            },
+          }
+        : {})}
       {...(explorerNode !== null
         ? {
             defaultReference: {
@@ -2713,6 +2911,26 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
                     );
                     if (
                       resolvedNotePath !== null &&
+                      pluginViewerResolution.mode === "plugin-viewer" &&
+                      pluginViewerResolution.entry.viewer.panelKind ===
+                        "canvas-projection"
+                    ) {
+                      return (
+                        <PluginCanvasProjectionSurface
+                          filePath={resolvedNotePath}
+                          title={
+                            tab.title ??
+                            resolvedNotePath.split(/[\\/]/).pop() ??
+                            "Canvas"
+                          }
+                          entry={pluginViewerResolution.entry}
+                          sourceRefId={matchedExplorerNode?.sourceRefId ?? null}
+                          state={state}
+                        />
+                      );
+                    }
+                    if (
+                      resolvedNotePath !== null &&
                       pluginViewerResolution.mode !== "core-note"
                     ) {
                       return (
@@ -4160,7 +4378,25 @@ export function FloatingWindowShell({
         />
         {params.panel === "notes" &&
           floatingNotePath !== null &&
-          floatingPluginResolution.mode !== "core-note" && (
+          floatingPluginResolution.mode === "plugin-viewer" &&
+          floatingPluginResolution.entry.viewer.panelKind ===
+            "canvas-projection" && (
+            <PluginCanvasProjectionSurface
+              filePath={floatingNotePath}
+              title={floatingNoteTitle}
+              entry={floatingPluginResolution.entry}
+              sourceRefId={floatingExplorerNode?.sourceRefId ?? null}
+              state={state}
+            />
+          )}
+        {params.panel === "notes" &&
+          floatingNotePath !== null &&
+          floatingPluginResolution.mode !== "core-note" &&
+          !(
+            floatingPluginResolution.mode === "plugin-viewer" &&
+            floatingPluginResolution.entry.viewer.panelKind ===
+              "canvas-projection"
+          ) && (
             <PluginCustomPanelViewer
               filePath={floatingNotePath}
               vaultId={state.activeVault?.id ?? null}

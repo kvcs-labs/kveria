@@ -533,6 +533,12 @@ export interface WorkbenchTranslationCatalog {
   readonly pluginViewerRetryButton: string;
   readonly pluginViewerPanelBadge: string;
   readonly pluginViewerEmptyTree: string;
+  readonly canvasLinkedViewRefreshDirty: string;
+  readonly canvasLinkedViewSourceUnavailable: string;
+  readonly canvasLinkedViewRefreshFailed: string;
+  readonly canvasProjectionLoading: string;
+  readonly canvasProjectionErrorTitle: string;
+  readonly canvasProjectionRetryButton: string;
   readonly agentProviderPluginBadge: string;
   readonly pluginConsentDialogTitle: string;
   readonly pluginConsentEscalationTitle: string;
@@ -1713,6 +1719,14 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     pluginViewerErrorTitle: "Plugin Viewer Fault",
     pluginViewerRetryButton: "Retry Viewer",
     pluginViewerPanelBadge: "Plugin Viewer",
+    canvasLinkedViewRefreshDirty:
+      "Save or discard unsaved changes before refreshing this linked canvas view.",
+    canvasLinkedViewSourceUnavailable:
+      "Bound source file is unavailable in this Vault.",
+    canvasLinkedViewRefreshFailed: "Unable to refresh the linked canvas view.",
+    canvasProjectionLoading: "Projecting Canvas view from plugin...",
+    canvasProjectionErrorTitle: "Canvas Projection Unavailable",
+    canvasProjectionRetryButton: "Retry Projection",
     pluginViewerEmptyTree: "No structured elements reported.",
     agentProviderPluginBadge: "Plugin",
     pluginConsentDialogTitle: "Review Plugin Permissions",
@@ -2953,6 +2967,13 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     pluginViewerErrorTitle: "插件视图异常",
     pluginViewerRetryButton: "重试渲染",
     pluginViewerPanelBadge: "插件视图",
+    canvasLinkedViewRefreshDirty:
+      "请先保存或放弃未保存的更改，再刷新此链接画布视图。",
+    canvasLinkedViewSourceUnavailable: "绑定的来源文件在此 Vault 中不可用。",
+    canvasLinkedViewRefreshFailed: "无法刷新链接画布视图。",
+    canvasProjectionLoading: "正在从插件投影画布视图...",
+    canvasProjectionErrorTitle: "画布投影不可用",
+    canvasProjectionRetryButton: "重试投影",
     pluginViewerEmptyTree: "插件未返回结构化节点。",
     agentProviderPluginBadge: "插件",
     pluginConsentDialogTitle: "审核插件权限",

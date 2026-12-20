@@ -54,6 +54,11 @@ import type {
 } from "./types.ts";
 import { CanvasDocumentError } from "./types.ts";
 import {
+  CANVAS_LINKED_VIEW_EXTENSION_KEY,
+  isPlainLinkedViewRecord,
+  validateCanvasLinkedViewMetadata,
+} from "./linked-view.ts";
+import {
   CANVAS_VAULT_GRAPH_VIEW_EXTENSION_KEY,
   isPlainGraphViewRecord,
 } from "./graph-view.ts";
@@ -5148,6 +5153,27 @@ export function validateCanvasDocument(
       addError(
         errors,
         `document.extensions.${CANVAS_VAULT_GRAPH_VIEW_EXTENSION_KEY}`,
+        "must be a plain object.",
+      );
+    }
+    const linkedViewRaw = extensions[CANVAS_LINKED_VIEW_EXTENSION_KEY];
+    if (isPlainLinkedViewRecord(linkedViewRaw)) {
+      const linkedVersion = linkedViewRaw.schemaVersion;
+      const isFutureLinked =
+        typeof linkedVersion === "number" &&
+        Number.isInteger(linkedVersion) &&
+        linkedVersion > 1;
+      if (!isFutureLinked) {
+        validateCanvasLinkedViewMetadata(
+          linkedViewRaw,
+          `document.extensions.${CANVAS_LINKED_VIEW_EXTENSION_KEY}`,
+          errors,
+        );
+      }
+    } else if (linkedViewRaw !== undefined) {
+      addError(
+        errors,
+        `document.extensions.${CANVAS_LINKED_VIEW_EXTENSION_KEY}`,
         "must be a plain object.",
       );
     }

@@ -60,6 +60,7 @@ await bundleEntry(
   "bun",
   [
     "@kveria/agent",
+    "@kveria/canvas/core",
     "@kveria/core",
     "@kveria/host-services",
     "@kveria/plugin-host",
@@ -211,7 +212,7 @@ await bundleEntry(
   `${ROOT}/packages/plugin-host/src/index.ts`,
   `${ROOT}/packages/plugin-host/dist`,
   "bun",
-  ["@kveria/core"],
+  ["@kveria/canvas/core", "@kveria/core"],
 );
 await bundleEntry(
   `${ROOT}/packages/agent/src/index.ts`,

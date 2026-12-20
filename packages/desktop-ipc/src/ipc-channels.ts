@@ -54,6 +54,7 @@ export const IPC_CHANNELS = {
   pluginRetry: "kveria:plugin:retry",
   pluginGetContributions: "kveria:plugin:getContributions",
   pluginRenderFileViewer: "kveria:plugin:renderFileViewer",
+  pluginProjectCanvas: "kveria:plugin:projectCanvas",
   pluginInvokeMotionNode: "kveria:plugin:invokeMotionNode",
   dialogOpenPath: "kveria:dialog:openPath",
   profileGet: "kveria:profile:get",

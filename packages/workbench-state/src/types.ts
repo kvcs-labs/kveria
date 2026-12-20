@@ -2,6 +2,7 @@ import type {
   CanvasAgentSelectionSummary,
   CanvasDocument,
   CanvasExportFormat,
+  CanvasLinkedViewBinding,
 } from "@kveria/canvas/core";
 import type {
   AgentProviderConfig,
@@ -957,14 +958,22 @@ export interface PluginLlmProviderContributionUi {
   readonly method?: string;
 }
 
+/** UI mirror of a plugin Canvas projection RPC descriptor. */
+export interface PluginCanvasProjectionDescriptorUi {
+  readonly method?: string;
+  readonly timeoutMs?: number;
+  readonly maxPayloadBytes?: number;
+}
+
 /** UI mirror of a plugin `FileViewer / CustomPanel` contribution. */
 export interface PluginFileViewerContributionUi {
   readonly id: string;
   readonly label: string;
   readonly extensions: readonly string[];
-  readonly panelKind: "file-viewer" | "custom-panel";
+  readonly panelKind: "file-viewer" | "custom-panel" | "canvas-projection";
   readonly readOnly?: boolean;
   readonly method?: string;
+  readonly projection?: PluginCanvasProjectionDescriptorUi;
 }
 
 /** UI mirror of a plugin `Ingestor` contribution. */
@@ -1225,6 +1234,15 @@ export interface PluginRenderFileViewerResultUi {
   readonly viewerId: string;
   readonly panelKind: "file-viewer" | "custom-panel";
   readonly payload: PluginViewerRenderPayloadUi;
+}
+
+/** Response returned by `projectPluginCanvas`. */
+export interface PluginProjectCanvasResultUi {
+  readonly pluginId: string;
+  readonly viewerId: string;
+  readonly binding: CanvasLinkedViewBinding;
+  readonly document: CanvasDocument;
+  readonly warnings?: readonly string[];
 }
 
 /** Eight navigation sections rendered inside `SettingsDialog`. */
@@ -2227,6 +2245,16 @@ export interface KveriaRendererBridge {
     readonly sourceRefId?: string;
     readonly timeoutMs?: number;
   }) => Promise<PluginRenderFileViewerResultUi>;
+  readonly projectPluginCanvas?: (request: {
+    readonly pluginId: string;
+    readonly viewerId: string;
+    readonly filePath: string;
+    readonly vaultId?: string;
+    readonly sourceRefId?: string;
+    readonly params?: Readonly<Record<string, unknown>>;
+    readonly mode?: "linked" | "snapshot";
+    readonly timeoutMs?: number;
+  }) => Promise<PluginProjectCanvasResultUi>;
   readonly invokePluginMotionNode?: (
     request: PluginInvokeMotionNodeRequestUi,
   ) => Promise<PluginInvokeMotionNodeResultUi>;

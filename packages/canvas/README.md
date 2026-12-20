@@ -482,6 +482,37 @@ MCP for external ACP agents.
   `APPROVAL_REQUIRED`. Native ACP host actions remain marked
   `[External Agent Host Access]` on approval cards.
 
+## Generic Linked Canvas Projections
+
+- Top-level `extensions["kveria.linkedView"]` (`schemaVersion: 1`, validated on
+  load/save alongside other extensions while future schema versions stay
+  preserved read-only) stores `{ mode: "linked" | "snapshot", binding }` where
+  `binding` contains `pluginId` (reverse-DNS), `viewerId`, `sourceRefId`, safe
+  Vault-relative POSIX `relativePath`, 64-hex `sourceSha256`, bounded safe JSON
+  `params`, optional `pluginVersion`, and optional bounded `label`. Unknown
+  safe fields inside metadata/binding are forward-preserved.
+- `CANVAS_LINKED_VIEW_LIMITS` (exported from `@kveria/canvas/core`) bounds
+  params bytes/depth/entries/strings, source bytes (4 MiB), projection payload
+  bytes (16 MiB), warnings, labels/paths, and plugin projection RPC
+  timeout/payload limits.
+- Exported pure helpers: `validateCanvasLinkedViewMetadata`,
+  `validateCanvasLinkedViewParams`, `decodeCanvasLinkedViewMetadata`,
+  `evaluateCanvasLinkedViewStatus` (deterministic `OK`, `SOURCE_TAMPERED`,
+  `MISSING_SOURCE`, `PLUGIN_UNAVAILABLE`, `PROJECTION_UNAVAILABLE` diagnostics
+  with linked vs self-contained snapshot semantics), `attachLinkedCanvasView` /
+  `createLinkedCanvasProjectionDocument` (replaces any untrusted plugin-supplied
+  linked metadata and re-validates the document), and
+  `createCanvasLinkedViewSnapshot`.
+- `CanvasPanel` accepts optional portable `linkedView` host callbacks/facts and
+  `allowRuntimeControlsInReadOnly`. Linked/snapshot documents render a
+  localized banner with mode, source/plugin binding, explicit diagnostics,
+  **Refresh from source**, **Save snapshot**, and optional **Save linked view**
+  actions. Document edits/saving stay disabled for read-only projections while
+  runtime actor controls remain interactive when the host enables it; saving
+  snapshots/linked copies is always an explicit user action through existing
+  Vault creation paths. Runtime state and source documents are never mutated by
+  linked-view evaluation.
+
 ## Persistence
 
 Vault reads/writes go through validated Electron IPC/preload contracts

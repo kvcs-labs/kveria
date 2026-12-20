@@ -1,4 +1,11 @@
 import {
+  CANVAS_LINKED_VIEW_EXTENSION_KEY,
+  CANVAS_LINKED_VIEW_LIMITS,
+  validateCanvasDocument,
+  validateCanvasLinkedViewParams,
+  type CanvasDocument,
+} from "@kveria/canvas/core";
+import {
   type CapabilityGrantMode,
   evaluateCapabilityAccess,
 } from "@kveria/core";
@@ -48,6 +55,8 @@ import type {
   InstalledPluginRecord,
   ManagedPluginStatusSnapshot,
   PluginFileViewerRenderInput,
+  PluginCanvasProjectionInput,
+  PluginCanvasProjectionResult,
   PluginIngestorDocumentInput,
   PluginLifecycleManagerOptions,
   PluginLlmInvokeInput,
@@ -112,6 +121,122 @@ function normalizeDotExtension(rawExtension: string): string {
     return "";
   }
   return trimmed.startsWith(".") ? trimmed : `.${trimmed}`;
+}
+
+const PROJECTION_RESPONSE_KEYS: ReadonlySet<string> = new Set([
+  "document",
+  "warnings",
+]);
+const PROJECTION_UNSAFE_TEXT_RE =
+  /<\s*\/?\s*(?:script|iframe|object|embed|style|link|meta)\b|javascript\s*:|vbscript\s*:|data\s*:\s*text\/html/i;
+const PROJECTION_CONTROL_RE = /[\u0000-\u001f\u007f]/;
+
+function isPlainProjectionRecord(
+  value: unknown,
+): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function sanitizePluginCanvasProjectionResponse(
+  pluginId: string,
+  rawResult: unknown,
+  maxPayloadBytes: number,
+): PluginCanvasProjectionResult {
+  if (!isPlainProjectionRecord(rawResult)) {
+    throw new PluginHostError(
+      "INVALID_PLUGIN_CONFIG",
+      `Canvas projection plugin "${pluginId}" returned a non-object payload.`,
+    );
+  }
+  for (const key of Object.getOwnPropertyNames(rawResult)) {
+    if (FORBIDDEN_KEYS.has(key)) {
+      throw new PluginHostError(
+        "INVALID_PLUGIN_CONFIG",
+        `Canvas projection plugin "${pluginId}" returned forbidden key "${key}".`,
+      );
+    }
+    if (!PROJECTION_RESPONSE_KEYS.has(key)) {
+      throw new PluginHostError(
+        "INVALID_PLUGIN_CONFIG",
+        `Canvas projection plugin "${pluginId}" returned unsupported field "${key}".`,
+      );
+    }
+  }
+  let serializedBytes: number;
+  try {
+    serializedBytes = new TextEncoder().encode(
+      JSON.stringify(rawResult),
+    ).byteLength;
+  } catch {
+    throw new PluginHostError(
+      "INVALID_PLUGIN_CONFIG",
+      `Canvas projection plugin "${pluginId}" returned non-JSON-serializable output.`,
+    );
+  }
+  if (serializedBytes > maxPayloadBytes) {
+    throw new PluginHostError(
+      "PAYLOAD_TOO_LARGE",
+      `Canvas projection plugin "${pluginId}" payload (${serializedBytes} bytes) exceeds ${maxPayloadBytes} bytes.`,
+    );
+  }
+  const rawDocument = rawResult.document;
+  if (!isPlainProjectionRecord(rawDocument)) {
+    throw new PluginHostError(
+      "INVALID_PLUGIN_CONFIG",
+      `Canvas projection plugin "${pluginId}" must return a plain "document" .kvcanvas object.`,
+    );
+  }
+  const rawExtensions = rawDocument.extensions;
+  if (
+    isPlainProjectionRecord(rawExtensions) &&
+    Object.hasOwn(rawExtensions, CANVAS_LINKED_VIEW_EXTENSION_KEY)
+  ) {
+    throw new PluginHostError(
+      "INVALID_PLUGIN_CONFIG",
+      `Canvas projection plugin "${pluginId}" must not supply host-managed "${CANVAS_LINKED_VIEW_EXTENSION_KEY}" metadata.`,
+    );
+  }
+  const validation = validateCanvasDocument(rawDocument);
+  if (!validation.valid || validation.document === null) {
+    throw new PluginHostError(
+      "INVALID_PLUGIN_CONFIG",
+      `Canvas projection plugin "${pluginId}" returned an invalid .kvcanvas document: ${validation.errors[0] ?? "validation failed"}`,
+    );
+  }
+  const warnings: string[] = [];
+  if (rawResult.warnings !== undefined) {
+    if (!Array.isArray(rawResult.warnings)) {
+      throw new PluginHostError(
+        "INVALID_PLUGIN_CONFIG",
+        `Canvas projection plugin "${pluginId}" warnings must be an array.`,
+      );
+    }
+    if (rawResult.warnings.length > CANVAS_LINKED_VIEW_LIMITS.maxWarnings) {
+      throw new PluginHostError(
+        "LIMIT_EXCEEDED",
+        `Canvas projection plugin "${pluginId}" returned more than ${CANVAS_LINKED_VIEW_LIMITS.maxWarnings} warnings.`,
+      );
+    }
+    for (const warning of rawResult.warnings) {
+      if (
+        typeof warning !== "string" ||
+        warning.trim().length === 0 ||
+        warning.length > CANVAS_LINKED_VIEW_LIMITS.maxWarningChars ||
+        PROJECTION_CONTROL_RE.test(warning) ||
+        PROJECTION_UNSAFE_TEXT_RE.test(warning)
+      ) {
+        throw new PluginHostError(
+          "INVALID_PLUGIN_CONFIG",
+          `Canvas projection plugin "${pluginId}" returned an invalid warning entry.`,
+        );
+      }
+      warnings.push(warning.trim());
+    }
+  }
+  return {
+    document: validation.document as CanvasDocument,
+    warnings,
+  };
 }
 
 function normalizePluginLlmResponse(
@@ -1535,6 +1660,12 @@ export class PluginLifecycleManager {
         `FileViewer "${viewerId}" is not registered by active plugin "${pluginId}".`,
       );
     }
+    if (viewer.panelKind === "canvas-projection") {
+      throw new PluginHostError(
+        "INVALID_PLUGIN_CONFIG",
+        `FileViewer "${viewerId}" on "${pluginId}" is a "canvas-projection" viewer; use projectCanvasFileViewer.`,
+      );
+    }
 
     const normalizedExt = normalizeDotExtension(request.extension);
     if (
@@ -1596,6 +1727,189 @@ export class PluginLifecycleManager {
     });
 
     return sanitizePluginViewerPayload(pluginId, rawResult);
+  }
+
+  /**
+   * Projects a Vault file through an `"active"` plugin's
+   * `panelKind: "canvas-projection"` contribution into a validated `.kvcanvas`
+   * document. The plugin RPC returns bounded JSON only; host-managed linked-view
+   * metadata is never accepted from the plugin and is attached by the desktop
+   * host after this validated projection result is returned.
+   *
+   * Time Complexity: O(N), where N is the projected document payload size.
+   * Space Complexity: O(N).
+   *
+   * @param pluginId Reverse-DNS plugin identifier.
+   * @param viewerId Contributed Canvas projection viewer identifier.
+   * @param request Source path/content/SHA-256, bounded params, and Vault scope.
+   * @returns Validated projected `.kvcanvas` document and bounded warnings.
+   * @throws {PluginHostError} On inactive plugin, forbidden SourceRef, limit breach, or invalid projection.
+   */
+  async projectCanvasFileViewer(
+    pluginId: string,
+    viewerId: string,
+    request: PluginCanvasProjectionInput,
+  ): Promise<PluginCanvasProjectionResult> {
+    const active = this.requireActiveContributionEntry(pluginId);
+    const viewer = active.contributes.fileViewers?.find(
+      (item) => item.id === viewerId,
+    );
+    if (viewer === undefined) {
+      throw new PluginHostError(
+        "PLUGIN_NOT_FOUND",
+        `FileViewer "${viewerId}" is not registered by active plugin "${pluginId}".`,
+      );
+    }
+    if (viewer.panelKind !== "canvas-projection") {
+      throw new PluginHostError(
+        "INVALID_PLUGIN_CONFIG",
+        `FileViewer "${viewerId}" on "${pluginId}" is not a "canvas-projection" viewer.`,
+      );
+    }
+    const normalizedExt = normalizeDotExtension(request.extension);
+    if (
+      viewer.extensions.length > 0 &&
+      !viewer.extensions.some((ext) => ext.toLowerCase() === normalizedExt)
+    ) {
+      throw new PluginHostError(
+        "INVALID_PLUGIN_CONFIG",
+        `FileViewer "${viewerId}" on "${pluginId}" does not support extension "${normalizedExt}".`,
+      );
+    }
+    if (
+      active.effectivePolicy.allowedSourceRefIds !== undefined &&
+      request.sourceRefId === undefined
+    ) {
+      throw new PluginHostError(
+        "CAPABILITY_DENIED",
+        `Plugin "${pluginId}" is confined to allowedSourceRefIds (${active.effectivePolicy.allowedSourceRefIds.join(", ")}) and requires request.sourceRefId.`,
+      );
+    }
+    if (
+      request.contentText === undefined &&
+      request.contentBase64 === undefined
+    ) {
+      throw new PluginHostError(
+        "INVALID_PLUGIN_CONFIG",
+        `Canvas projection for "${pluginId}/${viewerId}" requires bounded contentText or contentBase64.`,
+      );
+    }
+    if (request.contentText !== undefined) {
+      const textBytes = new TextEncoder().encode(
+        request.contentText,
+      ).byteLength;
+      if (textBytes > CANVAS_LINKED_VIEW_LIMITS.maxSourceBytes) {
+        throw new PluginHostError(
+          "LIMIT_EXCEEDED",
+          `Canvas projection source text exceeds ${CANVAS_LINKED_VIEW_LIMITS.maxSourceBytes} bytes.`,
+        );
+      }
+    }
+    if (request.contentBase64 !== undefined) {
+      const base64 = request.contentBase64;
+      if (base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) {
+        throw new PluginHostError(
+          "INVALID_PLUGIN_CONFIG",
+          "Canvas projection contentBase64 is not valid base64.",
+        );
+      }
+      const padding = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0;
+      const decodedBytes = (base64.length / 4) * 3 - padding;
+      if (decodedBytes > CANVAS_LINKED_VIEW_LIMITS.maxSourceBytes) {
+        throw new PluginHostError(
+          "LIMIT_EXCEEDED",
+          `Canvas projection source bytes exceed ${CANVAS_LINKED_VIEW_LIMITS.maxSourceBytes} bytes.`,
+        );
+      }
+    }
+    let sourceSha256: string | undefined;
+    if (request.sourceSha256 !== undefined) {
+      if (!/^[0-9a-f]{64}$/i.test(request.sourceSha256)) {
+        throw new PluginHostError(
+          "INVALID_PLUGIN_CONFIG",
+          "Canvas projection sourceSha256 must be a 64-character hexadecimal digest.",
+        );
+      }
+      sourceSha256 = request.sourceSha256.toLowerCase();
+    }
+    const paramsValidation = validateCanvasLinkedViewParams(
+      request.params ?? {},
+      "params",
+    );
+    if (!paramsValidation.valid || paramsValidation.params === null) {
+      throw new PluginHostError(
+        paramsValidation.errors.some((item) => item.includes("exceed"))
+          ? "LIMIT_EXCEEDED"
+          : "INVALID_PLUGIN_CONFIG",
+        `Invalid Canvas projection params: ${paramsValidation.errors[0] ?? "validation failed"}`,
+      );
+    }
+    const projection = viewer.projection;
+    const method = projection?.method ?? "canvas.project";
+    const configuredTimeoutMs =
+      projection?.timeoutMs ??
+      CANVAS_LINKED_VIEW_LIMITS.defaultProjectionTimeoutMs;
+    const timeoutMs = Math.min(
+      CANVAS_LINKED_VIEW_LIMITS.maxProjectionTimeoutMs,
+      Math.max(
+        100,
+        request.timeoutMs !== undefined
+          ? Math.min(request.timeoutMs, configuredTimeoutMs)
+          : configuredTimeoutMs,
+      ),
+    );
+    const maxPayloadBytes = Math.min(
+      CANVAS_LINKED_VIEW_LIMITS.maxProjectionPayloadBytes,
+      Math.max(
+        1024,
+        projection?.maxPayloadBytes ??
+          CANVAS_LINKED_VIEW_LIMITS.defaultProjectionPayloadBytes,
+      ),
+    );
+
+    const requiredCapabilities: string[] = ["ui:panel"];
+    if (
+      request.sourceRefId !== undefined ||
+      active.manifestCapabilities.includes("vault:read")
+    ) {
+      requiredCapabilities.push("vault:read");
+    }
+    const sourcePath = request.relativePath ?? request.filePath;
+    const rawResult = await this.invokePlugin<unknown>(pluginId, {
+      method,
+      params: {
+        viewerId,
+        source: {
+          path: sourcePath,
+          ...(request.relativePath !== undefined
+            ? { relativePath: request.relativePath }
+            : {}),
+          extension: normalizedExt,
+          ...(request.mimeType !== undefined
+            ? { mimeType: request.mimeType }
+            : {}),
+          ...(request.contentText !== undefined
+            ? { contentText: request.contentText }
+            : {}),
+          ...(request.contentBase64 !== undefined
+            ? { contentBase64: request.contentBase64 }
+            : {}),
+          ...(sourceSha256 !== undefined ? { sourceSha256 } : {}),
+        },
+        params: paramsValidation.params,
+      },
+      requiredCapabilities,
+      ...(request.vaultId !== undefined ? { vaultId: request.vaultId } : {}),
+      ...(request.sourceRefId !== undefined
+        ? { sourceRefId: request.sourceRefId }
+        : {}),
+      timeoutMs,
+    });
+    return sanitizePluginCanvasProjectionResponse(
+      pluginId,
+      rawResult,
+      maxPayloadBytes,
+    );
   }
 
   /**
