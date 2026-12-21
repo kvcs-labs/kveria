@@ -1262,14 +1262,17 @@ export interface PluginProjectCanvasResultUi {
   readonly warnings?: readonly string[];
 }
 
-/** Bounded verified plugin Canvas sandbox renderer HTML asset returned by IPC. */
+/** Bounded verified plugin Canvas sandbox renderer asset returned by IPC. */
 export interface PluginReadCanvasNodeRendererResultUi {
   readonly pluginId: string;
   readonly nodeType: string;
   readonly typeVersion: number;
   readonly entry: string;
   readonly sha256: string;
+  /** Verified HTML mirrored for diagnostics; iframes mount `url` under strict CSP. */
   readonly html: string;
+  /** Canonical `kveria-plugin-asset://` URL serving the verified renderer entry. */
+  readonly url: string;
 }
 
 /** Eight navigation sections rendered inside `SettingsDialog`. */

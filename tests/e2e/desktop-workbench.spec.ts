@@ -93,6 +93,13 @@ async function installDeterministicKveriaBridge(
   } = {},
 ): Promise<void> {
   await page.addInitScript((initOptions) => {
+    try {
+      if (window.top !== window) {
+        return;
+      }
+    } catch {
+      return;
+    }
     const dataListeners = new Set<
       (event: { readonly sessionId: string; readonly data: string }) => void
     >();
@@ -4240,6 +4247,14 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
               size: { width: 300, height: 200 },
               data: { title: "Plugin Board", note: "**Initial**" },
             },
+            {
+              id: "sandbox-1",
+              type: "org.kveria.format-suite.sandbox",
+              typeVersion: 1,
+              position: { x: 460, y: 80 },
+              size: { width: 300, height: 240 },
+              data: {},
+            },
           ],
           edges: [],
           layers: [
@@ -4255,7 +4270,13 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
           ],
           resources: [],
           strokes: [],
-          extensions: {},
+          extensions: {
+            "kveria.actorWorld": {
+              schemaVersion: 1,
+              tickRate: 30,
+              variables: { light: false },
+            },
+          },
         }),
       );
 
@@ -4541,6 +4562,34 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
         });
       };
 
+      bridge.readPluginCanvasNodeRenderer = (req: {
+        readonly pluginId: string;
+        readonly nodeType: string;
+        readonly typeVersion: number;
+      }) => {
+        if (
+          !suiteEnabled ||
+          req.pluginId !== "org.kveria.format-suite" ||
+          req.nodeType !== "org.kveria.format-suite.sandbox" ||
+          req.typeVersion !== 1
+        ) {
+          return Promise.reject(
+            Object.assign(new Error("Sandbox renderer unavailable"), {
+              code: "PLUGIN_NOT_FOUND",
+            }),
+          );
+        }
+        return Promise.resolve({
+          pluginId: req.pluginId,
+          nodeType: req.nodeType,
+          typeVersion: req.typeVersion,
+          entry: "ui/renderer.html",
+          sha256: "e".repeat(64),
+          html: "<!doctype html><html><body>sandbox</body></html>",
+          url: "/sandbox-renderer.html",
+        });
+      };
+
       (
         window as unknown as {
           __kveriaProjectionMock?: Record<string, unknown>;
@@ -4699,6 +4748,48 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
                       agentDescription: "Declarative plugin board node.",
                     },
                   },
+                  {
+                    pluginId: "org.kveria.format-suite",
+                    pluginName: "Format & Local LLM Suite",
+                    pluginVersion: "0.1.0",
+                    runtime: "js-utility",
+                    grantedCapabilities: [
+                      "ui:panel",
+                      "vault:read",
+                      "llm:complete",
+                    ],
+                    node: {
+                      type: "org.kveria.format-suite.sandbox",
+                      typeVersion: 1,
+                      label: "Plugin Sandbox",
+                      description: "Sandboxed plugin Canvas node.",
+                      category: "plugins",
+                      icon: "sandbox",
+                      inputs: [],
+                      outputs: [],
+                      configSchema: { fields: [] },
+                      defaultData: {},
+                      renderer: {
+                        tier: "sandboxed",
+                        entry: "ui/renderer.html",
+                        sha256: "e".repeat(64),
+                        capabilities: [
+                          "node.read",
+                          "node.write",
+                          "vault.read",
+                          "media.read",
+                          "approval.request",
+                          "export.request",
+                          "action.dispatch",
+                        ],
+                        timeoutMs: 2000,
+                        maxPayloadBytes: 2048,
+                        maxMessagesPerSecond: 40,
+                      },
+                      exportCapabilities: [],
+                      agentDescription: "Sandboxed plugin Canvas node.",
+                    },
+                  },
                 ],
               }
             : {
@@ -4839,6 +4930,54 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
         ),
       )
       .toContain("Edited Plugin Board");
+
+    // 2c. Sandboxed plugin Canvas renderer mounts via host-resolved asset URL
+    // under strict CSP, runs its script, and completes capability-gated RPC.
+    const sandboxIframe = page.getByTestId(
+      "kveria-canvas-sandbox-iframe-sandbox-1",
+    );
+    await expect(sandboxIframe).toBeVisible();
+    expect(await sandboxIframe.getAttribute("sandbox")).toBe("allow-scripts");
+    const sandboxOutput = page
+      .frameLocator('[data-testid="kveria-canvas-sandbox-iframe-sandbox-1"]')
+      .getByTestId("sandbox-output");
+    await expect
+      .poll(async () => (await sandboxOutput.textContent()) ?? "", {
+        timeout: 15_000,
+      })
+      .not.toBe("booting");
+    const sandboxTelemetry = JSON.parse(
+      (await sandboxOutput.textContent()) ?? "{}",
+    ) as Record<string, unknown>;
+    expect(sandboxTelemetry.probes).toEqual({
+      parentDocument: false,
+      topLocation: false,
+      kveria: "undefined",
+      ipcRenderer: "undefined",
+      require: "undefined",
+      process: "undefined",
+      electron: "undefined",
+      localStorage: "blocked",
+    });
+    expect(sandboxTelemetry.nodeGet).toMatchObject({
+      nodeId: "sandbox-1",
+      type: "org.kveria.format-suite.sandbox",
+      readOnly: false,
+      hasData: true,
+    });
+    expect(sandboxTelemetry.update).toBe("ok");
+    expect(sandboxTelemetry.vaultRead).toBe("allowed");
+    expect(sandboxTelemetry.mediaResolve).toEqual({
+      url: "kveria-media://quickstart/notes/media/photo.png",
+    });
+    expect(sandboxTelemetry.approval).toBe("METHOD_UNAVAILABLE");
+    expect(sandboxTelemetry.export).toBe("METHOD_UNAVAILABLE");
+    expect(sandboxTelemetry.actionDispatch).toMatchObject({
+      ok: true,
+      applied: true,
+    });
+    expect(sandboxTelemetry.payload).toBe("PAYLOAD_TOO_LARGE");
+    expect(sandboxTelemetry.unknownMethod).toBe("UNKNOWN_METHOD");
 
     // 3. Open .xmind -> initial fault shows error + Retry button recovers cleanly.
     await explorer.getByRole("button", { name: "brainstorm.xmind" }).click();
@@ -5037,6 +5176,11 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     );
     await expect(unknownPluginNode).toContainText(
       "Preserved unknown node type",
+    );
+    const unknownSandboxNode = page.getByTestId("kveria-canvas-node-sandbox-1");
+    await expect(unknownSandboxNode).toBeVisible();
+    await expect(unknownSandboxNode).toContainText(
+      "org.kveria.format-suite.sandbox",
     );
 
     expect(tracker.consoleErrors).toEqual([]);
