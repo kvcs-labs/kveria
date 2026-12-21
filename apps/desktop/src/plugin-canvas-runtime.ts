@@ -62,6 +62,43 @@ function createSandboxHostError(
   return error;
 }
 
+const PLUGIN_ASSET_SCHEME_URL_PREFIX = "kveria-plugin-asset://";
+
+function isSafePluginCanvasAssetUrl(
+  value: unknown,
+  pluginId: string,
+): value is string {
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    value.length > 2048 ||
+    /[\u0000-\u001f\u007f\s"'<>\\]/.test(value)
+  ) {
+    return false;
+  }
+  if (!value.startsWith(PLUGIN_ASSET_SCHEME_URL_PREFIX)) {
+    // Browser-only E2E/static hosts may serve a root-relative fixture file;
+    // the Electron host always returns a canonical kveria-plugin-asset:// URL.
+    return (
+      value.startsWith("/") && !value.startsWith("//") && !value.includes("..")
+    );
+  }
+  try {
+    const parsed = new URL(value);
+    return (
+      parsed.protocol === "kveria-plugin-asset:" &&
+      parsed.hostname === pluginId &&
+      parsed.username === "" &&
+      parsed.password === "" &&
+      parsed.port === "" &&
+      parsed.search === "" &&
+      parsed.hash === ""
+    );
+  } catch {
+    return false;
+  }
+}
+
 function findPluginNodeRegistration(
   conversion: CanvasPluginNodeRegistryResult,
   node: CanvasNode,
@@ -227,7 +264,7 @@ export function createWorkbenchPluginCanvasSandboxHost(
   };
 
   return {
-    resolveRendererSrcDoc: async (
+    resolveRendererAssetUrl: async (
       descriptor: CanvasSandboxedRendererDescriptor,
       context: { readonly node: CanvasNode },
     ) => {
@@ -264,12 +301,11 @@ export function createWorkbenchPluginCanvasSandboxHost(
           result.typeVersion !== registration.typeVersion ||
           result.entry !== descriptor.entry ||
           result.sha256 !== descriptor.sha256 ||
-          typeof result.html !== "string" ||
-          result.html.length === 0
+          !isSafePluginCanvasAssetUrl(result.url, registration.pluginId)
         ) {
           return null;
         }
-        return result.html;
+        return result.url;
       } catch {
         return null;
       }

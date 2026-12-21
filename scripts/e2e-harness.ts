@@ -108,6 +108,7 @@ export function buildStrictE2eCsp(
     "font-src 'self' data:",
     "connect-src 'self' kveria-media:",
     "worker-src 'self'",
+    "frame-src 'self' kveria-plugin-asset:",
     "object-src 'none'",
     "base-uri 'none'",
     ...(includeFrameAncestors ? ["frame-ancestors 'none'"] : []),

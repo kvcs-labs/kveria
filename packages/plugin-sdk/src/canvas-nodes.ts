@@ -848,6 +848,9 @@ function validateRenderer(
     raw.entry.includes("..") ||
     raw.entry.includes(":") ||
     CONTROL_CHARS_RE.test(raw.entry) ||
+    raw.entry
+      .split("/")
+      .some((segment) => segment.length === 0 || segment === ".") ||
     !/\.html?$/i.test(raw.entry)
   ) {
     errors.push(`${path}.entry must be a safe relative .html asset path.`);

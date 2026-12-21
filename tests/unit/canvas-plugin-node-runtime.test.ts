@@ -537,6 +537,7 @@ describe("workbench plugin Canvas runtime and sandbox host", () => {
           entry: "ui/board.html",
           sha256: "a".repeat(64),
           html: "<!doctype html><body>renderer</body>",
+          url: `kveria-plugin-asset://${request.pluginId}/${encodeURIComponent(request.nodeType)}/${request.typeVersion}/ui/board.html`,
         };
       },
     };
@@ -601,18 +602,42 @@ describe("workbench plugin Canvas runtime and sandbox host", () => {
     if (descriptor?.tier !== "sandboxed") {
       throw new Error("Expected sandboxed descriptor");
     }
-    const html = await host.resolveRendererSrcDoc?.(descriptor, { node });
-    expect(html).toBe("<!doctype html><body>renderer</body>");
+    const assetUrl = await host.resolveRendererAssetUrl?.(descriptor, { node });
+    expect(assetUrl).toBe(
+      "kveria-plugin-asset://org.kveria.beta/org.kveria.test.review/1/ui/board.html",
+    );
     expect(rendererCalls[0]).toEqual({
       pluginId: "org.kveria.beta",
       nodeType: "org.kveria.test.review",
       typeVersion: 1,
     });
     expect(
-      await host.resolveRendererSrcDoc?.(
+      await host.resolveRendererAssetUrl?.(
         { ...descriptor, sha256: "c".repeat(64) },
         { node },
       ),
+    ).toBeNull();
+
+    const badUrlBridge: Partial<KveriaRendererBridge> = {
+      readPluginCanvasNodeRenderer: async (request) => ({
+        pluginId: request.pluginId,
+        nodeType: request.nodeType,
+        typeVersion: request.typeVersion,
+        entry: "ui/board.html",
+        sha256: "a".repeat(64),
+        html: "<!doctype html><body>renderer</body>",
+        url: "https://evil.example/ui/board.html",
+      }),
+    };
+    const badUrlHost = createWorkbenchPluginCanvasSandboxHost({
+      conversion,
+      vaultId: "vault-a",
+      explorerSources,
+      activeVaultSources,
+      resolveBridge: () => badUrlBridge,
+    });
+    expect(
+      await badUrlHost.resolveRendererAssetUrl?.(descriptor, { node }),
     ).toBeNull();
 
     const deniedConversion = buildWorkbenchPluginCanvasRegistry([

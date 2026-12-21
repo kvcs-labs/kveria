@@ -1690,7 +1690,10 @@ export interface PluginReadCanvasNodeRendererResult {
   readonly typeVersion: number;
   readonly entry: string;
   readonly sha256: string;
+  /** Verified HTML mirrored for diagnostics; iframes mount `url` under strict CSP. */
   readonly html: string;
+  /** Canonical `kveria-plugin-asset://` URL serving the verified renderer entry. */
+  readonly url: string;
 }
 
 /** Request payload accepted by `kveria:plugin:invokeMotionNode`. */
