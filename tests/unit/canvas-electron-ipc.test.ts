@@ -768,6 +768,128 @@ describe("Canvas Vault IPC & Electron host persistence", () => {
         "INVALID_PAYLOAD",
       );
 
+      // PDF, HTML, Excalidraw and Draw.io exports are validated and stored as UTF-8.
+      const pdfExport = await api.exportCanvas({
+        format: "pdf",
+        fileName: "board-pdf",
+        content: "%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n",
+        encoding: "utf8",
+        parentDir: vaultRoot,
+      });
+      expect(pdfExport.filePath.endsWith("board-pdf.pdf")).toBe(true);
+      expect(pdfExport.format).toBe("pdf");
+      const htmlExport = await api.exportCanvas({
+        format: "html",
+        fileName: "board-html",
+        content:
+          '<!DOCTYPE html>\n<html lang="en"><head><title>Safe</title></head><body><main>Safe</main></body></html>\n',
+        encoding: "utf8",
+        parentDir: vaultRoot,
+      });
+      expect(htmlExport.filePath.endsWith("board-html.html")).toBe(true);
+      expect(htmlExport.format).toBe("html");
+      const excalidrawExport = await api.exportCanvas({
+        format: "excalidraw",
+        fileName: "board-excalidraw",
+        content: JSON.stringify({
+          type: "excalidraw",
+          version: 2,
+          elements: [],
+          appState: {},
+          files: {},
+        }),
+        encoding: "utf8",
+        parentDir: vaultRoot,
+      });
+      expect(
+        excalidrawExport.filePath.endsWith("board-excalidraw.excalidraw"),
+      ).toBe(true);
+      expect(excalidrawExport.format).toBe("excalidraw");
+      const drawioExport = await api.exportCanvas({
+        format: "drawio",
+        fileName: "board-drawio",
+        content:
+          '<?xml version="1.0" encoding="UTF-8"?>\n<mxfile host="kveria"><diagram id="d" name="D"><mxGraphModel><root><mxCell id="0" /></root></mxGraphModel></diagram></mxfile>\n',
+        encoding: "utf8",
+        parentDir: vaultRoot,
+      });
+      expect(drawioExport.filePath.endsWith("board-drawio.drawio")).toBe(true);
+      expect(drawioExport.format).toBe("drawio");
+      await expectProtocolError(
+        api.exportCanvas({
+          format: "html",
+          fileName: "evil-html",
+          content:
+            "<!DOCTYPE html><html><body><script>alert(1)</script></body></html>",
+          encoding: "utf8",
+          parentDir: vaultRoot,
+        }),
+        "INVALID_PAYLOAD",
+      );
+      await expectProtocolError(
+        api.exportCanvas({
+          format: "html",
+          fileName: "evil-html-handler",
+          content:
+            '<!DOCTYPE html><html><body><img src="x" onerror="alert(1)"></body></html>',
+          encoding: "utf8",
+          parentDir: vaultRoot,
+        }),
+        "INVALID_PAYLOAD",
+      );
+      await expectProtocolError(
+        api.exportCanvas({
+          format: "pdf",
+          fileName: "bad-pdf",
+          content: "not a pdf",
+          encoding: "utf8",
+          parentDir: vaultRoot,
+        }),
+        "INVALID_PAYLOAD",
+      );
+      await expectProtocolError(
+        api.exportCanvas({
+          format: "excalidraw",
+          fileName: "bad-excalidraw",
+          content: "{not-json",
+          encoding: "utf8",
+          parentDir: vaultRoot,
+        }),
+        "INVALID_PAYLOAD",
+      );
+      await expectProtocolError(
+        api.exportCanvas({
+          format: "excalidraw",
+          fileName: "wrong-excalidraw",
+          content: JSON.stringify({ type: "not-excalidraw", elements: [] }),
+          encoding: "utf8",
+          parentDir: vaultRoot,
+        }),
+        "INVALID_PAYLOAD",
+      );
+      await expectProtocolError(
+        api.exportCanvas({
+          format: "drawio",
+          fileName: "evil-drawio",
+          content:
+            '<?xml version="1.0"?><!DOCTYPE x [<!ENTITY y SYSTEM "file:///etc/passwd">]><mxfile host="kveria">&y;</mxfile>',
+          encoding: "utf8",
+          parentDir: vaultRoot,
+        }),
+        "INVALID_PAYLOAD",
+      );
+      await expectProtocolError(
+        api.exportCanvas({
+          format: "drawio",
+          fileName: "script-drawio",
+          content:
+            '<?xml version="1.0"?><mxfile host="kveria"><diagram><mxGraphModel><root><mxCell value="<script>alert(1)</script>" /></root></mxGraphModel></diagram></mxfile>',
+          encoding: "utf8",
+          parentDir: vaultRoot,
+        }),
+        "INVALID_PAYLOAD",
+      );
+
       // WebM video exports require base64, EBML magic/DocType, and .webm naming.
       const webmBytes = Buffer.from(
         muxWebM({
@@ -1012,8 +1134,39 @@ describe("Canvas Vault IPC & Electron host persistence", () => {
   test("validates Canvas export IPC formats, encodings, and video size bounds", () => {
     expect(CANVAS_EXPORT_FORMAT_IDS).toContain("animated-svg");
     expect(CANVAS_EXPORT_FORMAT_IDS).toContain("video");
+    expect(CANVAS_EXPORT_FORMAT_IDS).toContain("pdf");
+    expect(CANVAS_EXPORT_FORMAT_IDS).toContain("html");
+    expect(CANVAS_EXPORT_FORMAT_IDS).toContain("excalidraw");
+    expect(CANVAS_EXPORT_FORMAT_IDS).toContain("drawio");
     expect(CANVAS_EXPORT_FORMAT_EXTENSIONS["animated-svg"]).toBe(".svg");
     expect(CANVAS_EXPORT_FORMAT_EXTENSIONS.video).toBe(".webm");
+    expect(CANVAS_EXPORT_FORMAT_EXTENSIONS.pdf).toBe(".pdf");
+    expect(CANVAS_EXPORT_FORMAT_EXTENSIONS.html).toBe(".html");
+    expect(CANVAS_EXPORT_FORMAT_EXTENSIONS.excalidraw).toBe(".excalidraw");
+    expect(CANVAS_EXPORT_FORMAT_EXTENSIONS.drawio).toBe(".drawio");
+    for (const [format, extension] of [
+      ["pdf", ".pdf"],
+      ["html", ".html"],
+      ["excalidraw", ".excalidraw"],
+      ["drawio", ".drawio"],
+    ] as const) {
+      const validated = validateVaultExportCanvasRequest({
+        format,
+        fileName: "board",
+        content: "safe-content",
+        encoding: "utf8",
+      });
+      expect(validated.format).toBe(format);
+      expect(validated.fileName).toBe(`board${extension}`);
+      expect(() =>
+        validateVaultExportCanvasRequest({
+          format,
+          fileName: "board",
+          content: "c2FmZS1jb250ZW50",
+          encoding: "base64",
+        }),
+      ).toThrow(IpcProtocolError);
+    }
     expect(MAX_CANVAS_EXPORT_VIDEO_BYTES).toBe(64 * 1024 * 1024);
     expect(MAX_CANVAS_EXPORT_VIDEO_BASE64_LENGTH).toBe(
       Math.ceil(MAX_CANVAS_EXPORT_VIDEO_BYTES / 3) * 4 + 4,

@@ -4593,6 +4593,81 @@ export function createKveriaMainHost(
       }
       return;
     }
+    if (format === "html") {
+      if (
+        !content.trimStart().startsWith("<!DOCTYPE html>") ||
+        /<\s*(?:script|iframe|object|embed|foreignObject)\b/i.test(content) ||
+        /javascript\s*:/i.test(content) ||
+        /vbscript\s*:/i.test(content) ||
+        /data\s*:\s*text\/html/i.test(content) ||
+        /<[^>]*\son[a-z]+\s*=/i.test(content) ||
+        /<[^>]*\b(?:href|src)\s*=/i.test(content) ||
+        /\burl\s*\(/i.test(content)
+      ) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          "HTML export content failed sanitization validation.",
+          channel,
+        );
+      }
+      return;
+    }
+    if (format === "pdf") {
+      if (
+        bytes.subarray(0, 5).toString("ascii") !== "%PDF-" ||
+        !content.includes("%%EOF")
+      ) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          "PDF export content is missing a valid PDF header or trailer.",
+          channel,
+        );
+      }
+      return;
+    }
+    if (format === "excalidraw") {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(content) as unknown;
+      } catch {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          "Excalidraw export content is not valid JSON.",
+          channel,
+        );
+      }
+      if (
+        typeof parsed !== "object" ||
+        parsed === null ||
+        Array.isArray(parsed) ||
+        (parsed as Record<string, unknown>).type !== "excalidraw" ||
+        !Array.isArray((parsed as Record<string, unknown>).elements)
+      ) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          "Excalidraw export content is missing the Excalidraw document structure.",
+          channel,
+        );
+      }
+      return;
+    }
+    if (format === "drawio") {
+      if (
+        !/<mxfile[\s>]/.test(content) ||
+        /<!DOCTYPE\b/i.test(content) ||
+        /<!ENTITY\b/i.test(content) ||
+        /<\s*(?:script|iframe|object|embed|foreignObject)\b/i.test(content) ||
+        /javascript\s*:/i.test(content) ||
+        /<[^>]*\son[a-z]+\s*=/i.test(content)
+      ) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          "Draw.io export content failed XML sanitization validation.",
+          channel,
+        );
+      }
+      return;
+    }
     if (format === "video") {
       const ebmlMagic = [0x1a, 0x45, 0xdf, 0xa3];
       if (bytes.byteLength < 12) {

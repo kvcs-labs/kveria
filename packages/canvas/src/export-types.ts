@@ -11,26 +11,27 @@ export const CANVAS_EXPORT_FORMATS = [
   "png",
   "animated-svg",
   "video",
-] as const;
-
-/** Built-in Canvas export/import format identifier. */
-export type CanvasExportFormat = (typeof CANVAS_EXPORT_FORMATS)[number];
-
-/** Export formats reserved as documented future adapter extension points. */
-export const CANVAS_PLANNED_EXPORT_FORMATS = [
   "pdf",
   "html",
   "excalidraw",
   "drawio",
 ] as const;
 
+/** Built-in Canvas export/import format identifier. */
+export type CanvasExportFormat = (typeof CANVAS_EXPORT_FORMATS)[number];
+
+/**
+ * Export formats reserved as documented future adapter extension points.
+ * All previously planned formats are implemented by built-in adapters.
+ */
+export const CANVAS_PLANNED_EXPORT_FORMATS = [] as const;
+
 /** Planned export format identifier reserved for future adapters. */
 export type CanvasPlannedExportFormat =
   (typeof CANVAS_PLANNED_EXPORT_FORMATS)[number];
 
 /** Open export format identifier accepted by the adapter registry. */
-export type CanvasExportFormatId =
-  CanvasExportFormat | CanvasPlannedExportFormat | (string & {});
+export type CanvasExportFormatId = CanvasExportFormat | (string & {});
 
 /** Encoding used for serialized export payload content. */
 export const CANVAS_EXPORT_ENCODINGS = ["utf8", "base64"] as const;
@@ -73,6 +74,20 @@ export const CANVAS_EXPORT_LIMITS = {
   maxAnimatedFrames: 300,
   /** Maximum bytes for an animated SVG export payload (16 MiB). */
   maxAnimatedSvgBytes: 16 * 1024 * 1024,
+  /** Maximum bytes for a self-contained HTML snapshot export (8 MiB). */
+  maxHtmlBytes: 8 * 1024 * 1024,
+  /** Maximum bytes for a deterministic vector PDF snapshot export (16 MiB). */
+  maxPdfBytes: 16 * 1024 * 1024,
+  /** Maximum PDF MediaBox width or height in PDF points (14400 pt = 200 in). */
+  maxPdfPageDimensionPt: 14400,
+  /** Maximum bytes for an Excalidraw JSON export (8 MiB). */
+  maxExcalidrawBytes: 8 * 1024 * 1024,
+  /** Maximum number of elements emitted by an Excalidraw export. */
+  maxExcalidrawElements: 10_000,
+  /** Maximum bytes for a Draw.io XML export (8 MiB). */
+  maxDrawioBytes: 8 * 1024 * 1024,
+  /** Maximum number of mxCells emitted by a Draw.io export. */
+  maxDrawioCells: 5_000,
   /** Maximum WebM video duration in milliseconds (120 seconds). */
   maxVideoDurationMs: 120_000,
   /** Default motion export frame rate used when no timeline exists. */

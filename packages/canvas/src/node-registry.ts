@@ -35,6 +35,8 @@ export const CANVAS_NODE_EXPORT_FORMATS = [
   "pdf",
   "json",
   "video",
+  "excalidraw",
+  "drawio",
 ] as const;
 
 /** Node export format identifier. */

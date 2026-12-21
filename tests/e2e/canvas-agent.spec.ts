@@ -363,6 +363,10 @@ async function installCanvasAgentBridge(
           png: ".png",
           "animated-svg": ".svg",
           video: ".webm",
+          pdf: ".pdf",
+          html: ".html",
+          excalidraw: ".excalidraw",
+          drawio: ".drawio",
         };
         const extension = extensionByFormat[request.format] ?? "";
         const baseName = request.fileName.toLowerCase().endsWith(extension)

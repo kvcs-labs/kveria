@@ -291,6 +291,10 @@ async function installCanvasBridge(
           png: ".png",
           "animated-svg": ".svg",
           video: ".webm",
+          pdf: ".pdf",
+          html: ".html",
+          excalidraw: ".excalidraw",
+          drawio: ".drawio",
         };
         const extension = extensionByFormat[request.format] ?? "";
         const baseName = request.fileName.toLowerCase().endsWith(extension)
@@ -1316,6 +1320,107 @@ test.describe("Hybrid Canvas Panel E2E", () => {
     expect(parsedCanvas.nodes).toHaveLength(1);
     expect(parsedCanvas.nodes[0]?.type).toBe("text");
     expect(String(parsedCanvas.nodes[0]?.text)).toContain("Export E2E Note");
+
+    // PDF snapshot export.
+    await page.getByTestId("kveria-canvas-export").click();
+    await expect(dialog).toBeVisible();
+    await page.getByTestId("kveria-canvas-export-format").selectOption("pdf");
+    await expect(page.getByTestId("kveria-canvas-export-theme")).toBeVisible();
+    await expect(page.getByTestId("kveria-canvas-export-time")).toBeVisible();
+    await expect(
+      page.getByTestId("kveria-canvas-export-warnings"),
+    ).toContainText("static vector snapshot");
+    await page.getByTestId("kveria-canvas-export-file-name").fill("e2e-pdf");
+    await page.getByTestId("kveria-canvas-export-confirm").click();
+    await expect(dialog).not.toBeVisible();
+    files = await readStoredFiles();
+    const pdf = files["/canvas-vault/e2e-pdf.pdf"];
+    expect(pdf).toBeDefined();
+    expect(pdf!.startsWith("%PDF-1.7")).toBe(true);
+    expect(pdf).toContain("/KveriaSourceFormat (.kvcanvas)");
+    expect(pdf).toContain("/KveriaFidelity (snapshot)");
+    expect(pdf).toContain("Export E2E Note");
+    expect(pdf).not.toMatch(/<script/i);
+    expect(pdf).not.toContain("/canvas-vault/");
+
+    // Static HTML snapshot export.
+    await page.getByTestId("kveria-canvas-export").click();
+    await expect(dialog).toBeVisible();
+    await page.getByTestId("kveria-canvas-export-format").selectOption("html");
+    await expect(page.getByTestId("kveria-canvas-export-theme")).toBeVisible();
+    await expect(
+      page.getByTestId("kveria-canvas-export-warnings"),
+    ).toContainText("static script-free snapshot");
+    await page.getByTestId("kveria-canvas-export-file-name").fill("e2e-html");
+    await page.getByTestId("kveria-canvas-export-confirm").click();
+    await expect(dialog).not.toBeVisible();
+    files = await readStoredFiles();
+    const html = files["/canvas-vault/e2e-html.html"];
+    expect(html).toBeDefined();
+    expect(html!.startsWith("<!DOCTYPE html>")).toBe(true);
+    expect(html).toContain('name="kveria:source-format" content=".kvcanvas"');
+    expect(html).toContain('http-equiv="Content-Security-Policy"');
+    expect(html).toContain("Export E2E Note");
+    expect(html).not.toMatch(/<script/i);
+    expect(html).not.toMatch(/\bhref\s*=/i);
+    expect(html).not.toContain("/canvas-vault/");
+
+    // Excalidraw JSON diagram export.
+    await page.getByTestId("kveria-canvas-export").click();
+    await expect(dialog).toBeVisible();
+    await page
+      .getByTestId("kveria-canvas-export-format")
+      .selectOption("excalidraw");
+    await expect(
+      page.getByTestId("kveria-canvas-export-warnings"),
+    ).toContainText("Excalidraw uses a reduced editable schema");
+    await expect(
+      page.getByTestId("kveria-canvas-export-warnings"),
+    ).toContainText("Ink stroke");
+    await page
+      .getByTestId("kveria-canvas-export-file-name")
+      .fill("e2e-excalidraw");
+    await page.getByTestId("kveria-canvas-export-confirm").click();
+    await expect(dialog).not.toBeVisible();
+    files = await readStoredFiles();
+    const excalidrawRaw = files["/canvas-vault/e2e-excalidraw.excalidraw"];
+    expect(excalidrawRaw).toBeDefined();
+    const excalidraw = JSON.parse(excalidrawRaw!) as {
+      type: string;
+      elements: unknown[];
+      kveria: { sourceFormat: string; exportFormat: string };
+    };
+    expect(excalidraw.type).toBe("excalidraw");
+    expect(excalidraw.elements.length).toBeGreaterThan(0);
+    expect(excalidraw.kveria.sourceFormat).toBe(".kvcanvas");
+    expect(excalidraw.kveria.exportFormat).toBe("excalidraw");
+    expect(excalidrawRaw).not.toContain("/canvas-vault/");
+
+    // Draw.io XML diagram export.
+    await page.getByTestId("kveria-canvas-export").click();
+    await expect(dialog).toBeVisible();
+    await page
+      .getByTestId("kveria-canvas-export-format")
+      .selectOption("drawio");
+    await expect(
+      page.getByTestId("kveria-canvas-export-warnings"),
+    ).toContainText("Draw.io uses a reduced editable diagram schema");
+    await expect(
+      page.getByTestId("kveria-canvas-export-warnings"),
+    ).toContainText("Ink stroke");
+    await page.getByTestId("kveria-canvas-export-file-name").fill("e2e-drawio");
+    await page.getByTestId("kveria-canvas-export-confirm").click();
+    await expect(dialog).not.toBeVisible();
+    files = await readStoredFiles();
+    const drawio = files["/canvas-vault/e2e-drawio.drawio"];
+    expect(drawio).toBeDefined();
+    expect(drawio!.startsWith("<?xml")).toBe(true);
+    expect(drawio).toContain("<mxfile");
+    expect(drawio).toContain('data-kveria-source-format=".kvcanvas"');
+    expect(drawio).toContain("Export E2E Note");
+    expect(drawio).toContain("html=0");
+    expect(drawio).not.toMatch(/<script/i);
+    expect(drawio).not.toContain("/canvas-vault/");
 
     // Selection scope export: select the note and export only that selection.
     await panel.getByTestId(`kveria-canvas-node-${noteId}`).click({

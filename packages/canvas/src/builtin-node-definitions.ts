@@ -155,6 +155,9 @@ export const BUILTIN_CANVAS_NODE_DEFINITIONS: readonly CanvasNodeDefinition[] =
         { format: "svg", kind: "static-frame" },
         { format: "html", kind: "static-frame" },
         { format: "png", kind: "snapshot" },
+        { format: "pdf", kind: "snapshot" },
+        { format: "excalidraw", kind: "semantic" },
+        { format: "drawio", kind: "semantic" },
       ],
       agentDescription:
         "Plain-text note card. Agents may read and write title and text as Markdown-safe text.",
@@ -216,6 +219,9 @@ export const BUILTIN_CANVAS_NODE_DEFINITIONS: readonly CanvasNodeDefinition[] =
         { format: "svg", kind: "static-frame" },
         { format: "html", kind: "static-frame" },
         { format: "png", kind: "snapshot" },
+        { format: "pdf", kind: "snapshot" },
+        { format: "excalidraw", kind: "semantic" },
+        { format: "drawio", kind: "semantic" },
       ],
       agentDescription:
         "Reference card to a Vault note using a Vault-relative resource reference.",
@@ -277,6 +283,9 @@ export const BUILTIN_CANVAS_NODE_DEFINITIONS: readonly CanvasNodeDefinition[] =
         { format: "svg", kind: "static-frame" },
         { format: "html", kind: "static-frame" },
         { format: "png", kind: "snapshot" },
+        { format: "pdf", kind: "snapshot" },
+        { format: "excalidraw", kind: "semantic" },
+        { format: "drawio", kind: "semantic" },
       ],
       agentDescription:
         "Reference card to a Vault file using a Vault-relative resource reference.",
@@ -333,6 +342,9 @@ export const BUILTIN_CANVAS_NODE_DEFINITIONS: readonly CanvasNodeDefinition[] =
         { format: "svg", kind: "static-frame" },
         { format: "png", kind: "snapshot" },
         { format: "html", kind: "static-frame" },
+        { format: "pdf", kind: "snapshot" },
+        { format: "excalidraw", kind: "semantic" },
+        { format: "drawio", kind: "semantic" },
       ],
       agentDescription:
         "Reference card to a Vault image using a Vault-relative resource reference and optional alt text.",
@@ -394,6 +406,9 @@ export const BUILTIN_CANVAS_NODE_DEFINITIONS: readonly CanvasNodeDefinition[] =
         { format: "svg", kind: "static-frame" },
         { format: "html", kind: "static-frame" },
         { format: "png", kind: "snapshot" },
+        { format: "pdf", kind: "snapshot" },
+        { format: "excalidraw", kind: "semantic" },
+        { format: "drawio", kind: "semantic" },
       ],
       agentDescription:
         "Reference card to a Vault visual anchor with page index, anchor id and quote metadata.",
@@ -468,6 +483,9 @@ export const BUILTIN_CANVAS_NODE_DEFINITIONS: readonly CanvasNodeDefinition[] =
         { format: "svg", kind: "static-frame" },
         { format: "html", kind: "static-frame" },
         { format: "png", kind: "snapshot" },
+        { format: "pdf", kind: "snapshot" },
+        { format: "excalidraw", kind: "semantic" },
+        { format: "drawio", kind: "semantic" },
       ],
       agentDescription:
         "Evidence card carrying grounded text, optional citation label and Vault resource reference.",
@@ -525,6 +543,9 @@ export const BUILTIN_CANVAS_NODE_DEFINITIONS: readonly CanvasNodeDefinition[] =
         { format: "svg", kind: "static-frame" },
         { format: "html", kind: "static-frame" },
         { format: "png", kind: "snapshot" },
+        { format: "pdf", kind: "snapshot" },
+        { format: "excalidraw", kind: "semantic" },
+        { format: "drawio", kind: "semantic" },
       ],
       agentDescription:
         "Frame container grouping related nodes. Agents may read and update its title and collapsed state.",
@@ -626,6 +647,9 @@ export const BUILTIN_CANVAS_NODE_DEFINITIONS: readonly CanvasNodeDefinition[] =
         { format: "svg", kind: "static-frame" },
         { format: "html", kind: "static-frame" },
         { format: "png", kind: "snapshot" },
+        { format: "pdf", kind: "snapshot" },
+        { format: "excalidraw", kind: "semantic" },
+        { format: "drawio", kind: "semantic" },
       ],
       agentDescription:
         "Procedural generator node carrying title, engine (dsl or plugin), mode (live or bake), seed and program/config metadata. Generated outputs are editable only after baking them into the document.",
@@ -709,6 +733,9 @@ export const BUILTIN_CANVAS_NODE_DEFINITIONS: readonly CanvasNodeDefinition[] =
         { format: "svg", kind: "static-frame" },
         { format: "html", kind: "static-frame" },
         { format: "png", kind: "snapshot" },
+        { format: "pdf", kind: "snapshot" },
+        { format: "excalidraw", kind: "semantic" },
+        { format: "drawio", kind: "semantic" },
       ],
       agentDescription:
         'Interactive control card carrying title/text and declarative actor controls stored in extensions["kveria.actor"]. Controls dispatch validated actor actions; document edits remain undoable commands.',

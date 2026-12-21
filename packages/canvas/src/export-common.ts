@@ -1,5 +1,8 @@
-import { CANVAS_LIMITS } from "./limits.ts";
-import type { CanvasNodeRegistry } from "./node-registry.ts";
+import { CANVAS_LIMITS, CANVAS_SCHEMA_VERSION } from "./limits.ts";
+import type {
+  CanvasNodeExportFormat,
+  CanvasNodeRegistry,
+} from "./node-registry.ts";
 import type {
   CanvasBounds,
   CanvasDocument,
@@ -25,6 +28,8 @@ import {
   CANVAS_EXPORT_LIMITS,
   type CanvasExportAdapterContext,
   type CanvasExportBackground,
+  type CanvasExportFidelity,
+  type CanvasExportFormat,
   type CanvasExportNodeIssue,
   type CanvasExportRequest,
   type CanvasResolvedExportOptions,
@@ -63,6 +68,45 @@ const DARK_EXPORT_PALETTE: CanvasExportPalette = {
   accent: "#60a5fa",
   edge: "#94a3b8",
 };
+
+/** Deterministic `.kvcanvas` fidelity metadata embedded in lossy/snapshot exports. */
+export interface CanvasExportFidelityMetadata {
+  /** Lossless source format identifier. */
+  readonly sourceFormat: ".kvcanvas";
+  /** Source `.kvcanvas` schema version. */
+  readonly sourceSchemaVersion: number;
+  /** Source document identifier. */
+  readonly sourceDocumentId: string;
+  /** Target export format identifier. */
+  readonly exportFormat: CanvasExportFormat;
+  /** Fidelity tier of this export. */
+  readonly fidelity: CanvasExportFidelity;
+  /** Lossless fallback format preserving full document fidelity. */
+  readonly losslessFormat: ".kvcanvas";
+}
+
+/**
+ * Builds deterministic `.kvcanvas` fidelity metadata for an export payload.
+ *
+ * @param context Export adapter context.
+ * @param exportFormat Target export format identifier.
+ * @param fidelity Fidelity tier of the target export.
+ * @returns Fidelity metadata safe for JSON, XML and HTML embedding.
+ */
+export function buildCanvasExportFidelityMetadata(
+  context: CanvasExportAdapterContext,
+  exportFormat: CanvasExportFormat,
+  fidelity: CanvasExportFidelity,
+): CanvasExportFidelityMetadata {
+  return {
+    sourceFormat: ".kvcanvas",
+    sourceSchemaVersion: CANVAS_SCHEMA_VERSION,
+    sourceDocumentId: sanitizeCanvasExportText(context.sourceDocument.id, 128),
+    exportFormat,
+    fidelity,
+    losslessFormat: ".kvcanvas",
+  };
+}
 
 const HOST_PATH_PATTERNS: readonly RegExp[] = [
   /file:\/\/\/[^\s"'`<>)]+/gi,
@@ -258,6 +302,56 @@ export function resolveExportColor(
     }
   }
   return value;
+}
+
+/**
+ * Normalizes an allowlisted persisted CSS color into a lowercase `#rrggbb`
+ * color for JSON/XML diagram targets, ignoring alpha channels.
+ *
+ * @param value Persisted or resolved CSS color.
+ * @param fallback Safe fallback color.
+ * @returns Lowercase `#rrggbb` color.
+ */
+export function normalizeCanvasExportHexColor(
+  value: string | undefined,
+  fallback: string,
+): string {
+  const normalizedFallback = /^#[0-9a-f]{6}$/i.test(fallback)
+    ? fallback.toLowerCase()
+    : "#000000";
+  if (value === undefined) {
+    return normalizedFallback;
+  }
+  const trimmed = value.trim();
+  const hex = /^#([0-9a-f]{3,8})$/i.exec(trimmed);
+  if (hex !== null) {
+    const digits = hex[1] ?? "";
+    if (digits.length === 3 || digits.length === 4) {
+      const r = digits[0] ?? "0";
+      const g = digits[1] ?? "0";
+      const b = digits[2] ?? "0";
+      return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+    }
+    if (digits.length === 6 || digits.length === 8) {
+      return `#${digits.slice(0, 6)}`.toLowerCase();
+    }
+    return normalizedFallback;
+  }
+  const rgb =
+    /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/i.exec(
+      trimmed,
+    );
+  if (rgb === null) {
+    return normalizedFallback;
+  }
+  const channels = [rgb[1], rgb[2], rgb[3]].map((part) => {
+    const parsed = Number(part ?? "0");
+    const clamped = Number.isFinite(parsed)
+      ? Math.min(255, Math.max(0, Math.round(parsed)))
+      : 0;
+    return clamped.toString(16).padStart(2, "0");
+  });
+  return `#${channels.join("")}`;
 }
 
 /**
@@ -591,7 +685,7 @@ export function pushUniqueWarning(warnings: string[], message: string): void {
  */
 export function collectNodeExportIssues(
   context: CanvasExportAdapterContext,
-  format: "markdown" | "mermaid" | "svg" | "png",
+  format: CanvasNodeExportFormat,
 ): CanvasExportNodeIssue[] {
   const report = context.registry.resolveExportCapabilities(
     context.document,

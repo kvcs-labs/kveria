@@ -18,6 +18,8 @@ export const PLUGIN_CANVAS_NODE_EXPORT_FORMATS = [
   "pdf",
   "json",
   "video",
+  "excalidraw",
+  "drawio",
 ] as const;
 
 /** Canvas node export format identifier. */
