@@ -6,4 +6,4 @@ export * from "./server.ts";
 export * from "./client-manager.ts";
 
 /** Current `@kveria/mcp` package release version. */
-export const KVERIA_MCP_VERSION = "0.0.1";
+export const KVERIA_MCP_VERSION = "0.1.0";

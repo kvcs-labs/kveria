@@ -13,4 +13,4 @@ export * from "./qcce-wasm.ts";
 export * from "./vault-grep.ts";
 
 /** Current `@kveria/retrieval` package release version. */
-export const KVERIA_RETRIEVAL_VERSION = "0.0.1";
+export const KVERIA_RETRIEVAL_VERSION = "0.1.0";

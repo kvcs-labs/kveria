@@ -13,4 +13,4 @@ export * from "./vault/watcher.ts";
 export * from "./vault/publication-export.ts";
 
 /** Current `@kveria/storage` package release version. */
-export const KVERIA_STORAGE_VERSION = "0.0.1";
+export const KVERIA_STORAGE_VERSION = "0.1.0";

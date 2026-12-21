@@ -577,7 +577,7 @@ export class McpClientManager {
     this.env = options.env ?? process.env;
     this.clientInfo = options.clientInfo ?? {
       name: "kveria-mcp-client",
-      version: "0.0.1",
+      version: "0.1.0",
     };
     this.connectTimeoutMs = Math.max(
       100,

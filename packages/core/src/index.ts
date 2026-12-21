@@ -19,4 +19,4 @@ export * from "./agent-contracts.ts";
 export * from "./cost-estimator.ts";
 
 /** Current `@kveria/core` package release version. */
-export const KVERIA_CORE_VERSION = "0.0.1";
+export const KVERIA_CORE_VERSION = "0.1.0";

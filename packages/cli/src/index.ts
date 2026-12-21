@@ -78,7 +78,7 @@ export { runVaultMountsCommand } from "./vault-mount-commands.ts";
 export { runWorkflowCommand } from "./workflow-commands.ts";
 
 const HELP_TEXT = [
-  "kveria - Kveria Knowledge Workbench CLI (v0.0.1)",
+  "kveria - Kveria Knowledge Workbench CLI (v0.1.0)",
   "",
   "Usage:",
   "  kveria --help                  Show CLI usage",

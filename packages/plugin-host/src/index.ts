@@ -6,4 +6,4 @@ export * from "./motion/bridge.ts";
 export * from "./themes/registry.ts";
 
 /** Current `@kveria/plugin-host` package release version. */
-export const KVERIA_PLUGIN_HOST_VERSION = "0.0.1";
+export const KVERIA_PLUGIN_HOST_VERSION = "0.1.0";

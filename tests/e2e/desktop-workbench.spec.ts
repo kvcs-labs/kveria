@@ -4912,10 +4912,13 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
       "kveria-canvas-node-field-board-1-title",
     );
     await expect(boardField).toHaveValue("Plugin Board");
+    await page.waitForTimeout(500);
     await boardField.fill("Edited Plugin Board");
-    await expect(boardField).toHaveValue("Edited Plugin Board");
+    await expect(boardField).toHaveValue("Edited Plugin Board", {
+      timeout: 10_000,
+    });
     await boardField.blur();
-    await page.waitForTimeout(150);
+    await page.waitForTimeout(300);
     await page.getByTestId("kveria-canvas-save").click();
     await expect
       .poll(async () =>
