@@ -202,7 +202,16 @@ export type PluginHostCanvasNodeTrustTier = "declarative" | "sandboxed";
 
 /** Export formats a host-catalog Canvas node contribution may declare. */
 export type PluginHostCanvasNodeExportFormat =
-  "markdown" | "mermaid" | "svg" | "png" | "html" | "pdf" | "json" | "video";
+  | "markdown"
+  | "mermaid"
+  | "svg"
+  | "png"
+  | "html"
+  | "pdf"
+  | "json"
+  | "video"
+  | "excalidraw"
+  | "drawio";
 
 /** Export payload kind declared by a Canvas node contribution. */
 export type PluginHostCanvasNodeExportKind =

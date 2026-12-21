@@ -128,7 +128,7 @@ closed.
   duration, clamped to 120 s for video). `CANVAS_EXPORT_LIMITS` bounds animated
   SVG to 300 frames / 16 MiB and video to 120 s / 60 fps / 1800 frames /
   64 MiB with bounded bitrate (`resolveCanvasVideoBitrate`).
-- Single-frame `svg` and `png` exports evaluate
+- Single-frame `svg`, `png`, `pdf` and `html` exports evaluate
   `evaluateCanvasMotion(document, timeMs)` and honor derived motion-frame node
   rotation/scale/hidden/opacity/fill/stroke/textColor/fontSize, edge and stroke
   `drawProgress`/opacity/width, layer opacity/visibility and live generators.
@@ -151,6 +151,41 @@ closed.
   `video` as base64 WebM (EBML magic `1A 45 DF A3`, `webm` DocType, Segment
   element, 64 MiB binary/base64 bounds); workbench export preserves source
   `.kvcanvas` files and collision-safe naming.
+
+### Static PDF/HTML snapshots and editable diagram exports
+
+- `pdf` produces a deterministic single-page PDF 1.7 vector snapshot (standard
+  Helvetica fonts, node cards, labels, edges, Ink outline polygons and optional
+  background). Output is ASCII-escaped, bounded by
+  `CANVAS_EXPORT_LIMITS.maxPdfPageDimensionPt` (14400 pt, scaling down with an
+  explicit warning) and `maxPdfBytes` (16 MiB), embeds `/KveriaSourceFormat
+(.kvcanvas)`, `/KveriaExportFormat (pdf)` and `/KveriaFidelity (snapshot)`
+  metadata, replaces characters outside the built-in font encoding with `?`
+  (with a warning) and reports static-snapshot/resource-flattening warnings.
+- `html` produces a self-contained `<!DOCTYPE html>` static snapshot with an
+  inline sanitized SVG scene, `default-src 'none'` CSP meta tag, `.kvcanvas`
+  fidelity `<meta>`/`data-kveria-*` metadata and an accessible text outline.
+  All text is escaped/redacted, unsafe URLs and host paths never reach output,
+  and output is bounded by `maxHtmlBytes` (8 MiB) plus the SVG dimension limit.
+  Interactive controls, timelines, actor state and editor state are reported as
+  omitted with explicit warnings.
+- `excalidraw` produces deterministic Excalidraw JSON (`type: "excalidraw"`,
+  version 2) with editable rectangle/text elements, arrows for edges and
+  polyline elements for Ink strokes, plus a top-level `kveria` metadata object
+  (`sourceFormat: ".kvcanvas"`, schema version, document id, fidelity). Unknown
+  or non-capability nodes are skipped and recorded in `skippedNodes` with
+  warnings; layers, motion, actor controls and resource bindings are flattened
+  with warnings. Bounded by `maxExcalidrawElements` (10000) and
+  `maxExcalidrawBytes` (8 MiB).
+- `drawio` produces deterministic `mxfile` XML with escaped `html=0` vertex and
+  edge cells, root `data-kveria-*` `.kvcanvas` fidelity metadata, skipped-node
+  reporting and explicit Ink-omission warnings. Bounded by `maxDrawioCells`
+  (5000) and `maxDrawioBytes` (8 MiB).
+- All four formats support canvas/selection scope, theme/background options,
+  deterministic output, `exportCanvasDocumentSync`, localized `en`/`zh-CN`
+  export dialog labels, shared Agent/Local MCP `canvas_export` tool schemas and
+  Electron IPC content validation (sanitized HTML/XML/JSON checks, PDF header
+  and trailer checks, UTF-8 encoding).
 
 ## Actor / Entity Layer
 
@@ -267,8 +302,8 @@ closed.
   `validateData` hook
 - `renderer` descriptor + trust tier
 - `exportCapabilities` (`markdown`, `mermaid`, `svg`, `png`, `html`, `pdf`,
-  `json`, `video`) with semantic/static/snapshot/stream kind and optional
-  serializer id
+  `json`, `video`, `excalidraw`, `drawio`) with semantic/static/snapshot/stream
+  kind and optional serializer id
 - `agentDescription`, `agentReadableFields`, `agentWritableFields`
 - `migrations` (declarative field renames/defaults/removals plus optional bundled
   transform hooks), `styleDefaults`, and `layoutHints`
@@ -484,19 +519,21 @@ scripts/CSS/images, or inline event handler attributes.
   adapters cover lossless `.kvcanvas`, JSON Canvas `.canvas`, sanitized
   Markdown outlines, Mermaid `.mmd`/Markdown-fence flowcharts, deterministic
   SVG snapshots, animated SVG frame animations, local
-  Canvas2D/OffscreenCanvas PNG snapshots (1x/2x) and WebCodecs/EBML WebM video
-  exports (VP8/VP9) including Ink stroke outlines and motion-frame transforms.
-  Visual exports render unknown/custom renderers as labeled placeholders;
-  semantic exports emit placeholders or explicit skipped-node reports. All
-  exports are local-only, bounded, sanitized, and deterministic; selection
-  scope (`canvas`/`selection`) is validated before writing. Export/import save
-  flows use validated Electron IPC (`exportCanvas`, `importCanvas`) with
-  sender-origin guards, Vault path confinement, symlink/traversal rejection,
-  read-only SourceRef rejection, collision-safe naming, per-format size limits,
-  and source `.kvcanvas` preservation. Future PDF, HTML bundle, Excalidraw, and
-  Draw.io formats are registered as explicit extension points in
-  `createDefaultCanvasExportAdapterRegistry()` and remain out of scope for the
-  built-in adapters.
+  Canvas2D/OffscreenCanvas PNG snapshots (1x/2x), deterministic single-page
+  vector PDF snapshots, self-contained CSP-locked script-free HTML snapshots,
+  editable Excalidraw JSON documents, Draw.io XML diagrams and WebCodecs/EBML
+  WebM video exports (VP8/VP9) including Ink stroke outlines and motion-frame
+  transforms. Visual exports render unknown/custom renderers as labeled
+  placeholders; semantic exports emit placeholders or explicit skipped-node
+  reports. All exports are local-only, bounded, sanitized, and deterministic;
+  selection scope (`canvas`/`selection`) is validated before writing.
+  Export/import save flows use validated Electron IPC (`exportCanvas`,
+  `importCanvas`) with sender-origin guards, Vault path confinement,
+  symlink/traversal rejection, read-only SourceRef rejection, collision-safe
+  naming, per-format size limits, and source `.kvcanvas` preservation.
+  `CANVAS_PLANNED_EXPORT_FORMATS` is now empty; all four formerly planned
+  formats are implemented built-in adapters with `.kvcanvas` fidelity metadata
+  embedded in their output.
 
 ## Agent Tool Protocol
 

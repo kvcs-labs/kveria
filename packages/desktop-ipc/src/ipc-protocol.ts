@@ -2109,6 +2109,10 @@ export const CANVAS_EXPORT_FORMAT_IDS = [
   "png",
   "animated-svg",
   "video",
+  "pdf",
+  "html",
+  "excalidraw",
+  "drawio",
 ] as const;
 /** Canvas export format identifier accepted by export IPC. */
 export type CanvasExportFormatIpc = (typeof CANVAS_EXPORT_FORMAT_IDS)[number];
@@ -2124,6 +2128,10 @@ export const CANVAS_EXPORT_FORMAT_EXTENSIONS: Readonly<
   png: ".png",
   "animated-svg": ".svg",
   video: ".webm",
+  pdf: ".pdf",
+  html: ".html",
+  excalidraw: ".excalidraw",
+  drawio: ".drawio",
 };
 
 /** Maximum UTF-8 byte size accepted when saving or reading a `.kvflow` file (4 MiB). */

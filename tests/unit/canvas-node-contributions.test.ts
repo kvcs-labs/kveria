@@ -421,4 +421,25 @@ describe("plugin canvasNodes manifest contributions", () => {
       expect(threw).toBe(true);
     }
   });
+  test("accepts pdf, html, excalidraw and drawio export capability declarations", () => {
+    const contribution = makeDeclaration({
+      exportCapabilities: [
+        { format: "html", kind: "static-frame" },
+        { format: "pdf", kind: "snapshot" },
+        { format: "excalidraw", kind: "semantic" },
+        { format: "drawio", kind: "semantic" },
+      ],
+    });
+    const manifest = makeManifest({ canvasNodes: [contribution] });
+    const report = validatePluginManifest(manifest);
+    expect(report.errors).toEqual([]);
+    expect(report.valid).toBe(true);
+    const parsed = parsePluginContributesField(
+      { canvasNodes: [contribution] },
+      "contributes",
+    );
+    expect(
+      parsed?.canvasNodes?.[0]?.exportCapabilities.map((item) => item.format),
+    ).toEqual(["html", "pdf", "excalidraw", "drawio"]);
+  });
 });

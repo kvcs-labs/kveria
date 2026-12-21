@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
+  CANVAS_EXPORT_FORMATS,
+  CANVAS_EXPORT_LIMITS,
   CANVAS_PLANNED_EXPORT_FORMATS,
   CanvasDocumentError,
   CanvasExportAdapterRegistry,
@@ -626,17 +628,34 @@ describe("@kveria/canvas import/export adapters", () => {
     ).rejects.toMatchObject({ code: "RASTER_UNAVAILABLE" });
   });
 
-  test("exposes adapter extension points for future planned formats", async () => {
+  test("implements all formerly planned export formats and preserves custom adapters", async () => {
     const adapters = createDefaultCanvasExportAdapterRegistry();
-    for (const format of CANVAS_PLANNED_EXPORT_FORMATS) {
+    expect(CANVAS_PLANNED_EXPORT_FORMATS).toEqual([]);
+    for (const format of ["pdf", "html", "excalidraw", "drawio"] as const) {
+      expect(CANVAS_EXPORT_FORMATS).toContain(format);
       expect(adapters.has(format)).toBe(true);
-      expect(adapters.get(format)?.implemented).toBe(false);
+      expect(adapters.get(format)?.implemented).toBe(true);
     }
-    await expect(
-      exportCanvasDocument(makeRichDocument(), {
-        format: "pdf" as never,
-      }),
-    ).rejects.toMatchObject({ code: "UNSUPPORTED_EXPORT_FORMAT" });
+    expect(adapters.get("pdf")).toMatchObject({
+      extension: ".pdf",
+      mimeType: "application/pdf",
+      fidelity: "snapshot",
+    });
+    expect(adapters.get("html")).toMatchObject({
+      extension: ".html",
+      mimeType: "text/html",
+      fidelity: "snapshot",
+    });
+    expect(adapters.get("excalidraw")).toMatchObject({
+      extension: ".excalidraw",
+      mimeType: "application/json",
+      fidelity: "lossy",
+    });
+    expect(adapters.get("drawio")).toMatchObject({
+      extension: ".drawio",
+      mimeType: "application/xml",
+      fidelity: "lossy",
+    });
     const custom = new CanvasExportAdapterRegistry();
     custom.register({
       format: "custom",
@@ -673,10 +692,278 @@ describe("@kveria/canvas import/export adapters", () => {
     ).toThrow(CanvasDocumentError);
   });
 
-  test("sync export supports text/SVG and rejects PNG with a structured error", () => {
+  test("exports deterministic sanitized PDF and HTML snapshots with .kvcanvas fidelity metadata", async () => {
+    const doc = makeRichDocument();
+    const sanitized = validateCanvasDocument({
+      ...doc,
+      nodes: [
+        ...doc.nodes,
+        createCanvasNode("note", {
+          id: "note-unsafe",
+          position: { x: 700, y: 60 },
+          title: "Safe <draft>",
+          text: "Visit https://evil.example or /home/private/secret and <img src=x onerror=alert(1)>",
+        }),
+      ],
+    }).document!;
+    const pdfFirst = await exportCanvasDocument(sanitized, {
+      format: "pdf",
+      theme: "dark",
+    });
+    const pdfSecond = await exportCanvasDocument(sanitized, {
+      format: "pdf",
+      theme: "dark",
+    });
+    expect(pdfFirst.content).toBe(pdfSecond.content);
+    expect(pdfFirst.extension).toBe(".pdf");
+    expect(pdfFirst.mimeType).toBe("application/pdf");
+    expect(pdfFirst.encoding).toBe("utf8");
+    expect(pdfFirst.fidelity).toBe("snapshot");
+    expect(pdfFirst.content.startsWith("%PDF-1.7\n")).toBe(true);
+    expect(pdfFirst.content.endsWith("%%EOF\n")).toBe(true);
+    expect(pdfFirst.content).toContain("/KveriaSourceFormat (.kvcanvas)");
+    expect(pdfFirst.content).toContain("/KveriaExportFormat (pdf)");
+    expect(pdfFirst.content).toContain("/KveriaFidelity (snapshot)");
+    expect(pdfFirst.content).toContain("/KveriaDocumentId (export-doc)");
+    expect(pdfFirst.warnings.join("\n")).toContain("static vector snapshot");
+    expect(pdfFirst.warnings.join("\n")).toContain("Vault resource binding");
+    expect(pdfFirst.content).not.toContain("https://evil.example");
+    expect(pdfFirst.content).not.toContain("/home/private/secret");
+    expect(pdfFirst.content).not.toMatch(/<script/i);
+
+    const htmlFirst = await exportCanvasDocument(sanitized, {
+      format: "html",
+      theme: "dark",
+    });
+    const htmlSecond = await exportCanvasDocument(sanitized, {
+      format: "html",
+      theme: "dark",
+    });
+    expect(htmlFirst.content).toBe(htmlSecond.content);
+    expect(htmlFirst.extension).toBe(".html");
+    expect(htmlFirst.mimeType).toBe("text/html");
+    expect(htmlFirst.encoding).toBe("utf8");
+    expect(htmlFirst.fidelity).toBe("snapshot");
+    expect(htmlFirst.content.startsWith("<!DOCTYPE html>")).toBe(true);
+    expect(htmlFirst.content).toContain('lang="en"');
+    expect(htmlFirst.content).toContain('name="viewport"');
+    expect(htmlFirst.content).toContain('http-equiv="Content-Security-Policy"');
+    expect(htmlFirst.content).toContain(
+      'name="kveria:source-format" content=".kvcanvas"',
+    );
+    expect(htmlFirst.content).toContain(
+      'name="kveria:export-format" content="html"',
+    );
+    expect(htmlFirst.content).toContain(
+      'name="kveria:export-fidelity" content="snapshot"',
+    );
+    expect(htmlFirst.content).toContain('data-layer="ink"');
+    expect(htmlFirst.content).toContain("Plan &lt;draft&gt;");
+    expect(htmlFirst.content).not.toMatch(/<script/i);
+    expect(htmlFirst.content).not.toContain("<img");
+    expect(htmlFirst.content).not.toContain("https://evil.example");
+    expect(htmlFirst.content).not.toContain("/home/private/secret");
+    expect(htmlFirst.content).not.toMatch(/\bhref\s*=/i);
+    expect(htmlFirst.warnings.join("\n")).toContain(
+      "static script-free snapshot",
+    );
+    expect(htmlFirst.warnings.join("\n")).toContain("Vault resource binding");
+  });
+
+  test("exports deterministic Excalidraw and Draw.io diagrams with skipped-node warnings", async () => {
+    const base = makeRichDocument();
+    const withUnknown = validateCanvasDocument({
+      ...base,
+      nodes: [
+        ...base.nodes,
+        {
+          id: "custom-1",
+          type: "custom.widget",
+          typeVersion: 1,
+          position: { x: 700, y: 220 },
+          size: { width: 160, height: 90 },
+          data: { title: "Custom Widget", text: "Future data" },
+        },
+      ],
+    }).document!;
+    const excalidrawFirst = await exportCanvasDocument(withUnknown, {
+      format: "excalidraw",
+      theme: "dark",
+    });
+    const excalidrawSecond = await exportCanvasDocument(withUnknown, {
+      format: "excalidraw",
+      theme: "dark",
+    });
+    expect(excalidrawFirst.content).toBe(excalidrawSecond.content);
+    expect(excalidrawFirst.extension).toBe(".excalidraw");
+    expect(excalidrawFirst.mimeType).toBe("application/json");
+    expect(excalidrawFirst.fidelity).toBe("lossy");
+    const excalidraw = JSON.parse(excalidrawFirst.content) as {
+      type: string;
+      version: number;
+      elements: Array<{
+        id: string;
+        type: string;
+        customData?: Record<string, unknown>;
+      }>;
+      kveria: Record<string, unknown>;
+    };
+    expect(excalidraw.type).toBe("excalidraw");
+    expect(excalidraw.version).toBe(2);
+    expect(excalidraw.elements.some((item) => item.type === "rectangle")).toBe(
+      true,
+    );
+    expect(excalidraw.elements.some((item) => item.type === "text")).toBe(true);
+    expect(excalidraw.elements.some((item) => item.type === "arrow")).toBe(
+      true,
+    );
+    expect(excalidraw.elements.some((item) => item.type === "line")).toBe(true);
+    expect(
+      excalidraw.elements.some(
+        (item) => item.customData?.kveriaNodeId === "note-1",
+      ),
+    ).toBe(true);
+    expect(excalidraw.kveria).toMatchObject({
+      sourceFormat: ".kvcanvas",
+      sourceSchemaVersion: 2,
+      sourceDocumentId: "export-doc",
+      exportFormat: "excalidraw",
+      fidelity: "lossy",
+      losslessFormat: ".kvcanvas",
+    });
+    expect(excalidrawFirst.skippedNodes.map((item) => item.nodeId)).toEqual([
+      "custom-1",
+    ]);
+    expect(excalidrawFirst.warnings.join("\n")).toContain(
+      "skipped 1 unsupported node(s)",
+    );
+    expect(excalidrawFirst.warnings.join("\n")).toContain("Ink stroke");
+    expect(excalidrawFirst.content).not.toContain("https://");
+    expect(excalidrawFirst.content).not.toContain("/home/");
+
+    const drawioFirst = await exportCanvasDocument(withUnknown, {
+      format: "drawio",
+      theme: "dark",
+    });
+    const drawioSecond = await exportCanvasDocument(withUnknown, {
+      format: "drawio",
+      theme: "dark",
+    });
+    expect(drawioFirst.content).toBe(drawioSecond.content);
+    expect(drawioFirst.extension).toBe(".drawio");
+    expect(drawioFirst.mimeType).toBe("application/xml");
+    expect(drawioFirst.fidelity).toBe("lossy");
+    expect(drawioFirst.content.startsWith("<?xml")).toBe(true);
+    expect(drawioFirst.content).toContain("<mxfile");
+    expect(drawioFirst.content).toContain(
+      'data-kveria-source-format=".kvcanvas"',
+    );
+    expect(drawioFirst.content).toContain('data-kveria-export-format="drawio"');
+    expect(drawioFirst.content).toContain('data-kveria-fidelity="lossy"');
+    expect(drawioFirst.content).toContain(
+      'data-kveria-source-document-id="export-doc"',
+    );
+    expect(drawioFirst.content).toContain("Plan &lt;draft&gt;");
+    expect(drawioFirst.content).toContain("html=0");
+    expect(drawioFirst.content).not.toContain("custom-1");
+    expect(drawioFirst.content).not.toMatch(/<script/i);
+    expect(drawioFirst.content).not.toContain("javascript:");
+    expect(drawioFirst.skippedNodes.map((item) => item.nodeId)).toEqual([
+      "custom-1",
+    ]);
+    expect(drawioFirst.warnings.join("\n")).toContain(
+      "skipped 1 unsupported node(s)",
+    );
+    expect(drawioFirst.warnings.join("\n")).toContain("Ink stroke");
+  });
+
+  test("enforces PDF page, HTML dimension and diagram element/cell bounds", async () => {
+    const hugeBase = createEmptyCanvasDocument({ id: "huge-new-formats" });
+    const huge = validateCanvasDocument({
+      ...hugeBase,
+      nodes: [
+        createCanvasNode("note", {
+          id: "huge-note",
+          position: { x: 0, y: 0 },
+          width: 40000,
+          height: 40000,
+          text: "Large canvas",
+        }),
+      ],
+    }).document!;
+    const pdf = await exportCanvasDocument(huge, { format: "pdf" });
+    expect(pdf.content.startsWith("%PDF-1.7\n")).toBe(true);
+    expect(pdf.warnings.join("\n")).toContain(
+      `scaled down to fit the ${CANVAS_EXPORT_LIMITS.maxPdfPageDimensionPt} pt`,
+    );
+    const mediaBox = /\/MediaBox \[0 0 (\d+) (\d+)\]/.exec(pdf.content);
+    expect(mediaBox).not.toBeNull();
+    expect(Number(mediaBox?.[1] ?? 0)).toBeLessThanOrEqual(
+      CANVAS_EXPORT_LIMITS.maxPdfPageDimensionPt,
+    );
+    expect(Number(mediaBox?.[2] ?? 0)).toBeLessThanOrEqual(
+      CANVAS_EXPORT_LIMITS.maxPdfPageDimensionPt,
+    );
+    await expect(
+      exportCanvasDocument(huge, { format: "html" }),
+    ).rejects.toMatchObject({ code: "EXPORT_TOO_LARGE" });
+
+    const nodeCount = 2000;
+    const nodes = Array.from({ length: nodeCount }, (_, index) =>
+      createCanvasNode("note", {
+        id: `bulk-${index}`,
+        position: { x: index * 4, y: 0 },
+        width: 80,
+        height: 40,
+        title: "Bulk",
+        text: "x",
+      }),
+    );
+    const edges = Array.from({ length: 3001 }, (_, index) =>
+      createCanvasEdge("bulk-0", "bulk-1", {
+        id: `bulk-edge-${index}`,
+        type: "straight",
+      }),
+    );
+    const strokes = Array.from({ length: 3000 }, (_, index) =>
+      createCanvasStroke(
+        [
+          [0, 0],
+          [1, 1],
+        ],
+        {
+          id: `bulk-stroke-${index}`,
+          layerId: "layer-default",
+          color: "#111111",
+          width: 1,
+          opacity: 1,
+        },
+      ),
+    );
+    const oversized = validateCanvasDocument({
+      ...createEmptyCanvasDocument({ id: "oversized-diagrams" }),
+      nodes,
+      edges,
+      strokes,
+    }).document!;
+    await expect(
+      exportCanvasDocument(oversized, { format: "drawio" }),
+    ).rejects.toMatchObject({ code: "EXPORT_TOO_LARGE" });
+    await expect(
+      exportCanvasDocument(oversized, { format: "excalidraw" }),
+    ).rejects.toMatchObject({ code: "EXPORT_TOO_LARGE" });
+  });
+
+  test("sync export supports text, SVG, PDF, HTML and diagram formats and rejects PNG with a structured error", () => {
     const doc = makeRichDocument();
     const svg = exportCanvasDocumentSync(doc, { format: "svg" });
     expect(svg.content.startsWith("<svg")).toBe(true);
+    for (const format of ["pdf", "html", "excalidraw", "drawio"] as const) {
+      const result = exportCanvasDocumentSync(doc, { format });
+      expect(result.format).toBe(format);
+      expect(result.encoding).toBe("utf8");
+      expect(result.content.length).toBeGreaterThan(0);
+    }
     expect(() => exportCanvasDocumentSync(doc, { format: "png" })).toThrow(
       CanvasDocumentError,
     );

@@ -692,6 +692,9 @@ describe("Canvas schema v2 and timeline validation", () => {
       "svg",
       "html",
       "png",
+      "pdf",
+      "excalidraw",
+      "drawio",
     ]);
     expect(definition?.agentDescription).toContain("title");
     expect(definition?.agentDescription).toContain("bake");

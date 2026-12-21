@@ -71,6 +71,10 @@ const EXPORT_EXTENSIONS: Readonly<Record<CanvasExportFormat, string>> = {
   png: ".png",
   "animated-svg": ".svg",
   video: ".webm",
+  pdf: ".pdf",
+  html: ".html",
+  excalidraw: ".excalidraw",
+  drawio: ".drawio",
 };
 
 function formatOptionLabel(
@@ -94,6 +98,14 @@ function formatOptionLabel(
       return t.canvasExportFormatAnimatedSvg;
     case "video":
       return t.canvasExportFormatVideo;
+    case "pdf":
+      return t.canvasExportFormatPdf;
+    case "html":
+      return t.canvasExportFormatHtml;
+    case "excalidraw":
+      return t.canvasExportFormatExcalidraw;
+    case "drawio":
+      return t.canvasExportFormatDrawio;
     default:
       return format;
   }
@@ -171,6 +183,15 @@ function errorCodeOf(error: unknown): string | undefined {
 
 function formatExtension(format: CanvasExportFormat): string {
   return EXPORT_EXTENSIONS[format];
+}
+
+function usesSingleFrameTime(format: CanvasExportFormat): boolean {
+  return (
+    format === "svg" ||
+    format === "png" ||
+    format === "pdf" ||
+    format === "html"
+  );
 }
 
 function ensureExtension(fileName: string, format: CanvasExportFormat): string {
@@ -338,7 +359,7 @@ export function CanvasExportDialog({
           theme,
           background,
           scale,
-          ...(format === "svg" || format === "png"
+          ...(usesSingleFrameTime(format)
             ? {
                 timeMs: Math.round(
                   Math.max(0, parseFiniteNumber(timeSeconds, 0)) * 1000,
@@ -420,8 +441,12 @@ export function CanvasExportDialog({
     format === "svg" ||
     format === "png" ||
     format === "animated-svg" ||
-    format === "video";
-  const needsSingleFrameTime = format === "svg" || format === "png";
+    format === "video" ||
+    format === "pdf" ||
+    format === "html" ||
+    format === "excalidraw" ||
+    format === "drawio";
+  const needsSingleFrameTime = usesSingleFrameTime(format);
   const needsMotionOptions = format === "animated-svg" || format === "video";
   const needsScaleOption = format === "png" || format === "video";
   const showPreviewWarnings =
@@ -449,7 +474,7 @@ export function CanvasExportDialog({
         theme,
         background,
         scale,
-        ...(format === "svg" || format === "png"
+        ...(usesSingleFrameTime(format)
           ? {
               timeMs: Math.round(
                 Math.max(0, parseFiniteNumber(timeSeconds, 0)) * 1000,
@@ -878,6 +903,18 @@ export function CanvasExportDialog({
                       {t.canvasExportSkippedNodes.replace(
                         "{count}",
                         String(preview.unsupportedNodes.length),
+                      )}
+                    </p>
+                  )}
+                  {preview.skippedNodes.length > 0 && (
+                    <p
+                      data-testid="kveria-canvas-export-skipped"
+                      className="mt-1"
+                      style={{ color: "var(--status-warning)" }}
+                    >
+                      {t.canvasExportSkippedNodesCount.replace(
+                        "{count}",
+                        String(preview.skippedNodes.length),
                       )}
                     </p>
                   )}

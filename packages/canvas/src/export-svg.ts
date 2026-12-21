@@ -370,7 +370,19 @@ function assertSvgDimensions(width: number, height: number): void {
   }
 }
 
-function buildSingleFrameSvg(
+/**
+ * Renders a deterministic single-frame SVG snapshot from a prepared scene.
+ *
+ * @param context Export adapter context.
+ * @param scene Deterministic visual scene.
+ * @param palette Resolved export palette.
+ * @param title Sanitized document title.
+ * @param background Safe background fill or `null` for transparent.
+ * @param extraSvgAttrs Optional safe extra root SVG attributes.
+ * @returns Sanitized SVG markup.
+ * @throws {CanvasDocumentError} With `EXPORT_TOO_LARGE` when dimensions exceed bounds.
+ */
+export function renderCanvasSingleFrameSvg(
   context: CanvasExportAdapterContext,
   scene: CanvasExportScene,
   palette: CanvasExportPalette,
@@ -417,7 +429,7 @@ export function serializeCanvasSvgExport(context: CanvasExportAdapterContext): {
   collectSvgIssues(context);
   const scene = buildCanvasExportScene(context);
   const background = resolveExportBackground(options.background, palette);
-  const content = buildSingleFrameSvg(
+  const content = renderCanvasSingleFrameSvg(
     context,
     scene,
     palette,
@@ -489,7 +501,7 @@ export function serializeCanvasAnimatedSvgExport(
       document: derived.document,
     };
     const scene = buildCanvasExportScene(frameContext);
-    const content = buildSingleFrameSvg(
+    const content = renderCanvasSingleFrameSvg(
       frameContext,
       scene,
       palette,

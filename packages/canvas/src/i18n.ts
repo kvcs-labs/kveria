@@ -201,6 +201,14 @@ export interface CanvasTranslationCatalog {
   readonly canvasExportFormatAnimatedSvg: string;
   /** WebM video format label. */
   readonly canvasExportFormatVideo: string;
+  /** PDF document format label. */
+  readonly canvasExportFormatPdf: string;
+  /** Static HTML snapshot format label. */
+  readonly canvasExportFormatHtml: string;
+  /** Excalidraw diagram format label. */
+  readonly canvasExportFormatExcalidraw: string;
+  /** Draw.io diagram format label. */
+  readonly canvasExportFormatDrawio: string;
   /** Single-frame export time label. */
   readonly canvasExportTimeLabel: string;
   /** Motion/video frame rate label. */
@@ -239,6 +247,8 @@ export interface CanvasTranslationCatalog {
   readonly canvasExportWhatWillBeLost: string;
   /** Unsupported node count summary. */
   readonly canvasExportSkippedNodes: string;
+  /** Lossy skipped-node count summary. */
+  readonly canvasExportSkippedNodesCount: string;
   /** Export summary format. */
   readonly canvasExportSummary: string;
   /** Lossless fidelity label. */
@@ -835,6 +845,10 @@ const EN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasExportFormatPng: "PNG snapshot (.png)",
   canvasExportFormatAnimatedSvg: "Animated SVG (.svg)",
   canvasExportFormatVideo: "WebM video (.webm)",
+  canvasExportFormatPdf: "PDF document (.pdf)",
+  canvasExportFormatHtml: "HTML snapshot (.html)",
+  canvasExportFormatExcalidraw: "Excalidraw (.excalidraw)",
+  canvasExportFormatDrawio: "Draw.io diagram (.drawio)",
   canvasExportTimeLabel: "Frame time (seconds)",
   canvasExportFrameRateLabel: "Frame rate (fps)",
   canvasExportDurationLabel: "Duration (seconds)",
@@ -855,6 +869,7 @@ const EN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasExportNoWarnings: "No data loss detected for this format.",
   canvasExportWhatWillBeLost: "What will change:",
   canvasExportSkippedNodes: "{count} unsupported node(s)",
+  canvasExportSkippedNodesCount: "{count} skipped node(s)",
   canvasExportSummary: "{format} · {fidelity} · {bytes}",
   canvasExportFidelityLossless: "Lossless",
   canvasExportFidelityLossy: "Lossy",
@@ -1264,6 +1279,10 @@ const ZH_CN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasExportFormatPng: "PNG 快照 (.png)",
   canvasExportFormatAnimatedSvg: "动画 SVG (.svg)",
   canvasExportFormatVideo: "WebM 视频 (.webm)",
+  canvasExportFormatPdf: "PDF 文档 (.pdf)",
+  canvasExportFormatHtml: "HTML 快照 (.html)",
+  canvasExportFormatExcalidraw: "Excalidraw (.excalidraw)",
+  canvasExportFormatDrawio: "Draw.io 图表 (.drawio)",
   canvasExportTimeLabel: "帧时间（秒）",
   canvasExportFrameRateLabel: "帧率 (fps)",
   canvasExportDurationLabel: "时长（秒）",
@@ -1283,6 +1302,7 @@ const ZH_CN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasExportNoWarnings: "此格式未检测到数据丢失。",
   canvasExportWhatWillBeLost: "将会发生的变化：",
   canvasExportSkippedNodes: "{count} 个不支持的节点",
+  canvasExportSkippedNodesCount: "已跳过 {count} 个节点",
   canvasExportSummary: "{format} · {fidelity} · {bytes}",
   canvasExportFidelityLossless: "无损",
   canvasExportFidelityLossy: "有损",

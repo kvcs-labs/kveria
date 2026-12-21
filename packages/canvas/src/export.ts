@@ -7,7 +7,6 @@ import { CanvasDocumentError } from "./types.ts";
 import { parseCanvasDocument, serializeCanvasDocument } from "./migrations.ts";
 import {
   CANVAS_EXPORT_LIMITS,
-  CANVAS_PLANNED_EXPORT_FORMATS,
   type CanvasExportAdapter,
   type CanvasExportAdapterContext,
   type CanvasExportAdapterOutput,
@@ -38,6 +37,10 @@ import {
 } from "./export-svg.ts";
 import { serializeCanvasPngExport } from "./export-png.ts";
 import { serializeCanvasVideoExport } from "./export-webm.ts";
+import { serializeCanvasPdfExport } from "./export-pdf.ts";
+import { serializeCanvasHtmlExport } from "./export-html.ts";
+import { serializeCanvasExcalidrawExport } from "./export-excalidraw.ts";
+import { serializeCanvasDrawioExport } from "./export-drawio.ts";
 import { createCanvasFrameEvaluator } from "./canvas-actors.ts";
 /** Adapter registry exposing built-in serializers and future format hooks. */
 export class CanvasExportAdapterRegistry {
@@ -100,30 +103,10 @@ function wrapAdapterResult(
   return output;
 }
 
-function createPlannedAdapter(
-  format: (typeof CANVAS_PLANNED_EXPORT_FORMATS)[number],
-  extension: string,
-  mimeType: string,
-): CanvasExportAdapter {
-  return {
-    format,
-    extension,
-    mimeType,
-    fidelity: "lossy",
-    implemented: false,
-    serialize: () => {
-      throw new CanvasDocumentError(
-        "UNSUPPORTED_EXPORT_FORMAT",
-        `Export format "${format}" is reserved as a future extension point and is not implemented in this build.`,
-      );
-    },
-  };
-}
-
 /**
- * Creates a fresh adapter registry containing the built-in Canvas adapters
- * (including animated SVG and WebM video) and documented future placeholders
- * (PDF, HTML bundle, Excalidraw, Draw.io).
+ * Creates a fresh adapter registry containing all built-in Canvas adapters
+ * (`.kvcanvas`, JSON Canvas, Markdown, Mermaid, SVG, PNG, animated SVG, WebM
+ * video, PDF, HTML snapshot, Excalidraw and Draw.io).
  *
  * @returns Populated export adapter registry.
  */
@@ -243,14 +226,54 @@ export function createDefaultCanvasExportAdapterRegistry(): CanvasExportAdapterR
       };
     },
   });
-  registry.register(createPlannedAdapter("pdf", ".pdf", "application/pdf"));
-  registry.register(createPlannedAdapter("html", ".html", "text/html"));
-  registry.register(
-    createPlannedAdapter("excalidraw", ".excalidraw", "application/json"),
-  );
-  registry.register(
-    createPlannedAdapter("drawio", ".drawio", "application/xml"),
-  );
+  registry.register({
+    format: "pdf",
+    extension: ".pdf",
+    mimeType: "application/pdf",
+    fidelity: "snapshot",
+    implemented: true,
+    serialize: (context) => ({
+      content: serializeCanvasPdfExport(context).content,
+      encoding: "utf8",
+      fidelity: "snapshot",
+    }),
+  });
+  registry.register({
+    format: "html",
+    extension: ".html",
+    mimeType: "text/html",
+    fidelity: "snapshot",
+    implemented: true,
+    serialize: (context) => ({
+      content: serializeCanvasHtmlExport(context).content,
+      encoding: "utf8",
+      fidelity: "snapshot",
+    }),
+  });
+  registry.register({
+    format: "excalidraw",
+    extension: ".excalidraw",
+    mimeType: "application/json",
+    fidelity: "lossy",
+    implemented: true,
+    serialize: (context) => ({
+      content: serializeCanvasExcalidrawExport(context).content,
+      encoding: "utf8",
+      fidelity: "lossy",
+    }),
+  });
+  registry.register({
+    format: "drawio",
+    extension: ".drawio",
+    mimeType: "application/xml",
+    fidelity: "lossy",
+    implemented: true,
+    serialize: (context) => ({
+      content: serializeCanvasDrawioExport(context).content,
+      encoding: "utf8",
+      fidelity: "lossy",
+    }),
+  });
   return registry;
 }
 
@@ -302,7 +325,12 @@ function prepareExport(
   const normalized = normalizeCanvasExportOptions(request, validDocument);
   let exportDocument = validDocument;
   const motionWarnings: string[] = [];
-  if (normalized.format === "svg" || normalized.format === "png") {
+  if (
+    normalized.format === "svg" ||
+    normalized.format === "png" ||
+    normalized.format === "pdf" ||
+    normalized.format === "html"
+  ) {
     const evaluator = createCanvasFrameEvaluator(validDocument);
     try {
       const frame = evaluator.evaluate(normalized.timeMs);
@@ -382,10 +410,11 @@ function finalizeExport(
 
 /**
  * Capability-aware Canvas export dispatcher covering `.kvcanvas`, JSON Canvas,
- * Markdown, Mermaid, SVG, PNG, animated SVG and WebM video. Single-frame visual
- * exports evaluate motion at `timeMs`; motion exports evaluate fixed
- * deterministic frame timestamps. Selection scopes are validated before
- * serialization; unsupported renderers are reported with explicit warnings.
+ * Markdown, Mermaid, SVG, PNG, animated SVG, WebM video, PDF, HTML, Excalidraw
+ * and Draw.io. Single-frame visual exports evaluate motion at `timeMs`; motion
+ * exports evaluate fixed deterministic frame timestamps. Selection scopes are
+ * validated before serialization; unsupported renderers are reported with
+ * explicit warnings.
  *
  * @param document Canvas document to export.
  * @param request Export format and options.
@@ -403,9 +432,9 @@ export async function exportCanvasDocument(
 }
 
 /**
- * Synchronous export path for text/SVG formats (including animated SVG).
- * Raster/video formats (PNG, WebM video) require the asynchronous
- * `exportCanvasDocument` entry point.
+ * Synchronous export path for text/SVG/PDF/HTML/diagram formats (including
+ * animated SVG). Raster/video formats (PNG, WebM video) require the
+ * asynchronous `exportCanvasDocument` entry point.
  *
  * @param document Canvas document to export.
  * @param request Export format and options.

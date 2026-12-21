@@ -56,6 +56,8 @@ const VALID_EXPORT_FORMATS: ReadonlySet<string> = new Set([
   "pdf",
   "json",
   "video",
+  "excalidraw",
+  "drawio",
 ]);
 const VALID_EXPORT_KINDS: ReadonlySet<string> = new Set([
   "semantic",

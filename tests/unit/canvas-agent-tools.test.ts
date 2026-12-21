@@ -739,8 +739,26 @@ describe("Canvas Agent tool protocol (core)", () => {
     );
     expect(captured[1]?.scope).toBe("selection");
 
+    const htmlExport = await executeCanvasAgentTool(
+      "canvas_export",
+      { format: "html" },
+      context,
+    );
+    expect(captured[2]).toMatchObject({
+      format: "html",
+      scope: "canvas",
+    });
+    expect(htmlExport.result.data.format).toBe("html");
+    for (const format of ["pdf", "excalidraw", "drawio"] as const) {
+      const exportedFormat = await executeCanvasAgentTool(
+        "canvas_export",
+        { format },
+        context,
+      );
+      expect(exportedFormat.result.data.format).toBe(format);
+    }
     await expectToolError(
-      executeCanvasAgentTool("canvas_export", { format: "html" }, context),
+      executeCanvasAgentTool("canvas_export", { format: "bogus" }, context),
       "EXPORT_FAILED",
     );
     await expectToolError(

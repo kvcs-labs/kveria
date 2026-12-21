@@ -486,12 +486,14 @@ function makeFakeVideoDeps(
 }
 
 describe("Canvas motion export formats and options", () => {
-  test("exposes animated-svg and video as implemented formats and removes video from planned", async () => {
+  test("exposes all built-in export formats as implemented and retires planned formats", async () => {
     expect(CANVAS_EXPORT_FORMATS).toContain("animated-svg");
     expect(CANVAS_EXPORT_FORMATS).toContain("video");
-    expect(CANVAS_PLANNED_EXPORT_FORMATS as readonly string[]).not.toContain(
-      "video",
-    );
+    expect(CANVAS_EXPORT_FORMATS).toContain("pdf");
+    expect(CANVAS_EXPORT_FORMATS).toContain("html");
+    expect(CANVAS_EXPORT_FORMATS).toContain("excalidraw");
+    expect(CANVAS_EXPORT_FORMATS).toContain("drawio");
+    expect(CANVAS_PLANNED_EXPORT_FORMATS).toEqual([]);
     const registry = createDefaultCanvasExportAdapterRegistry();
     expect(registry.get("animated-svg")).toMatchObject({
       extension: ".svg",
@@ -503,6 +505,9 @@ describe("Canvas motion export formats and options", () => {
       mimeType: "video/webm",
       implemented: true,
     });
+    for (const format of ["pdf", "html", "excalidraw", "drawio"] as const) {
+      expect(registry.get(format)?.implemented).toBe(true);
+    }
     for (const format of CANVAS_PLANNED_EXPORT_FORMATS) {
       expect(registry.get(format)?.implemented).toBe(false);
     }
