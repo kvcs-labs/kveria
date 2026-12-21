@@ -16,8 +16,14 @@ alias) declares typed Canvas node types using the same contract as
 - Sandboxed rich UI: `renderer: { tier: "sandboxed", entry:
 "ui/renderer.html", sha256: "<64 hex>", capabilities?: [...], timeoutMs?,
 maxPayloadBytes?, maxMessagesPerSecond? }`. Entries must be safe relative
-  `.html` paths; checksums are mandatory and inline HTML/script/code fields are
-  rejected.
+  `.html` paths (non-empty segments, no `.`/`..`/backslashes/colons); checksums
+  are mandatory and inline HTML/script/code manifest fields are rejected.
+  Renderer files live in the plugin package and are pinned by `.kvpkg`
+  `CHECKSUMS.sha256`; the desktop host mounts the verified entry through the
+  strict `kveria-plugin-asset://` scheme with scheme-scoped CSP and hashes for
+  verified inline script/style blocks (no `unsafe-inline`, no `allow-same-origin`,
+  no remote assets). Additional JS/CSS/image assets must use relative paths
+  within the same plugin-node URL scope.
 - `trusted` renderers are reserved for host-bundled components and are rejected
   in plugin manifests.
 
@@ -38,9 +44,13 @@ entry with the same canonical parser and requires the `ui:panel` grant.
 Sandboxed renderer capabilities are intersected with effective plugin grants
 at conversion time, and host `vault.read`/`media.read` callbacks additionally
 enforce `vault:read` plus `allowedSourceRefIds` confinement; approval/export
-requests fail closed until a safe host dialog integration exists. Hot plugin
-disable/revoke/Vault switch immediately removes definitions so existing nodes
-fall back to the localized unknown-node placeholder.
+requests fail closed with `METHOD_UNAVAILABLE` until a safe host dialog
+integration exists. Desktop IPC resolves verified renderer assets only for
+active `ui:panel` contributions whose installed package version, lockfile
+digest, package `CHECKSUMS.sha256`, and pinned `renderer.sha256` all match.
+Hot plugin disable/revoke/Vault switch immediately removes definitions and
+denies further `kveria-plugin-asset://` requests so existing nodes fall back to
+the localized unknown-node placeholder.
 See `@kveria/canvas` README for the definition contract, bridge protocol,
 security checklist, and authoring guide.
 

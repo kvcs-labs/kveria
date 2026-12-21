@@ -42,6 +42,8 @@ import {
   exposeKveriaPreloadBridge,
   IPC_CHANNELS,
   IpcProtocolError,
+  KVERIA_MEDIA_SCHEME,
+  KVERIA_PLUGIN_ASSET_SCHEME,
   launchElectronApp,
   MAX_DROPPED_IMPORT_FILE_BYTES,
   MAX_NOTE_CONTENT_BYTES,
@@ -196,6 +198,10 @@ describe("Electron Security & Sandbox Enforcement", () => {
     expect(DEFAULT_DESKTOP_CSP).not.toContain("'unsafe-inline'");
     expect(DEFAULT_DESKTOP_CSP).not.toContain("'unsafe-eval'");
     expect(DEFAULT_DESKTOP_CSP).toContain("script-src 'self'");
+    expect(DEFAULT_DESKTOP_CSP).toContain(
+      "frame-src 'self' kveria-plugin-asset:",
+    );
+    expect(DEFAULT_DESKTOP_CSP).not.toContain("allow-same-origin");
     expect(DEFAULT_DESKTOP_CSP).toContain("object-src 'none'");
     expect(DEFAULT_DESKTOP_CSP).toContain("base-uri 'none'");
   });
@@ -1316,6 +1322,117 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       Object.values(IPC_CHANNELS).sort(),
     );
     launched.unregister();
+  });
+
+  test("launchElectronApp registers the plugin asset scheme and preserves its scheme-specific CSP headers", async () => {
+    const tempDir = makeTempDir();
+    const env = makeIsolatedEnv(tempDir);
+    const handledProtocols: string[] = [];
+    const unhandledProtocols: string[] = [];
+    let headersListener:
+      | ((
+          details: {
+            readonly responseHeaders?: Record<string, string[]>;
+            readonly url?: string;
+          },
+          callback: (response: {
+            readonly responseHeaders?: Record<string, string[]>;
+          }) => void,
+        ) => void)
+      | undefined;
+
+    class MockBrowserWindow {
+      loadFile(): Promise<void> {
+        return Promise.resolve();
+      }
+      loadURL(): Promise<void> {
+        return Promise.resolve();
+      }
+    }
+
+    const mockElectron: ElectronModuleLike = {
+      app: {
+        whenReady: () => Promise.resolve(),
+        on() {},
+        once() {},
+        quit() {},
+      },
+      BrowserWindow: MockBrowserWindow,
+      ipcMain: {
+        handle() {},
+        removeHandler() {},
+      },
+      protocol: {
+        handle(scheme) {
+          handledProtocols.push(scheme);
+        },
+        unhandle(scheme) {
+          unhandledProtocols.push(scheme);
+        },
+        registerSchemesAsPrivileged() {},
+      },
+      session: {
+        defaultSession: {
+          webRequest: {
+            onHeadersReceived(listener) {
+              headersListener = listener;
+            },
+          },
+        },
+      },
+    };
+
+    const launched = await launchElectronApp({
+      hostOptions: { env },
+      rendererEntryPath: "/virtual/index.html",
+      electronImporter: () => Promise.resolve(mockElectron),
+    });
+    expect(handledProtocols.sort()).toEqual(
+      [KVERIA_MEDIA_SCHEME, KVERIA_PLUGIN_ASSET_SCHEME].sort(),
+    );
+
+    const pluginAssetCsp =
+      "default-src 'none'; script-src kveria-plugin-asset://org.kveria.widget/org.kveria.widget.board/1/";
+    let pluginAssetResult: Record<string, string[]> | undefined;
+    headersListener?.(
+      {
+        url: "kveria-plugin-asset://org.kveria.widget/org.kveria.widget.board/1/ui/renderer.html",
+        responseHeaders: {
+          "content-security-policy": [pluginAssetCsp],
+          "Content-Type": ["text/html; charset=utf-8"],
+        },
+      },
+      (response) => {
+        pluginAssetResult = response.responseHeaders;
+      },
+    );
+    expect(pluginAssetResult?.["content-security-policy"]).toEqual([
+      pluginAssetCsp,
+    ]);
+    expect(pluginAssetResult?.["Content-Type"]).toEqual([
+      "text/html; charset=utf-8",
+    ]);
+
+    let appResult: Record<string, string[]> | undefined;
+    headersListener?.(
+      {
+        url: "app://kveria/index.html",
+        responseHeaders: {
+          "content-security-policy": ["default-src * 'unsafe-inline'"],
+        },
+      },
+      (response) => {
+        appResult = response.responseHeaders;
+      },
+    );
+    expect(appResult?.["Content-Security-Policy"]).toEqual([
+      DEFAULT_DESKTOP_CSP,
+    ]);
+
+    launched.unregister();
+    expect(unhandledProtocols.sort()).toEqual(
+      [KVERIA_MEDIA_SCHEME, KVERIA_PLUGIN_ASSET_SCHEME].sort(),
+    );
   });
 
   test("reconcileVault performs single-pass rootUri env expansion without partial prefix or nested re-expansion", async () => {

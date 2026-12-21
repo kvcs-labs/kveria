@@ -31,10 +31,13 @@ and future hosts can consume it without Electron:
   telemetry wiring for `kveria:mcp:status`, and native `node-pty` staging.
 - `agent-session-runner.ts`: Electron host wiring for channel-bound agent
   session execution and K-10 stream redaction.
-- `protocols/media-protocol.ts`, `protocols/kvpkg-association.ts`: Electron
-  custom scheme handlers, `IpcProtocolError` mapping, `will-navigate`/open-file
-  association callbacks; extraction is deferred until IPC and Electron protocol
-  registration are separated.
+- `protocols/media-protocol.ts`, `protocols/plugin-asset-protocol.ts`,
+  `protocols/kvpkg-association.ts`: Electron custom scheme handlers
+  (`kveria-media://` scoped Vault media, `kveria-plugin-asset://` verified
+  sandboxed plugin Canvas renderer assets with scheme-scoped strict CSP),
+  `IpcProtocolError` mapping, `will-navigate`/open-file association callbacks;
+  extraction is deferred until IPC and Electron protocol registration are
+  separated.
 - `pty/`: `node-pty` lifecycle coupled to IPC request validation, channel
   errors, and Electron native-addon staging (`scripts/node-pty-runtime.ts`).
 - `security.ts`, `gpu-config.ts`: Electron renderer sandbox `webPreferences`/CSP

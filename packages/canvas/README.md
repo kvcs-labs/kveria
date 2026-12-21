@@ -306,6 +306,9 @@ closed.
    capability grants. The host mounts an isolated
    `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer">` without
    `allow-same-origin`, `allow-forms`, `allow-top-navigation`, or remote assets.
+   Desktop hosts mount the entry through the dedicated `kveria-plugin-asset://`
+   custom scheme (never `srcDoc`), which gives the iframe its own strict CSP
+   while keeping the desktop window CSP at `script-src 'self'`.
    The renderer gets an opaque origin and communicates only via the scoped
    postMessage/JSON-RPC channel `kveria.canvas.bridge.v1` implemented by
    `CanvasSandboxBridge`:
@@ -368,21 +371,47 @@ disable, revocation, Vault switch, or uninstall.
 - Desktop IPC validates the active Canvas node catalog through the canonical
   plugin-host parser (`validatePluginCanvasNodeCatalog`), requires a `ui:panel`
   grant, bounds entry counts and fails closed to `canvasNodes: []` on invalid
-  payloads. Sandboxed renderer HTML is loaded through the narrow
-  `kveria:plugin:readCanvasNodeRenderer` bridge method: only active
-  contributions are accepted, the relative `.html` entry is confined to the
-  installed package without symlinks, read is bounded to 512 KiB and the
-  SHA-256 checksum must match before mounting via isolated
-  `srcDoc` (`sandbox="allow-scripts"`, no same-origin). Host `vault.read` and
+  payloads. `kveria:plugin:readCanvasNodeRenderer` resolves the canonical
+  `kveria-plugin-asset://<pluginId>/<encodedNodeType>/<typeVersion>/<entry>`
+  URL only for an active sandboxed contribution with `ui:panel`, a matching
+  installed record version, a safe relative `.html` entry, package-confined
+  files, bounded 512 KiB bytes, and matching descriptor + package checksums.
+  The sandboxed iframe mounts that scheme URL and executes its renderer script
+  under the strict desktop CSP without `unsafe-inline`, without
+  `allow-same-origin`, and without relaxing desktop `script-src 'self'` (only
+  `frame-src 'self' kveria-plugin-asset:` is added). Host `vault.read` and
   `media.resolve` callbacks require descriptor capabilities plus plugin grants,
   enforce active Vault scope and `allowedSourceRefIds` confinement;
   `approval.request`/`export.request` fail closed with `METHOD_UNAVAILABLE`;
   `action.dispatch` remains wired through `CanvasPanel`.
-- Limitation: `srcDoc` iframes inherit the strict desktop CSP
-  (`script-src 'self'`), so inline scripts in a sandboxed plugin entry are
-  blocked by the browser today. Declarative node views are fully supported;
-  sandboxed nodes mount structurally with safe capability callbacks ready for a
-  future dedicated plugin-asset scheme.
+- **Plugin asset scheme security model**: Electron registers
+  `kveria-plugin-asset` as a standard secure scheme before `app.whenReady()`.
+  Every request is re-resolved against active contributions, so hot
+  disable/revoke/uninstall/Vault switch immediately denies subsequent asset
+  loads while the Canvas Panel falls back to the localized unknown-node
+  placeholder. The handler rejects foreign schemes, credentials, ports,
+  queries/fragments, encoded or raw dot-segment traversal, empty segments,
+  symlinks, non-regular files, path escapes outside `realpath(installDir)`,
+  package metadata files, non-allowlisted extensions, and files missing from
+  the package's `CHECKSUMS.sha256`. `CHECKSUMS.sha256` itself must match the
+  installed lockfile digest, every asset must match its package checksum, the
+  declared entry must also match `renderer.sha256`, and every asset is bounded
+  to 512 KiB with `O_NOFOLLOW` bounded reads.
+  The entry HTML receives its own strict CSP: `default-src 'none'`,
+  `script-src kveria-plugin-asset://<pluginId>/<nodeType>/<typeVersion>/` plus
+  `'sha256-...'` hashes computed only from inline `<script>` blocks in the
+  verified entry, `style-src` with the same scope plus verified inline
+  `<style>` hashes, scoped `img-src`/`font-src`/`media-src` (with
+  `kveria-media:` where applicable), `connect-src 'none'`, `worker-src 'none'`,
+  `object-src 'none'`, `base-uri 'none'`, `form-action 'none'`, and no
+  `'unsafe-inline'`/`'unsafe-eval'` or remote origins. Subresources (relative
+  JS/CSS/images/fonts) are served with `nosniff`, no-store, no-referrer,
+  `default-src 'none'; sandbox`, CORS enabled for module/font fetches, and SVG
+  sanitization. The iframe remains `sandbox="allow-scripts"` with an opaque
+  `"null"` origin; the bridge still pins `event.source` to that iframe window
+  and requires the session/capability envelope. The desktop response header
+  hook preserves the scheme-specific CSP instead of replacing it with
+  `DEFAULT_DESKTOP_CSP`.
 
 ### Authoring guide & examples
 
@@ -394,11 +423,18 @@ disable, revocation, Vault switch, or uninstall.
   register a definition with `renderer: { tier: "trusted", componentId:
 "...", bundled: true }` in the host registry. Third-party manifests cannot
   request this tier.
-- Sandboxed renderer: ship `ui/board.html` + JS/CSS assets inside the plugin
-  package, declare `renderer: { tier: "sandboxed", entry: "ui/board.html",
+- Sandboxed renderer: ship `ui/board.html` + relative JS/CSS/image assets
+  inside the plugin package (all files are pinned by `.kvpkg`
+  `CHECKSUMS.sha256`; the entry is additionally pinned by `renderer.sha256`),
+  declare `renderer: { tier: "sandboxed", entry: "ui/board.html",
 sha256: "<64 hex>", capabilities: ["node.read", "node.write", ...],
 timeoutMs, maxPayloadBytes, maxMessagesPerSecond }`, and communicate only
-  with:
+  with the host bridge. Inline `<script>`/`<style>` blocks are allowed in the
+  verified entry via exact CSP hashes; keep them inline or reference package
+  assets with relative paths (`./board.js`, `./styles.css`, never `/...`,
+  `../`, `http(s)://`, `data:` scripts, `eval`, inline event handlers, or
+  `fetch`). The entry runs under the scheme-scoped CSP described above and
+  cannot escape its plugin node path. Bridge example:
 
 ```ts
 window.parent.postMessage(
@@ -416,7 +452,8 @@ window.parent.postMessage(
 
 Listen for `{ kind: "response", id, ok, result | error }` and host
 `{ kind: "event", event: "init" | "node.updated" }` messages. Never rely on
-`window.parent.document`, `window.kveria`, `ipcRenderer`, or `fetch`.
+`window.parent.document`, `window.kveria`, `ipcRenderer`, `fetch`, remote
+scripts/CSS/images, or inline event handler attributes.
 
 ### Interaction, performance, accessibility & export contract
 
@@ -432,10 +469,13 @@ Listen for `{ kind: "response", id, ok, result | error }` and host
 - Accessibility/i18n: semantic ARIA roles/labels on cards, forms, tables,
   iframes, fallbacks and reload buttons; keyboard-focusable controls without
   traps; `en` and `zh-CN` strings live in `packages/canvas/src/i18n.ts`.
-- Security: strict CSP compatibility, no inline scripts, no
-  `dangerouslySetInnerHTML`, plain-text Markdown rendering, allowlisted colors
-  and media URIs, zero remote assets by default, and no secrets/paths sent to
-  sandboxed renderers unless host policy grants a mediated callback.
+- Security: strict CSP compatibility, no unhashed inline scripts (desktop host
+  UI keeps `script-src 'self'`; verified sandbox entries use the scoped
+  `kveria-plugin-asset://` scheme plus exact SHA-256 hashes for inline
+  `<script>`/`<style>` blocks), no `dangerouslySetInnerHTML`, plain-text
+  Markdown rendering, allowlisted colors and media URIs, zero remote assets by
+  default, and no secrets/paths sent to sandboxed renderers unless host policy
+  grants a mediated callback.
 - Export: renderers never own semantic export. Node definitions declare
   `exportCapabilities`; host serializers call
   `registry.resolveExportCapabilities(document, format)` (or
