@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -669,6 +675,9 @@ describe("Plugin Canvas projection Electron IPC wiring", () => {
       expect(asset.entry).toBe("ui/renderer.html");
       expect(asset.sha256).toBe(bundle.sha256);
       expect(asset.html).toBe(bundle.html);
+      expect(asset.url).toBe(
+        "kveria-plugin-asset://org.kveria.projection/org.kveria.projection.widget/1/ui/renderer.html",
+      );
       await expectProtocolError(
         api.readPluginCanvasNodeRenderer({
           pluginId: PROJECTION_PLUGIN_ID,
@@ -681,8 +690,32 @@ describe("Plugin Canvas projection Electron IPC wiring", () => {
       if (typeof installed.installDir !== "string") {
         throw new Error("Expected installed plugin directory");
       }
+      const rendererPath = join(installed.installDir, "ui", "renderer.html");
+      unlinkSync(rendererPath);
+      symlinkSync(
+        join(installed.installDir, "dist", "plugin.js"),
+        rendererPath,
+      );
+      await expectProtocolError(
+        api.readPluginCanvasNodeRenderer({
+          pluginId: PROJECTION_PLUGIN_ID,
+          nodeType: "org.kveria.projection.widget",
+          typeVersion: 1,
+        }),
+        "UNSAFE_CONTENT",
+      );
+      unlinkSync(rendererPath);
+      writeFileSync(rendererPath, "x".repeat(512 * 1024 + 1), "utf8");
+      await expectProtocolError(
+        api.readPluginCanvasNodeRenderer({
+          pluginId: PROJECTION_PLUGIN_ID,
+          nodeType: "org.kveria.projection.widget",
+          typeVersion: 1,
+        }),
+        "LIMIT_EXCEEDED",
+      );
       writeFileSync(
-        join(installed.installDir, "ui", "renderer.html"),
+        rendererPath,
         "<!doctype html><body>tampered</body>",
         "utf8",
       );

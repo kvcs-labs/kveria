@@ -8,7 +8,7 @@ Report security vulnerabilities privately through GitHub Security Advisories at 
 
 Kveria processes untrusted user documents, plugin manifests, and external provider responses. Security-critical boundaries include:
 
-- **Electron Process Isolation**: `contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`, strict CSP, and narrow typed preload IPC channels.
+- **Electron Process Isolation**: `contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`, strict CSP, narrow typed preload IPC channels, and the `kveria-plugin-asset://` custom scheme that serves only package-confined, checksum-verified sandboxed plugin Canvas renderer assets under a scheme-scoped CSP without `unsafe-inline` or `allow-same-origin`.
 - **Six-Layer Capability Lattice & Credential Vaulting**: `evaluateCapabilityAccess` enforcement, manifest SHA-256 pinning, and host-mediated `ScopedFetchFn` (`fetchFor(this.creds, ...)`) so API secrets never enter plugin or renderer JavaScript memory.
 - **Untrusted Document Handling**: Treat all Vault documents, comic/image metadata, and retrieved excerpts strictly as data—never as executable instructions or trusted HTML.
 

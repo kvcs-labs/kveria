@@ -25,6 +25,7 @@ export const DEFAULT_DESKTOP_CSP = [
   "font-src 'self' data:",
   "connect-src 'self' kveria-media:",
   "worker-src 'self'",
+  "frame-src 'self' kveria-plugin-asset:",
   "object-src 'none'",
   "base-uri 'none'",
   "frame-ancestors 'none'",

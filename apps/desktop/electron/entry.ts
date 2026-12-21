@@ -7,6 +7,10 @@ import {
 } from "./gpu-config.ts";
 import { launchElectronApp, type ElectronModuleLike } from "./main.ts";
 import { KVERIA_MEDIA_SCHEME } from "./protocols/media-protocol.ts";
+import {
+  KVERIA_PLUGIN_ASSET_SCHEME,
+  KVERIA_PLUGIN_ASSET_SCHEME_PRIVILEGES,
+} from "./protocols/plugin-asset-protocol.ts";
 import { createXdgPersistenceStore } from "@kveria/host-services";
 
 const require = createRequire(import.meta.url);
@@ -21,6 +25,10 @@ electronMod.protocol?.registerSchemesAsPrivileged?.([
       corsEnabled: true,
       stream: true,
     },
+  },
+  {
+    scheme: KVERIA_PLUGIN_ASSET_SCHEME,
+    privileges: KVERIA_PLUGIN_ASSET_SCHEME_PRIVILEGES,
   },
 ]);
 const store = createXdgPersistenceStore(process.env);

@@ -22,12 +22,17 @@ import type { CanvasNodeLabels } from "./nodes.tsx";
 
 /** Host-mediated callbacks and resolver supplied for sandboxed renderers. */
 export interface CanvasSandboxHostOptions {
+  /** Synchronous host-resolved renderer URL (fixtures/static hosts). */
   readonly resolveRendererUrl?: (
     descriptor: CanvasSandboxedRendererDescriptor,
     context: { readonly node: CanvasNode },
   ) => string | null;
-  /** Host-resolved verified renderer HTML mounted via isolated `srcDoc`. */
-  readonly resolveRendererSrcDoc?: (
+  /**
+   * Asynchronous host-resolved URL for a verified renderer asset (for example
+   * `kveria-plugin-asset://...` under the strict desktop CSP). Missing or
+   * unresolved assets fall back to the localized unavailable placeholder.
+   */
+  readonly resolveRendererAssetUrl?: (
     descriptor: CanvasSandboxedRendererDescriptor,
     context: { readonly node: CanvasNode },
   ) => string | null | Promise<string | null>;
@@ -118,15 +123,15 @@ export function SandboxedNodeRenderer(
       url = null;
     }
   }
-  const resolveSrcDoc = sandboxHost?.resolveRendererSrcDoc;
+  const resolveAssetUrl = sandboxHost?.resolveRendererAssetUrl;
   const [reloadKey, setReloadKey] = useState(0);
   const [status, setStatus] = useState<
     "loading" | "ready" | "error" | "unavailable"
   >("loading");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [resolvedSrcDoc, setResolvedSrcDoc] = useState<string | null>(null);
-  const [srcDocPending, setSrcDocPending] = useState<boolean>(
-    iframeAllowed && url === null && resolveSrcDoc !== undefined,
+  const [resolvedAssetUrl, setResolvedAssetUrl] = useState<string | null>(null);
+  const [assetPending, setAssetPending] = useState<boolean>(
+    iframeAllowed && url === null && resolveAssetUrl !== undefined,
   );
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const bridgeRef = useRef<CanvasSandboxBridge | null>(null);
@@ -144,7 +149,8 @@ export function SandboxedNodeRenderer(
     sandboxHost,
     onUpdateData,
   };
-  const hasRendererSource = url !== null || resolvedSrcDoc !== null;
+  const effectiveUrl = url ?? resolvedAssetUrl;
+  const hasRendererSource = effectiveUrl !== null;
 
   const disposeBridge = useCallback((): void => {
     bridgeRef.current?.dispose();
@@ -291,50 +297,52 @@ export function SandboxedNodeRenderer(
 
   useEffect(() => {
     if (!iframeAllowed || url !== null) {
-      setResolvedSrcDoc(null);
-      setSrcDocPending(false);
+      setResolvedAssetUrl(null);
+      setAssetPending(false);
       return;
     }
-    if (resolveSrcDoc === undefined) {
-      setResolvedSrcDoc(null);
-      setSrcDocPending(false);
+    if (resolveAssetUrl === undefined) {
+      setResolvedAssetUrl(null);
+      setAssetPending(false);
       return;
     }
     let cancelled = false;
-    setSrcDocPending(true);
-    setResolvedSrcDoc(null);
+    setAssetPending(true);
+    setResolvedAssetUrl(null);
     void Promise.resolve()
-      .then(() => resolveSrcDoc(renderer, { node: latestRef.current.node }))
+      .then(() => resolveAssetUrl(renderer, { node: latestRef.current.node }))
       .then(
-        (html) => {
+        (resolvedUrl) => {
           if (cancelled) {
             return;
           }
-          setResolvedSrcDoc(
-            typeof html === "string" && html.length > 0 ? html : null,
+          setResolvedAssetUrl(
+            typeof resolvedUrl === "string" && resolvedUrl.length > 0
+              ? resolvedUrl
+              : null,
           );
-          setSrcDocPending(false);
+          setAssetPending(false);
         },
         () => {
           if (cancelled) {
             return;
           }
-          setResolvedSrcDoc(null);
-          setSrcDocPending(false);
+          setResolvedAssetUrl(null);
+          setAssetPending(false);
         },
       );
     return () => {
       cancelled = true;
     };
-  }, [iframeAllowed, node.id, renderer, resolveSrcDoc, url]);
+  }, [iframeAllowed, node.id, renderer, resolveAssetUrl, url]);
 
   useEffect(() => {
-    if (!iframeAllowed || (!hasRendererSource && !srcDocPending)) {
+    if (!iframeAllowed || (!hasRendererSource && !assetPending)) {
       setStatus("unavailable");
     } else if (status === "unavailable") {
       setStatus("loading");
     }
-  }, [hasRendererSource, iframeAllowed, srcDocPending, status]);
+  }, [assetPending, hasRendererSource, iframeAllowed, status]);
 
   useEffect(() => {
     const bridge = bridgeRef.current;
@@ -401,7 +409,19 @@ export function SandboxedNodeRenderer(
           {`${labels.canvasNodeExportFormatsLabel}: ${exportFormats.join(", ")}`}
         </span>
       </div>
-      {!hasRendererSource || status === "unavailable" ? (
+      {!hasRendererSource && assetPending ? (
+        <div
+          role="status"
+          data-testid={`kveria-canvas-sandbox-loading-${node.id}`}
+          className="flex min-h-0 flex-1 items-center justify-center rounded border border-dashed p-2 text-center text-[10px]"
+          style={{
+            borderColor: "var(--border-subtle)",
+            color: "var(--text-muted)",
+          }}
+        >
+          {labels.canvasNodeSandboxLoading}
+        </div>
+      ) : !hasRendererSource || status === "unavailable" ? (
         <div
           data-testid={`kveria-canvas-sandbox-fallback-${node.id}`}
           role="note"
@@ -441,14 +461,12 @@ export function SandboxedNodeRenderer(
       ) : (
         <div className="relative min-h-0 flex-1 overflow-hidden rounded border border-dashed">
           <iframe
-            key={`${node.id}-${reloadKey}-${url ?? `srcdoc-${resolvedSrcDoc?.length ?? 0}`}`}
+            key={`${node.id}-${reloadKey}-${effectiveUrl ?? "pending"}`}
             ref={frameRef}
             data-testid={`kveria-canvas-sandbox-iframe-${node.id}`}
             title={`${label}: ${labels.canvasNodeSandboxTitle}`}
             aria-label={`${label}: ${labels.canvasNodeSandboxTitle}`}
-            {...(url !== null
-              ? { src: url }
-              : { srcDoc: resolvedSrcDoc ?? undefined })}
+            src={effectiveUrl ?? undefined}
             sandbox="allow-scripts"
             referrerPolicy="no-referrer"
             loading="lazy"

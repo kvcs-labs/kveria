@@ -185,7 +185,6 @@ import {
   MAX_DROPPED_IMPORT_TOTAL_BYTES,
   MAX_NOTE_CONTENT_BYTES,
   MAX_PLUGIN_VIEWER_FILE_BYTES,
-  MAX_PLUGIN_CANVAS_NODE_RENDERER_BYTES,
   MAX_CANVAS_CONTENT_BYTES,
   MAX_WORKFLOW_CONTENT_BYTES,
   validateAgentCancelRunRequest,
@@ -404,6 +403,14 @@ import {
   type ElectronProtocolLike,
 } from "./protocols/media-protocol.ts";
 import {
+  buildPluginCanvasNodeRendererAssetUrl,
+  KVERIA_PLUGIN_ASSET_SCHEME,
+  PluginAssetError,
+  registerPluginAssetProtocol,
+  verifyPluginCanvasNodeRendererAsset,
+  type PluginCanvasNodeRendererAssetContext,
+} from "./protocols/plugin-asset-protocol.ts";
+import {
   createPtySessionManager,
   type PtyManagerOptions,
   type PtySessionManager,
@@ -598,6 +605,21 @@ function readBoundedFileSync(
   }
 }
 
+function mapPluginAssetErrorToIpc(
+  error: PluginAssetError,
+  channel: string,
+): IpcProtocolError {
+  switch (error.code) {
+    case "NOT_FOUND":
+      return new IpcProtocolError("SOURCE_NOT_FOUND", error.message, channel);
+    case "LIMIT_EXCEEDED":
+      return new IpcProtocolError("LIMIT_EXCEEDED", error.message, channel);
+    case "INVALID_URL":
+    case "UNSAFE_CONTENT":
+      return new IpcProtocolError("UNSAFE_CONTENT", error.message, channel);
+  }
+}
+
 /** Minimal Electron IPC invoke event shape decoupled from Electron types. */
 export interface IpcMainInvokeEventLike {
   readonly sender?: ElectronWebContentsLike;
@@ -745,7 +767,10 @@ export interface ElectronModuleLike {
       readonly webRequest?: {
         onHeadersReceived(
           listener: (
-            details: { readonly responseHeaders?: Record<string, string[]> },
+            details: {
+              readonly responseHeaders?: Record<string, string[]>;
+              readonly url?: string;
+            },
             callback: (response: {
               readonly responseHeaders?: Record<string, string[]>;
             }) => void,
@@ -852,6 +877,11 @@ export interface KveriaMainHost {
   readonly pluginManager: PluginLifecycleManager;
   readonly handlers: Readonly<Record<IpcChannelName, IpcMainInvokeHandler>>;
   invoke(channel: IpcChannelName, payload?: unknown): Promise<unknown>;
+  resolvePluginCanvasNodeRendererAssetContext(request: {
+    readonly pluginId: string;
+    readonly nodeType: string;
+    readonly typeVersion: number;
+  }): Promise<PluginCanvasNodeRendererAssetContext | null>;
   setActiveVault(
     manifest: VaultManifest | null,
     manifestPath?: string | null,
@@ -8650,121 +8680,102 @@ export function createKveriaMainHost(
     }
   };
 
-  const handlePluginReadCanvasNodeRenderer = async (
-    _event: IpcMainInvokeEventLike,
-    payload?: unknown,
-  ): Promise<PluginReadCanvasNodeRendererResult> => {
-    const channel = IPC_CHANNELS.pluginReadCanvasNodeRenderer;
-    const req = validatePluginReadCanvasNodeRendererRequest(payload);
+  const resolvePluginCanvasNodeRendererAssetContext = async (request: {
+    readonly pluginId: string;
+    readonly nodeType: string;
+    readonly typeVersion: number;
+  }): Promise<PluginCanvasNodeRendererAssetContext | null> => {
     await ensurePluginsReconciled("default");
     const activeEntry = pluginManager
       .getActiveContributions()
       .canvasNodes.find(
         (entry) =>
-          entry.pluginId === req.pluginId &&
-          entry.node.type === req.nodeType &&
-          entry.node.typeVersion === req.typeVersion,
+          entry.pluginId === request.pluginId &&
+          entry.node.type === request.nodeType &&
+          entry.node.typeVersion === request.typeVersion,
       );
     if (
       activeEntry === undefined ||
-      activeEntry.node.renderer.tier !== "sandboxed"
+      activeEntry.node.renderer.tier !== "sandboxed" ||
+      !activeEntry.grantedCapabilities.includes("ui:panel")
     ) {
-      throw new IpcProtocolError(
-        "PLUGIN_NOT_FOUND",
-        `Active sandboxed Canvas node renderer "${req.pluginId}/${req.nodeType}@${req.typeVersion}" was not found.`,
-        channel,
-      );
+      return null;
     }
     const renderer = activeEntry.node.renderer;
     if (
       !isSafeRelativeVaultPath(renderer.entry) ||
       !/\.html?$/i.test(renderer.entry)
     ) {
-      throw new IpcProtocolError(
+      throw new PluginAssetError(
         "UNSAFE_CONTENT",
         "Plugin Canvas node renderer entry must be a safe relative .html asset.",
-        channel,
       );
     }
     const record = pluginManager
       .getRegistry()
-      .getInstalledPlugin(req.pluginId, activeEntry.pluginVersion);
+      .getInstalledPlugin(request.pluginId, activeEntry.pluginVersion);
     if (record === undefined) {
+      throw new PluginAssetError(
+        "NOT_FOUND",
+        `Installed plugin record for "${request.pluginId}" was not found.`,
+      );
+    }
+    return {
+      pluginId: activeEntry.pluginId,
+      pluginVersion: activeEntry.pluginVersion,
+      nodeType: activeEntry.node.type,
+      typeVersion: activeEntry.node.typeVersion,
+      entry: renderer.entry,
+      sha256: renderer.sha256.toLowerCase(),
+      installDir: record.installDir,
+      checksumsSha256: record.lockRecord.checksumsSha256.toLowerCase(),
+    };
+  };
+
+  const handlePluginReadCanvasNodeRenderer = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<PluginReadCanvasNodeRendererResult> => {
+    const channel = IPC_CHANNELS.pluginReadCanvasNodeRenderer;
+    const req = validatePluginReadCanvasNodeRendererRequest(payload);
+    let context: PluginCanvasNodeRendererAssetContext | null;
+    try {
+      context = await resolvePluginCanvasNodeRendererAssetContext(req);
+    } catch (error: unknown) {
+      if (error instanceof PluginAssetError) {
+        throw mapPluginAssetErrorToIpc(error, channel);
+      }
+      throw error;
+    }
+    if (context === null) {
       throw new IpcProtocolError(
         "PLUGIN_NOT_FOUND",
-        `Installed plugin record for "${req.pluginId}" was not found.`,
+        `Active sandboxed Canvas node renderer "${req.pluginId}/${req.nodeType}@${req.typeVersion}" was not found.`,
         channel,
       );
     }
-    let installRoot: string;
+    let verified: ReturnType<typeof verifyPluginCanvasNodeRendererAsset>;
     try {
-      installRoot = realpathSync(record.installDir);
-    } catch {
-      throw new IpcProtocolError(
-        "PLUGIN_NOT_FOUND",
-        `Installed plugin directory for "${req.pluginId}" is unavailable.`,
-        channel,
-      );
-    }
-    let cursor = installRoot;
-    for (const segment of renderer.entry.split("/")) {
-      cursor = join(cursor, segment);
-      let stat: ReturnType<typeof lstatSync>;
-      try {
-        stat = lstatSync(cursor);
-      } catch {
-        throw new IpcProtocolError(
-          "SOURCE_NOT_FOUND",
-          "Plugin Canvas node renderer asset is missing.",
-          channel,
-        );
+      verified = verifyPluginCanvasNodeRendererAsset(context, context.entry);
+    } catch (error: unknown) {
+      if (error instanceof PluginAssetError) {
+        throw mapPluginAssetErrorToIpc(error, channel);
       }
-      if (stat.isSymbolicLink()) {
-        throw new IpcProtocolError(
-          "UNSAFE_CONTENT",
-          "Plugin Canvas node renderer asset must not traverse symbolic links.",
-          channel,
-        );
-      }
-    }
-    let canonicalPath: string;
-    try {
-      canonicalPath = realpathSync(cursor);
-    } catch {
-      throw new IpcProtocolError(
-        "SOURCE_NOT_FOUND",
-        "Plugin Canvas node renderer asset is unavailable.",
-        channel,
-      );
-    }
-    if (!canonicalPath.startsWith(`${installRoot}${sep}`)) {
-      throw new IpcProtocolError(
-        "UNSAFE_CONTENT",
-        "Plugin Canvas node renderer asset escapes the plugin package.",
-        channel,
-      );
-    }
-    const file = readBoundedFileSync(
-      canonicalPath,
-      MAX_PLUGIN_CANVAS_NODE_RENDERER_BYTES,
-      channel,
-      "Plugin Canvas node renderer",
-    );
-    const sha256 = createHash("sha256").update(file.bytes).digest("hex");
-    if (sha256 !== renderer.sha256.toLowerCase()) {
-      throw new IpcProtocolError(
-        "UNSAFE_CONTENT",
-        "Plugin Canvas node renderer asset failed SHA-256 integrity verification.",
-        channel,
-      );
+      throw error;
     }
     return {
       pluginId: req.pluginId,
       nodeType: req.nodeType,
       typeVersion: req.typeVersion,
-      entry: renderer.entry,
-      sha256,
-      html: file.bytes.toString("utf8"),
+      entry: context.entry,
+      sha256: verified.sha256,
+      html: new TextDecoder("utf-8").decode(verified.bytes),
+      url: buildPluginCanvasNodeRendererAssetUrl(
+        req.pluginId,
+        req.nodeType,
+        req.typeVersion,
+        context.entry,
+      ),
     };
   };
 
@@ -9755,6 +9766,7 @@ export function createKveriaMainHost(
       const handler = handlers[channel];
       return await handler({}, payload);
     },
+    resolvePluginCanvasNodeRendererAssetContext,
     setActiveVault,
     getWatcherStatuses: () => watcherManager.getStatuses(),
     setDialog,
@@ -10140,6 +10152,13 @@ export async function launchElectronApp(
           env,
         })
       : undefined;
+  const unregisterPluginAssetProtocol =
+    electron.protocol !== undefined
+      ? registerPluginAssetProtocol(electron.protocol, {
+          resolveRenderer: (request) =>
+            host.resolvePluginCanvasNodeRendererAssetContext(request),
+        })
+      : undefined;
   let unregistered = false;
   const unregister = (): void => {
     if (unregistered) {
@@ -10147,18 +10166,29 @@ export async function launchElectronApp(
     }
     unregistered = true;
     try {
-      unregisterMediaProtocol?.();
+      unregisterPluginAssetProtocol?.();
     } finally {
       try {
-        rawUnregister();
+        unregisterMediaProtocol?.();
       } finally {
-        host.dispose();
+        try {
+          rawUnregister();
+        } finally {
+          host.dispose();
+        }
       }
     }
   };
 
   electron.session?.defaultSession?.webRequest?.onHeadersReceived(
     (details, callback) => {
+      if (
+        typeof details.url === "string" &&
+        details.url.toLowerCase().startsWith(`${KVERIA_PLUGIN_ASSET_SCHEME}://`)
+      ) {
+        callback({ responseHeaders: details.responseHeaders });
+        return;
+      }
       const nextHeaders: Record<string, string[]> = {};
       for (const [key, value] of Object.entries(
         details.responseHeaders ?? {},
