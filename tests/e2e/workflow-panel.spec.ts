@@ -1226,7 +1226,10 @@ test.describe("React Flow Workflow Authoring E2E", () => {
 
     // Fit view so all nodes and handles are within the viewport.
     await panel.getByTestId("kveria-workflow-fit-view").click();
-    await page.waitForTimeout(120);
+    await expect(
+      page.getByTestId("kveria-workflow-handle-end-1-input-in"),
+    ).toBeVisible();
+    await page.waitForTimeout(500);
 
     // Connect typed ports with React Flow handles.
     await connectHandles(
