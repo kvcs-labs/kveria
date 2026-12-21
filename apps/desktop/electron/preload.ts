@@ -34,6 +34,8 @@ import type {
   GpuStatusSummary,
   GraphProjectRequest,
   GraphProjectResponse,
+  McpStatusRequest,
+  McpStatusResult,
   PathsResolveResult,
   PluginDisableRequest,
   PluginDisableResult,
@@ -359,6 +361,7 @@ export interface KveriaPreloadApi {
   closePty(request: PtyCloseRequest): Promise<PtyCloseResult>;
   setPtyApproval(request: PtySetApprovalRequest): Promise<PtySetApprovalResult>;
   getGpuStatus(): Promise<GpuStatusSummary>;
+  getMcpStatus(request?: McpStatusRequest): Promise<McpStatusResult>;
   popoutPanel(
     request: WindowPopoutPanelRequest,
   ): Promise<WindowPopoutPanelResult>;
@@ -779,6 +782,8 @@ export function createKveriaPreloadApi(
       invokeChannel<PtySetApprovalResult>(IPC_CHANNELS.ptySetApproval, request),
     getGpuStatus: () =>
       invokeChannel<GpuStatusSummary>(IPC_CHANNELS.appGetGpuStatus),
+    getMcpStatus: (request) =>
+      invokeChannel<McpStatusResult>(IPC_CHANNELS.mcpStatus, request),
     popoutPanel: (request) =>
       invokeChannel<WindowPopoutPanelResult>(
         IPC_CHANNELS.windowPopoutPanel,

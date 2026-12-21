@@ -63,6 +63,7 @@ import {
   type GpuStatusSummary,
   type InstalledPluginEntry,
   type LlmProviderPresetCategory,
+  type McpStatusResultUi,
   type PluginActivationStatus,
   type PluginFaultStatus,
   type PrivacyCostSettings,
@@ -84,6 +85,7 @@ import {
   IconTrash,
 } from "./Icons.tsx";
 import { GraphCanvasSettingsSection } from "./GraphCanvasSettingsSection.tsx";
+import { McpStatusSection } from "./McpStatusSection.tsx";
 import { PluginConsentDialog } from "./PluginConsentDialog.tsx";
 import { PluginThemePicker } from "./PluginThemePicker.tsx";
 import { ThemePicker } from "./ThemePicker.tsx";
@@ -124,6 +126,10 @@ export interface SettingsDialogProps {
   readonly hardwareAcceleration: boolean;
   readonly hardwareAccelerationRestartRequired: boolean;
   readonly gpuStatus: GpuStatusSummary | null;
+  readonly mcpStatus?: McpStatusResultUi | null;
+  readonly mcpStatusLoading?: boolean;
+  readonly mcpStatusError?: string | null;
+  readonly onRefreshMcpStatus?: () => void;
   readonly privacyCost: PrivacyCostSettings;
   readonly plugins: readonly InstalledPluginEntry[];
   readonly activeContributions?: ActivePluginContributionsUi;
@@ -360,6 +366,10 @@ export function SettingsDialog({
   hardwareAcceleration,
   hardwareAccelerationRestartRequired,
   gpuStatus,
+  mcpStatus = null,
+  mcpStatusLoading = false,
+  mcpStatusError = null,
+  onRefreshMcpStatus,
   privacyCost,
   plugins,
   activeContributions,
@@ -3910,6 +3920,14 @@ export function SettingsDialog({
                     {t.settingsDoctorButton}
                   </button>
                 </div>
+
+                <McpStatusSection
+                  locale={locale}
+                  mcpStatus={mcpStatus}
+                  loading={mcpStatusLoading}
+                  error={mcpStatusError}
+                  onRefresh={onRefreshMcpStatus}
+                />
               </section>
             )}
           </div>

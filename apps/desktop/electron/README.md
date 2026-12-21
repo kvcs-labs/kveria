@@ -15,7 +15,9 @@ and future hosts can consume it without Electron:
   constants (`@kveria/desktop-ipc/channels` for the lightweight preload
   subpath), request/response contracts, and payload validators shared with
   `@kveria/host-services` types and outbound-host classification, including
-  validated `.kvflow` Vault persistence and workflow runtime channels/events.
+  validated `.kvflow` Vault persistence and workflow runtime channels/events and
+  the bounded, K-10 redacted `kveria:mcp:status` telemetry channel for Local
+  MCP and `/mcp` connections.
 - `@kveria/workflow` (`packages/workflow`): `.kvflow` validation/migration core,
   core node pack, durable headless runtime orchestrated from Electron main, and
   validated streamed events/run listing over IPC.
@@ -25,7 +27,8 @@ and future hosts can consume it without Electron:
 - `entry.ts`, `preload-entry.ts`, `preload.ts`, `index.ts`: Electron app
   bootstrap, `protocol.registerSchemesAsPrivileged`, preload bridge, and exports.
 - `main.ts`: `BrowserWindow` lifecycle, Electron `app`/`dialog`/`safeStorage`/
-  `session` adapters, IPC handler registration, and native `node-pty` staging.
+  `session` adapters, IPC handler registration, injectable `mcpStatusProvider`
+  telemetry wiring for `kveria:mcp:status`, and native `node-pty` staging.
 - `agent-session-runner.ts`: Electron host wiring for channel-bound agent
   session execution and K-10 stream redaction.
 - `protocols/media-protocol.ts`, `protocols/plugin-asset-protocol.ts`,

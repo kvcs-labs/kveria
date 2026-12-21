@@ -17,6 +17,7 @@ type SettingsSlice = Pick<
   | "updatePrivacyCostSettings"
   | "clearProviderFeedback"
   | "refreshCredentialRefs"
+  | "refreshMcpStatus"
   | "saveProviderBinding"
   | "removeProviderBinding"
   | "selectActiveProvider"
@@ -49,6 +50,7 @@ export function createSettingsSlice(ctx: WorkbenchSliceContext): SettingsSlice {
       }));
       if (open) {
         void get().refreshCredentialRefs();
+        void get().refreshMcpStatus();
       }
     },
 
@@ -105,6 +107,32 @@ export function createSettingsSlice(ctx: WorkbenchSliceContext): SettingsSlice {
         set({ credentialRefs: res.entries });
       } catch {
         set({ credentialRefs: [] });
+      }
+    },
+
+    refreshMcpStatus: async () => {
+      const bridge = getBridge();
+      if (bridge?.getMcpStatus === undefined) {
+        set({
+          mcpStatus: null,
+          mcpStatusLoading: false,
+          mcpStatusError: null,
+        });
+        return;
+      }
+      set({ mcpStatusLoading: true, mcpStatusError: null });
+      try {
+        const status = await bridge.getMcpStatus();
+        set({
+          mcpStatus: status,
+          mcpStatusLoading: false,
+          mcpStatusError: null,
+        });
+      } catch (error: unknown) {
+        set({
+          mcpStatusLoading: false,
+          mcpStatusError: sanitizeUserErrorMessage(error, get().locale),
+        });
       }
     },
 

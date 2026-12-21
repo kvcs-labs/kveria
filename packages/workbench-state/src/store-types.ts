@@ -21,6 +21,7 @@ import type {
   GraphProvenanceTarget,
   InstalledPluginEntry,
   L1ExtractionScopeUi,
+  McpStatusResultUi,
   PendingCrossSourceMovePrompt,
   PendingDetachSourceConfirmation,
   PendingLinkUpdatePrompt,
@@ -272,6 +273,9 @@ export interface WorkbenchState {
   readonly hardwareAcceleration: boolean;
   readonly hardwareAccelerationRestartRequired: boolean;
   readonly gpuStatus: GpuStatusSummary | null;
+  readonly mcpStatus: McpStatusResultUi | null;
+  readonly mcpStatusLoading: boolean;
+  readonly mcpStatusError: string | null;
   readonly profileDir: string;
   readonly profile: ProfileConfig | null;
   readonly activeVault: VaultManifest | null;
@@ -940,6 +944,7 @@ export interface WorkbenchState {
   updatePrivacyCostSettings: (patch: Partial<PrivacyCostSettings>) => void;
   clearProviderFeedback: () => void;
   refreshCredentialRefs: () => Promise<void>;
+  refreshMcpStatus: () => Promise<void>;
   saveProviderBinding: (
     binding: LlmProviderBinding,
     options?: {
@@ -1059,6 +1064,7 @@ export interface WorkbenchStoreOptions {
   readonly keymapOverrides?: Readonly<Record<string, string>>;
   readonly hardwareAcceleration?: boolean;
   readonly gpuStatus?: GpuStatusSummary | null;
+  readonly mcpStatus?: McpStatusResultUi | null;
   readonly profileDir?: string;
   readonly groundedCardCount?: number;
   readonly activeDocumentText?: string;
@@ -1338,6 +1344,7 @@ export type WorkbenchActionKey =
   | "updatePrivacyCostSettings"
   | "clearProviderFeedback"
   | "refreshCredentialRefs"
+  | "refreshMcpStatus"
   | "saveProviderBinding"
   | "removeProviderBinding"
   | "selectActiveProvider"
