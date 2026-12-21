@@ -154,6 +154,10 @@ export {
 } from "./plugin-viewer-helpers.ts";
 export { SettingsDialog, type SettingsDialogProps } from "./SettingsDialog.tsx";
 export {
+  McpStatusSection,
+  type McpStatusSectionProps,
+} from "./McpStatusSection.tsx";
+export {
   GraphCanvasSettingsSection,
   graphConfigColorToCssPreview,
   type GraphCanvasSettingsSectionProps,

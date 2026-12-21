@@ -86,6 +86,7 @@ export const IPC_CHANNELS = {
   contextInspectSession: "kveria:context:inspectSession",
   contextInspectSnapshot: "kveria:context:inspectSnapshot",
   contextRollbackRevision: "kveria:context:rollbackRevision",
+  mcpStatus: "kveria:mcp:status",
   workflowValidate: "kveria:workflow:validate",
   workflowCreate: "kveria:workflow:create",
   workflowRun: "kveria:workflow:run",

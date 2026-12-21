@@ -3898,6 +3898,12 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
           state.hardwareAccelerationRestartRequired
         }
         gpuStatus={state.gpuStatus}
+        mcpStatus={state.mcpStatus}
+        mcpStatusLoading={state.mcpStatusLoading}
+        mcpStatusError={state.mcpStatusError}
+        onRefreshMcpStatus={() => {
+          void state.refreshMcpStatus();
+        }}
         privacyCost={state.privacyCostSettings}
         plugins={state.installedPlugins}
         activeContributions={state.activePluginContributions}
