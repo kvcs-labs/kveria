@@ -33,4 +33,4 @@ export * from "./skills/index.ts";
 export * from "./acp/index.ts";
 
 /** Current `@kveria/agent` package release version. */
-export const KVERIA_AGENT_VERSION = "0.0.1";
+export const KVERIA_AGENT_VERSION = "0.1.0";

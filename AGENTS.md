@@ -2,7 +2,7 @@
 
 ## Scope and Architecture
 
-- Repository: <https://github.com/kvcs-labs/kveria> (private `v0.0.1` incubation).
+- Repository: <https://github.com/kvcs-labs/kveria> (public `v0.1.0` release).
 - Consumes `@kvcs/core` (WASM) from <https://github.com/kvcs-labs/kvcs> one-way. Never import domain/product logic back into `kvcs`.
 - Companion repositories:
   - Docs: <https://github.com/kvcs-labs/kveria-docs>
@@ -29,4 +29,4 @@
 2. **Zero Hardcoded Host Paths or Secrets**: Use `$KVERIA_*` / `$XDG_*` variables and GitHub URLs. Never commit personal paths, usernames, or API keys.
 3. **Pure Bun Gates (`just check` & `just codeql`)**: Format (`bun fmt`), type-check (`bun check`), lint (`bun lint`), test (`bun test`), CI lint (`actionlint`), and local CodeQL (`just codeql`).
 4. **Modern Web Guidance**: Consult local `modern-web-guidance` before adding or changing HTML/CSS/client UI code.
-5. **CarryCtx Workflow**: Task prefix `KVR`, Milestone `v0.0.1`, dedicated branch & worktree per task, independent review before squash merge.
+5. **CarryCtx Workflow**: Task prefix `KVR`, Milestone `v0.1.0`, dedicated branch & worktree per task, independent review before squash merge.

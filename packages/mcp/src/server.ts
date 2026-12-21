@@ -206,7 +206,7 @@ export function createKveriaMcpServer(
 ): KveriaMcpServerHandle {
   const server = new McpServer({
     name: "kveria-local-mcp",
-    version: "0.0.1",
+    version: "0.1.0",
   });
 
   server.registerTool(

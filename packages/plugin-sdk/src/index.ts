@@ -9,4 +9,4 @@ export * from "./motion-nodes.ts";
 export * from "./themes.ts";
 
 /** Current `@kveria/plugin-sdk` package release version. */
-export const KVERIA_PLUGIN_SDK_VERSION = "0.0.1";
+export const KVERIA_PLUGIN_SDK_VERSION = "0.1.0";

@@ -67,7 +67,7 @@ export const DEMO_READER_ANCHORS: readonly ReaderVisualAnchor[] = [
     epistemicKind: "ocr-verbatim",
     transcriptExcerpt: "Kveria L0 Reader keeps CBZ & PDF local.",
     extractorId: "kveria-l0-demo",
-    extractorVersion: "0.0.1",
+    extractorVersion: "0.1.0",
   },
   {
     id: "demo-anchor-vlm-2",
@@ -79,7 +79,7 @@ export const DEMO_READER_ANCHORS: readonly ReaderVisualAnchor[] = [
     transcriptExcerpt:
       "Architecture diagram mapping VisualAnchor normalized coordinates to KVCS SourceSpan.",
     extractorId: "kveria-vlm-demo",
-    extractorVersion: "0.0.1",
+    extractorVersion: "0.1.0",
   },
   {
     id: "demo-anchor-ocr-3",
@@ -91,7 +91,7 @@ export const DEMO_READER_ANCHORS: readonly ReaderVisualAnchor[] = [
     transcriptExcerpt:
       "ComicInfo.xml <Manga>Yes</Manga> sets RTL two-page spread order.",
     extractorId: "kveria-l0-demo",
-    extractorVersion: "0.0.1",
+    extractorVersion: "0.1.0",
   },
   {
     id: "demo-anchor-vlm-4",
@@ -103,6 +103,6 @@ export const DEMO_READER_ANCHORS: readonly ReaderVisualAnchor[] = [
     transcriptExcerpt:
       "Visual scene linking a circular character panel to a revision-safe timeline node.",
     extractorId: "kveria-vlm-demo",
-    extractorVersion: "0.0.1",
+    extractorVersion: "0.1.0",
   },
 ];

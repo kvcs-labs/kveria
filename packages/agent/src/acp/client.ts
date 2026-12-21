@@ -641,7 +641,7 @@ export class KveriaAcpClient {
       };
       const clientInfo: Implementation = this.config.clientInfo ?? {
         name: "kveria",
-        version: "0.0.1",
+        version: "0.1.0",
       };
 
       const initPromise = connection.agent.request(AGENT_METHODS.initialize, {

@@ -42,7 +42,7 @@
     },
     "apps/desktop": {
       "name": "@kveria/desktop",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "dependencies": {
         "@kveria/agent": "workspace:*",
         "@kveria/canvas": "workspace:*",
@@ -72,7 +72,7 @@
     },
     "packages/agent": {
       "name": "@kveria/agent",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "dependencies": {
         "@agentclientprotocol/sdk": "2.13.2",
         "@kveria/canvas": "workspace:*",
@@ -85,7 +85,7 @@
     },
     "packages/canvas": {
       "name": "@kveria/canvas",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "dependencies": {
         "@kveria/canvas-surface": "workspace:*",
         "@kveria/core": "workspace:*",
@@ -98,7 +98,7 @@
     },
     "packages/canvas-surface": {
       "name": "@kveria/canvas-surface",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "dependencies": {
         "@vectojs/core": "1.40.1",
         "@vectojs/graph-layout": "0.3.0",
@@ -107,7 +107,7 @@
     },
     "packages/cli": {
       "name": "@kveria/cli",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "bin": {
         "kveria": "./dist/index.js",
       },
@@ -125,14 +125,14 @@
     },
     "packages/core": {
       "name": "@kveria/core",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "dependencies": {
         "fzf": "0.5.2",
       },
     },
     "packages/desktop-ipc": {
       "name": "@kveria/desktop-ipc",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "dependencies": {
         "@kveria/agent": "workspace:*",
         "@kveria/canvas": "workspace:*",
@@ -147,7 +147,7 @@
     },
     "packages/ebook-parser": {
       "name": "@kveria/ebook-parser",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "dependencies": {
         "@kveria/reader": "workspace:*",
         "@xmldom/xmldom": "0.9.12",
@@ -156,7 +156,7 @@
     },
     "packages/editor": {
       "name": "@kveria/editor",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "dependencies": {
         "@codemirror/commands": "6.11.2",
         "@codemirror/lang-markdown": "6.5.3",
@@ -172,7 +172,7 @@
     },
     "packages/host-services": {
       "name": "@kveria/host-services",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "dependencies": {
         "@kveria/agent": "workspace:*",
         "@kveria/core": "workspace:*",
@@ -181,7 +181,7 @@
     },
     "packages/mcp": {
       "name": "@kveria/mcp",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "dependencies": {
         "@kveria/canvas": "workspace:*",
         "@kveria/core": "workspace:*",
@@ -194,11 +194,11 @@
     },
     "packages/panel-wm": {
       "name": "@kveria/panel-wm",
-      "version": "0.0.1",
+      "version": "0.1.0",
     },
     "packages/plugin-host": {
       "name": "@kveria/plugin-host",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "dependencies": {
         "@kveria/canvas": "workspace:*",
         "@kveria/core": "workspace:*",
@@ -206,14 +206,14 @@
     },
     "packages/plugin-sdk": {
       "name": "@kveria/plugin-sdk",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "dependencies": {
         "@kveria/core": "workspace:*",
       },
     },
     "packages/reader": {
       "name": "@kveria/reader",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "dependencies": {
         "@kveria/core": "workspace:*",
         "pdfjs-dist": "6.5.438",
@@ -222,7 +222,7 @@
     },
     "packages/retrieval": {
       "name": "@kveria/retrieval",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "dependencies": {
         "@kveria/core": "workspace:*",
         "@kveria/storage": "workspace:*",
@@ -230,7 +230,7 @@
     },
     "packages/storage": {
       "name": "@kveria/storage",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "dependencies": {
         "@kvcs/core": "0.0.2",
         "@kveria/canvas": "workspace:*",
@@ -239,7 +239,7 @@
     },
     "packages/terminal": {
       "name": "@kveria/terminal",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "dependencies": {
         "@kveria/core": "workspace:*",
         "@xterm/addon-fit": "0.11.0",
@@ -249,7 +249,7 @@
     },
     "packages/vault-graph": {
       "name": "@kveria/vault-graph",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "dependencies": {
         "@kveria/canvas": "workspace:*",
         "@kveria/canvas-surface": "workspace:*",
@@ -262,7 +262,7 @@
     },
     "packages/workbench-state": {
       "name": "@kveria/workbench-state",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "dependencies": {
         "@kveria/agent": "workspace:*",
         "@kveria/canvas": "workspace:*",
@@ -282,7 +282,7 @@
     },
     "packages/workbench-ui": {
       "name": "@kveria/workbench-ui",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "dependencies": {
         "@kveria/core": "workspace:*",
         "@kveria/editor": "workspace:*",
@@ -297,7 +297,7 @@
     },
     "packages/workflow": {
       "name": "@kveria/workflow",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "dependencies": {
         "@kveria/canvas": "workspace:*",
         "@kveria/core": "workspace:*",

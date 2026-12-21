@@ -1,6 +1,6 @@
 # Kveria
 
-> **Status (`v0.0.1` incubation):** Private pre-release monorepo under [KVCS Labs](https://github.com/kvcs-labs). Kveria is free, non-commercial open-source software with identical core capabilities for individuals and organizations—no paywalled Enterprise Edition. Core workbench packages are licensed under [`GPL-3.0-or-later`](LICENSE) with an explicit [GPL-3.0 Section 7 Plugin Interface Exception](LICENSE-PLUGIN-EXCEPTION.md), and [`@kveria/plugin-sdk`](packages/plugin-sdk/LICENSE) is licensed under `Apache-2.0`, allowing open-source and closed-source plugins (sandboxed JS/TS, WASM/WASI modules, offline `.kvpkg` archives, external sidecars, and remote MCP/ACP/RPC backends) to integrate cleanly.
+> **Status (`v0.1.0` release):** Public release monorepo under [KVCS Labs](https://github.com/kvcs-labs). Kveria is free, non-commercial open-source software with identical core capabilities for individuals and organizations—no paywalled Enterprise Edition. Core workbench packages are licensed under [`GPL-3.0-or-later`](LICENSE) with an explicit [GPL-3.0 Section 7 Plugin Interface Exception](LICENSE-PLUGIN-EXCEPTION.md), and [`@kveria/plugin-sdk`](packages/plugin-sdk/LICENSE) is licensed under `Apache-2.0`, allowing open-source and closed-source plugins (sandboxed JS/TS, WASM/WASI modules, offline `.kvpkg` archives, external sidecars, and remote MCP/ACP/RPC backends) to integrate cleanly.
 
 **Kveria** is a local-first, extensible Electron + CLI AI knowledge workbench built on:
 
@@ -21,8 +21,6 @@
 - `packages/agent` (`@kveria/agent`): Built-in session runner/provider bindings/approvals/streaming/tool loop, host-injected Canvas + workflow Agent tools, ACP client/session integration, live workflow node execution host adapters, skills, and trust boundaries.
 - `packages/mcp` (`@kveria/mcp`): Kveria Local MCP server (KVCS/Vault/Canvas/Workflow tools) with SourceRef ACL/horizon confinement, fail-closed host approval boundaries, and external `/mcp` client manager with bounded, K-10 redacted status telemetry exposed to the desktop via `kveria:mcp:status`.
 - `packages/cli` (`@kveria/cli`): Headless `kveria` CLI for Vault/query/plugin/MCP/Agent/workflow list/validate/run/status/cancel and `workflow triggers list|create|events|pause|resume|delete|cancel-runs` automation with structured JSON output.
-
-- `packages/cli` (`@kveria/cli`): Headless CLI entry point.
 - `apps/desktop` (`@kveria/desktop`): Electron + React 19 UI with `en` / `zh-CN` first-launch onboarding, `light-dark()` scoped themes, and multi-Vault switching.
 
 ## Quickstart (Development)
