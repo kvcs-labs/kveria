@@ -455,12 +455,15 @@ export interface PluginHostWorkflowNodeAgentToolMetadata {
   readonly readOnly?: boolean;
 }
 
-/** Basic trigger lanes for a plugin workflow node. */
+/** Trigger lanes declared by a plugin workflow node. */
 export interface PluginHostWorkflowNodeTriggersContribution {
   readonly manual?: boolean;
   readonly agent?: boolean;
   readonly mcp?: boolean;
   readonly cli?: boolean;
+  readonly schedule?: boolean;
+  readonly "file-watch"?: boolean;
+  readonly webhook?: boolean;
 }
 
 /** Workflow node contribution declared in `contributes.workflowNodes`. */

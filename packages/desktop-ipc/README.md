@@ -9,9 +9,9 @@ preload bridge (`apps/desktop/electron/preload.ts`) and main host
 
 `IPC_CHANNELS.mcpStatus` (`"kveria:mcp:status"`) is the typed, frozen-preload
 telemetry channel for the Kveria Local MCP server and `/mcp` client
-connections. It complements the 94 invoke channels shipped previously (95
-total) and is rendered in **Settings -> Hardware & Diagnostics -> MCP & Agent
-Diagnostics**.
+connections. It adds one invoke channel to the 94-channel baseline alongside the seven
+workflow-trigger channels (102 total) and is rendered in **Settings ->
+Hardware & Diagnostics -> MCP & Agent Diagnostics**.
 
 - **Request (`McpStatusRequest`)**: `undefined`, `{}`, or `{ serverId? }`
   where `serverId` matches `^[a-z0-9][a-z0-9._-]{0,63}$`. Unknown keys,

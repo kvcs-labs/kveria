@@ -72,6 +72,21 @@ import {
 } from "./variables.ts";
 import { createWorkflowRedactor } from "./runtime/redaction.ts";
 import { parseWorkflowDocument } from "./migrations.ts";
+import type {
+  WorkflowTriggerCancelRunsResult,
+  WorkflowTriggerConfigInput,
+  WorkflowTriggerCreateResult,
+  WorkflowTriggerDeleteResult,
+  WorkflowTriggerEventRecord,
+  WorkflowTriggerKind,
+  WorkflowTriggerListEventsRequest,
+  WorkflowTriggerListEventsResult,
+  WorkflowTriggerListRequest,
+  WorkflowTriggerListResult,
+  WorkflowTriggerRecord,
+  WorkflowTriggerRunDelegate,
+  WorkflowTriggerStateResult,
+} from "./triggers.ts";
 
 /** Maximum number of `.kvflow` files scanned from active Vault SourceRefs. */
 export const WORKFLOW_CATALOG_LIMITS = {
@@ -147,8 +162,9 @@ export interface WorkflowToolBudgetOverride {
 
 /** Structured approval request emitted for side-effectful workflow operations. */
 export interface WorkflowToolApprovalRequest {
-  readonly action: "run" | "save";
-  readonly toolName: "workflow_run" | "workflow_save";
+  readonly action: "run" | "save" | "trigger";
+  readonly toolName:
+    "workflow_run" | "workflow_save" | "workflow_trigger_create";
   readonly capability: "vault:write";
   readonly operationKind: "vault_write";
   readonly workflowId: string;
@@ -1716,6 +1732,51 @@ function attemptStructuralRepair(
 }
 
 /** Public workflow tool service shared by Built-in Agent, Local MCP, and CLI. */
+/** Input accepted by workflow tool `trigger_create`. */
+export interface WorkflowToolCreateTriggerInput {
+  readonly workflowId?: string;
+  readonly workflowPath?: string;
+  readonly document?: unknown;
+  readonly kind: WorkflowTriggerKind;
+  readonly name?: string;
+  readonly config: WorkflowTriggerConfigInput;
+  readonly inputs?: Readonly<Record<string, WorkflowJsonValue>>;
+  readonly maxConcurrency?: number;
+  readonly maxRunsPerMinute?: number;
+  readonly enabled?: boolean;
+}
+
+/** Result returned by workflow tool `trigger_create`. */
+export interface WorkflowToolCreateTriggerResult {
+  readonly ok: true;
+  readonly trigger: WorkflowTriggerRecord;
+}
+
+/** Result returned by workflow tool trigger list operations. */
+export interface WorkflowToolTriggerListResult extends WorkflowTriggerListResult {
+  readonly ok: true;
+}
+
+/** Result returned by workflow tool trigger state mutations. */
+export interface WorkflowToolTriggerStateResult extends WorkflowTriggerStateResult {
+  readonly ok: true;
+}
+
+/** Result returned by workflow tool trigger deletion. */
+export interface WorkflowToolTriggerDeleteResult extends WorkflowTriggerDeleteResult {
+  readonly ok: true;
+}
+
+/** Result returned by workflow tool trigger cancellation. */
+export interface WorkflowToolTriggerCancelRunsResult extends WorkflowTriggerCancelRunsResult {
+  readonly ok: true;
+}
+
+/** Result returned by workflow tool trigger event listing. */
+export interface WorkflowToolTriggerEventsResult extends WorkflowTriggerListEventsResult {
+  readonly ok: true;
+}
+
 export interface WorkflowToolService {
   list(): Promise<WorkflowCatalogSnapshot>;
   validate(input: WorkflowToolValidateInput): Promise<{
@@ -1782,6 +1843,32 @@ export interface WorkflowToolService {
     input: WorkflowToolSaveInput,
     options?: WorkflowToolCallOptions,
   ): Promise<WorkflowToolSaveResult>;
+  listTriggers(
+    input?: WorkflowTriggerListRequest,
+  ): Promise<WorkflowToolTriggerListResult | WorkflowToolErrorPayload>;
+  createTrigger(
+    input: WorkflowToolCreateTriggerInput,
+    options?: WorkflowToolCallOptions,
+  ): Promise<WorkflowToolCreateTriggerResult | WorkflowToolErrorPayload>;
+  pauseTrigger(
+    triggerId: string,
+    options?: WorkflowToolCallOptions,
+  ): Promise<WorkflowToolTriggerStateResult | WorkflowToolErrorPayload>;
+  resumeTrigger(
+    triggerId: string,
+    options?: WorkflowToolCallOptions,
+  ): Promise<WorkflowToolTriggerStateResult | WorkflowToolErrorPayload>;
+  deleteTrigger(
+    triggerId: string,
+    options?: WorkflowToolCallOptions,
+  ): Promise<WorkflowToolTriggerDeleteResult | WorkflowToolErrorPayload>;
+  cancelTriggerRuns(
+    triggerId: string,
+    options?: WorkflowToolCallOptions,
+  ): Promise<WorkflowToolTriggerCancelRunsResult | WorkflowToolErrorPayload>;
+  listTriggerEvents(
+    input?: WorkflowTriggerListEventsRequest,
+  ): Promise<WorkflowToolTriggerEventsResult | WorkflowToolErrorPayload>;
 }
 
 /**
@@ -2441,6 +2528,197 @@ export function createWorkflowToolService(
       };
     },
 
+    async listTriggers(input = {}) {
+      try {
+        const runtime = await resolveRuntime();
+        return {
+          ok: true,
+          triggers: runtime.triggers.list(
+            input.workflowId !== undefined
+              ? { workflowId: input.workflowId }
+              : {},
+          ),
+        };
+      } catch (error: unknown) {
+        return toErrorPayload(error);
+      }
+    },
+
+    async createTrigger(input, callOptions) {
+      try {
+        if (options.readOnly === true) {
+          throw new WorkflowError(
+            "CAPABILITY_DENIED",
+            "Workflow tools are running in read-only mode.",
+          );
+        }
+        const registry = await resolveRegistry();
+        const hasDocument = input.document !== undefined;
+        const hasCatalogRef =
+          input.workflowId !== undefined || input.workflowPath !== undefined;
+        if (hasDocument && hasCatalogRef) {
+          throw new WorkflowError(
+            "VALIDATION_ERROR",
+            "Provide document or workflowId/workflowPath, not both.",
+          );
+        }
+        let document: WorkflowDocument;
+        if (hasDocument) {
+          document = compileDocumentStrict(input.document, registry);
+        } else if (hasCatalogRef) {
+          const entry = findCatalogEntry(await catalog(registry), input);
+          document = entry.document;
+        } else {
+          throw new WorkflowError(
+            "VALIDATION_ERROR",
+            "document or workflowId/workflowPath is required.",
+          );
+        }
+        if (
+          input.kind === "webhook" &&
+          (input.config === undefined ||
+            typeof input.config !== "object" ||
+            input.config === null ||
+            !Object.prototype.hasOwnProperty.call(input.config, "secret"))
+        ) {
+          throw new WorkflowError(
+            "INVALID_CONFIG",
+            "Webhook trigger creation requires an explicit config.secret.",
+          );
+        }
+        requireCapabilities(document, registry);
+        await approveIfNeeded(
+          buildWorkflowTriggerApprovalRequest(
+            document,
+            input.kind,
+            input.name,
+            locale,
+          ),
+          callOptions,
+        );
+        const runtime = await resolveRuntime();
+        const created = await runtime.triggers.create({
+          ...(input.name !== undefined ? { name: input.name } : {}),
+          document,
+          kind: input.kind,
+          config: input.config,
+          ...(input.inputs !== undefined ? { inputs: input.inputs } : {}),
+          ...(input.maxConcurrency !== undefined
+            ? { maxConcurrency: input.maxConcurrency }
+            : {}),
+          ...(input.maxRunsPerMinute !== undefined
+            ? { maxRunsPerMinute: input.maxRunsPerMinute }
+            : {}),
+          ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+        });
+        const result: WorkflowToolCreateTriggerResult = {
+          ok: true,
+          trigger: created.trigger,
+        };
+        return result;
+      } catch (error: unknown) {
+        return toErrorPayload(error);
+      }
+    },
+
+    async pauseTrigger(triggerId, callOptions) {
+      try {
+        if (options.readOnly === true) {
+          throw new WorkflowError(
+            "CAPABILITY_DENIED",
+            "Workflow tools are running in read-only mode.",
+          );
+        }
+        if (callOptions?.signal?.aborted === true) {
+          throw new WorkflowError(
+            "CANCELLED",
+            "Workflow trigger request was cancelled.",
+          );
+        }
+        const runtime = await resolveRuntime();
+        const result = await runtime.triggers.pause(triggerId);
+        return { ok: true, trigger: result.trigger };
+      } catch (error: unknown) {
+        return toErrorPayload(error);
+      }
+    },
+
+    async resumeTrigger(triggerId, callOptions) {
+      try {
+        if (options.readOnly === true) {
+          throw new WorkflowError(
+            "CAPABILITY_DENIED",
+            "Workflow tools are running in read-only mode.",
+          );
+        }
+        if (callOptions?.signal?.aborted === true) {
+          throw new WorkflowError(
+            "CANCELLED",
+            "Workflow trigger request was cancelled.",
+          );
+        }
+        const runtime = await resolveRuntime();
+        const result = await runtime.triggers.resume(triggerId);
+        return { ok: true, trigger: result.trigger };
+      } catch (error: unknown) {
+        return toErrorPayload(error);
+      }
+    },
+
+    async deleteTrigger(triggerId, callOptions) {
+      try {
+        if (options.readOnly === true) {
+          throw new WorkflowError(
+            "CAPABILITY_DENIED",
+            "Workflow tools are running in read-only mode.",
+          );
+        }
+        if (callOptions?.signal?.aborted === true) {
+          throw new WorkflowError(
+            "CANCELLED",
+            "Workflow trigger request was cancelled.",
+          );
+        }
+        const runtime = await resolveRuntime();
+        const result = await runtime.triggers.delete(triggerId);
+        return { ok: true, ...result };
+      } catch (error: unknown) {
+        return toErrorPayload(error);
+      }
+    },
+
+    async cancelTriggerRuns(triggerId, callOptions) {
+      try {
+        if (options.readOnly === true) {
+          throw new WorkflowError(
+            "CAPABILITY_DENIED",
+            "Workflow tools are running in read-only mode.",
+          );
+        }
+        if (callOptions?.signal?.aborted === true) {
+          throw new WorkflowError(
+            "CANCELLED",
+            "Workflow trigger request was cancelled.",
+          );
+        }
+        const runtime = await resolveRuntime();
+        const result = await runtime.triggers.cancelRuns(triggerId);
+        return { ok: true, ...result };
+      } catch (error: unknown) {
+        return toErrorPayload(error);
+      }
+    },
+
+    async listTriggerEvents(input = {}) {
+      try {
+        const runtime = await resolveRuntime();
+        const events = runtime.triggers.listEvents(input);
+        return { ok: true, events };
+      } catch (error: unknown) {
+        return toErrorPayload(error);
+      }
+    },
+
     async save(input, callOptions) {
       const registry = await resolveRegistry();
       const document = compileDocumentStrict(input.document, registry);
@@ -2618,6 +2896,37 @@ export function createWorkflowToolService(
   };
 }
 
+/**
+ * Creates a runtime trigger run delegate that routes trigger-initiated runs
+ * through an existing workflow tool service so capability, approval, budget,
+ * and plugin lifecycle gates remain identical to manual runs.
+ *
+ * @param service Workflow tool service owning runtime and approval boundaries.
+ * @returns Trigger run delegate suitable for `WorkflowRuntimeOptions.triggers`.
+ */
+export function createWorkflowToolTriggerDelegate(
+  service: Pick<WorkflowToolService, "run">,
+): WorkflowTriggerRunDelegate {
+  return async (request) => {
+    const result = await service.run({
+      document: request.document,
+      inputs: request.inputs,
+      wait: false,
+    });
+    if (result.ok !== true) {
+      throw new WorkflowError(result.error.code, result.error.message, [], {
+        ...(result.error.nodeId !== undefined
+          ? { nodeId: result.error.nodeId }
+          : {}),
+        ...(result.error.details !== undefined
+          ? { details: result.error.details }
+          : {}),
+      });
+    }
+    return { runId: result.runId, workflowId: result.workflowId };
+  };
+}
+
 function sanitizeRuntimeEvent(
   event: WorkflowRuntimeEvent,
   redactor: ReturnType<typeof createWorkflowRedactor>,
@@ -2645,6 +2954,39 @@ function sanitizeRuntimeEvent(
     default:
       return event;
   }
+}
+
+function buildWorkflowTriggerApprovalRequest(
+  document: WorkflowDocument,
+  kind: WorkflowTriggerKind,
+  name: string | undefined,
+  locale: LocaleId,
+): WorkflowToolApprovalRequest {
+  const description = name ?? `${kind} trigger`;
+  const summary =
+    locale === "zh-CN"
+      ? `为工作流“${document.name}”创建 ${kind} 触发器“${description}”`
+      : `Create ${kind} trigger "${description}" for workflow "${document.name}"`;
+  return {
+    action: "trigger",
+    toolName: "workflow_trigger_create",
+    capability: "vault:write",
+    operationKind: "vault_write",
+    workflowId: document.id,
+    workflowName: document.name,
+    sideEffectful: true,
+    requiredCapabilities: [
+      kind === "webhook" ? "network:outbound" : "vault:read",
+    ],
+    summary,
+    preview: {
+      summary:
+        locale === "zh-CN"
+          ? `持久化 ${kind} 触发器配置`
+          : `Persist ${kind} trigger configuration`,
+      added: 1,
+    },
+  };
 }
 
 function buildWorkflowRunApprovalRequest(
@@ -3524,6 +3866,255 @@ export async function buildWorkflowAgentTools(
         }
       },
     },
+    {
+      name: "workflow_trigger_list",
+      description:
+        "List persisted durable workflow triggers (schedule/file-watch/webhook) with workflow linkage, state, bounds, next fire time, and listener metadata. Secrets are never returned.",
+      operationKind: "vault_read",
+      capability: "vault:read",
+      requiresApproval: false,
+      parametersSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          workflowId: { type: "string" },
+        },
+      },
+      async execute(args) {
+        const denied = await checkReadCapability();
+        if (denied !== null) {
+          return denied;
+        }
+        const record = isPlainRecord(args) ? args : {};
+        const result = await service.listTriggers(
+          typeof record.workflowId === "string"
+            ? { workflowId: record.workflowId }
+            : {},
+        );
+        return result as unknown as Record<string, unknown>;
+      },
+    },
+    {
+      name: "workflow_trigger_events",
+      description:
+        "List bounded durable workflow trigger events with idempotency keys, status, linked runId, and redacted error metadata.",
+      operationKind: "vault_read",
+      capability: "vault:read",
+      requiresApproval: false,
+      parametersSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          triggerId: { type: "string" },
+          limit: { type: "integer", minimum: 1, maximum: 200 },
+        },
+      },
+      async execute(args) {
+        const denied = await checkReadCapability();
+        if (denied !== null) {
+          return denied;
+        }
+        const record = isPlainRecord(args) ? args : {};
+        const result = await service.listTriggerEvents({
+          ...(typeof record.triggerId === "string"
+            ? { triggerId: record.triggerId }
+            : {}),
+          ...(typeof record.limit === "number" ? { limit: record.limit } : {}),
+        });
+        return result as unknown as Record<string, unknown>;
+      },
+    },
+    {
+      name: "workflow_trigger_create",
+      description:
+        "Create a durable schedule, file-watch, or authenticated webhook trigger for a workflow. Persists the definition and event history; side-effectful triggered runs still require host approval. Requires explicit user approval.",
+      operationKind: "vault_write",
+      capability: "vault:write",
+      requiresApproval: true,
+      parametersSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          workflowId: { type: "string" },
+          workflowPath: { type: "string" },
+          document: { type: "object" },
+          kind: {
+            type: "string",
+            enum: ["schedule", "file-watch", "webhook"],
+          },
+          name: { type: "string", maxLength: 128 },
+          config: { type: "object" },
+          inputs: { type: "object", additionalProperties: true },
+          maxConcurrency: { type: "integer", minimum: 1, maximum: 16 },
+          maxRunsPerMinute: { type: "integer", minimum: 1, maximum: 600 },
+          enabled: { type: "boolean" },
+        },
+        required: ["kind", "config"],
+      },
+      describeApproval(args, context) {
+        const activeLocale = context.locale ?? locale;
+        const record = isPlainRecord(args) ? args : {};
+        const workflow =
+          typeof record.workflowId === "string"
+            ? record.workflowId
+            : typeof record.workflowPath === "string"
+              ? record.workflowPath
+              : isPlainRecord(record.document) &&
+                  typeof record.document.id === "string"
+                ? record.document.id
+                : "workflow";
+        const kind = typeof record.kind === "string" ? record.kind : "durable";
+        return {
+          summary: localize(
+            activeLocale,
+            `Create ${kind} trigger for workflow "${workflow}".`,
+            `为工作流“${workflow}”创建 ${kind} 触发器。`,
+          ),
+          target: workflow,
+          preview: {
+            summary: localize(
+              activeLocale,
+              "Persist trigger definition and event history",
+              "持久化触发器定义与事件历史",
+            ),
+            added: 1,
+          },
+        };
+      },
+      async execute(args, signal) {
+        const halted = await checkReadCapability();
+        if (halted !== null) {
+          return halted;
+        }
+        const record = isPlainRecord(args) ? args : {};
+        if (
+          typeof record.kind !== "string" ||
+          (record.kind !== "schedule" &&
+            record.kind !== "file-watch" &&
+            record.kind !== "webhook") ||
+          !isPlainRecord(record.config)
+        ) {
+          return toErrorPayload(
+            new WorkflowError(
+              "INVALID_CONFIG",
+              "workflow_trigger_create requires kind and config.",
+            ),
+          ) as unknown as Record<string, unknown>;
+        }
+        const result = await service.createTrigger(
+          {
+            ...(typeof record.workflowId === "string"
+              ? { workflowId: record.workflowId }
+              : {}),
+            ...(typeof record.workflowPath === "string"
+              ? { workflowPath: record.workflowPath }
+              : {}),
+            ...(record.document !== undefined
+              ? { document: record.document }
+              : {}),
+            kind: record.kind,
+            ...(typeof record.name === "string" ? { name: record.name } : {}),
+            config: record.config as never,
+            ...(isPlainRecord(record.inputs)
+              ? {
+                  inputs: record.inputs as Readonly<
+                    Record<string, WorkflowJsonValue>
+                  >,
+                }
+              : {}),
+            ...(typeof record.maxConcurrency === "number"
+              ? { maxConcurrency: record.maxConcurrency }
+              : {}),
+            ...(typeof record.maxRunsPerMinute === "number"
+              ? { maxRunsPerMinute: record.maxRunsPerMinute }
+              : {}),
+            ...(typeof record.enabled === "boolean"
+              ? { enabled: record.enabled }
+              : {}),
+          },
+          {
+            ...(signal !== undefined ? { signal } : {}),
+            approvalGranted: true,
+          },
+        );
+        return result as unknown as Record<string, unknown>;
+      },
+    },
+    ...(["pause", "resume", "delete", "cancel_runs"] as const).map(
+      (operation) => {
+        const toolName = `workflow_trigger_${operation}` as const;
+        const description =
+          operation === "pause"
+            ? "Pause a workflow trigger and release its timers, watchers, and listener."
+            : operation === "resume"
+              ? "Resume a paused or errored workflow trigger after re-validating policy and confinement."
+              : operation === "delete"
+                ? "Delete a workflow trigger and release its timers, watchers, and listener."
+                : "Cancel active workflow runs launched by the trigger.";
+        return {
+          name: toolName,
+          description: `${description} Requires explicit user approval.`,
+          operationKind: "vault_write" as const,
+          capability: "vault:write" as const,
+          requiresApproval: true,
+          parametersSchema: {
+            type: "object",
+            additionalProperties: false,
+            properties: { triggerId: { type: "string" } },
+            required: ["triggerId"],
+          },
+          describeApproval(
+            args: Record<string, unknown>,
+            context: { readonly locale?: LocaleId },
+          ) {
+            const activeLocale = context.locale ?? locale;
+            const triggerId =
+              typeof args.triggerId === "string" ? args.triggerId : "trigger";
+            return {
+              summary: localize(
+                activeLocale,
+                `Workflow trigger ${operation.replace("_", " ")} for "${triggerId}".`,
+                `对触发器“${triggerId}”执行 ${operation}。`,
+              ),
+              target: triggerId,
+              preview: {
+                summary: localize(
+                  activeLocale,
+                  `Trigger ${operation.replace("_", " ")}`,
+                  `触发器 ${operation}`,
+                ),
+                updated: 1,
+              },
+            };
+          },
+          async execute(args: Record<string, unknown>, signal?: AbortSignal) {
+            const halted = await checkReadCapability();
+            if (halted !== null) {
+              return halted;
+            }
+            const triggerId =
+              typeof args.triggerId === "string" ? args.triggerId : "";
+            const result =
+              operation === "pause"
+                ? await service.pauseTrigger(triggerId, {
+                    ...(signal !== undefined ? { signal } : {}),
+                  })
+                : operation === "resume"
+                  ? await service.resumeTrigger(triggerId, {
+                      ...(signal !== undefined ? { signal } : {}),
+                    })
+                  : operation === "delete"
+                    ? await service.deleteTrigger(triggerId, {
+                        ...(signal !== undefined ? { signal } : {}),
+                      })
+                    : await service.cancelTriggerRuns(triggerId, {
+                        ...(signal !== undefined ? { signal } : {}),
+                      });
+            return result as unknown as Record<string, unknown>;
+          },
+        };
+      },
+    ),
   ];
 
   if (params.includePerWorkflowTools !== false) {
@@ -3549,6 +4140,13 @@ export const WORKFLOW_AGENT_TOOL_NAMES = [
   "workflow_draft",
   "workflow_repair",
   "workflow_save",
+  "workflow_trigger_list",
+  "workflow_trigger_events",
+  "workflow_trigger_create",
+  "workflow_trigger_pause",
+  "workflow_trigger_resume",
+  "workflow_trigger_delete",
+  "workflow_trigger_cancel_runs",
 ] as const;
 
 /** Convenience alias listing the generic MCP/CLI workflow tool names. */

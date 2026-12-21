@@ -26,6 +26,9 @@ Browser-safe `.kvflow` workflow document contract and headless durable runtime f
 - Runtime orchestration runs in the calling host/main process (outside the
   renderer event loop) and streams validated redacted run/node events to
   subscribers and Electron IPC.
+- Durable local triggers are persisted in the same SQLite database (schema v3:
+  `workflow_triggers` + deduplicated `workflow_trigger_events`) and managed by
+  `runtime.triggers` with explicit host policy, delegation, and confinement.
 
 ## `.kvflow` Document Contract
 
@@ -120,9 +123,63 @@ untrusted plugin JavaScript.
   retention pruning.
 - Workbench integration adds `.kvflow` Explorer file kind, workflow panel kind
   (`PanelKind = "workflow"`), persistence/conflict/external-change slices,
-  streamed run state, `kveria:workflow:listRuns` IPC, ribbon/command palette
-  entries, template gallery, DSL validation/preview/import, and Playwright E2E
-  coverage.
+  streamed run state, `kveria:workflow:listRuns` and trigger lifecycle/event
+  IPC (`kveria:workflow:trigger:list|create|pause|resume|delete|listEvents|cancelRuns`),
+  trigger config/status inspector tab, ribbon/command palette entries, template
+  gallery, DSL validation/preview/import, and Playwright E2E coverage.
+
+## Durable Workflow Triggers
+
+`createWorkflowRuntime({ triggers })` validates, persists, schedules, and
+rehydrates local triggers. Trigger definitions store a redacted workflow
+snapshot and event history in `$KVERIA_STATE_PATH/workflows/workflows.sqlite`
+(schema v3), surviving app restart. Hosts inject `runDelegate` so every triggered
+run routes through the existing workflow tool service capability lattice, host
+approval boundary, clamped budget policy, and live plugin services; without a
+delegate, trigger creation fails closed.
+
+- **Schedule (`schedule`)**: bounded `interval` (`1000..2592000000` ms) or
+  five-field `cron` (`minute hour day-of-month month day-of-week`) with an
+  explicit IANA `timezone` and explicit `catchUp` policy (`skip` or `run-once`
+  coalescing missed windows into one catch-up firing). Deterministic
+  idempotency keys (`schedule:<triggerId>:<scheduledForMs>`) prevent duplicate
+  firing across restarts and missed-clock catch-up. Cron resolution handles DST
+  gaps/overlaps within a 1461-day bound.
+- **File watch (`file-watch`)**: watches only registered Vault `SourceRef` roots
+  resolved by the host (`policy.sourceRoots`), honoring trigger include/exclude
+  POSIX globs plus optional SourceRef manifest globs. Symlinks and escape paths
+  are never watched or reported; directory/file/count bounds and a bounded
+  coalescing queue apply. Events are debounced (`25..60000` ms), coalesced per
+  window, and deduplicated by deterministic event-state hashes.
+- **Webhook (`webhook`)**: disabled by default (`allowWebhook: false`) and
+  fail-closed until host opt-in; loopback binding (`127.0.0.1`) is the default
+  and non-loopback bindings require explicit `allowNonLoopbackWebhook: true`.
+  Requests require POST on the configured path with a shared secret sent via
+  `Authorization: Bearer <secret>` or `x-kveria-webhook-secret`; only a SHA-256
+  hash of the secret is persisted and generated secrets are returned once at
+  creation. Body size (`256..65536` bytes, JSON only), header/read timeouts,
+  deterministic `x-kveria-idempotency-key` (or body-hash) deduplication
+  (`409` on replay), and Air-Gap rejection (`403`) apply. Webhook payloads are
+  never persisted in event details or logs.
+- **Lifecycle and bounds**: per-trigger `maxConcurrency` (`1..16`) and
+  `maxRunsPerMinute` (`1..600`) bounds produce `throttled`/`rate_limited` event
+  records without launching extra runs. `pause`, `resume`, `delete`,
+  `cancelRuns`, `list`, and `listEvents` manage triggers; pause/delete/dispose
+  and runtime teardown release all timers, file watchers, and HTTP listeners
+  (no orphans). Restart reactivates active triggers and re-validates policy,
+  SourceRef roots, and delegate availability, marking failed triggers `error`
+  with redacted diagnostics. Implemented workflow variables named by
+  `eventInputVariable` receive bounded event metadata as a `json` variable.
+- **Redaction**: trigger documents, inputs, event details, and last-error
+  records pass through the K-10 workflow redactor; secret material and webhook
+  bodies are excluded from persistence, events, logs, and IPC responses.
+- **Surfaces**: validated IPC/preload channels, WorkflowPanel trigger inspector
+  (create/pause/resume/delete/cancel-runs/status + one-time secret warning),
+  Built-in Agent tools (`workflow_trigger_list|events|create|pause|resume|delete|cancel_runs`),
+  Local MCP tools (same `workflow_trigger_*` set with approval boundaries), and
+  CLI `kveria workflow triggers list|create|events|pause|resume|delete|cancel-runs`
+  use the shared workflow tool service. Existing manual/Agent/MCP/CLI runs are
+  unchanged.
 
 ## Workflow Tools (Built-in Agent / Local MCP / CLI)
 
@@ -134,7 +191,9 @@ and `buildWorkflowAgentTools()`:
   resolves workflows by `workflowId` or confined Vault-relative path.
 - **Built-in Agent tools**: `workflow_list`, `workflow_validate`,
   `workflow_run`, `workflow_get_run`, `workflow_cancel`, and bounded authoring
-  tools `workflow_draft`, `workflow_repair`, `workflow_save`. Per-workflow
+  tools `workflow_draft`, `workflow_repair`, `workflow_save`, and trigger tools
+  `workflow_trigger_list|events|create|pause|resume|delete|cancel_runs`.
+  Per-workflow
   `workflow_run_<slug>` tools derive JSON-schema inputs directly from declared
   workflow variables, and generic `workflow_run` embeds per-workflow input
   schemas under `x-workflow-input-schemas`. Read-only list/validate/draft/repair
@@ -155,13 +214,15 @@ and `buildWorkflowAgentTools()`:
   host can seed matching workflow variables (`canvasPath`, `sourceRefId`,
   `selection`); nothing is inferred from the DOM.
 - **MCP parity**: Kveria Local MCP exposes `workflow_list`, `workflow_validate`,
-  `workflow_run`, `workflow_get_run`, and `workflow_cancel` with ACL-derived
+  `workflow_run`, `workflow_get_run`, `workflow_cancel`, and
+  `workflow_trigger_list|events|create|pause|resume|delete|cancel_runs` with ACL-derived
   capabilities, SourceRef confinement, clamped budgets, structured error codes,
   and mandatory host approval for side effects (external MCP/ACP callers cannot
   self-approve). Polling/long-polling (`workflow_get_run { runId, waitMs? }`) is
   the streaming contract, with cancel via `workflow_cancel`.
 - **CLI parity**: `kveria workflow list|validate|run|status|cancel <vault> ...`
-  uses the same service, budgets, approvals (`--approve-writes`), JSON output,
+  and `kveria workflow triggers list|create|events|pause|resume|delete|cancel-runs`
+  use the same service, budgets, approvals (`--approve-writes`), JSON output,
   and error codes.
 - **Trust distinction**: Built-in Agent approvals are inline in the session
   transcript with capability-lattice gating and host-injected tools; external
@@ -200,10 +261,12 @@ and defaults, capability requirements (`manifest.capabilities` must declare
 them; `network:outbound` requires `networkAllow`), approval hints, bounded
 JSON-RPC executor descriptors (`method`, timeout, concurrency, payload and
 per-run call limits, optional cancel method), optional declarative/sandboxed UI
-trust descriptors, export capabilities, Agent metadata, and basic
-`manual`/`agent`/`mcp`/`cli` triggers (`schedule`/`file-watch`/`webhook` are
-reserved future extension points and rejected in manifests). Reserved bundled
-node types and prefixes are rejected.
+trust descriptors, export capabilities, Agent metadata, and trigger lanes
+(`manual`/`agent`/`mcp`/`cli` plus `schedule`, `file-watch`, and `webhook`).
+Durable lanes require `requiresApproval: true`; `file-watch` additionally
+requires `vault:read`, and `webhook` requires `network:outbound` with a
+non-empty `networkAllow` allowlist. Invalid combinations remain rejected with
+SDK/host parser parity. Reserved bundled node types and prefixes are rejected.
 
 `createPluginWorkflowNodeRegistrations()` / `mergePluginWorkflowNodeRegistry()`
 merge deterministically sorted active plugin nodes into the default registry.

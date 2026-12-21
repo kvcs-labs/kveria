@@ -181,6 +181,15 @@ import type {
   WorkflowStartRunResult,
   WorkflowValidateRequest,
   WorkflowValidateResult,
+  WorkflowTriggerCancelRunsResult,
+  WorkflowTriggerCreateRequest,
+  WorkflowTriggerCreateResult,
+  WorkflowTriggerDeleteResult,
+  WorkflowTriggerListEventsRequest,
+  WorkflowTriggerListEventsResult,
+  WorkflowTriggerListRequest,
+  WorkflowTriggerListResult,
+  WorkflowTriggerStateResult,
 } from "@kveria/desktop-ipc";
 
 /** Listener signature accepted by `IpcRendererLike.on` and `removeListener`. */
@@ -414,6 +423,27 @@ export interface KveriaPreloadApi {
   listWorkflowRuns(
     request?: WorkflowListRunsRequest,
   ): Promise<WorkflowListRunsResult>;
+  listWorkflowTriggers(
+    request?: WorkflowTriggerListRequest,
+  ): Promise<WorkflowTriggerListResult>;
+  createWorkflowTrigger(
+    request: WorkflowTriggerCreateRequest,
+  ): Promise<WorkflowTriggerCreateResult>;
+  pauseWorkflowTrigger(request: {
+    readonly triggerId: string;
+  }): Promise<WorkflowTriggerStateResult>;
+  resumeWorkflowTrigger(request: {
+    readonly triggerId: string;
+  }): Promise<WorkflowTriggerStateResult>;
+  deleteWorkflowTrigger(request: {
+    readonly triggerId: string;
+  }): Promise<WorkflowTriggerDeleteResult>;
+  listWorkflowTriggerEvents(
+    request?: WorkflowTriggerListEventsRequest,
+  ): Promise<WorkflowTriggerListEventsResult>;
+  cancelWorkflowTriggerRuns(request: {
+    readonly triggerId: string;
+  }): Promise<WorkflowTriggerCancelRunsResult>;
   onWorkflowEvent(listener: (event: WorkflowRuntimeEvent) => void): () => void;
   onPtyData(listener: (event: PtyDataEvent) => void): () => void;
   onPtyExit(listener: (event: PtyExitEvent) => void): () => void;
@@ -876,6 +906,41 @@ export function createKveriaPreloadApi(
     listWorkflowRuns: (request) =>
       invokeChannel<WorkflowListRunsResult>(
         IPC_CHANNELS.workflowListRuns,
+        request,
+      ),
+    listWorkflowTriggers: (request) =>
+      invokeChannel<WorkflowTriggerListResult>(
+        IPC_CHANNELS.workflowTriggerList,
+        request,
+      ),
+    createWorkflowTrigger: (request) =>
+      invokeChannel<WorkflowTriggerCreateResult>(
+        IPC_CHANNELS.workflowTriggerCreate,
+        request,
+      ),
+    pauseWorkflowTrigger: (request) =>
+      invokeChannel<WorkflowTriggerStateResult>(
+        IPC_CHANNELS.workflowTriggerPause,
+        request,
+      ),
+    resumeWorkflowTrigger: (request) =>
+      invokeChannel<WorkflowTriggerStateResult>(
+        IPC_CHANNELS.workflowTriggerResume,
+        request,
+      ),
+    deleteWorkflowTrigger: (request) =>
+      invokeChannel<WorkflowTriggerDeleteResult>(
+        IPC_CHANNELS.workflowTriggerDelete,
+        request,
+      ),
+    listWorkflowTriggerEvents: (request) =>
+      invokeChannel<WorkflowTriggerListEventsResult>(
+        IPC_CHANNELS.workflowTriggerListEvents,
+        request,
+      ),
+    cancelWorkflowTriggerRuns: (request) =>
+      invokeChannel<WorkflowTriggerCancelRunsResult>(
+        IPC_CHANNELS.workflowTriggerCancelRuns,
         request,
       ),
     onWorkflowEvent: (listener) =>

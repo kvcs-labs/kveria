@@ -135,9 +135,9 @@ const FAKE_JWT = [
 ].join(".");
 
 describe("kveria:mcp:status IPC contract, redaction, and handler", () => {
-  test("registers the 95th invoke channel and validates request payloads fail-closed", () => {
+  test("registers the mcpStatus invoke channel and validates request payloads fail-closed", () => {
     expect(IPC_CHANNELS.mcpStatus).toBe("kveria:mcp:status");
-    expect(Object.keys(IPC_CHANNELS)).toHaveLength(95);
+    expect(Object.keys(IPC_CHANNELS)).toHaveLength(102);
 
     expect(validateMcpStatusRequest(undefined)).toEqual({});
     expect(validateMcpStatusRequest({})).toEqual({});

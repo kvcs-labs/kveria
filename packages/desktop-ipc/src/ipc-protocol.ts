@@ -188,6 +188,18 @@ import {
   type WorkflowValidateResult,
   type WorkflowValidationIssue,
   type WorkflowValidationResult,
+  type WorkflowTriggerConfigInput,
+  type WorkflowTriggerCreateRequest,
+  type WorkflowTriggerCreateResult,
+  type WorkflowTriggerDeleteResult,
+  type WorkflowTriggerListEventsRequest,
+  type WorkflowTriggerListEventsResult,
+  type WorkflowTriggerListRequest,
+  type WorkflowTriggerListResult,
+  type WorkflowTriggerStateResult,
+  type WorkflowTriggerCancelRunsResult,
+  validateWorkflowTriggerCreateInput,
+  WorkflowError as WorkflowCoreError,
 } from "@kveria/workflow/core";
 
 export {
@@ -2008,6 +2020,15 @@ export type {
   WorkflowValidateResult,
   WorkflowValidationIssue,
   WorkflowValidationResult,
+  WorkflowTriggerCancelRunsResult,
+  WorkflowTriggerCreateRequest,
+  WorkflowTriggerCreateResult,
+  WorkflowTriggerDeleteResult,
+  WorkflowTriggerListEventsRequest,
+  WorkflowTriggerListEventsResult,
+  WorkflowTriggerListRequest,
+  WorkflowTriggerListResult,
+  WorkflowTriggerStateResult,
 };
 
 const VAULT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -9938,6 +9959,168 @@ export function validateWorkflowListRunsRequest(
   }
   return {
     ...(workflowId !== undefined ? { workflowId } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+  };
+}
+
+/**
+ * Validates payload for `kveria:workflow:trigger:list`.
+ *
+ * @param payload Optional raw IPC request payload.
+ * @returns Validated trigger list request with optional workflow filter.
+ * @throws {IpcProtocolError} On invalid workflowId or malformed payload.
+ */
+export function validateWorkflowTriggerListRequest(
+  payload?: unknown,
+): WorkflowTriggerListRequest {
+  const channel = IPC_CHANNELS.workflowTriggerList;
+  const record =
+    payload === undefined || payload === null
+      ? {}
+      : assertPlainObject(payload, channel);
+  let workflowId: string | undefined;
+  if (record.workflowId !== undefined) {
+    if (typeof record.workflowId !== "string") {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "workflowId must be a string.",
+        channel,
+      );
+    }
+    const trimmed = record.workflowId.trim();
+    if (
+      trimmed.length > 128 ||
+      !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(trimmed)
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_IDENTIFIER",
+        "workflowId must be a valid workflow document identifier.",
+        channel,
+      );
+    }
+    workflowId = trimmed;
+  }
+  return workflowId !== undefined ? { workflowId } : {};
+}
+
+/**
+ * Validates payload for `kveria:workflow:trigger:create`.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated trigger creation request.
+ * @throws {IpcProtocolError} On malformed config, document, or bounds.
+ */
+export function validateWorkflowTriggerCreateRequest(
+  payload: unknown,
+): WorkflowTriggerCreateRequest {
+  const channel = IPC_CHANNELS.workflowTriggerCreate;
+  const record = assertPlainObject(payload, channel);
+  if (!Object.prototype.hasOwnProperty.call(record, "document")) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "document is required.",
+      channel,
+    );
+  }
+  let normalized;
+  try {
+    normalized = validateWorkflowTriggerCreateInput(record);
+  } catch (error: unknown) {
+    const message =
+      error instanceof WorkflowCoreError
+        ? error.message
+        : "Invalid trigger request.";
+    throw new IpcProtocolError("INVALID_PAYLOAD", message, channel);
+  }
+  const document = validateWorkflowDocumentPayload(
+    record.document,
+    "document",
+    channel,
+  );
+  const config = assertPlainObject(record.config, channel);
+  return {
+    ...(normalized.triggerId !== undefined
+      ? { triggerId: normalized.triggerId }
+      : {}),
+    document,
+    kind: normalized.kind,
+    ...(normalized.name !== undefined ? { name: normalized.name } : {}),
+    config: config as unknown as WorkflowTriggerConfigInput,
+    inputs: normalized.inputs,
+    maxConcurrency: normalized.maxConcurrency,
+    maxRunsPerMinute: normalized.maxRunsPerMinute,
+    enabled: normalized.enabled,
+  };
+}
+
+function validateTriggerIdField(
+  record: Record<string, unknown>,
+  channel: string,
+): string {
+  const triggerId = requireNonEmptyString(record, "triggerId", channel);
+  if (!WORKFLOW_RUN_ID_RE.test(triggerId)) {
+    throw new IpcProtocolError(
+      "INVALID_IDENTIFIER",
+      "triggerId must be a valid bounded workflow trigger identifier.",
+      channel,
+    );
+  }
+  return triggerId;
+}
+
+/**
+ * Validates payload for trigger pause/resume/delete/cancelRuns channels.
+ *
+ * @param payload Raw IPC request payload.
+ * @param channel Originating trigger channel.
+ * @returns Validated trigger identifier request.
+ * @throws {IpcProtocolError} On invalid triggerId or malformed payload.
+ */
+export function validateWorkflowTriggerIdRequest(
+  payload: unknown,
+  channel: string,
+): { readonly triggerId: string } {
+  const record = assertPlainObject(payload, channel);
+  return { triggerId: validateTriggerIdField(record, channel) };
+}
+
+/**
+ * Validates payload for `kveria:workflow:trigger:listEvents`.
+ *
+ * @param payload Optional raw IPC request payload.
+ * @returns Validated trigger events request.
+ * @throws {IpcProtocolError} On invalid triggerId or limit.
+ */
+export function validateWorkflowTriggerListEventsRequest(
+  payload?: unknown,
+): WorkflowTriggerListEventsRequest {
+  const channel = IPC_CHANNELS.workflowTriggerListEvents;
+  const record =
+    payload === undefined || payload === null
+      ? {}
+      : assertPlainObject(payload, channel);
+  let triggerId: string | undefined;
+  if (record.triggerId !== undefined) {
+    triggerId = validateTriggerIdField(record, channel);
+  }
+  let limit: number | undefined;
+  if (record.limit !== undefined) {
+    if (
+      typeof record.limit !== "number" ||
+      !Number.isInteger(record.limit) ||
+      record.limit <= 0 ||
+      record.limit > 200
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "limit must be a positive integer <= 200.",
+        channel,
+      );
+    }
+    limit = record.limit;
+  }
+  return {
+    ...(triggerId !== undefined ? { triggerId } : {}),
     ...(limit !== undefined ? { limit } : {}),
   };
 }

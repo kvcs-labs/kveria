@@ -43,6 +43,7 @@ import {
 import {
   createEmptyWorkflowDocument,
   WORKFLOW_TEMPLATES,
+  type WorkflowTriggerRecord,
 } from "@kveria/workflow/core";
 import {
   ResizeDivider,
@@ -656,6 +657,62 @@ function WorkflowWorkbenchSurface({
       id: "workflow-pending",
       name: title,
     });
+  const [triggers, setTriggers] = useState<readonly WorkflowTriggerRecord[]>(
+    [],
+  );
+  const workflowIdForTriggers = entry?.document.id ?? null;
+  const refreshTriggers = async (): Promise<boolean> => {
+    const bridge = getKveriaBridge();
+    if (
+      workflowIdForTriggers === null ||
+      bridge?.listWorkflowTriggers === undefined
+    ) {
+      setTriggers([]);
+      return false;
+    }
+    try {
+      const res = await bridge.listWorkflowTriggers({
+        workflowId: workflowIdForTriggers,
+      });
+      setTriggers(res.triggers);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  useEffect(() => {
+    if (
+      filePath === null ||
+      entry?.status !== "ready" ||
+      state.activeVault === null
+    ) {
+      setTriggers([]);
+      return;
+    }
+    let cancelled = false;
+    const bridge = getKveriaBridge();
+    if (bridge?.listWorkflowTriggers === undefined) {
+      setTriggers([]);
+      return;
+    }
+    void bridge
+      .listWorkflowTriggers({ workflowId: document.id })
+      .then((res) => {
+        if (!cancelled) {
+          setTriggers(res.triggers);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setTriggers([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+    // Refresh triggers when the active document or Vault changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filePath, entry?.status, entry?.document.id, state.activeVault?.id]);
   const explorerNode =
     filePath !== null
       ? findExplorerNodeByPath(state.explorerSources, filePath)
@@ -697,6 +754,56 @@ function WorkflowWorkbenchSurface({
           : null
       }
       runEventsById={state.workflowRunEventsById}
+      triggers={triggers}
+      onRefreshTriggers={async () => {
+        await refreshTriggers();
+      }}
+      onCreateTrigger={async (input) => {
+        const bridge = getKveriaBridge();
+        if (bridge?.createWorkflowTrigger === undefined) {
+          throw new Error("Workflow trigger bridge is unavailable.");
+        }
+        const result = await bridge.createWorkflowTrigger({
+          document,
+          kind: input.kind,
+          ...(input.name !== undefined ? { name: input.name } : {}),
+          config: input.config,
+        });
+        await refreshTriggers();
+        return result;
+      }}
+      onPauseTrigger={async (triggerId) => {
+        const bridge = getKveriaBridge();
+        if (bridge?.pauseWorkflowTrigger === undefined) {
+          return false;
+        }
+        await bridge.pauseWorkflowTrigger({ triggerId });
+        return await refreshTriggers();
+      }}
+      onResumeTrigger={async (triggerId) => {
+        const bridge = getKveriaBridge();
+        if (bridge?.resumeWorkflowTrigger === undefined) {
+          return false;
+        }
+        await bridge.resumeWorkflowTrigger({ triggerId });
+        return await refreshTriggers();
+      }}
+      onDeleteTrigger={async (triggerId) => {
+        const bridge = getKveriaBridge();
+        if (bridge?.deleteWorkflowTrigger === undefined) {
+          return false;
+        }
+        await bridge.deleteWorkflowTrigger({ triggerId });
+        return await refreshTriggers();
+      }}
+      onCancelTriggerRuns={async (triggerId) => {
+        const bridge = getKveriaBridge();
+        if (bridge?.cancelWorkflowTriggerRuns === undefined) {
+          return false;
+        }
+        await bridge.cancelWorkflowTriggerRuns({ triggerId });
+        return await refreshTriggers();
+      }}
       onApplyCommand={(command, label) =>
         filePath !== null
           ? state.applyWorkflowCommand(filePath, command, label)

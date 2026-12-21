@@ -281,6 +281,10 @@ import {
   validateWorkflowResumeRunRequest,
   validateWorkflowGetRunRequest,
   validateWorkflowListRunsRequest,
+  validateWorkflowTriggerListRequest,
+  validateWorkflowTriggerCreateRequest,
+  validateWorkflowTriggerIdRequest,
+  validateWorkflowTriggerListEventsRequest,
   validateVaultReadWorkflowRequest,
   validateVaultSaveWorkflowRequest,
   validateVaultCreateWorkflowRequest,
@@ -389,11 +393,19 @@ import {
   type WorkflowResumeRunResult,
   type WorkflowStartRunResult,
   type WorkflowValidateResult,
+  type WorkflowTriggerCancelRunsResult,
+  type WorkflowTriggerCreateResult,
+  type WorkflowTriggerDeleteResult,
+  type WorkflowTriggerListEventsResult,
+  type WorkflowTriggerListResult,
+  type WorkflowTriggerStateResult,
 } from "@kveria/desktop-ipc";
 import {
   createEmptyWorkflowDocument,
   createPluginWorkflowNodeRegistrations,
   createWorkflowRuntime,
+  createWorkflowToolService,
+  createWorkflowToolTriggerDelegate,
   parseWorkflowDocument,
   serializeWorkflowDocument,
   WorkflowError,
@@ -403,6 +415,10 @@ import {
   type WorkflowToolApprovalHandler,
   type WorkflowToolBudgetOverride,
 } from "@kveria/workflow";
+import type {
+  WorkflowTriggerRunDelegate,
+  WorkflowTriggerSourceRoot,
+} from "@kveria/workflow/core";
 import {
   registerMediaProtocol,
   resolveMediaRegion,
@@ -874,6 +890,10 @@ export interface KveriaMainHostOptions {
   readonly workflowHostBudgetCaps?: WorkflowToolBudgetOverride;
   /** Optional user-selected/published workflow id filter for Agent tools. */
   readonly selectedWorkflowIds?: readonly string[];
+  /** Optional host approval handler for side-effectful trigger-initiated runs. */
+  readonly workflowTriggerApprovalHandler?: WorkflowToolApprovalHandler;
+  /** Whether webhook triggers may bind loopback listeners (default `true`; opt-in per trigger). */
+  readonly enableWorkflowWebhookTriggers?: boolean;
 }
 
 /** Resolver returning the sender `BrowserWindow` for window control IPC handlers. */
@@ -2713,29 +2733,134 @@ export function createKveriaMainHost(
             : {}),
         });
         pluginWorkflowBridge = bridge;
-        return await createWorkflowRuntime({
+        const triggerCapabilities = [
+          "vault.read",
+          "vault.write",
+          "qcce.query",
+          "canvas.write",
+          "agent",
+          "agent.acp",
+          "llm",
+          "mcp.tool",
+          "plugin.tool",
+          "network.outbound",
+          "process.spawn",
+          "ui.panel",
+        ];
+        let createdTriggerRuntime: WorkflowRuntime | null = null;
+        let triggerService: ReturnType<
+          typeof createWorkflowToolService
+        > | null = null;
+        let triggerRunDelegate: WorkflowTriggerRunDelegate | null = null;
+        const resolveTriggerSourceRoots =
+          (): readonly WorkflowTriggerSourceRoot[] => {
+            if (activeVaultManifest === null) {
+              return [];
+            }
+            const manifest = activeVaultManifest;
+            const vaultBaseDir = resolveManifestBaseDirForVault(manifest);
+            const mounts = resolveVaultMounts({
+              manifest,
+              vaultBaseDir,
+              env,
+            });
+            const byId = new Map(
+              manifest.sources.map((entry) => [entry.id, entry]),
+            );
+            const roots: WorkflowTriggerSourceRoot[] = [];
+            for (const mount of mounts.sources) {
+              if (
+                mount.state !== "resolved" ||
+                mount.resolvedPath === undefined
+              ) {
+                continue;
+              }
+              const source = byId.get(mount.sourceRefId);
+              if (source === undefined) {
+                continue;
+              }
+              try {
+                const stat = lstatSync(mount.resolvedPath);
+                if (stat.isSymbolicLink() || !stat.isDirectory()) {
+                  continue;
+                }
+              } catch {
+                continue;
+              }
+              roots.push({
+                sourceRefId: mount.sourceRefId,
+                rootPath: mount.resolvedPath,
+                ...(source.includeGlobs !== undefined
+                  ? { includeGlobs: source.includeGlobs }
+                  : {}),
+                ...(source.excludeGlobs !== undefined
+                  ? { excludeGlobs: source.excludeGlobs }
+                  : {}),
+              });
+            }
+            return roots;
+          };
+        const runtime = await createWorkflowRuntime({
           env,
           ...(nowIso !== undefined ? { nowIso } : {}),
-          capabilities: [
-            "vault.read",
-            "vault.write",
-            "qcce.query",
-            "canvas.write",
-            "agent",
-            "agent.acp",
-            "llm",
-            "mcp.tool",
-            "plugin.tool",
-            "network.outbound",
-            "process.spawn",
-            "ui.panel",
-          ],
+          capabilities: triggerCapabilities,
           nodeTypes: createPluginWorkflowNodeRegistrations(
             pluginEntries,
             (request) => bridge.execute(request),
           ),
           host,
+          triggers: {
+            allowSchedule: true,
+            allowFileWatch: true,
+            allowWebhook: options.enableWorkflowWebhookTriggers !== false,
+            allowNonLoopbackWebhook: false,
+            isAirGapped: () =>
+              readSafeProfileForPlugins("default")?.airGapped === true,
+            sourceRoots: resolveTriggerSourceRoots,
+            runDelegate: async (request) => {
+              if (createdTriggerRuntime === null) {
+                throw new WorkflowError(
+                  "INVALID_STATE",
+                  "Workflow runtime is not ready for trigger execution.",
+                );
+              }
+              if (triggerService === null) {
+                triggerService = createWorkflowToolService({
+                  runtime: createdTriggerRuntime,
+                  getVault: () =>
+                    activeVaultManifest !== null
+                      ? {
+                          manifest: activeVaultManifest,
+                          manifestPath: activeVaultPath,
+                        }
+                      : null,
+                  env,
+                  ...(options.workflowHostBudgetCaps !== undefined
+                    ? { hostBudgetCaps: options.workflowHostBudgetCaps }
+                    : {}),
+                  capabilities: triggerCapabilities,
+                  requireApprovalForSideEffects: true,
+                  ...(options.workflowTriggerApprovalHandler !== undefined
+                    ? {
+                        requestApproval: options.workflowTriggerApprovalHandler,
+                      }
+                    : {}),
+                });
+                triggerRunDelegate =
+                  createWorkflowToolTriggerDelegate(triggerService);
+              }
+              if (triggerRunDelegate === null) {
+                throw new WorkflowError(
+                  "INVALID_STATE",
+                  "Workflow trigger delegate is not configured.",
+                );
+              }
+              return await triggerRunDelegate(request);
+            },
+          },
         });
+        createdTriggerRuntime = runtime;
+        return runtime;
       })()
         .then((runtime) => {
           if (hostDisposed) {
@@ -9814,6 +9939,104 @@ export function createKveriaMainHost(
     }
   };
 
+  const handleWorkflowTriggerList = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<WorkflowTriggerListResult> => {
+    const channel = IPC_CHANNELS.workflowTriggerList;
+    const req = validateWorkflowTriggerListRequest(payload);
+    try {
+      const runtime = await ensureWorkflowRuntime();
+      return { triggers: runtime.triggers.list(req) };
+    } catch (error: unknown) {
+      throw mapWorkflowErrorToIpc(error, channel);
+    }
+  };
+
+  const handleWorkflowTriggerCreate = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<WorkflowTriggerCreateResult> => {
+    const channel = IPC_CHANNELS.workflowTriggerCreate;
+    const req = validateWorkflowTriggerCreateRequest(payload);
+    try {
+      const runtime = await ensureWorkflowRuntime();
+      return await runtime.triggers.create(req);
+    } catch (error: unknown) {
+      throw mapWorkflowErrorToIpc(error, channel);
+    }
+  };
+
+  const handleWorkflowTriggerPause = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<WorkflowTriggerStateResult> => {
+    const channel = IPC_CHANNELS.workflowTriggerPause;
+    const req = validateWorkflowTriggerIdRequest(payload, channel);
+    try {
+      const runtime = await ensureWorkflowRuntime();
+      return await runtime.triggers.pause(req.triggerId);
+    } catch (error: unknown) {
+      throw mapWorkflowErrorToIpc(error, channel);
+    }
+  };
+
+  const handleWorkflowTriggerResume = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<WorkflowTriggerStateResult> => {
+    const channel = IPC_CHANNELS.workflowTriggerResume;
+    const req = validateWorkflowTriggerIdRequest(payload, channel);
+    try {
+      const runtime = await ensureWorkflowRuntime();
+      return await runtime.triggers.resume(req.triggerId);
+    } catch (error: unknown) {
+      throw mapWorkflowErrorToIpc(error, channel);
+    }
+  };
+
+  const handleWorkflowTriggerDelete = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<WorkflowTriggerDeleteResult> => {
+    const channel = IPC_CHANNELS.workflowTriggerDelete;
+    const req = validateWorkflowTriggerIdRequest(payload, channel);
+    try {
+      const runtime = await ensureWorkflowRuntime();
+      return await runtime.triggers.delete(req.triggerId);
+    } catch (error: unknown) {
+      throw mapWorkflowErrorToIpc(error, channel);
+    }
+  };
+
+  const handleWorkflowTriggerCancelRuns = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<WorkflowTriggerCancelRunsResult> => {
+    const channel = IPC_CHANNELS.workflowTriggerCancelRuns;
+    const req = validateWorkflowTriggerIdRequest(payload, channel);
+    try {
+      const runtime = await ensureWorkflowRuntime();
+      return await runtime.triggers.cancelRuns(req.triggerId);
+    } catch (error: unknown) {
+      throw mapWorkflowErrorToIpc(error, channel);
+    }
+  };
+
+  const handleWorkflowTriggerListEvents = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<WorkflowTriggerListEventsResult> => {
+    const channel = IPC_CHANNELS.workflowTriggerListEvents;
+    const req = validateWorkflowTriggerListEventsRequest(payload);
+    try {
+      const runtime = await ensureWorkflowRuntime();
+      return { events: runtime.triggers.listEvents(req) };
+    } catch (error: unknown) {
+      throw mapWorkflowErrorToIpc(error, channel);
+    }
+  };
+
   const handlers: Readonly<Record<IpcChannelName, IpcMainInvokeHandler>> = {
     [IPC_CHANNELS.pathsResolve]: handlePathsResolve,
     [IPC_CHANNELS.onboardingComplete]: handleOnboardingComplete,
@@ -9913,6 +10136,13 @@ export function createKveriaMainHost(
     [IPC_CHANNELS.workflowResumeRun]: handleWorkflowResumeRun,
     [IPC_CHANNELS.workflowGetRun]: handleWorkflowGetRun,
     [IPC_CHANNELS.workflowListRuns]: handleWorkflowListRuns,
+    [IPC_CHANNELS.workflowTriggerList]: handleWorkflowTriggerList,
+    [IPC_CHANNELS.workflowTriggerCreate]: handleWorkflowTriggerCreate,
+    [IPC_CHANNELS.workflowTriggerPause]: handleWorkflowTriggerPause,
+    [IPC_CHANNELS.workflowTriggerResume]: handleWorkflowTriggerResume,
+    [IPC_CHANNELS.workflowTriggerDelete]: handleWorkflowTriggerDelete,
+    [IPC_CHANNELS.workflowTriggerListEvents]: handleWorkflowTriggerListEvents,
+    [IPC_CHANNELS.workflowTriggerCancelRuns]: handleWorkflowTriggerCancelRuns,
   };
 
   return {

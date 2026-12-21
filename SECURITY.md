@@ -11,6 +11,7 @@ Kveria processes untrusted user documents, plugin manifests, and external provid
 - **Electron Process Isolation**: `contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`, strict CSP, narrow typed preload IPC channels, and the `kveria-plugin-asset://` custom scheme that serves only package-confined, checksum-verified sandboxed plugin Canvas renderer assets under a scheme-scoped CSP without `unsafe-inline` or `allow-same-origin`.
 - **Six-Layer Capability Lattice & Credential Vaulting**: `evaluateCapabilityAccess` enforcement, manifest SHA-256 pinning, and host-mediated `ScopedFetchFn` (`fetchFor(this.creds, ...)`) so API secrets never enter plugin or renderer JavaScript memory.
 - **Untrusted Document Handling**: Treat all Vault documents, comic/image metadata, and retrieved excerpts strictly as data—never as executable instructions or trusted HTML.
+- **Workflow Trigger Boundaries**: Durable `schedule`/`file-watch`/`webhook` triggers are host-local and opt-in; webhook listeners default to loopback and disabled (`allowWebhook: false`) unless explicitly allowed, reject Air-Gap mode, store only hashed secrets, enforce body/rate/concurrency bounds and idempotency, and fail closed on malformed/unauthorized requests. File-watch triggers are confined to registered Vault SourceRef roots with symlink escape protection and debounce; trigger-initiated runs delegate through workflow capability/approval/budget boundaries and K-10 redaction.
 
 ## Non-Negotiables
 
