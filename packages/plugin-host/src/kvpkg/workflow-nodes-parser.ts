@@ -113,8 +113,6 @@ const VALID_TRIGGERS: ReadonlySet<string> = new Set([
   "agent",
   "mcp",
   "cli",
-]);
-const FUTURE_TRIGGERS: ReadonlySet<string> = new Set([
   "schedule",
   "file-watch",
   "webhook",
@@ -775,11 +773,6 @@ export function parseWorkflowNodesField(
         fail(`${itemPath}.triggers must be a plain object.`);
       }
       for (const [triggerKey, triggerValue] of Object.entries(item.triggers)) {
-        if (FUTURE_TRIGGERS.has(triggerKey)) {
-          fail(
-            `${itemPath}.triggers.${triggerKey} is a reserved future extension point and cannot be enabled in v0.1.0.`,
-          );
-        }
         if (!VALID_TRIGGERS.has(triggerKey)) {
           fail(
             `${itemPath}.triggers.${triggerKey} is not a supported trigger lane.`,
@@ -789,11 +782,52 @@ export function parseWorkflowNodesField(
           fail(`${itemPath}.triggers.${triggerKey} must be a boolean.`);
         }
       }
+      const requiresApproval = item.requiresApproval === true;
+      if (item.triggers.schedule === true && !requiresApproval) {
+        fail(
+          `${itemPath}.triggers.schedule requires requiresApproval: true because scheduled runs execute unattended.`,
+        );
+      }
+      if (item.triggers["file-watch"] === true) {
+        if (!requiresApproval) {
+          fail(
+            `${itemPath}.triggers.file-watch requires requiresApproval: true because file-watch runs execute unattended.`,
+          );
+        }
+        if (
+          !requiredCapabilities.some(
+            (capability) => capability === "vault:read",
+          )
+        ) {
+          fail(
+            `${itemPath}.triggers.file-watch requires requiredCapabilities to include "vault:read".`,
+          );
+        }
+      }
+      if (item.triggers.webhook === true) {
+        if (!requiresApproval) {
+          fail(
+            `${itemPath}.triggers.webhook requires requiresApproval: true because webhook runs execute unattended.`,
+          );
+        }
+        if (
+          !requiredCapabilities.some(
+            (capability) => capability === "network:outbound",
+          )
+        ) {
+          fail(
+            `${itemPath}.triggers.webhook requires requiredCapabilities to include "network:outbound".`,
+          );
+        }
+      }
       triggers = {
         ...(item.triggers.manual === true ? { manual: true } : {}),
         ...(item.triggers.agent === true ? { agent: true } : {}),
         ...(item.triggers.mcp === true ? { mcp: true } : {}),
         ...(item.triggers.cli === true ? { cli: true } : {}),
+        ...(item.triggers.schedule === true ? { schedule: true } : {}),
+        ...(item.triggers["file-watch"] === true ? { "file-watch": true } : {}),
+        ...(item.triggers.webhook === true ? { webhook: true } : {}),
       };
     }
     if (

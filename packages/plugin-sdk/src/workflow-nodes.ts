@@ -33,32 +33,20 @@ export const PLUGIN_WORKFLOW_NODE_EXPORT_KINDS = [
 export type PluginWorkflowNodeExportKind =
   (typeof PLUGIN_WORKFLOW_NODE_EXPORT_KINDS)[number];
 
-/** Basic trigger lanes supported in v0.1.0 plugin workflow nodes. */
+/** Trigger lanes supported by plugin workflow node manifests. */
 export const PLUGIN_WORKFLOW_TRIGGER_KINDS = [
   "manual",
   "agent",
   "mcp",
   "cli",
-] as const;
-
-/** Basic trigger lane identifier. */
-export type PluginWorkflowTriggerKind =
-  (typeof PLUGIN_WORKFLOW_TRIGGER_KINDS)[number];
-
-/**
- * Reserved trigger identifiers documented as future extension points. They are
- * rejected by manifest validation until dedicated host scheduling/runtime
- * contracts ship.
- */
-export const PLUGIN_WORKFLOW_FUTURE_TRIGGER_EXTENSION_POINTS = [
   "schedule",
   "file-watch",
   "webhook",
 ] as const;
 
-/** Future trigger extension point identifier. */
-export type PluginWorkflowFutureTriggerExtensionPoint =
-  (typeof PLUGIN_WORKFLOW_FUTURE_TRIGGER_EXTENSION_POINTS)[number];
+/** Trigger lane identifier. */
+export type PluginWorkflowTriggerKind =
+  (typeof PLUGIN_WORKFLOW_TRIGGER_KINDS)[number];
 
 /** JSON-compatible value accepted in plugin workflow node configs/defaults. */
 export type PluginWorkflowJsonValue =
@@ -194,12 +182,20 @@ export interface PluginWorkflowNodeAgentToolMetadata {
   readonly readOnly?: boolean;
 }
 
-/** Basic trigger lane declaration supported by v0.1.0 plugins. */
+/**
+ * Trigger lane declaration supported by plugin workflow nodes. Non-interactive
+ * lanes (`schedule`, `file-watch`, `webhook`) additionally require
+ * `requiresApproval: true`; `file-watch` requires the `vault:read` capability
+ * and `webhook` requires `network:outbound` with a manifest network allowlist.
+ */
 export interface PluginWorkflowNodeTriggersContribution {
   readonly manual?: boolean;
   readonly agent?: boolean;
   readonly mcp?: boolean;
   readonly cli?: boolean;
+  readonly schedule?: boolean;
+  readonly "file-watch"?: boolean;
+  readonly webhook?: boolean;
 }
 
 /** Complete plugin workflow node contribution declared in `contributes.workflowNodes`. */
@@ -234,7 +230,7 @@ export interface PluginWorkflowNodeContribution {
   readonly exportCapabilities: readonly PluginWorkflowNodeExportCapabilityContribution[];
   /** Bounded agent tool metadata. */
   readonly agentTool?: PluginWorkflowNodeAgentToolMetadata;
-  /** Supported basic triggers (manual/Agent/MCP/CLI). */
+  /** Supported trigger lanes (manual/Agent/MCP/CLI plus gated durable triggers). */
   readonly triggers?: PluginWorkflowNodeTriggersContribution;
   /** Lifecycle status. */
   readonly status?: "stable" | "preview" | "deprecated";
@@ -900,6 +896,10 @@ function validateTriggers(
   raw: unknown,
   path: string,
   errors: string[],
+  context: {
+    readonly requiresApproval: boolean;
+    readonly requiredCapabilities: readonly CapabilityName[];
+  },
 ): PluginWorkflowNodeTriggersContribution | undefined {
   if (raw === undefined) {
     return undefined;
@@ -908,16 +908,7 @@ function validateTriggers(
     errors.push(`${path} must be a plain object.`);
     return undefined;
   }
-  const futureSet = new Set<string>(
-    PLUGIN_WORKFLOW_FUTURE_TRIGGER_EXTENSION_POINTS,
-  );
   for (const [key, value] of Object.entries(raw)) {
-    if (futureSet.has(key)) {
-      errors.push(
-        `${path}.${key} is a reserved future extension point and cannot be enabled in v0.1.0.`,
-      );
-      continue;
-    }
     if (!VALID_TRIGGERS.has(key)) {
       errors.push(`${path}.${key} is not a supported trigger lane.`);
       continue;
@@ -926,12 +917,55 @@ function validateTriggers(
       errors.push(`${path}.${key} must be a boolean.`);
     }
   }
-  return {
+  const normalized: {
+    manual?: boolean;
+    agent?: boolean;
+    mcp?: boolean;
+    cli?: boolean;
+    schedule?: boolean;
+    "file-watch"?: boolean;
+    webhook?: boolean;
+  } = {
     ...(raw.manual === true ? { manual: true } : {}),
     ...(raw.agent === true ? { agent: true } : {}),
     ...(raw.mcp === true ? { mcp: true } : {}),
     ...(raw.cli === true ? { cli: true } : {}),
   };
+  if (raw.schedule === true) {
+    if (!context.requiresApproval) {
+      errors.push(
+        `${path}.schedule requires requiresApproval: true because scheduled runs execute unattended.`,
+      );
+    }
+    normalized.schedule = true;
+  }
+  if (raw["file-watch"] === true) {
+    if (!context.requiresApproval) {
+      errors.push(
+        `${path}.file-watch requires requiresApproval: true because file-watch runs execute unattended.`,
+      );
+    }
+    if (!context.requiredCapabilities.includes("vault:read")) {
+      errors.push(
+        `${path}.file-watch requires requiredCapabilities to include "vault:read".`,
+      );
+    }
+    normalized["file-watch"] = true;
+  }
+  if (raw.webhook === true) {
+    if (!context.requiresApproval) {
+      errors.push(
+        `${path}.webhook requires requiresApproval: true because webhook runs execute unattended.`,
+      );
+    }
+    if (!context.requiredCapabilities.includes("network:outbound")) {
+      errors.push(
+        `${path}.webhook requires requiredCapabilities to include "network:outbound".`,
+      );
+    }
+    normalized.webhook = true;
+  }
+  return normalized;
 }
 
 /**
@@ -1143,6 +1177,10 @@ export function validatePluginWorkflowNodesContribution(
       item.triggers,
       `${itemPath}.triggers`,
       errors,
+      {
+        requiresApproval: item.requiresApproval === true,
+        requiredCapabilities,
+      },
     );
     if (
       item.status !== undefined &&

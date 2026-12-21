@@ -95,6 +95,13 @@ export const IPC_CHANNELS = {
   workflowResumeRun: "kveria:workflow:resumeRun",
   workflowGetRun: "kveria:workflow:getRun",
   workflowListRuns: "kveria:workflow:listRuns",
+  workflowTriggerList: "kveria:workflow:trigger:list",
+  workflowTriggerCreate: "kveria:workflow:trigger:create",
+  workflowTriggerPause: "kveria:workflow:trigger:pause",
+  workflowTriggerResume: "kveria:workflow:trigger:resume",
+  workflowTriggerDelete: "kveria:workflow:trigger:delete",
+  workflowTriggerListEvents: "kveria:workflow:trigger:listEvents",
+  workflowTriggerCancelRuns: "kveria:workflow:trigger:cancelRuns",
 } as const;
 
 /** Union of all valid Kveria IPC channel strings. */

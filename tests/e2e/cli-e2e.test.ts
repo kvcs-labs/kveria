@@ -649,6 +649,13 @@ describe("@kveria/cli Subprocess E2E", () => {
       "workflow_run",
       "workflow_get_run",
       "workflow_cancel",
+      "workflow_trigger_list",
+      "workflow_trigger_events",
+      "workflow_trigger_create",
+      "workflow_trigger_pause",
+      "workflow_trigger_resume",
+      "workflow_trigger_delete",
+      "workflow_trigger_cancel_runs",
     ]);
   });
 

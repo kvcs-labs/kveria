@@ -73,8 +73,13 @@ declares sandboxed workflow node packs validated by
   with confined relative entry + pinned SHA-256 checksum and timeout/payload/
   rate bounds (no plugin `trusted` tier).
 - Declared `exportCapabilities`, `agentTool` metadata, lifecycle `status`, and
-  basic `triggers` (`manual`, `agent`, `mcp`, `cli`). `schedule`, `file-watch`,
-  and `webhook` are reserved future extension points and rejected in v0.1.0.
+  `triggers` (`manual`, `agent`, `mcp`, `cli`, `schedule`, `file-watch`,
+  `webhook`). Non-interactive durable lanes are accepted only with explicit
+  safety declarations: all three require `requiresApproval: true`; `file-watch`
+  additionally requires `requiredCapabilities` to include `vault:read`;
+  `webhook` additionally requires `network:outbound` (and therefore a non-empty
+  `manifest.networkAllow` allowlist). Invalid combinations remain rejected with
+  parity between SDK validation and `.kvpkg` manifest parsing.
 
 Executors run only inside the plugin host's isolated runtime through the
 validated bridge; manifests are parsed with parity in `.kvpkg`/lifecycle

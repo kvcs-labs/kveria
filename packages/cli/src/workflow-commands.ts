@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
+import { dirname } from "node:path";
 import type { AgentRunnerEventSink, AgentSessionRunner } from "@kveria/agent";
 import { createAgentWorkflowExecutionHost } from "@kveria/agent";
 import {
@@ -12,13 +13,20 @@ import {
 import {
   createWorkflowRuntime,
   createWorkflowToolService,
+  createWorkflowToolTriggerDelegate,
   createPluginWorkflowNodeRegistrations,
   DEFAULT_WORKFLOW_REGISTRY,
   mergePluginWorkflowNodeRegistry,
   type WorkflowNodeTypeRegistry,
   type WorkflowRuntime,
   type WorkflowToolBudgetOverride,
+  type WorkflowToolService,
 } from "@kveria/workflow";
+import type {
+  WorkflowTriggerRunDelegate,
+  WorkflowTriggerSourceRoot,
+} from "@kveria/workflow/core";
+import { resolveVaultMounts } from "@kveria/storage";
 import type { EnvMap, ProfileConfig, VaultManifest } from "@kveria/core";
 import { readFlagValue } from "./flag-utils.ts";
 import type { CliExecutionResult } from "./types.ts";
@@ -40,6 +48,10 @@ const WORKFLOW_USAGE = [
   "  kveria workflow run <vault> <workflowId|path> [--inputs <json>] [--budget-cost <usd>] [--budget-tokens <n>] [--budget-duration-ms <n>] [--wait|--no-wait] [--stream] [--timeout-ms <n>] [--approve-writes] [--json]",
   "  kveria workflow status <vault> <runId> [--json]",
   "  kveria workflow cancel <vault> <runId> [--json]",
+  "  kveria workflow triggers list <vault> [--workflow <id>] [--json]",
+  "  kveria workflow triggers create <vault> <workflowId|path> --kind <schedule|file-watch|webhook> --config <json> [--inputs <json>] [--name <name>] [--max-concurrency <n>] [--max-runs-per-minute <n>] [--approve-writes] [--json]",
+  "  kveria workflow triggers events <vault> [<triggerId>] [--limit <n>] [--json]",
+  "  kveria workflow triggers pause|resume|delete|cancel-runs <vault> <triggerId> [--json]",
 ].join("\n");
 
 function formatWorkflowError(
@@ -65,7 +77,52 @@ interface CliWorkflowRuntimeBundle {
   readonly runtime: WorkflowRuntime;
   readonly registry: WorkflowNodeTypeRegistry;
   readonly pluginManager: PluginLifecycleManager;
+  readonly triggerService: WorkflowToolService;
   readonly dispose: () => Promise<void>;
+}
+
+function buildCliTriggerSourceRoots(
+  vault: LoadedVaultManifestContext,
+  env: EnvMap,
+): readonly WorkflowTriggerSourceRoot[] {
+  const vaultBaseDir = dirname(vault.manifestPath);
+  const mounts = resolveVaultMounts({
+    manifest: vault.manifest,
+    vaultBaseDir,
+    env,
+  });
+  const byId = new Map(
+    vault.manifest.sources.map((entry) => [entry.id, entry]),
+  );
+  const roots: WorkflowTriggerSourceRoot[] = [];
+  for (const mount of mounts.sources) {
+    if (mount.state !== "resolved" || mount.resolvedPath === undefined) {
+      continue;
+    }
+    const source = byId.get(mount.sourceRefId);
+    if (source === undefined) {
+      continue;
+    }
+    try {
+      const stat = lstatSync(mount.resolvedPath);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        continue;
+      }
+    } catch {
+      continue;
+    }
+    roots.push({
+      sourceRefId: mount.sourceRefId,
+      rootPath: mount.resolvedPath,
+      ...(source.includeGlobs !== undefined
+        ? { includeGlobs: source.includeGlobs }
+        : {}),
+      ...(source.excludeGlobs !== undefined
+        ? { excludeGlobs: source.excludeGlobs }
+        : {}),
+    });
+  }
+  return roots;
 }
 
 function buildProfilePluginPolicy(
@@ -174,6 +231,7 @@ async function createCliWorkflowRuntimeBundle(params: {
       ? { requestApproval: () => ({ decision: "approved" as const }) }
       : {}),
   });
+  let triggerDelegate: WorkflowTriggerRunDelegate | undefined;
   const runtime = await createWorkflowRuntime({
     env,
     capabilities: [
@@ -194,11 +252,51 @@ async function createCliWorkflowRuntimeBundle(params: {
       pluginBridge.execute(request),
     ),
     host,
+    triggers: {
+      allowSchedule: true,
+      allowFileWatch: true,
+      allowWebhook: true,
+      allowNonLoopbackWebhook: false,
+      isAirGapped: () => params.airGapped,
+      sourceRoots: () => buildCliTriggerSourceRoots(vault, env),
+      runDelegate: async (request) => {
+        if (triggerDelegate === undefined) {
+          throw new Error("CLI workflow trigger delegate is not configured.");
+        }
+        return await triggerDelegate(request);
+      },
+    },
   });
+  const triggerService = createWorkflowToolService({
+    runtime,
+    vault: { manifest: vault.manifest, manifestPath: vault.manifestPath },
+    env,
+    registry,
+    capabilities: [
+      "vault.read",
+      "vault.write",
+      "qcce.query",
+      "canvas.write",
+      "agent",
+      "agent.acp",
+      "llm",
+      "mcp.tool",
+      "plugin.tool",
+      "network.outbound",
+      "process.spawn",
+      "ui.panel",
+    ],
+    requireApprovalForSideEffects: true,
+    ...(params.approveWrites || params.autoConfirm
+      ? { requestApproval: () => true }
+      : {}),
+  });
+  triggerDelegate = createWorkflowToolTriggerDelegate(triggerService);
   return {
     runtime,
     registry,
     pluginManager,
+    triggerService,
     dispose: async () => {
       runtime.dispose();
       pluginBridge.dispose();
@@ -230,6 +328,9 @@ function formatHumanWorkflowResult(
   action: string,
   payload: Record<string, unknown>,
 ): string {
+  if (action.startsWith("workflow-triggers-")) {
+    return formatHumanTriggerResult(action, payload);
+  }
   if (action === "workflow-list") {
     const workflows = Array.isArray(payload.workflows)
       ? (payload.workflows as Array<Record<string, unknown>>)
@@ -294,6 +395,363 @@ function unwrapToolResult(
   };
 }
 
+function formatHumanTriggerResult(
+  action: string,
+  payload: Record<string, unknown>,
+): string {
+  if (action === "workflow-triggers-list") {
+    const triggers = Array.isArray(payload.triggers)
+      ? (payload.triggers as Array<Record<string, unknown>>)
+      : [];
+    if (triggers.length === 0) {
+      return "No workflow triggers configured.\n";
+    }
+    return `${triggers
+      .map(
+        (trigger) =>
+          `${String(trigger.triggerId)}  ${String(trigger.kind)}  ${String(trigger.state)}  ${String(trigger.workflowId)}  ${String(trigger.name)}`,
+      )
+      .join("\n")}\n`;
+  }
+  if (action === "workflow-triggers-events") {
+    const events = Array.isArray(payload.events)
+      ? (payload.events as Array<Record<string, unknown>>)
+      : [];
+    if (events.length === 0) {
+      return "No workflow trigger events.\n";
+    }
+    return `${events
+      .map(
+        (event) =>
+          `${String(event.eventId)}  ${String(event.triggerId)}  ${String(event.status)}${event.runId !== null && event.runId !== undefined ? `  run=${String(event.runId)}` : ""}`,
+      )
+      .join("\n")}\n`;
+  }
+  if (payload.trigger !== undefined && typeof payload.trigger === "object") {
+    const trigger = payload.trigger as Record<string, unknown>;
+    return `Trigger ${String(trigger.triggerId)} (${String(trigger.kind)}): ${String(trigger.state)}\n`;
+  }
+  return `${JSON.stringify(payload, null, 2)}\n`;
+}
+
+async function runWorkflowTriggersCommand(
+  args: readonly string[],
+  env: EnvMap,
+  hooks?: CliAgentHooks,
+): Promise<CliExecutionResult> {
+  const triggerAction = args[0];
+  const rest = args.slice(1);
+  const asJson = rest.includes("--json");
+  const knownActions = new Set([
+    "list",
+    "create",
+    "events",
+    "pause",
+    "resume",
+    "delete",
+    "cancel-runs",
+  ]);
+  const action = `workflow-triggers-${triggerAction ?? "unknown"}`;
+  if (
+    triggerAction === undefined ||
+    triggerAction === "--help" ||
+    triggerAction === "-h"
+  ) {
+    return { exitCode: 0, stdout: `${WORKFLOW_USAGE}\n`, stderr: "" };
+  }
+  if (!knownActions.has(triggerAction)) {
+    return formatWorkflowError(
+      "INVALID_ARGUMENT",
+      `Unknown workflow triggers subcommand: ${triggerAction}`,
+      asJson,
+      WORKFLOW_USAGE,
+      action,
+    );
+  }
+  let approveWrites = false;
+  let autoConfirm = false;
+  let workflowIdFilter: string | undefined;
+  let kind: string | undefined;
+  let configRaw: string | undefined;
+  let inputsRaw: string | undefined;
+  let name: string | undefined;
+  let maxConcurrency: number | undefined;
+  let maxRunsPerMinute: number | undefined;
+  let limit: number | undefined;
+  let vaultArg: string | undefined;
+  const positionals: string[] = [];
+  try {
+    for (let index = 0; index < rest.length; index += 1) {
+      const token = rest[index]!;
+      if (token === "--json") {
+        continue;
+      }
+      if (token === "--approve-writes") {
+        approveWrites = true;
+        continue;
+      }
+      if (token === "--yes" || token === "-y") {
+        autoConfirm = true;
+        continue;
+      }
+      if (token === "--vault" || token.startsWith("--vault=")) {
+        const parsed = readFlagValue(rest, index, "--vault");
+        index = parsed.nextIndex;
+        vaultArg = parsed.value;
+        continue;
+      }
+      if (token === "--workflow" || token.startsWith("--workflow=")) {
+        const parsed = readFlagValue(rest, index, "--workflow");
+        index = parsed.nextIndex;
+        workflowIdFilter = parsed.value;
+        continue;
+      }
+      if (token === "--kind" || token.startsWith("--kind=")) {
+        const parsed = readFlagValue(rest, index, "--kind");
+        index = parsed.nextIndex;
+        kind = parsed.value;
+        continue;
+      }
+      if (token === "--config" || token.startsWith("--config=")) {
+        const parsed = readFlagValue(rest, index, "--config");
+        index = parsed.nextIndex;
+        configRaw = parsed.value;
+        continue;
+      }
+      if (token === "--inputs" || token.startsWith("--inputs=")) {
+        const parsed = readFlagValue(rest, index, "--inputs");
+        index = parsed.nextIndex;
+        inputsRaw = parsed.value;
+        continue;
+      }
+      if (token === "--name" || token.startsWith("--name=")) {
+        const parsed = readFlagValue(rest, index, "--name");
+        index = parsed.nextIndex;
+        name = parsed.value;
+        continue;
+      }
+      if (
+        token === "--max-concurrency" ||
+        token.startsWith("--max-concurrency=")
+      ) {
+        const parsed = readFlagValue(rest, index, "--max-concurrency");
+        index = parsed.nextIndex;
+        const value = Number(parsed.value);
+        if (!Number.isInteger(value) || value < 1 || value > 16) {
+          throw new Error(
+            "--max-concurrency must be an integer between 1 and 16.",
+          );
+        }
+        maxConcurrency = value;
+        continue;
+      }
+      if (
+        token === "--max-runs-per-minute" ||
+        token.startsWith("--max-runs-per-minute=")
+      ) {
+        const parsed = readFlagValue(rest, index, "--max-runs-per-minute");
+        index = parsed.nextIndex;
+        const value = Number(parsed.value);
+        if (!Number.isInteger(value) || value < 1 || value > 600) {
+          throw new Error(
+            "--max-runs-per-minute must be an integer between 1 and 600.",
+          );
+        }
+        maxRunsPerMinute = value;
+        continue;
+      }
+      if (token === "--limit" || token.startsWith("--limit=")) {
+        const parsed = readFlagValue(rest, index, "--limit");
+        index = parsed.nextIndex;
+        const value = Number(parsed.value);
+        if (!Number.isInteger(value) || value < 1 || value > 200) {
+          throw new Error("--limit must be an integer between 1 and 200.");
+        }
+        limit = value;
+        continue;
+      }
+      if (token.startsWith("-")) {
+        throw new Error(`Unknown option: ${token}`);
+      }
+      positionals.push(token);
+    }
+    if (vaultArg === undefined) {
+      vaultArg = positionals.shift();
+    }
+  } catch (error: unknown) {
+    return formatWorkflowError(
+      "INVALID_ARGUMENT",
+      error instanceof Error ? error.message : String(error),
+      asJson,
+      WORKFLOW_USAGE,
+      action,
+    );
+  }
+  if (vaultArg === undefined || vaultArg.trim().length === 0) {
+    return formatWorkflowError(
+      "INVALID_ARGUMENT",
+      "Missing required <vault> argument.",
+      asJson,
+      WORKFLOW_USAGE,
+      action,
+    );
+  }
+  const workflowRef =
+    triggerAction === "create" ? positionals.shift() : undefined;
+  const triggerId = [
+    "events",
+    "pause",
+    "resume",
+    "delete",
+    "cancel-runs",
+  ].includes(triggerAction)
+    ? positionals.shift()
+    : undefined;
+  if (
+    triggerAction === "create" &&
+    (workflowRef === undefined || kind === undefined || configRaw === undefined)
+  ) {
+    return formatWorkflowError(
+      "INVALID_ARGUMENT",
+      "triggers create requires <workflowId|path>, --kind, and --config <json>.",
+      asJson,
+      WORKFLOW_USAGE,
+      action,
+    );
+  }
+  if (
+    ["pause", "resume", "delete", "cancel-runs"].includes(triggerAction) &&
+    triggerId === undefined
+  ) {
+    return formatWorkflowError(
+      "INVALID_ARGUMENT",
+      `Missing triggerId for workflow triggers ${triggerAction}.`,
+      asJson,
+      WORKFLOW_USAGE,
+      action,
+    );
+  }
+  if (positionals.length > 0) {
+    return formatWorkflowError(
+      "INVALID_ARGUMENT",
+      `Unexpected argument: ${positionals[0]}`,
+      asJson,
+      WORKFLOW_USAGE,
+      action,
+    );
+  }
+  let vault: LoadedVaultManifestContext;
+  try {
+    vault = loadValidatedVaultManifestWithPath(vaultArg, env);
+  } catch (error: unknown) {
+    return formatWorkflowError(
+      "MANIFEST_INVALID",
+      error instanceof Error ? error.message : String(error),
+      asJson,
+      undefined,
+      action,
+    );
+  }
+  const profile = readCliProfileConfig(env);
+  const airGapped = profile?.airGapped === true;
+  let bundle: CliWorkflowRuntimeBundle | undefined;
+  try {
+    bundle = await createCliWorkflowRuntimeBundle({
+      vault,
+      env,
+      profile,
+      ...(hooks !== undefined ? { hooks } : {}),
+      approveWrites,
+      autoConfirm,
+      airGapped,
+    });
+    const service = bundle.triggerService;
+    let payload: Record<string, unknown>;
+    if (triggerAction === "list") {
+      const result = await service.listTriggers(
+        workflowIdFilter !== undefined ? { workflowId: workflowIdFilter } : {},
+      );
+      payload = {
+        ...result,
+        action,
+        vaultId: vault.manifest.id,
+      };
+      return unwrapToolResult(payload, asJson, action);
+    }
+    if (triggerAction === "events") {
+      const result = await service.listTriggerEvents({
+        ...(triggerId !== undefined ? { triggerId } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+      });
+      payload = { ...result, action, vaultId: vault.manifest.id };
+      return unwrapToolResult(payload, asJson, action);
+    }
+    if (triggerAction === "create") {
+      let config: unknown;
+      try {
+        config = JSON.parse(configRaw!);
+      } catch {
+        throw new Error("--config must be valid JSON.");
+      }
+      const inputs =
+        inputsRaw !== undefined
+          ? parseJsonObjectInput(inputsRaw, "--inputs")
+          : undefined;
+      const ref = workflowRef!;
+      const isPath = ref.includes("/") || ref.toLowerCase().endsWith(".kvflow");
+      const result = await service.createTrigger({
+        ...(isPath ? { workflowPath: ref } : { workflowId: ref }),
+        kind: kind as "schedule" | "file-watch" | "webhook",
+        config: config as never,
+        ...(inputs !== undefined
+          ? { inputs: inputs as Readonly<Record<string, never>> }
+          : {}),
+        ...(name !== undefined ? { name } : {}),
+        ...(maxConcurrency !== undefined ? { maxConcurrency } : {}),
+        ...(maxRunsPerMinute !== undefined ? { maxRunsPerMinute } : {}),
+      });
+      payload = { ...result, action, vaultId: vault.manifest.id };
+      return unwrapToolResult(payload, asJson, action);
+    }
+    if (triggerAction === "pause") {
+      const result = await service.pauseTrigger(triggerId!);
+      payload = { ...result, action, vaultId: vault.manifest.id };
+      return unwrapToolResult(payload, asJson, action);
+    }
+    if (triggerAction === "resume") {
+      const result = await service.resumeTrigger(triggerId!);
+      payload = { ...result, action, vaultId: vault.manifest.id };
+      return unwrapToolResult(payload, asJson, action);
+    }
+    if (triggerAction === "delete") {
+      const result = await service.deleteTrigger(triggerId!);
+      payload = { ...result, action, vaultId: vault.manifest.id };
+      return unwrapToolResult(payload, asJson, action);
+    }
+    if (triggerAction === "cancel-runs") {
+      const result = await service.cancelTriggerRuns(triggerId!);
+      payload = { ...result, action, vaultId: vault.manifest.id };
+      return unwrapToolResult(payload, asJson, action);
+    }
+    return formatWorkflowError(
+      "INVALID_ARGUMENT",
+      `Unsupported triggers action: ${triggerAction}`,
+      asJson,
+      WORKFLOW_USAGE,
+      action,
+    );
+  } catch (error: unknown) {
+    const code =
+      typeof (error as { readonly code?: unknown })?.code === "string"
+        ? (error as { readonly code: string }).code
+        : "WORKFLOW_ERROR";
+    const message = error instanceof Error ? error.message : String(error);
+    return formatWorkflowError(code, message, asJson, undefined, action);
+  } finally {
+    await bundle?.dispose();
+  }
+}
+
 /**
  * Executes `kveria workflow <list|validate|run|status|cancel> ...` with the
  * same Vault catalog confinement, capability/budget gates, approval boundaries,
@@ -320,6 +778,9 @@ export async function runWorkflowCommand(
     return { exitCode: 0, stdout: `${WORKFLOW_USAGE}\n`, stderr: "" };
   }
   const rest = args.slice(1);
+  if (subcommand === "triggers") {
+    return await runWorkflowTriggersCommand(rest, env, hooks);
+  }
   const asJson = rest.includes("--json");
   const action =
     subcommand === "list"

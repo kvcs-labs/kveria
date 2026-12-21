@@ -41,6 +41,10 @@ import {
   type WorkflowNodeTypeRegistration,
   type WorkflowRunRecord,
   type WorkflowRuntimeEvent,
+  type WorkflowTriggerConfigInput,
+  type WorkflowTriggerCreateResult,
+  type WorkflowTriggerKind,
+  type WorkflowTriggerRecord,
   type WorkflowVariable,
 } from "../core.ts";
 import { getWorkflowUiTranslations } from "./i18n.ts";
@@ -120,13 +124,25 @@ export interface WorkflowPanelProps {
   readonly onRunFromHere?: (nodeId: string) => Promise<string | null>;
   readonly onClearCache?: (nodeIds?: readonly string[]) => void;
   readonly onRefreshRuns?: () => Promise<boolean>;
+  readonly triggers?: readonly WorkflowTriggerRecord[];
+  readonly onRefreshTriggers?: () => Promise<boolean | void> | void;
+  readonly onCreateTrigger?: (input: {
+    readonly kind: WorkflowTriggerKind;
+    readonly name?: string;
+    readonly config: WorkflowTriggerConfigInput;
+  }) => Promise<WorkflowTriggerCreateResult | null>;
+  readonly onPauseTrigger?: (triggerId: string) => Promise<boolean>;
+  readonly onResumeTrigger?: (triggerId: string) => Promise<boolean>;
+  readonly onDeleteTrigger?: (triggerId: string) => Promise<boolean>;
+  readonly onCancelTriggerRuns?: (triggerId: string) => Promise<boolean>;
   readonly initialInspectorTab?: InspectorTab;
   readonly initialSelectedNodeIds?: readonly string[];
   readonly initialTemplateGalleryOpen?: boolean;
   readonly initialDslSource?: string;
 }
 
-export type InspectorTab = "node" | "variables" | "policy" | "trace" | "dsl";
+export type InspectorTab =
+  "node" | "variables" | "policy" | "trace" | "dsl" | "triggers";
 
 const EMPTY_RUN_EVENTS: readonly WorkflowRuntimeEvent[] = [];
 
@@ -588,6 +604,13 @@ function WorkflowPanelInner(props: WorkflowPanelProps): ReactNode {
     onRunFromHere,
     onClearCache,
     onRefreshRuns,
+    triggers = [],
+    onRefreshTriggers,
+    onCreateTrigger,
+    onPauseTrigger,
+    onResumeTrigger,
+    onDeleteTrigger,
+    onCancelTriggerRuns,
     initialInspectorTab = "node",
     initialSelectedNodeIds = [],
     initialTemplateGalleryOpen = false,
@@ -618,6 +641,18 @@ function WorkflowPanelInner(props: WorkflowPanelProps): ReactNode {
     {},
   );
   const [announcement, setAnnouncement] = useState("");
+  const [triggerKind, setTriggerKind] =
+    useState<WorkflowTriggerKind>("schedule");
+  const [scheduleType, setScheduleType] = useState<"interval" | "cron">(
+    "interval",
+  );
+  const [triggerBusy, setTriggerBusy] = useState(false);
+  const [triggerError, setTriggerError] = useState<string | null>(null);
+  const [triggerGeneratedSecret, setTriggerGeneratedSecret] = useState<
+    string | null
+  >(null);
+  const triggerIdPrefix = useId();
+  const triggerFormRef = useRef<HTMLFormElement | null>(null);
   const clipboardRef = useRef<{
     readonly nodes: readonly WorkflowNode[];
     readonly edges: readonly WorkflowEdge[];
@@ -2757,6 +2792,712 @@ function WorkflowPanelInner(props: WorkflowPanelProps): ReactNode {
     </div>
   );
 
+  const renderTriggersInspector = (): ReactNode => {
+    const fieldClass =
+      "min-h-7 w-full rounded border px-1.5 py-0.5 text-[11px]";
+    const fieldStyle = {
+      backgroundColor: "var(--surface-canvas)",
+      borderColor: "var(--border-subtle)",
+      color: "var(--text-primary)",
+    } as const;
+    const fieldId = (name: string): string =>
+      `${triggerIdPrefix}-${triggerKind}-${name}`;
+    const refreshTriggers = (): void => {
+      void Promise.resolve(onRefreshTriggers?.()).catch(() => undefined);
+    };
+    const runTriggerAction = async (
+      action: (() => Promise<boolean>) | undefined,
+      failureMessage: string,
+    ): Promise<void> => {
+      if (action === undefined) {
+        return;
+      }
+      setTriggerError(null);
+      setTriggerBusy(true);
+      try {
+        const ok = await action();
+        if (!ok) {
+          setTriggerError(failureMessage);
+        } else {
+          refreshTriggers();
+        }
+      } catch (error: unknown) {
+        setTriggerError(
+          error instanceof Error ? error.message : failureMessage,
+        );
+      } finally {
+        setTriggerBusy(false);
+      }
+    };
+    return (
+      <div
+        data-testid="kveria-workflow-triggers-panel"
+        className="flex flex-col gap-2 p-2"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-semibold">
+            {t.workflowTriggersTitle}
+          </span>
+          <button
+            type="button"
+            data-testid="kveria-workflow-refresh-triggers"
+            onClick={refreshTriggers}
+            className="kveria-btn px-2 py-0.5 text-[10px]"
+          >
+            {t.workflowTriggersRefresh}
+          </button>
+        </div>
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex flex-col gap-1 text-[10px]"
+        >
+          {triggerError !== null && (
+            <span
+              data-testid="kveria-workflow-trigger-error"
+              role="alert"
+              style={{ color: "var(--status-danger)" }}
+            >
+              {triggerError}
+            </span>
+          )}
+          {triggerGeneratedSecret !== null && (
+            <div
+              data-testid="kveria-workflow-trigger-secret"
+              className="rounded border p-1.5"
+              style={{
+                borderColor: "var(--border-subtle)",
+                backgroundColor: "var(--surface-elevated)",
+              }}
+            >
+              <div className="font-semibold">{t.workflowTriggerSecretOnce}</div>
+              <code className="mt-1 block break-all font-mono text-[10px]">
+                {triggerGeneratedSecret}
+              </code>
+            </div>
+          )}
+        </div>
+        {triggers.length === 0 ? (
+          <span
+            data-testid="kveria-workflow-no-triggers"
+            className="text-[10px]"
+            style={{ color: "var(--text-muted)" }}
+          >
+            {t.workflowTriggersEmpty}
+          </span>
+        ) : (
+          <ul className="flex flex-col gap-1.5">
+            {triggers.map((trigger) => (
+              <li
+                key={trigger.triggerId}
+                data-testid={`kveria-workflow-trigger-${trigger.triggerId}`}
+                className="rounded border p-1.5 text-[10px]"
+                style={{
+                  borderColor: "var(--border-subtle)",
+                  backgroundColor: "var(--surface-elevated)",
+                }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate font-semibold">{trigger.name}</span>
+                  <span
+                    className="shrink-0 font-mono text-[9px]"
+                    data-state={trigger.state}
+                  >
+                    {trigger.kind} · {trigger.state}
+                  </span>
+                </div>
+                <div
+                  className="mt-1 flex flex-col gap-0.5"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  <span className="break-all font-mono text-[9px]">
+                    {trigger.triggerId}
+                  </span>
+                  {trigger.nextFireAt !== null && (
+                    <span>
+                      {t.workflowTriggerNextFire}: {trigger.nextFireAt}
+                    </span>
+                  )}
+                  {trigger.lastFiredAt !== null && (
+                    <span>
+                      {t.workflowTriggerLastFired}: {trigger.lastFiredAt}
+                    </span>
+                  )}
+                  {trigger.listener !== undefined &&
+                    trigger.listener !== null && (
+                      <span>
+                        {t.workflowTriggerListener}:{" "}
+                        {trigger.listener.bindAddress}:{trigger.listener.port}
+                        {trigger.listener.path}
+                      </span>
+                    )}
+                  {trigger.lastError !== null && (
+                    <span
+                      data-testid={`kveria-workflow-trigger-error-${trigger.triggerId}`}
+                      style={{ color: "var(--status-danger)" }}
+                    >
+                      {t.workflowTriggerError}: {trigger.lastError.code} —{" "}
+                      {trigger.lastError.message}
+                    </span>
+                  )}
+                </div>
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {trigger.state === "active" ? (
+                    <button
+                      type="button"
+                      data-testid={`kveria-workflow-trigger-pause-${trigger.triggerId}`}
+                      disabled={triggerBusy}
+                      onClick={() => {
+                        void runTriggerAction(
+                          onPauseTrigger !== undefined
+                            ? () => onPauseTrigger(trigger.triggerId)
+                            : undefined,
+                          t.workflowTriggerCreateFailed,
+                        );
+                      }}
+                      className="kveria-btn px-2 py-0.5 text-[10px]"
+                    >
+                      {t.workflowTriggerPause}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid={`kveria-workflow-trigger-resume-${trigger.triggerId}`}
+                      disabled={triggerBusy}
+                      onClick={() => {
+                        void runTriggerAction(
+                          onResumeTrigger !== undefined
+                            ? () => onResumeTrigger(trigger.triggerId)
+                            : undefined,
+                          t.workflowTriggerCreateFailed,
+                        );
+                      }}
+                      className="kveria-btn px-2 py-0.5 text-[10px]"
+                    >
+                      {t.workflowTriggerResume}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid={`kveria-workflow-trigger-cancel-${trigger.triggerId}`}
+                    disabled={triggerBusy}
+                    onClick={() => {
+                      void runTriggerAction(
+                        onCancelTriggerRuns !== undefined
+                          ? () => onCancelTriggerRuns(trigger.triggerId)
+                          : undefined,
+                        t.workflowTriggerCreateFailed,
+                      );
+                    }}
+                    className="kveria-btn px-2 py-0.5 text-[10px]"
+                  >
+                    {t.workflowTriggerCancelRuns}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid={`kveria-workflow-trigger-delete-${trigger.triggerId}`}
+                    disabled={triggerBusy}
+                    onClick={() => {
+                      void runTriggerAction(
+                        onDeleteTrigger !== undefined
+                          ? () => onDeleteTrigger(trigger.triggerId)
+                          : undefined,
+                        t.workflowTriggerCreateFailed,
+                      );
+                    }}
+                    className="kveria-btn px-2 py-0.5 text-[10px]"
+                  >
+                    {t.workflowTriggerDelete}
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+        <form
+          ref={triggerFormRef}
+          data-testid="kveria-workflow-trigger-form"
+          aria-labelledby={`${triggerIdPrefix}-trigger-heading`}
+          className="flex flex-col gap-2 border-t pt-2"
+          style={{ borderColor: "var(--border-subtle)" }}
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (onCreateTrigger === undefined) {
+              setTriggerError(t.workflowTriggerCreateFailed);
+              return;
+            }
+            const form = event.currentTarget;
+            const data = new FormData(form);
+            const str = (name: string): string =>
+              String(data.get(name) ?? "").trim();
+            const optional = (name: string): string | undefined => {
+              const value = str(name);
+              return value.length > 0 ? value : undefined;
+            };
+            const numeric = (name: string): number | undefined => {
+              const value = str(name);
+              if (value.length === 0) {
+                return undefined;
+              }
+              const parsed = Number(value);
+              return Number.isFinite(parsed) ? parsed : undefined;
+            };
+            const eventInputVariable = optional("eventInputVariable");
+            let config: WorkflowTriggerConfigInput;
+            try {
+              if (triggerKind === "schedule") {
+                config = {
+                  schedule:
+                    scheduleType === "interval"
+                      ? {
+                          type: "interval",
+                          everyMs: numeric("everyMs") ?? 0,
+                        }
+                      : { type: "cron", expression: str("cronExpression") },
+                  timezone: str("timezone") || "UTC",
+                  catchUp: str("catchUp") === "run-once" ? "run-once" : "skip",
+                  ...(eventInputVariable !== undefined
+                    ? { eventInputVariable }
+                    : {}),
+                };
+              } else if (triggerKind === "file-watch") {
+                const splitGlobs = (name: string): string[] =>
+                  str(name)
+                    .split(",")
+                    .map((item) => item.trim())
+                    .filter((item) => item.length > 0);
+                const includeGlobs = splitGlobs("includeGlobs");
+                const excludeGlobs = splitGlobs("excludeGlobs");
+                const debounceMs = numeric("debounceMs");
+                config = {
+                  sourceRefId: str("sourceRefId"),
+                  ...(includeGlobs.length > 0 ? { includeGlobs } : {}),
+                  ...(excludeGlobs.length > 0 ? { excludeGlobs } : {}),
+                  ...(debounceMs !== undefined ? { debounceMs } : {}),
+                  ...(eventInputVariable !== undefined
+                    ? { eventInputVariable }
+                    : {}),
+                };
+              } else {
+                const port = numeric("port");
+                const maxBodyBytes = numeric("maxBodyBytes");
+                const bindAddress = optional("bindAddress");
+                const idempotencyHeader = optional("idempotencyHeader");
+                const secret = str("secret");
+                config = {
+                  path: str("path") || "/hooks/workflow",
+                  ...(bindAddress !== undefined ? { bindAddress } : {}),
+                  ...(port !== undefined ? { port } : {}),
+                  ...(maxBodyBytes !== undefined ? { maxBodyBytes } : {}),
+                  ...(idempotencyHeader !== undefined
+                    ? { idempotencyHeader }
+                    : {}),
+                  ...(secret.length > 0 ? { secret } : {}),
+                  ...(eventInputVariable !== undefined
+                    ? { eventInputVariable }
+                    : {}),
+                };
+              }
+            } catch (error: unknown) {
+              setTriggerError(
+                error instanceof Error
+                  ? error.message
+                  : t.workflowTriggerCreateFailed,
+              );
+              return;
+            }
+            const name = optional("triggerName");
+            setTriggerBusy(true);
+            setTriggerError(null);
+            setTriggerGeneratedSecret(null);
+            void onCreateTrigger({
+              kind: triggerKind,
+              ...(name !== undefined ? { name } : {}),
+              config,
+            })
+              .then((result) => {
+                if (result === null) {
+                  setTriggerError(t.workflowTriggerCreateFailed);
+                  return;
+                }
+                setAnnouncement(t.workflowTriggerCreated);
+                if (result.generatedWebhookSecret !== undefined) {
+                  setTriggerGeneratedSecret(result.generatedWebhookSecret);
+                }
+                triggerFormRef.current?.reset();
+                refreshTriggers();
+              })
+              .catch((error: unknown) => {
+                setTriggerError(
+                  error instanceof Error
+                    ? error.message
+                    : t.workflowTriggerCreateFailed,
+                );
+              })
+              .finally(() => {
+                setTriggerBusy(false);
+              });
+          }}
+        >
+          <span
+            id={`${triggerIdPrefix}-trigger-heading`}
+            className="text-[10px] font-semibold"
+          >
+            {t.workflowTriggerCreate}
+          </span>
+          <label
+            htmlFor={fieldId("kind")}
+            className="flex flex-col gap-0.5 text-[10px]"
+          >
+            {t.workflowTriggerKind}
+            <select
+              id={fieldId("kind")}
+              name="jobKind"
+              value={triggerKind}
+              onChange={(event) =>
+                setTriggerKind(event.target.value as WorkflowTriggerKind)
+              }
+              className={fieldClass}
+              style={fieldStyle}
+            >
+              <option value="schedule">{t.workflowTriggerKindSchedule}</option>
+              <option value="file-watch">
+                {t.workflowTriggerKindFileWatch}
+              </option>
+              <option value="webhook">{t.workflowTriggerKindWebhook}</option>
+            </select>
+          </label>
+          <label
+            htmlFor={fieldId("triggerName")}
+            className="flex flex-col gap-0.5 text-[10px]"
+          >
+            {t.workflowTriggerName}
+            <input
+              id={fieldId("triggerName")}
+              name="triggerName"
+              type="text"
+              maxLength={128}
+              placeholder={t.workflowTriggerNamePlaceholder}
+              autoComplete="off"
+              spellCheck={false}
+              className={fieldClass}
+              style={fieldStyle}
+            />
+          </label>
+          {triggerKind === "schedule" && (
+            <>
+              <label
+                htmlFor={fieldId("scheduleType")}
+                className="flex flex-col gap-0.5 text-[10px]"
+              >
+                {t.workflowTriggerScheduleType}
+                <select
+                  id={fieldId("scheduleType")}
+                  name="scheduleType"
+                  value={scheduleType}
+                  onChange={(event) =>
+                    setScheduleType(
+                      event.target.value === "cron" ? "cron" : "interval",
+                    )
+                  }
+                  className={fieldClass}
+                  style={fieldStyle}
+                >
+                  <option value="interval">
+                    {t.workflowTriggerScheduleInterval}
+                  </option>
+                  <option value="cron">{t.workflowTriggerScheduleCron}</option>
+                </select>
+              </label>
+              {scheduleType === "interval" ? (
+                <label
+                  htmlFor={fieldId("everyMs")}
+                  className="flex flex-col gap-0.5 text-[10px]"
+                >
+                  {t.workflowTriggerIntervalMs}
+                  <input
+                    id={fieldId("everyMs")}
+                    name="everyMs"
+                    type="number"
+                    min={1000}
+                    max={2592000000}
+                    step={1000}
+                    defaultValue={60000}
+                    required
+                    className={fieldClass}
+                    style={fieldStyle}
+                  />
+                </label>
+              ) : (
+                <label
+                  htmlFor={fieldId("cronExpression")}
+                  className="flex flex-col gap-0.5 text-[10px]"
+                >
+                  {t.workflowTriggerCronExpression}
+                  <input
+                    id={fieldId("cronExpression")}
+                    name="cronExpression"
+                    type="text"
+                    maxLength={128}
+                    placeholder="0 9 * * 1-5"
+                    autoComplete="off"
+                    spellCheck={false}
+                    required
+                    className={fieldClass}
+                    style={fieldStyle}
+                  />
+                </label>
+              )}
+              <label
+                htmlFor={fieldId("timezone")}
+                className="flex flex-col gap-0.5 text-[10px]"
+              >
+                {t.workflowTriggerTimezone}
+                <input
+                  id={fieldId("timezone")}
+                  name="timezone"
+                  type="text"
+                  maxLength={64}
+                  defaultValue="UTC"
+                  autoComplete="off"
+                  spellCheck={false}
+                  required
+                  className={fieldClass}
+                  style={fieldStyle}
+                />
+              </label>
+              <label
+                htmlFor={fieldId("catchUp")}
+                className="flex flex-col gap-0.5 text-[10px]"
+              >
+                {t.workflowTriggerCatchUp}
+                <select
+                  id={fieldId("catchUp")}
+                  name="catchUp"
+                  defaultValue="skip"
+                  className={fieldClass}
+                  style={fieldStyle}
+                >
+                  <option value="skip">{t.workflowTriggerCatchUpSkip}</option>
+                  <option value="run-once">
+                    {t.workflowTriggerCatchUpRunOnce}
+                  </option>
+                </select>
+              </label>
+            </>
+          )}
+          {triggerKind === "file-watch" && (
+            <>
+              <label
+                htmlFor={fieldId("sourceRefId")}
+                className="flex flex-col gap-0.5 text-[10px]"
+              >
+                {t.workflowTriggerSourceRef}
+                <input
+                  id={fieldId("sourceRefId")}
+                  name="sourceRefId"
+                  type="text"
+                  maxLength={128}
+                  autoComplete="off"
+                  spellCheck={false}
+                  required
+                  className={fieldClass}
+                  style={fieldStyle}
+                />
+              </label>
+              <label
+                htmlFor={fieldId("includeGlobs")}
+                className="flex flex-col gap-0.5 text-[10px]"
+              >
+                {t.workflowTriggerIncludeGlobs}
+                <input
+                  id={fieldId("includeGlobs")}
+                  name="includeGlobs"
+                  type="text"
+                  defaultValue="**/*"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className={fieldClass}
+                  style={fieldStyle}
+                />
+              </label>
+              <label
+                htmlFor={fieldId("excludeGlobs")}
+                className="flex flex-col gap-0.5 text-[10px]"
+              >
+                {t.workflowTriggerExcludeGlobs}
+                <input
+                  id={fieldId("excludeGlobs")}
+                  name="excludeGlobs"
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className={fieldClass}
+                  style={fieldStyle}
+                />
+              </label>
+              <label
+                htmlFor={fieldId("debounceMs")}
+                className="flex flex-col gap-0.5 text-[10px]"
+              >
+                {t.workflowTriggerDebounceMs}
+                <input
+                  id={fieldId("debounceMs")}
+                  name="debounceMs"
+                  type="number"
+                  min={25}
+                  max={60000}
+                  step={25}
+                  defaultValue={250}
+                  required
+                  className={fieldClass}
+                  style={fieldStyle}
+                />
+              </label>
+            </>
+          )}
+          {triggerKind === "webhook" && (
+            <>
+              <label
+                htmlFor={fieldId("path")}
+                className="flex flex-col gap-0.5 text-[10px]"
+              >
+                {t.workflowTriggerPath}
+                <input
+                  id={fieldId("path")}
+                  name="path"
+                  type="text"
+                  maxLength={128}
+                  defaultValue="/hooks/workflow"
+                  autoComplete="off"
+                  spellCheck={false}
+                  required
+                  className={fieldClass}
+                  style={fieldStyle}
+                />
+              </label>
+              <label
+                htmlFor={fieldId("bindAddress")}
+                className="flex flex-col gap-0.5 text-[10px]"
+              >
+                {t.workflowTriggerBindAddress}
+                <input
+                  id={fieldId("bindAddress")}
+                  name="bindAddress"
+                  type="text"
+                  maxLength={64}
+                  defaultValue="127.0.0.1"
+                  autoComplete="off"
+                  spellCheck={false}
+                  required
+                  className={fieldClass}
+                  style={fieldStyle}
+                />
+              </label>
+              <label
+                htmlFor={fieldId("port")}
+                className="flex flex-col gap-0.5 text-[10px]"
+              >
+                {t.workflowTriggerPort}
+                <input
+                  id={fieldId("port")}
+                  name="port"
+                  type="number"
+                  min={0}
+                  max={65535}
+                  step={1}
+                  defaultValue={0}
+                  required
+                  className={fieldClass}
+                  style={fieldStyle}
+                />
+              </label>
+              <label
+                htmlFor={fieldId("maxBodyBytes")}
+                className="flex flex-col gap-0.5 text-[10px]"
+              >
+                {t.workflowTriggerMaxBodyBytes}
+                <input
+                  id={fieldId("maxBodyBytes")}
+                  name="maxBodyBytes"
+                  type="number"
+                  min={256}
+                  max={65536}
+                  step={256}
+                  defaultValue={16384}
+                  required
+                  className={fieldClass}
+                  style={fieldStyle}
+                />
+              </label>
+              <label
+                htmlFor={fieldId("idempotencyHeader")}
+                className="flex flex-col gap-0.5 text-[10px]"
+              >
+                {t.workflowTriggerIdempotencyHeader}
+                <input
+                  id={fieldId("idempotencyHeader")}
+                  name="idempotencyHeader"
+                  type="text"
+                  maxLength={64}
+                  defaultValue="x-kveria-idempotency-key"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className={fieldClass}
+                  style={fieldStyle}
+                />
+              </label>
+              <label
+                htmlFor={fieldId("secret")}
+                className="flex flex-col gap-0.5 text-[10px]"
+              >
+                {t.workflowTriggerSecret}
+                <input
+                  id={fieldId("secret")}
+                  name="secret"
+                  type="password"
+                  minLength={16}
+                  maxLength={256}
+                  autoComplete="new-password"
+                  required
+                  className={fieldClass}
+                  style={fieldStyle}
+                />
+              </label>
+            </>
+          )}
+          <label
+            htmlFor={fieldId("eventInputVariable")}
+            className="flex flex-col gap-0.5 text-[10px]"
+          >
+            {t.workflowTriggerEventVariable}
+            <input
+              id={fieldId("eventInputVariable")}
+              name="eventInputVariable"
+              type="text"
+              maxLength={64}
+              autoComplete="off"
+              spellCheck={false}
+              className={fieldClass}
+              style={fieldStyle}
+            />
+          </label>
+          <span className="text-[9px]" style={{ color: "var(--text-muted)" }}>
+            {t.workflowTriggerLimits}
+          </span>
+          <button
+            type="submit"
+            data-testid="kveria-workflow-trigger-submit"
+            disabled={triggerBusy || onCreateTrigger === undefined}
+            className="kveria-btn w-fit px-2 py-0.5 text-[10px] font-semibold"
+          >
+            {triggerBusy ? t.workflowTriggerCreating : t.workflowTriggerCreate}
+          </button>
+        </form>
+      </div>
+    );
+  };
+
   const inspectorBody =
     activeTab === "node"
       ? renderNodeInspector()
@@ -2766,7 +3507,9 @@ function WorkflowPanelInner(props: WorkflowPanelProps): ReactNode {
           ? renderPolicyInspector()
           : activeTab === "trace"
             ? renderTraceInspector()
-            : renderDslInspector();
+            : activeTab === "triggers"
+              ? renderTriggersInspector()
+              : renderDslInspector();
 
   return (
     <div
@@ -3331,6 +4074,7 @@ function WorkflowPanelInner(props: WorkflowPanelProps): ReactNode {
                 ["variables", t.workflowInspectorTabVariables],
                 ["policy", t.workflowInspectorTabPolicy],
                 ["trace", t.workflowInspectorTabTrace],
+                ["triggers", t.workflowTriggersTab],
                 ["dsl", t.workflowInspectorTabDsl],
               ] as const
             ).map(([tab, label]) => (

@@ -84,6 +84,94 @@ export interface StoredWorkflowRunPatch {
   readonly totals?: WorkflowUsage;
 }
 
+/** Persisted workflow trigger row reconstructed into public trigger records. */
+export interface StoredWorkflowTrigger {
+  readonly triggerId: string;
+  readonly workflowId: string;
+  readonly workflowName: string;
+  readonly documentSha256: string;
+  readonly documentJson: string;
+  readonly kind: "schedule" | "file-watch" | "webhook";
+  readonly name: string;
+  readonly state: "active" | "paused" | "error";
+  readonly configJson: string;
+  readonly secretHash: string | null;
+  readonly inputsJson: string;
+  readonly maxConcurrency: number;
+  readonly maxRunsPerMinute: number;
+  readonly nextFireAtMs: number | null;
+  readonly lastFiredAt: string | null;
+  readonly lastErrorJson: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/** Input payload accepted when inserting a durable workflow trigger row. */
+export interface StoredWorkflowTriggerInsert {
+  readonly triggerId: string;
+  readonly workflowId: string;
+  readonly workflowName: string;
+  readonly documentSha256: string;
+  readonly documentJson: string;
+  readonly kind: "schedule" | "file-watch" | "webhook";
+  readonly name: string;
+  readonly state: "active" | "paused" | "error";
+  readonly configJson: string;
+  readonly secretHash: string | null;
+  readonly inputsJson: string;
+  readonly maxConcurrency: number;
+  readonly maxRunsPerMinute: number;
+  readonly nextFireAtMs: number | null;
+  readonly lastFiredAt: string | null;
+  readonly lastErrorJson: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/** Mutable workflow trigger columns updated by lifecycle/runtime transitions. */
+export interface StoredWorkflowTriggerPatch {
+  readonly name?: string;
+  readonly state?: "active" | "paused" | "error";
+  readonly configJson?: string;
+  readonly secretHash?: string | null;
+  readonly inputsJson?: string;
+  readonly maxConcurrency?: number;
+  readonly maxRunsPerMinute?: number;
+  readonly nextFireAtMs?: number | null;
+  readonly lastFiredAt?: string | null;
+  readonly lastErrorJson?: string | null;
+  readonly updatedAt?: string;
+}
+
+/** Persisted trigger event row linking an invocation attempt to a workflow run. */
+export interface StoredWorkflowTriggerEvent {
+  readonly eventId: string;
+  readonly triggerId: string;
+  readonly kind: "schedule" | "file-watch" | "webhook";
+  readonly idempotencyKey: string;
+  readonly status:
+    "started" | "failed" | "denied" | "throttled" | "rate_limited";
+  readonly runId: string | null;
+  readonly errorCode: string | null;
+  readonly errorMessage: string | null;
+  readonly detailJson: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/** Input payload accepted when inserting a deduplicated trigger event row. */
+export interface StoredWorkflowTriggerEventInsert {
+  readonly eventId: string;
+  readonly triggerId: string;
+  readonly kind: "schedule" | "file-watch" | "webhook";
+  readonly idempotencyKey: string;
+  readonly status:
+    "started" | "failed" | "denied" | "throttled" | "rate_limited";
+  readonly detailJson: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
 /** Cached output row returned by the durable workflow cache. */
 export interface StoredWorkflowCacheEntry {
   readonly cacheKey: string;
@@ -141,6 +229,31 @@ export interface WorkflowStore {
   pruneCache(maxEntries: number, maxAgeMs: number): number;
   getReferencedArtifactHashes(): ReadonlySet<string>;
   pruneRuns(options: WorkflowPruneRunsOptions): readonly string[];
+  insertTrigger(input: StoredWorkflowTriggerInsert): void;
+  getTrigger(triggerId: string): StoredWorkflowTrigger | undefined;
+  listTriggers(limit?: number): readonly StoredWorkflowTrigger[];
+  updateTrigger(triggerId: string, patch: StoredWorkflowTriggerPatch): void;
+  deleteTrigger(triggerId: string): boolean;
+  insertTriggerEvent(input: StoredWorkflowTriggerEventInsert): boolean;
+  updateTriggerEvent(
+    eventId: string,
+    patch: {
+      readonly status?: StoredWorkflowTriggerEvent["status"];
+      readonly runId?: string | null;
+      readonly errorCode?: string | null;
+      readonly errorMessage?: string | null;
+      readonly updatedAt?: string;
+    },
+  ): void;
+  listTriggerEvents(options?: {
+    readonly triggerId?: string;
+    readonly limit?: number;
+  }): readonly StoredWorkflowTriggerEvent[];
+  countTriggerEventsSince(triggerId: string, sinceIso: string): number;
+  pruneTriggerEvents(options: {
+    readonly cutoffIso?: string;
+    readonly maxPerTrigger: number;
+  }): number;
   close(): void;
 }
 
@@ -222,6 +335,66 @@ function mapRunRow(row: SqliteRow): StoredWorkflowRun {
         ? null
         : String(row.output_json),
     metadataJson: String(row.metadata_json),
+  };
+}
+
+function mapTriggerRow(row: SqliteRow): StoredWorkflowTrigger {
+  return {
+    triggerId: String(row.trigger_id),
+    workflowId: String(row.workflow_id),
+    workflowName: String(row.workflow_name),
+    documentSha256: String(row.document_sha256),
+    documentJson: String(row.document_json),
+    kind: String(row.kind) as StoredWorkflowTrigger["kind"],
+    name: String(row.name),
+    state: String(row.state) as StoredWorkflowTrigger["state"],
+    configJson: String(row.config_json),
+    secretHash:
+      row.secret_hash === null || row.secret_hash === undefined
+        ? null
+        : String(row.secret_hash),
+    inputsJson: String(row.inputs_json),
+    maxConcurrency: Number(row.max_concurrency),
+    maxRunsPerMinute: Number(row.max_runs_per_minute),
+    nextFireAtMs:
+      row.next_fire_at_ms === null || row.next_fire_at_ms === undefined
+        ? null
+        : Number(row.next_fire_at_ms),
+    lastFiredAt:
+      row.last_fired_at === null || row.last_fired_at === undefined
+        ? null
+        : String(row.last_fired_at),
+    lastErrorJson:
+      row.last_error_json === null || row.last_error_json === undefined
+        ? null
+        : String(row.last_error_json),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function mapTriggerEventRow(row: SqliteRow): StoredWorkflowTriggerEvent {
+  return {
+    eventId: String(row.event_id),
+    triggerId: String(row.trigger_id),
+    kind: String(row.kind) as StoredWorkflowTriggerEvent["kind"],
+    idempotencyKey: String(row.idempotency_key),
+    status: String(row.status) as StoredWorkflowTriggerEvent["status"],
+    runId:
+      row.run_id === null || row.run_id === undefined
+        ? null
+        : String(row.run_id),
+    errorCode:
+      row.error_code === null || row.error_code === undefined
+        ? null
+        : String(row.error_code),
+    errorMessage:
+      row.error_message === null || row.error_message === undefined
+        ? null
+        : String(row.error_message),
+    detailJson: String(row.detail_json ?? "{}"),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
   };
 }
 
@@ -887,6 +1060,249 @@ export async function openWorkflowStore(
         });
       }
       return toDelete;
+    },
+
+    insertTrigger(input: StoredWorkflowTriggerInsert): void {
+      adapter
+        .prepare(
+          `INSERT INTO workflow_triggers (
+             trigger_id, workflow_id, workflow_name, document_sha256, document_json,
+             kind, name, state, config_json, secret_hash, inputs_json,
+             max_concurrency, max_runs_per_minute, next_fire_at_ms, last_fired_at,
+             last_error_json, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          input.triggerId,
+          input.workflowId,
+          input.workflowName,
+          input.documentSha256,
+          input.documentJson,
+          input.kind,
+          input.name,
+          input.state,
+          input.configJson,
+          input.secretHash,
+          input.inputsJson,
+          input.maxConcurrency,
+          input.maxRunsPerMinute,
+          input.nextFireAtMs,
+          input.lastFiredAt,
+          input.lastErrorJson,
+          input.createdAt,
+          input.updatedAt,
+        );
+    },
+
+    getTrigger(triggerId: string): StoredWorkflowTrigger | undefined {
+      const row = adapter
+        .prepare("SELECT * FROM workflow_triggers WHERE trigger_id = ?")
+        .get(triggerId);
+      return row === undefined ? undefined : mapTriggerRow(row);
+    },
+
+    listTriggers(limit = 128): readonly StoredWorkflowTrigger[] {
+      const safeLimit =
+        Number.isInteger(limit) && limit > 0 ? Math.min(limit, 500) : 128;
+      return adapter
+        .prepare(
+          `SELECT * FROM workflow_triggers ORDER BY created_at ASC, trigger_id ASC LIMIT ?`,
+        )
+        .all(safeLimit)
+        .map(mapTriggerRow);
+    },
+
+    updateTrigger(triggerId: string, patch: StoredWorkflowTriggerPatch): void {
+      const assignments: string[] = [];
+      const values: Array<string | number | null> = [];
+      const push = (column: string, value: string | number | null): void => {
+        assignments.push(`${column} = ?`);
+        values.push(value);
+      };
+      if (patch.name !== undefined) {
+        push("name", patch.name);
+      }
+      if (patch.state !== undefined) {
+        push("state", patch.state);
+      }
+      if (patch.configJson !== undefined) {
+        push("config_json", patch.configJson);
+      }
+      if (patch.secretHash !== undefined) {
+        push("secret_hash", patch.secretHash);
+      }
+      if (patch.inputsJson !== undefined) {
+        push("inputs_json", patch.inputsJson);
+      }
+      if (patch.maxConcurrency !== undefined) {
+        push("max_concurrency", patch.maxConcurrency);
+      }
+      if (patch.maxRunsPerMinute !== undefined) {
+        push("max_runs_per_minute", patch.maxRunsPerMinute);
+      }
+      if (patch.nextFireAtMs !== undefined) {
+        push("next_fire_at_ms", patch.nextFireAtMs);
+      }
+      if (patch.lastFiredAt !== undefined) {
+        push("last_fired_at", patch.lastFiredAt);
+      }
+      if (patch.lastErrorJson !== undefined) {
+        push("last_error_json", patch.lastErrorJson);
+      }
+      if (patch.updatedAt !== undefined) {
+        push("updated_at", patch.updatedAt);
+      }
+      if (assignments.length === 0) {
+        return;
+      }
+      values.push(triggerId);
+      adapter
+        .prepare(
+          `UPDATE workflow_triggers SET ${assignments.join(", ")} WHERE trigger_id = ?`,
+        )
+        .run(...values);
+    },
+
+    deleteTrigger(triggerId: string): boolean {
+      const result = adapter
+        .prepare("DELETE FROM workflow_triggers WHERE trigger_id = ?")
+        .run(triggerId);
+      return result.changes > 0;
+    },
+
+    insertTriggerEvent(input: StoredWorkflowTriggerEventInsert): boolean {
+      const result = adapter
+        .prepare(
+          `INSERT OR IGNORE INTO workflow_trigger_events (
+             event_id, trigger_id, kind, idempotency_key, status,
+             detail_json, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          input.eventId,
+          input.triggerId,
+          input.kind,
+          input.idempotencyKey,
+          input.status,
+          input.detailJson,
+          input.createdAt,
+          input.updatedAt,
+        );
+      return result.changes > 0;
+    },
+
+    updateTriggerEvent(
+      eventId: string,
+      patch: {
+        readonly status?: StoredWorkflowTriggerEvent["status"];
+        readonly runId?: string | null;
+        readonly errorCode?: string | null;
+        readonly errorMessage?: string | null;
+        readonly updatedAt?: string;
+      },
+    ): void {
+      const assignments: string[] = [];
+      const values: Array<string | null> = [];
+      if (patch.status !== undefined) {
+        assignments.push("status = ?");
+        values.push(patch.status);
+      }
+      if (patch.runId !== undefined) {
+        assignments.push("run_id = ?");
+        values.push(patch.runId);
+      }
+      if (patch.errorCode !== undefined) {
+        assignments.push("error_code = ?");
+        values.push(patch.errorCode);
+      }
+      if (patch.errorMessage !== undefined) {
+        assignments.push("error_message = ?");
+        values.push(patch.errorMessage);
+      }
+      if (patch.updatedAt !== undefined) {
+        assignments.push("updated_at = ?");
+        values.push(patch.updatedAt);
+      }
+      if (assignments.length === 0) {
+        return;
+      }
+      values.push(eventId);
+      adapter
+        .prepare(
+          `UPDATE workflow_trigger_events SET ${assignments.join(", ")} WHERE event_id = ?`,
+        )
+        .run(...values);
+    },
+
+    listTriggerEvents(options = {}): readonly StoredWorkflowTriggerEvent[] {
+      const safeLimit =
+        options.limit !== undefined &&
+        Number.isInteger(options.limit) &&
+        options.limit > 0
+          ? Math.min(options.limit, 500)
+          : 100;
+      if (options.triggerId !== undefined) {
+        return adapter
+          .prepare(
+            `SELECT * FROM workflow_trigger_events WHERE trigger_id = ?
+             ORDER BY created_at DESC, event_id DESC LIMIT ?`,
+          )
+          .all(options.triggerId, safeLimit)
+          .map(mapTriggerEventRow);
+      }
+      return adapter
+        .prepare(
+          `SELECT * FROM workflow_trigger_events
+           ORDER BY created_at DESC, event_id DESC LIMIT ?`,
+        )
+        .all(safeLimit)
+        .map(mapTriggerEventRow);
+    },
+
+    countTriggerEventsSince(triggerId: string, sinceIso: string): number {
+      const row = adapter
+        .prepare(
+          `SELECT COUNT(*) AS count FROM workflow_trigger_events
+           WHERE trigger_id = ? AND created_at >= ?`,
+        )
+        .get(triggerId, sinceIso);
+      return Number(row?.count ?? 0);
+    },
+
+    pruneTriggerEvents(options: {
+      readonly cutoffIso?: string;
+      readonly maxPerTrigger: number;
+    }): number {
+      let deleted = 0;
+      if (options.cutoffIso !== undefined) {
+        const aged = adapter
+          .prepare("DELETE FROM workflow_trigger_events WHERE created_at < ?")
+          .run(options.cutoffIso);
+        deleted += aged.changes;
+      }
+      const safeMax =
+        Number.isInteger(options.maxPerTrigger) && options.maxPerTrigger >= 0
+          ? options.maxPerTrigger
+          : 200;
+      const triggerRows = adapter
+        .prepare("SELECT DISTINCT trigger_id FROM workflow_trigger_events")
+        .all();
+      for (const row of triggerRows) {
+        const triggerId = String(row.trigger_id);
+        const overflow = adapter
+          .prepare(
+            `DELETE FROM workflow_trigger_events
+             WHERE trigger_id = ?
+               AND event_id NOT IN (
+                 SELECT event_id FROM workflow_trigger_events
+                 WHERE trigger_id = ?
+                 ORDER BY created_at DESC, event_id DESC LIMIT ?
+               )`,
+          )
+          .run(triggerId, triggerId, safeMax);
+        deleted += overflow.changes;
+      }
+      return deleted;
     },
 
     close(): void {

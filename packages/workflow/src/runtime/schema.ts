@@ -1,7 +1,7 @@
 import type { VaultMigration } from "@kveria/storage";
 
 /** Current SQLite schema version for `$KVERIA_STATE_PATH/workflows/workflows.sqlite`. */
-export const WORKFLOW_DB_SCHEMA_VERSION = 2;
+export const WORKFLOW_DB_SCHEMA_VERSION = 3;
 
 /** Forward-only SQLite schema migrations for durable workflow runtime state. */
 export const WORKFLOW_DB_MIGRATIONS: readonly VaultMigration[] = [
@@ -126,6 +126,54 @@ export const WORKFLOW_DB_MIGRATIONS: readonly VaultMigration[] = [
     name: "workflow_node_traces_input_preview",
     upSql: [
       `ALTER TABLE workflow_node_traces ADD COLUMN input_preview TEXT NOT NULL DEFAULT '';`,
+    ],
+  },
+  {
+    version: 3,
+    name: "workflow_triggers_and_events",
+    upSql: [
+      `CREATE TABLE IF NOT EXISTS workflow_triggers (
+        trigger_id TEXT PRIMARY KEY,
+        workflow_id TEXT NOT NULL,
+        workflow_name TEXT NOT NULL,
+        document_sha256 TEXT NOT NULL,
+        document_json TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('schedule', 'file-watch', 'webhook')),
+        name TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('active', 'paused', 'error')),
+        config_json TEXT NOT NULL,
+        secret_hash TEXT,
+        inputs_json TEXT NOT NULL DEFAULT '{}',
+        max_concurrency INTEGER NOT NULL DEFAULT 1 CHECK (max_concurrency >= 1),
+        max_runs_per_minute INTEGER NOT NULL DEFAULT 60 CHECK (max_runs_per_minute >= 1),
+        next_fire_at_ms INTEGER,
+        last_fired_at TEXT,
+        last_error_json TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );`,
+      `CREATE INDEX IF NOT EXISTS idx_workflow_triggers_workflow
+        ON workflow_triggers(workflow_id, trigger_id ASC);`,
+      `CREATE INDEX IF NOT EXISTS idx_workflow_triggers_kind_state
+        ON workflow_triggers(kind, state);`,
+      `CREATE TABLE IF NOT EXISTS workflow_trigger_events (
+        event_id TEXT PRIMARY KEY,
+        trigger_id TEXT NOT NULL REFERENCES workflow_triggers(trigger_id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('schedule', 'file-watch', 'webhook')),
+        idempotency_key TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('started', 'failed', 'denied', 'throttled', 'rate_limited')),
+        run_id TEXT,
+        error_code TEXT,
+        error_message TEXT,
+        detail_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(trigger_id, idempotency_key)
+      );`,
+      `CREATE INDEX IF NOT EXISTS idx_workflow_trigger_events_trigger_created
+        ON workflow_trigger_events(trigger_id, created_at DESC, event_id DESC);`,
+      `CREATE INDEX IF NOT EXISTS idx_workflow_trigger_events_created
+        ON workflow_trigger_events(created_at ASC);`,
     ],
   },
 ];

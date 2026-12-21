@@ -1107,12 +1107,15 @@ async function dragBetween(
 ): Promise<void> {
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
+  await page.waitForTimeout(50);
   for (let step = 1; step <= steps; step += 1) {
     await page.mouse.move(
       from.x + ((to.x - from.x) * step) / steps,
       from.y + ((to.y - from.y) * step) / steps,
     );
+    await page.waitForTimeout(15);
   }
+  await page.waitForTimeout(50);
   await page.mouse.up();
 }
 
@@ -1120,28 +1123,64 @@ async function connectHandles(
   page: Page,
   sourceTestId: string,
   targetTestId: string,
+  expectedEdgeTestId: string,
 ): Promise<void> {
-  const source = page.getByTestId(sourceTestId);
-  const target = page.getByTestId(targetTestId);
-  await expect(source).toBeVisible();
-  await expect(target).toBeVisible();
-  const sourceBox = await source.boundingBox();
-  const targetBox = await target.boundingBox();
-  if (sourceBox === null || targetBox === null) {
-    throw new Error("Expected handle bounding boxes");
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const source = page.getByTestId(sourceTestId);
+    const target = page.getByTestId(targetTestId);
+    await expect(source).toBeVisible();
+    await expect(target).toBeVisible();
+    await source.scrollIntoViewIfNeeded();
+    await target.scrollIntoViewIfNeeded();
+    const sourceBox = await source.boundingBox();
+    const targetBox = await target.boundingBox();
+    if (sourceBox === null || targetBox === null) {
+      throw new Error("Expected handle bounding boxes");
+    }
+    await dragBetween(
+      page,
+      {
+        x: sourceBox.x + sourceBox.width / 2,
+        y: sourceBox.y + sourceBox.height / 2,
+      },
+      {
+        x: targetBox.x + targetBox.width / 2,
+        y: targetBox.y + targetBox.height / 2,
+      },
+      12,
+    );
+    try {
+      await expect(page.getByTestId(expectedEdgeTestId)).toBeVisible({
+        timeout: 1500,
+      });
+      return;
+    } catch (error: unknown) {
+      if (attempt === 3) {
+        const boxes = await page.evaluate(() => ({
+          scrollX: window.scrollX,
+          scrollY: window.scrollY,
+          edges: Array.from(
+            document.querySelectorAll('[data-testid^="kveria-workflow-edge-"]'),
+          ).map((element) => element.getAttribute("data-testid")),
+          flowRect:
+            document
+              .querySelector('[data-testid="kveria-workflow-flow"]')
+              ?.getBoundingClientRect()
+              .toJSON() ?? null,
+        }));
+        throw new Error(
+          `Failed to connect ${sourceTestId} -> ${targetTestId}: ${JSON.stringify(
+            {
+              sourceBox,
+              targetBox,
+              ...boxes,
+            },
+          )}`,
+          { cause: error },
+        );
+      }
+    }
   }
-  await dragBetween(
-    page,
-    {
-      x: sourceBox.x + sourceBox.width / 2,
-      y: sourceBox.y + sourceBox.height / 2,
-    },
-    {
-      x: targetBox.x + targetBox.width / 2,
-      y: targetBox.y + targetBox.height / 2,
-    },
-    12,
-  );
 }
 
 test.describe("React Flow Workflow Authoring E2E", () => {
@@ -1226,13 +1265,17 @@ test.describe("React Flow Workflow Authoring E2E", () => {
 
     // Fit view so all nodes and handles are within the viewport.
     await panel.getByTestId("kveria-workflow-fit-view").click();
-    await page.waitForTimeout(120);
+    await expect(
+      page.getByTestId("kveria-workflow-handle-end-1-input-in"),
+    ).toBeVisible();
+    await page.waitForTimeout(500);
 
     // Connect typed ports with React Flow handles.
     await connectHandles(
       page,
       "kveria-workflow-handle-start-1-output-out",
       "kveria-workflow-handle-data-template-1-input-in",
+      "kveria-workflow-edge-edge-1",
     );
     await expect(page.getByTestId("kveria-workflow-edge-edge-1")).toContainText(
       "Data edge",
@@ -1241,6 +1284,7 @@ test.describe("React Flow Workflow Authoring E2E", () => {
       page,
       "kveria-workflow-handle-data-template-1-output-out",
       "kveria-workflow-handle-end-1-input-in",
+      "kveria-workflow-edge-edge-2",
     );
     await expect(page.getByTestId("kveria-workflow-edge-edge-2")).toContainText(
       "Data edge",

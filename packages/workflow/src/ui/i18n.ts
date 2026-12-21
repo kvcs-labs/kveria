@@ -174,6 +174,50 @@ export interface WorkflowUiTranslationCatalog {
   readonly workflowTemplateCategoryApproval: string;
   readonly workflowTemplateCategoryCanvas: string;
   readonly workflowDslLineColumn: string;
+  readonly workflowTriggersTab: string;
+  readonly workflowTriggersTitle: string;
+  readonly workflowTriggersEmpty: string;
+  readonly workflowTriggersRefresh: string;
+  readonly workflowTriggerKind: string;
+  readonly workflowTriggerKindSchedule: string;
+  readonly workflowTriggerKindFileWatch: string;
+  readonly workflowTriggerKindWebhook: string;
+  readonly workflowTriggerName: string;
+  readonly workflowTriggerNamePlaceholder: string;
+  readonly workflowTriggerCreate: string;
+  readonly workflowTriggerCreating: string;
+  readonly workflowTriggerCreateFailed: string;
+  readonly workflowTriggerCreated: string;
+  readonly workflowTriggerSecretOnce: string;
+  readonly workflowTriggerPause: string;
+  readonly workflowTriggerResume: string;
+  readonly workflowTriggerDelete: string;
+  readonly workflowTriggerCancelRuns: string;
+  readonly workflowTriggerNextFire: string;
+  readonly workflowTriggerLastFired: string;
+  readonly workflowTriggerListener: string;
+  readonly workflowTriggerError: string;
+  readonly workflowTriggerScheduleType: string;
+  readonly workflowTriggerScheduleInterval: string;
+  readonly workflowTriggerScheduleCron: string;
+  readonly workflowTriggerIntervalMs: string;
+  readonly workflowTriggerCronExpression: string;
+  readonly workflowTriggerTimezone: string;
+  readonly workflowTriggerCatchUp: string;
+  readonly workflowTriggerCatchUpSkip: string;
+  readonly workflowTriggerCatchUpRunOnce: string;
+  readonly workflowTriggerSourceRef: string;
+  readonly workflowTriggerIncludeGlobs: string;
+  readonly workflowTriggerExcludeGlobs: string;
+  readonly workflowTriggerDebounceMs: string;
+  readonly workflowTriggerPath: string;
+  readonly workflowTriggerBindAddress: string;
+  readonly workflowTriggerPort: string;
+  readonly workflowTriggerMaxBodyBytes: string;
+  readonly workflowTriggerIdempotencyHeader: string;
+  readonly workflowTriggerSecret: string;
+  readonly workflowTriggerEventVariable: string;
+  readonly workflowTriggerLimits: string;
 }
 
 const EN_MESSAGES: WorkflowUiTranslationCatalog = {
@@ -358,6 +402,51 @@ const EN_MESSAGES: WorkflowUiTranslationCatalog = {
   workflowTemplateCategoryApproval: "Approval",
   workflowTemplateCategoryCanvas: "Canvas",
   workflowDslLineColumn: "Line {line}, column {column}",
+  workflowTriggersTab: "Triggers",
+  workflowTriggersTitle: "Durable triggers",
+  workflowTriggersEmpty: "No triggers configured for this workflow.",
+  workflowTriggersRefresh: "Refresh triggers",
+  workflowTriggerKind: "Trigger kind",
+  workflowTriggerKindSchedule: "Schedule",
+  workflowTriggerKindFileWatch: "File watch",
+  workflowTriggerKindWebhook: "Webhook",
+  workflowTriggerName: "Trigger name",
+  workflowTriggerNamePlaceholder: "Optional display name",
+  workflowTriggerCreate: "Create trigger",
+  workflowTriggerCreating: "Creating…",
+  workflowTriggerCreateFailed: "Unable to create workflow trigger.",
+  workflowTriggerCreated: "Workflow trigger created.",
+  workflowTriggerSecretOnce:
+    "Copy this webhook secret now; it will not be shown again.",
+  workflowTriggerPause: "Pause",
+  workflowTriggerResume: "Resume",
+  workflowTriggerDelete: "Delete",
+  workflowTriggerCancelRuns: "Cancel active runs",
+  workflowTriggerNextFire: "Next fire",
+  workflowTriggerLastFired: "Last fired",
+  workflowTriggerListener: "Listener",
+  workflowTriggerError: "Last error",
+  workflowTriggerScheduleType: "Schedule mode",
+  workflowTriggerScheduleInterval: "Interval",
+  workflowTriggerScheduleCron: "Cron",
+  workflowTriggerIntervalMs: "Interval (ms)",
+  workflowTriggerCronExpression: "Cron expression (5 fields)",
+  workflowTriggerTimezone: "Timezone (IANA)",
+  workflowTriggerCatchUp: "Catch-up policy",
+  workflowTriggerCatchUpSkip: "Skip missed windows",
+  workflowTriggerCatchUpRunOnce: "Run once on catch-up",
+  workflowTriggerSourceRef: "Vault SourceRef id",
+  workflowTriggerIncludeGlobs: "Include globs (comma separated)",
+  workflowTriggerExcludeGlobs: "Exclude globs (comma separated)",
+  workflowTriggerDebounceMs: "Debounce (ms)",
+  workflowTriggerPath: "Webhook path",
+  workflowTriggerBindAddress: "Bind address (loopback default)",
+  workflowTriggerPort: "Port (0 = ephemeral)",
+  workflowTriggerMaxBodyBytes: "Max body bytes",
+  workflowTriggerIdempotencyHeader: "Idempotency header",
+  workflowTriggerSecret: "Webhook shared secret (min 16 chars)",
+  workflowTriggerEventVariable: "Event JSON variable (optional)",
+  workflowTriggerLimits: "Max concurrency (1-16) and runs per minute (1-600).",
 };
 
 const ZH_CN_MESSAGES: WorkflowUiTranslationCatalog = {
@@ -537,6 +626,50 @@ const ZH_CN_MESSAGES: WorkflowUiTranslationCatalog = {
   workflowTemplateCategoryApproval: "审批",
   workflowTemplateCategoryCanvas: "画布",
   workflowDslLineColumn: "第 {line} 行，第 {column} 列",
+  workflowTriggersTab: "触发器",
+  workflowTriggersTitle: "持久触发器",
+  workflowTriggersEmpty: "此工作流尚未配置触发器。",
+  workflowTriggersRefresh: "刷新触发器",
+  workflowTriggerKind: "触发器类型",
+  workflowTriggerKindSchedule: "定时",
+  workflowTriggerKindFileWatch: "文件监视",
+  workflowTriggerKindWebhook: "Webhook",
+  workflowTriggerName: "触发器名称",
+  workflowTriggerNamePlaceholder: "可选显示名称",
+  workflowTriggerCreate: "创建触发器",
+  workflowTriggerCreating: "创建中…",
+  workflowTriggerCreateFailed: "无法创建工作流触发器。",
+  workflowTriggerCreated: "工作流触发器已创建。",
+  workflowTriggerSecretOnce: "请立即复制此 Webhook 密钥，之后不会再次显示。",
+  workflowTriggerPause: "暂停",
+  workflowTriggerResume: "恢复",
+  workflowTriggerDelete: "删除",
+  workflowTriggerCancelRuns: "取消活动运行",
+  workflowTriggerNextFire: "下次触发",
+  workflowTriggerLastFired: "上次触发",
+  workflowTriggerListener: "监听",
+  workflowTriggerError: "最近错误",
+  workflowTriggerScheduleType: "定时模式",
+  workflowTriggerScheduleInterval: "间隔",
+  workflowTriggerScheduleCron: "Cron",
+  workflowTriggerIntervalMs: "间隔（毫秒）",
+  workflowTriggerCronExpression: "Cron 表达式（5 段）",
+  workflowTriggerTimezone: "时区（IANA）",
+  workflowTriggerCatchUp: "补跑策略",
+  workflowTriggerCatchUpSkip: "跳过错过的触发",
+  workflowTriggerCatchUpRunOnce: "补跑一次",
+  workflowTriggerSourceRef: "Vault SourceRef 标识",
+  workflowTriggerIncludeGlobs: "包含通配符（逗号分隔）",
+  workflowTriggerExcludeGlobs: "排除通配符（逗号分隔）",
+  workflowTriggerDebounceMs: "防抖（毫秒）",
+  workflowTriggerPath: "Webhook 路径",
+  workflowTriggerBindAddress: "绑定地址（默认回环）",
+  workflowTriggerPort: "端口（0 为临时端口）",
+  workflowTriggerMaxBodyBytes: "最大请求体字节数",
+  workflowTriggerIdempotencyHeader: "幂等请求头",
+  workflowTriggerSecret: "Webhook 共享密钥（至少 16 字符）",
+  workflowTriggerEventVariable: "事件 JSON 变量（可选）",
+  workflowTriggerLimits: "最大并发（1-16）与每分钟运行上限（1-600）。",
 };
 
 /**

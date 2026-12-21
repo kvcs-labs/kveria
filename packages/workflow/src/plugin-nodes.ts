@@ -85,6 +85,9 @@ export interface WorkflowPluginNodeContribution {
     readonly agent?: boolean;
     readonly mcp?: boolean;
     readonly cli?: boolean;
+    readonly schedule?: boolean;
+    readonly "file-watch"?: boolean;
+    readonly webhook?: boolean;
   };
   readonly status?: "stable" | "preview" | "deprecated";
 }

@@ -539,6 +539,128 @@ export function createKveriaMcpServer(
           ),
         ),
     );
+    server.registerTool(
+      "workflow_trigger_list",
+      {
+        description:
+          "List persisted durable workflow triggers with kind, state, config, concurrency/rate bounds, next fire time, and listener metadata. Secrets are never returned. Trust boundary: Vault-Confined MCP Tool (workflow.read).",
+        inputSchema: {
+          workflowId: z.string().min(1).optional(),
+        },
+        annotations: {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      (args) =>
+        runMcpTool(() =>
+          workflowTools.execute(
+            "workflow_trigger_list",
+            args as Record<string, unknown>,
+          ),
+        ),
+    );
+    server.registerTool(
+      "workflow_trigger_events",
+      {
+        description:
+          "List bounded durable workflow trigger event history with idempotency/run linkage and redacted failure metadata. Trust boundary: Vault-Confined MCP Tool (workflow.read).",
+        inputSchema: {
+          triggerId: z.string().min(1).optional(),
+          limit: z.number().int().min(1).max(200).optional(),
+        },
+        annotations: {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      (args) =>
+        runMcpTool(() =>
+          workflowTools.execute(
+            "workflow_trigger_events",
+            args as Record<string, unknown>,
+          ),
+        ),
+    );
+    server.registerTool(
+      "workflow_trigger_create",
+      {
+        description:
+          "Create a durable schedule, file-watch, or authenticated webhook trigger for a workflow. Requires explicit host approval; webhook triggers require config.secret and host opt-in policy. Trust boundary: Vault-Confined MCP Tool (workflow.execute).",
+        inputSchema: {
+          workflowId: z.string().min(1).optional(),
+          workflowPath: z.string().min(1).optional(),
+          document: z.unknown().optional(),
+          kind: z.enum(["schedule", "file-watch", "webhook"]),
+          name: z.string().min(1).max(128).optional(),
+          config: z.record(z.string(), z.unknown()),
+          inputs: z.record(z.string(), z.unknown()).optional(),
+          maxConcurrency: z.number().int().min(1).max(16).optional(),
+          maxRunsPerMinute: z.number().int().min(1).max(600).optional(),
+          enabled: z.boolean().optional(),
+        },
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: false,
+        },
+      },
+      (args) =>
+        runMcpTool(() =>
+          workflowTools.execute(
+            "workflow_trigger_create",
+            args as Record<string, unknown>,
+          ),
+        ),
+    );
+    for (const [name, action, description] of [
+      [
+        "workflow_trigger_pause",
+        "Pause",
+        "Pause a workflow trigger and release its timers, watchers, and listener.",
+      ],
+      [
+        "workflow_trigger_resume",
+        "Resume",
+        "Resume a paused or errored workflow trigger after re-validating host policy and confinement.",
+      ],
+      [
+        "workflow_trigger_delete",
+        "Delete",
+        "Delete a workflow trigger and release its timers, watchers, and listener.",
+      ],
+      [
+        "workflow_trigger_cancel_runs",
+        "Cancel active runs launched by",
+        "Cancel currently active workflow runs launched by the trigger.",
+      ],
+    ] as const) {
+      server.registerTool(
+        name,
+        {
+          description: `${description} Trust boundary: Vault-Confined MCP Tool (workflow.execute).`,
+          inputSchema: {
+            triggerId: z.string().min(1),
+          },
+          annotations: {
+            readOnlyHint: false,
+            destructiveHint: name === "workflow_trigger_delete",
+            idempotentHint: name !== "workflow_trigger_cancel_runs",
+            openWorldHint: false,
+          },
+        },
+        (args) =>
+          runMcpTool(() =>
+            workflowTools.execute(name, args as Record<string, unknown>),
+          ),
+      );
+      void action;
+    }
     void MCP_WORKFLOW_TOOL_NAMES;
   }
 

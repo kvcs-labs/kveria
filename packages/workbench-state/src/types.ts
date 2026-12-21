@@ -84,6 +84,15 @@ import type {
   WorkflowStartRunResult,
   WorkflowValidateRequest,
   WorkflowValidateResult,
+  WorkflowTriggerCancelRunsResult,
+  WorkflowTriggerCreateRequest,
+  WorkflowTriggerCreateResult,
+  WorkflowTriggerDeleteResult,
+  WorkflowTriggerListEventsRequest,
+  WorkflowTriggerListEventsResult,
+  WorkflowTriggerListRequest,
+  WorkflowTriggerListResult,
+  WorkflowTriggerStateResult,
 } from "@kveria/workflow/core";
 
 export type {
@@ -2587,6 +2596,27 @@ export interface KveriaRendererBridge {
     readonly workflowId?: string;
     readonly limit?: number;
   }) => Promise<WorkflowListRunsResult>;
+  readonly listWorkflowTriggers?: (
+    request?: WorkflowTriggerListRequest,
+  ) => Promise<WorkflowTriggerListResult>;
+  readonly createWorkflowTrigger?: (
+    request: WorkflowTriggerCreateRequest,
+  ) => Promise<WorkflowTriggerCreateResult>;
+  readonly pauseWorkflowTrigger?: (request: {
+    readonly triggerId: string;
+  }) => Promise<WorkflowTriggerStateResult>;
+  readonly resumeWorkflowTrigger?: (request: {
+    readonly triggerId: string;
+  }) => Promise<WorkflowTriggerStateResult>;
+  readonly deleteWorkflowTrigger?: (request: {
+    readonly triggerId: string;
+  }) => Promise<WorkflowTriggerDeleteResult>;
+  readonly listWorkflowTriggerEvents?: (
+    request?: WorkflowTriggerListEventsRequest,
+  ) => Promise<WorkflowTriggerListEventsResult>;
+  readonly cancelWorkflowTriggerRuns?: (request: {
+    readonly triggerId: string;
+  }) => Promise<WorkflowTriggerCancelRunsResult>;
   readonly onWorkflowEvent?: (
     listener: (event: WorkflowRuntimeEvent) => void,
   ) => () => void;

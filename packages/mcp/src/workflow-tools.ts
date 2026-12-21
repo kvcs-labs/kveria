@@ -39,7 +39,12 @@ import type {
 import {
   createWorkflowRuntime,
   createWorkflowToolService,
+  createWorkflowToolTriggerDelegate,
 } from "@kveria/workflow";
+import type {
+  WorkflowTriggerRunDelegate,
+  WorkflowTriggerSourceRoot,
+} from "@kveria/workflow/core";
 import {
   KveriaMcpError,
   type KveriaMcpErrorCode,
@@ -86,7 +91,14 @@ export interface McpWorkflowToolController {
       | "workflow_validate"
       | "workflow_run"
       | "workflow_get_run"
-      | "workflow_cancel",
+      | "workflow_cancel"
+      | "workflow_trigger_list"
+      | "workflow_trigger_events"
+      | "workflow_trigger_create"
+      | "workflow_trigger_pause"
+      | "workflow_trigger_resume"
+      | "workflow_trigger_delete"
+      | "workflow_trigger_cancel_runs",
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>>;
   close(): Promise<void>;
@@ -859,6 +871,46 @@ export function createMcpWorkflowToolController(
   let ownsRuntime = false;
   let runtimePromise: Promise<WorkflowRuntime> | undefined;
   let servicePromise: Promise<WorkflowToolService> | undefined;
+  let triggerDelegate: WorkflowTriggerRunDelegate | undefined;
+  const buildTriggerSourceRoots = (): readonly WorkflowTriggerSourceRoot[] => {
+    const mounts = resolveVaultMounts({
+      manifest: options.manifest,
+      vaultBaseDir: options.vaultDir,
+      ...(options.env !== undefined ? { env: options.env } : {}),
+    });
+    const byId = new Map(
+      options.manifest.sources.map((entry) => [entry.id, entry]),
+    );
+    const roots: WorkflowTriggerSourceRoot[] = [];
+    for (const mount of mounts.sources) {
+      if (mount.state !== "resolved" || mount.resolvedPath === undefined) {
+        continue;
+      }
+      const source = byId.get(mount.sourceRefId);
+      if (source === undefined) {
+        continue;
+      }
+      try {
+        const stat = lstatSync(mount.resolvedPath);
+        if (stat.isSymbolicLink() || !stat.isDirectory()) {
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      roots.push({
+        sourceRefId: mount.sourceRefId,
+        rootPath: mount.resolvedPath,
+        ...(source.includeGlobs !== undefined
+          ? { includeGlobs: source.includeGlobs }
+          : {}),
+        ...(source.excludeGlobs !== undefined
+          ? { excludeGlobs: source.excludeGlobs }
+          : {}),
+      });
+    }
+    return roots;
+  };
 
   const resolveRuntime = async (): Promise<WorkflowRuntime> => {
     if (runtime !== undefined) {
@@ -874,6 +926,21 @@ export function createMcpWorkflowToolController(
                 options.workflowCapabilities ??
                 defaultWorkflowCapabilities(options.acl),
               host: buildMcpWorkflowHost(options),
+              triggers: {
+                allowSchedule: true,
+                allowFileWatch: true,
+                allowWebhook: false,
+                allowNonLoopbackWebhook: false,
+                sourceRoots: buildTriggerSourceRoots,
+                runDelegate: async (request) => {
+                  if (triggerDelegate === undefined) {
+                    const service = await getService();
+                    triggerDelegate =
+                      createWorkflowToolTriggerDelegate(service);
+                  }
+                  return await triggerDelegate(request);
+                },
+              },
             }),
       ).then((created) => {
         runtime = created;
@@ -1027,6 +1094,104 @@ export function createMcpWorkflowToolController(
               result as unknown as Record<string, unknown>,
             );
           }
+          case "workflow_trigger_list": {
+            const result = await service.listTriggers(
+              typeof args.workflowId === "string"
+                ? { workflowId: args.workflowId }
+                : {},
+            );
+            return unwrapWorkflowResult(
+              result as unknown as Record<string, unknown>,
+            );
+          }
+          case "workflow_trigger_events": {
+            const result = await service.listTriggerEvents({
+              ...(typeof args.triggerId === "string"
+                ? { triggerId: args.triggerId }
+                : {}),
+              ...(typeof args.limit === "number" ? { limit: args.limit } : {}),
+            });
+            return unwrapWorkflowResult(
+              result as unknown as Record<string, unknown>,
+            );
+          }
+          case "workflow_trigger_create": {
+            if (
+              typeof args.kind !== "string" ||
+              (args.kind !== "schedule" &&
+                args.kind !== "file-watch" &&
+                args.kind !== "webhook") ||
+              typeof args.config !== "object" ||
+              args.config === null ||
+              Array.isArray(args.config)
+            ) {
+              throw new KveriaMcpError(
+                "INVALID_ARGUMENT",
+                "workflow_trigger_create requires a valid kind and config object.",
+              );
+            }
+            const result = await service.createTrigger({
+              ...(typeof args.workflowId === "string"
+                ? { workflowId: args.workflowId }
+                : {}),
+              ...(typeof args.workflowPath === "string"
+                ? { workflowPath: args.workflowPath }
+                : {}),
+              ...(args.document !== undefined
+                ? { document: args.document }
+                : {}),
+              kind: args.kind,
+              ...(typeof args.name === "string" ? { name: args.name } : {}),
+              config: args.config as never,
+              ...(typeof args.inputs === "object" && args.inputs !== null
+                ? { inputs: args.inputs as Readonly<Record<string, never>> }
+                : {}),
+              ...(typeof args.maxConcurrency === "number"
+                ? { maxConcurrency: args.maxConcurrency }
+                : {}),
+              ...(typeof args.maxRunsPerMinute === "number"
+                ? { maxRunsPerMinute: args.maxRunsPerMinute }
+                : {}),
+              ...(typeof args.enabled === "boolean"
+                ? { enabled: args.enabled }
+                : {}),
+            });
+            return unwrapWorkflowResult(
+              result as unknown as Record<string, unknown>,
+            );
+          }
+          case "workflow_trigger_pause": {
+            const result = await service.pauseTrigger(
+              typeof args.triggerId === "string" ? args.triggerId : "",
+            );
+            return unwrapWorkflowResult(
+              result as unknown as Record<string, unknown>,
+            );
+          }
+          case "workflow_trigger_resume": {
+            const result = await service.resumeTrigger(
+              typeof args.triggerId === "string" ? args.triggerId : "",
+            );
+            return unwrapWorkflowResult(
+              result as unknown as Record<string, unknown>,
+            );
+          }
+          case "workflow_trigger_delete": {
+            const result = await service.deleteTrigger(
+              typeof args.triggerId === "string" ? args.triggerId : "",
+            );
+            return unwrapWorkflowResult(
+              result as unknown as Record<string, unknown>,
+            );
+          }
+          case "workflow_trigger_cancel_runs": {
+            const result = await service.cancelTriggerRuns(
+              typeof args.triggerId === "string" ? args.triggerId : "",
+            );
+            return unwrapWorkflowResult(
+              result as unknown as Record<string, unknown>,
+            );
+          }
         }
       } catch (error: unknown) {
         throw mapWorkflowMcpError(error);
@@ -1050,6 +1215,13 @@ export const MCP_WORKFLOW_TOOL_NAMES = [
   "workflow_run",
   "workflow_get_run",
   "workflow_cancel",
+  "workflow_trigger_list",
+  "workflow_trigger_events",
+  "workflow_trigger_create",
+  "workflow_trigger_pause",
+  "workflow_trigger_resume",
+  "workflow_trigger_delete",
+  "workflow_trigger_cancel_runs",
 ] as const;
 
 /** Type alias for error payload narrowing used by tests. */

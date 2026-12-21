@@ -66,6 +66,11 @@ import {
   parseStoredWorkflowJson,
   type StoredWorkflowRun,
 } from "./store.ts";
+import { createWorkflowTriggerController } from "./triggers.ts";
+import type {
+  WorkflowTriggerController,
+  WorkflowTriggerPolicy,
+} from "../triggers.ts";
 
 /** Retention limits applied by runtime pruning. */
 export interface WorkflowRuntimeRetentionOptions {
@@ -92,6 +97,8 @@ export interface WorkflowRuntimeOptions {
   readonly maxInlineOutputBytes?: number;
   readonly retention?: WorkflowRuntimeRetentionOptions;
   readonly createRunId?: () => string;
+  /** Durable trigger host policy, execution delegate, and confinement callbacks. */
+  readonly triggers?: WorkflowTriggerPolicy;
 }
 
 /** Options accepted by {@link WorkflowRuntime.waitForRun}. */
@@ -118,6 +125,7 @@ export interface WorkflowRuntimePruneReport {
   readonly deletedArtifacts: number;
   readonly deletedArtifactBytes: number;
   readonly referencedArtifacts: number;
+  readonly deletedTriggerEvents: number;
 }
 
 /** Public headless durable workflow runtime contract. */
@@ -125,6 +133,7 @@ export interface WorkflowRuntime {
   readonly paths: WorkflowStoragePaths;
   readonly nodeRegistry: WorkflowNodeTypeRegistry;
   readonly artifacts: WorkflowArtifactStore;
+  readonly triggers: WorkflowTriggerController;
   create(document: unknown): WorkflowDocument;
   validate(request: unknown): WorkflowValidateResult;
   run(request: WorkflowRunRequest): Promise<WorkflowStartRunResult>;
@@ -667,12 +676,17 @@ export async function createWorkflowRuntime(
       maxTotalBytes: retention.maxArtifactTotalBytes,
       maxAgeMs: retention.maxArtifactAgeMs,
     });
+    const deletedTriggerEvents = store.pruneTriggerEvents({
+      cutoffIso,
+      maxPerTrigger: 200,
+    });
     return {
       deletedRunIds,
       deletedCacheEntries,
       deletedArtifacts: artifactReport.deletedCount,
       deletedArtifactBytes: artifactReport.deletedBytes,
       referencedArtifacts: artifactReport.referencedCount,
+      deletedTriggerEvents,
     };
   };
 
@@ -891,6 +905,7 @@ export async function createWorkflowRuntime(
     }
     activeRuns.delete(runId);
     if (terminalEvent !== null) {
+      triggerController.onRunTerminal(runId);
       publishEvent(terminalEvent);
     }
     control.resolveCompletion();
@@ -1035,6 +1050,65 @@ export async function createWorkflowRuntime(
       bypassNodeIds,
     };
   };
+
+  const prepareTriggerDocument = async (
+    raw: unknown,
+  ): Promise<{
+    readonly document: WorkflowDocument;
+    readonly persistedDocumentJson: string;
+    readonly persistedDocumentSha256: string;
+  }> => {
+    const validation = validateRawDocument(raw, true);
+    if (!validation.valid || validation.document === null) {
+      const firstIssue = validation.issues[0];
+      throw new WorkflowDocumentError(
+        firstIssue?.code ?? "VALIDATION_ERROR",
+        `Invalid .kvflow document: ${validation.errors[0] ?? "validation failed"}`,
+        validation.errors,
+      );
+    }
+    const sanitizedRaw = redactor.sanitizeJsonValue(
+      validation.document as unknown as WorkflowJsonValue,
+    ) as unknown as WorkflowDocument;
+    const persistedValidation = validateRawDocument(sanitizedRaw, true);
+    if (!persistedValidation.valid || persistedValidation.document === null) {
+      throw new WorkflowError(
+        "VALIDATION_ERROR",
+        `Workflow document cannot be persisted safely after redaction: ${persistedValidation.errors[0] ?? "validation failed"}`,
+        persistedValidation.errors,
+      );
+    }
+    const persistedDocument = persistedValidation.document;
+    const persistedDocumentJson = serializeWorkflowDocument(persistedDocument);
+    const persistedDocumentSha256 =
+      await computeWorkflowDocumentSha256(persistedDocument);
+    return {
+      document: persistedDocument,
+      persistedDocumentJson,
+      persistedDocumentSha256,
+    };
+  };
+
+  let runtimeHandle: WorkflowRuntime | null = null;
+  const triggerController = createWorkflowTriggerController({
+    store,
+    redactor,
+    registry,
+    policy: options.triggers ?? {},
+    nowIso,
+    nowMs,
+    prepareDocument: prepareTriggerDocument,
+    getRunStatus: (runId) =>
+      runtimeHandle?.getRun(runId, { traceLimit: 0, logLimit: 0 })?.status ??
+      null,
+    cancelRun: async (runId) => {
+      if (runtimeHandle === null) {
+        return { cancelled: false, status: null };
+      }
+      const result = await runtimeHandle.cancel(runId);
+      return { cancelled: result.cancelled, status: result.status };
+    },
+  });
 
   const startRunInternal = async (
     request: WorkflowRunRequest,
@@ -1372,6 +1446,7 @@ export async function createWorkflowRuntime(
     paths,
     nodeRegistry: registry,
     artifacts,
+    triggers: triggerController,
 
     create(document: unknown): WorkflowDocument {
       const validation = validateRawDocument(document, false);
@@ -1479,6 +1554,7 @@ export async function createWorkflowRuntime(
             ? usageFromRunRow(updatedRow)
             : usageFromRunRow(row);
         const durationMs = updatedRow?.durationMs ?? row.durationMs;
+        triggerController.onRunTerminal(runId);
         publishEvent(
           sanitizeEvent({
             type: "run_cancelled",
@@ -1635,6 +1711,7 @@ export async function createWorkflowRuntime(
       }
       activeRuns.clear();
       listeners.clear();
+      triggerController.dispose();
       try {
         store.close();
       } catch {
@@ -1642,6 +1719,8 @@ export async function createWorkflowRuntime(
       }
     },
   };
+  runtimeHandle = runtime;
+  await triggerController.start();
   return runtime;
 }
 
