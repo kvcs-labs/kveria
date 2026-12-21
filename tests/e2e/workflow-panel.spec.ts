@@ -1107,12 +1107,15 @@ async function dragBetween(
 ): Promise<void> {
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
+  await page.waitForTimeout(50);
   for (let step = 1; step <= steps; step += 1) {
     await page.mouse.move(
       from.x + ((to.x - from.x) * step) / steps,
       from.y + ((to.y - from.y) * step) / steps,
     );
+    await page.waitForTimeout(15);
   }
+  await page.waitForTimeout(50);
   await page.mouse.up();
 }
 
