@@ -188,6 +188,7 @@ import {
   MAX_PLUGIN_CANVAS_NODE_RENDERER_BYTES,
   MAX_CANVAS_CONTENT_BYTES,
   MAX_WORKFLOW_CONTENT_BYTES,
+  sanitizeMcpStatusSnapshot,
   validateAgentCancelRunRequest,
   validateAgentGetSessionHistoryRequest,
   validateAgentListSessionsRequest,
@@ -204,6 +205,8 @@ import {
   validateDialogOpenPathRequest,
   validateDoctorRunRequest,
   validateGraphProjectRequest,
+  validateMcpStatusRequest,
+  validateMcpStatusResult,
   validateOnboardingCompleteRequest,
   validatePathsResolveRequest,
   validatePluginInstallLocalRequest,
@@ -301,6 +304,9 @@ import {
   type GraphProjectResponse,
   type IpcChannelName,
   type IpcErrorCode,
+  type McpStatusDefaults,
+  type McpStatusResult,
+  type McpStatusSnapshot,
   type PathsResolveResult,
   type PluginActivationStatus,
   type PluginCapabilityDiff,
@@ -730,6 +736,15 @@ export type TrashItemFn = (targetPath: string) => Promise<void> | void;
 /** Injectable OS external URL opener used by `kveria:app:openExternal`. */
 export type OpenExternalFn = (url: string) => Promise<void> | void;
 
+/**
+ * Injectable provider returning raw MCP telemetry snapshots for
+ * `kveria:mcp:status`. Output is bounded and K-10 redacted by the host before
+ * crossing IPC; providers must never include source text, prompts, credentials,
+ * or host filesystem paths.
+ */
+export type McpStatusProvider = () =>
+  McpStatusSnapshot | Promise<McpStatusSnapshot>;
+
 /** Minimal Electron module shape resolved dynamically at runtime. */
 export interface ElectronModuleLike {
   readonly app: ElectronAppLike;
@@ -812,6 +827,7 @@ export interface KveriaMainHostOptions {
   readonly trashItemFn?: TrashItemFn;
   readonly openExternalFn?: OpenExternalFn;
   readonly gpuStatusProvider?: () => GpuStatusSummary;
+  readonly mcpStatusProvider?: McpStatusProvider;
   readonly floatingWindowFactory?: FloatingWindowFactory;
   readonly watcherOptions?: KveriaMainHostWatcherOptions;
   readonly pluginOptions?: KveriaMainHostPluginOptions;
@@ -861,6 +877,7 @@ export interface KveriaMainHost {
   setTrashItemFn(fn: TrashItemFn | null): void;
   setOpenExternalFn(fn: OpenExternalFn | null): void;
   setGpuStatusProvider(provider: (() => GpuStatusSummary) | null): void;
+  setMcpStatusProvider(provider: McpStatusProvider | null): void;
   setFloatingWindowFactory(factory: FloatingWindowFactory | null): void;
   setWindowControlResolver(resolver: WindowControlResolver | null): void;
   attachWebContents(webContents: ElectronWebContentsLike | null): void;
@@ -1878,6 +1895,8 @@ export function createKveriaMainHost(
     options.openExternalFn ?? null;
   let gpuStatusProvider: (() => GpuStatusSummary) | null =
     options.gpuStatusProvider ?? null;
+  let mcpStatusProvider: McpStatusProvider | null =
+    options.mcpStatusProvider ?? null;
   let floatingWindowFactory: FloatingWindowFactory | null =
     options.floatingWindowFactory ?? null;
   let windowControlResolver: WindowControlResolver | null = null;
@@ -2729,6 +2748,10 @@ export function createKveriaMainHost(
     provider: (() => GpuStatusSummary) | null,
   ): void => {
     gpuStatusProvider = provider;
+  };
+
+  const setMcpStatusProvider = (provider: McpStatusProvider | null): void => {
+    mcpStatusProvider = provider;
   };
 
   const setFloatingWindowFactory = (
@@ -9505,6 +9528,76 @@ export function createKveriaMainHost(
     return await agentRunner.rollbackPromptRevision(req);
   };
 
+  const handleMcpStatus = async (
+    _event: IpcMainInvokeEventLike,
+    payload?: unknown,
+  ): Promise<McpStatusResult> => {
+    const req = validateMcpStatusRequest(payload);
+    const profile = readSafeProfileForPlugins("default");
+    const fallbackTimestamp = (): string =>
+      nowIso?.() ?? new Date().toISOString();
+    const defaults: McpStatusDefaults = {
+      globalEnabled: profile?.globalPluginsEnabled ?? true,
+      airGapped: profile?.airGapped === true,
+      localServer: {
+        status: "disabled",
+        enabled: false,
+        transport: "none",
+        ...(activeVaultManifest !== null
+          ? { vaultId: activeVaultManifest.id }
+          : {}),
+        readOnly: true,
+        allowlistedCapabilities: [],
+        allowlistedTools: [],
+        recentErrors: [],
+      },
+    };
+    let snapshot: unknown = {};
+    if (mcpStatusProvider !== null) {
+      try {
+        snapshot = await mcpStatusProvider();
+      } catch {
+        const failedAt = fallbackTimestamp();
+        snapshot = {
+          localServer: {
+            status: "error",
+            enabled: false,
+            transport: "none",
+            ...(activeVaultManifest !== null
+              ? { vaultId: activeVaultManifest.id }
+              : {}),
+            readOnly: true,
+            allowlistedCapabilities: [],
+            allowlistedTools: [],
+            recentErrors: [
+              {
+                source: "local-mcp",
+                code: "STATUS_PROVIDER_ERROR",
+                summary: "MCP status provider failed.",
+                occurredAt: failedAt,
+              },
+            ],
+          },
+          connections: [],
+          recentErrors: [
+            {
+              source: "local-mcp",
+              code: "STATUS_PROVIDER_ERROR",
+              summary: "MCP status provider failed.",
+              occurredAt: failedAt,
+            },
+          ],
+        };
+      }
+    }
+    const sanitized = sanitizeMcpStatusSnapshot(snapshot, {
+      defaults,
+      ...(req.serverId !== undefined ? { filterServerId: req.serverId } : {}),
+      nowIso: fallbackTimestamp,
+    });
+    return validateMcpStatusResult(sanitized);
+  };
+
   const handleWorkflowValidate = async (
     _event: IpcMainInvokeEventLike,
     payload?: unknown,
@@ -9725,6 +9818,7 @@ export function createKveriaMainHost(
     [IPC_CHANNELS.contextInspectSession]: handleContextInspectSession,
     [IPC_CHANNELS.contextInspectSnapshot]: handleContextInspectSnapshot,
     [IPC_CHANNELS.contextRollbackRevision]: handleContextRollbackRevision,
+    [IPC_CHANNELS.mcpStatus]: handleMcpStatus,
     [IPC_CHANNELS.workflowValidate]: handleWorkflowValidate,
     [IPC_CHANNELS.workflowCreate]: handleWorkflowCreate,
     [IPC_CHANNELS.workflowRun]: handleWorkflowRun,
@@ -9761,6 +9855,7 @@ export function createKveriaMainHost(
     setTrashItemFn,
     setOpenExternalFn,
     setGpuStatusProvider,
+    setMcpStatusProvider,
     setFloatingWindowFactory,
     setWindowControlResolver,
     attachWebContents,

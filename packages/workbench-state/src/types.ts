@@ -1333,6 +1333,63 @@ export interface GpuStatusSummary {
   readonly switchesApplied: readonly string[];
 }
 
+/** Allowlisted MCP tool summary rendered in Settings diagnostics. */
+export interface McpStatusToolSummaryUi {
+  readonly name: string;
+  readonly qualifiedName?: string;
+  readonly capability?: string;
+  readonly readOnly?: boolean;
+  readonly destructive?: boolean;
+}
+
+/** Redacted recent MCP error summary rendered in Settings diagnostics. */
+export interface McpStatusErrorSummaryUi {
+  readonly source: "local-mcp" | "mcp-client";
+  readonly code: string;
+  readonly summary: string;
+  readonly serverId?: string;
+  readonly occurredAt?: string;
+}
+
+/** Local MCP server status rendered in Settings diagnostics. */
+export interface McpLocalServerStatusUi {
+  readonly status: "disabled" | "running" | "error" | "unavailable";
+  readonly enabled: boolean;
+  readonly transport: "stdio" | "none";
+  readonly vaultId?: string;
+  readonly clientId?: string;
+  readonly readOnly: boolean;
+  readonly allowlistedCapabilities: readonly string[];
+  readonly allowlistedTools: readonly McpStatusToolSummaryUi[];
+  readonly recentErrors: readonly McpStatusErrorSummaryUi[];
+}
+
+/** Attached `/mcp` client connection status rendered in Settings diagnostics. */
+export interface McpClientConnectionStatusUi {
+  readonly id: string;
+  readonly displayName: string;
+  readonly transport: "stdio" | "remote" | "custom";
+  readonly protocol?: "streamable-http" | "sse";
+  readonly status: "connected" | "disconnected" | "error";
+  readonly target: string;
+  readonly capability: string;
+  readonly attachedAt: string;
+  readonly allowlistedTools: readonly McpStatusToolSummaryUi[];
+  readonly recentErrors: readonly McpStatusErrorSummaryUi[];
+}
+
+/** Bounded redacted MCP telemetry snapshot returned by `kveria:mcp:status`. */
+export interface McpStatusResultUi {
+  readonly generatedAt: string;
+  readonly globalEnabled: boolean;
+  readonly airGapped: boolean;
+  readonly localServer: McpLocalServerStatusUi;
+  readonly connections: readonly McpClientConnectionStatusUi[];
+  readonly connectionsTruncated: boolean;
+  readonly recentErrors: readonly McpStatusErrorSummaryUi[];
+  readonly recentErrorsTruncated: boolean;
+}
+
 /** Parsed Markdown heading outline item shown in `DocumentInspectorPanel`. */
 export interface NoteHeadingOutlineItem {
   readonly level: number;
@@ -2115,6 +2172,9 @@ export interface KveriaRendererBridge {
     readonly profileId?: string;
   }) => Promise<CredentialListResultUi>;
   readonly getGpuStatus?: () => Promise<GpuStatusSummary>;
+  readonly getMcpStatus?: (request?: {
+    readonly serverId?: string;
+  }) => Promise<McpStatusResultUi>;
   readonly popoutPanel?: (request: {
     readonly panel:
       | "explorer"

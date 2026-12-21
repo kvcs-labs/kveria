@@ -570,6 +570,46 @@ export interface WorkbenchTranslationCatalog {
   readonly settingsGpuDisabledLabel: string;
   readonly settingsDoctorButton: string;
   readonly settingsDoctorHint: string;
+  readonly settingsMcpSection: string;
+  readonly settingsMcpHint: string;
+  readonly settingsMcpRefreshButton: string;
+  readonly settingsMcpRefreshing: string;
+  readonly settingsMcpUnavailable: string;
+  readonly settingsMcpGlobalEnabled: string;
+  readonly settingsMcpGlobalDisabled: string;
+  readonly settingsMcpAirGapOn: string;
+  readonly settingsMcpAirGapOff: string;
+  readonly settingsMcpLocalHeading: string;
+  readonly settingsMcpLocalStatusRunning: string;
+  readonly settingsMcpLocalStatusDisabled: string;
+  readonly settingsMcpLocalStatusError: string;
+  readonly settingsMcpLocalStatusUnavailable: string;
+  readonly settingsMcpLocalDisabledHint: string;
+  readonly settingsMcpTransportLabel: string;
+  readonly settingsMcpTransportNone: string;
+  readonly settingsMcpTransportStdio: string;
+  readonly settingsMcpVaultLabel: string;
+  readonly settingsMcpClientIdLabel: string;
+  readonly settingsMcpReadOnlyBadge: string;
+  readonly settingsMcpReadWriteBadge: string;
+  readonly settingsMcpCapabilitiesLabel: string;
+  readonly settingsMcpToolsLabel: string;
+  readonly settingsMcpNoneListed: string;
+  readonly settingsMcpConnectionsHeading: string;
+  readonly settingsMcpConnectionsEmpty: string;
+  readonly settingsMcpConnectionsTruncated: string;
+  readonly settingsMcpConnectionStatusConnected: string;
+  readonly settingsMcpConnectionStatusDisconnected: string;
+  readonly settingsMcpConnectionStatusError: string;
+  readonly settingsMcpConnectionTargetLabel: string;
+  readonly settingsMcpConnectionCapabilityLabel: string;
+  readonly settingsMcpConnectionAttachedLabel: string;
+  readonly settingsMcpRecentErrorsHeading: string;
+  readonly settingsMcpRecentErrorsEmpty: string;
+  readonly settingsMcpErrorsTruncated: string;
+  readonly settingsMcpErrorSourceLocal: string;
+  readonly settingsMcpErrorSourceClient: string;
+  readonly settingsMcpGeneratedAtLabel: string;
   readonly headerToggleSidebar: string;
   readonly headerToggleInspector: string;
   readonly headerSaveButton: string;
@@ -1766,6 +1806,50 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsDoctorButton: "Run Vault Doctor",
     settingsDoctorHint:
       "Checks SQLite ledger integrity, KVCS horizons, and UTF-8 K-5 citation offsets.",
+    settingsMcpSection: "MCP & Agent Diagnostics",
+    settingsMcpHint:
+      "Live status for the Kveria Local MCP server and /mcp client connections. Error summaries are K-10 redacted and never include source text, prompts, credentials, or host paths.",
+    settingsMcpRefreshButton: "Refresh MCP Status",
+    settingsMcpRefreshing: "Refreshing...",
+    settingsMcpUnavailable: "MCP status is unavailable in this host.",
+    settingsMcpGlobalEnabled: "Global MCP/Plugin Switch: Enabled",
+    settingsMcpGlobalDisabled: "Global MCP/Plugin Switch: Disabled",
+    settingsMcpAirGapOn: "Air-Gapped: Intranet Only",
+    settingsMcpAirGapOff: "Air-Gapped: Off",
+    settingsMcpLocalHeading: "Local MCP Server",
+    settingsMcpLocalStatusRunning: "Running",
+    settingsMcpLocalStatusDisabled: "Disabled",
+    settingsMcpLocalStatusError: "Error",
+    settingsMcpLocalStatusUnavailable: "Unavailable",
+    settingsMcpLocalDisabledHint:
+      "No Local MCP server is active in this desktop session. ACP sessions and `kveria mcp serve` start scoped servers on demand.",
+    settingsMcpTransportLabel: "Transport",
+    settingsMcpTransportNone: "None",
+    settingsMcpTransportStdio: "stdio",
+    settingsMcpVaultLabel: "Vault",
+    settingsMcpClientIdLabel: "Client",
+    settingsMcpReadOnlyBadge: "Read-only",
+    settingsMcpReadWriteBadge: "Read/Write proposals",
+    settingsMcpCapabilitiesLabel: "Allowlisted capabilities",
+    settingsMcpToolsLabel: "Allowlisted tools",
+    settingsMcpNoneListed: "None",
+    settingsMcpConnectionsHeading: "/mcp Client Connections",
+    settingsMcpConnectionsEmpty:
+      "No external /mcp client connections are attached.",
+    settingsMcpConnectionsTruncated: "Showing the first {count} connections.",
+    settingsMcpConnectionStatusConnected: "Connected",
+    settingsMcpConnectionStatusDisconnected: "Disconnected",
+    settingsMcpConnectionStatusError: "Error",
+    settingsMcpConnectionTargetLabel: "Target",
+    settingsMcpConnectionCapabilityLabel: "Capability",
+    settingsMcpConnectionAttachedLabel: "Attached",
+    settingsMcpRecentErrorsHeading: "Recent Error Summaries",
+    settingsMcpRecentErrorsEmpty: "No recent MCP errors.",
+    settingsMcpErrorsTruncated:
+      "Showing the most recent {count} redacted errors.",
+    settingsMcpErrorSourceLocal: "Local MCP",
+    settingsMcpErrorSourceClient: "/mcp client",
+    settingsMcpGeneratedAtLabel: "Updated",
     headerToggleSidebar: "Toggle Explorer Sidebar",
     headerToggleInspector: "Toggle Document Inspector",
     headerSaveButton: "Save",
@@ -3010,6 +3094,48 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     settingsDoctorButton: "运行 Vault 诊断",
     settingsDoctorHint:
       "检查 SQLite 账本完整性、KVCS 提交边界以及 K-5 UTF-8 引用偏移。",
+    settingsMcpSection: "MCP 与 Agent 诊断",
+    settingsMcpHint:
+      "查看 Kveria 本地 MCP 服务与 /mcp 客户端连接的实时状态。错误摘要已按 K-10 脱敏，不显示源文本、提示词、凭据或主机路径。",
+    settingsMcpRefreshButton: "刷新 MCP 状态",
+    settingsMcpRefreshing: "正在刷新...",
+    settingsMcpUnavailable: "当前宿主环境无法提供 MCP 状态。",
+    settingsMcpGlobalEnabled: "全局 MCP/插件开关：已启用",
+    settingsMcpGlobalDisabled: "全局 MCP/插件开关：已禁用",
+    settingsMcpAirGapOn: "离线隔离：仅内网",
+    settingsMcpAirGapOff: "离线隔离：关闭",
+    settingsMcpLocalHeading: "本地 MCP 服务",
+    settingsMcpLocalStatusRunning: "运行中",
+    settingsMcpLocalStatusDisabled: "已禁用",
+    settingsMcpLocalStatusError: "错误",
+    settingsMcpLocalStatusUnavailable: "不可用",
+    settingsMcpLocalDisabledHint:
+      "当前桌面会话没有运行本地 MCP 服务。ACP 会话与 `kveria mcp serve` 会按需启动受作用域限制的服务。",
+    settingsMcpTransportLabel: "传输方式",
+    settingsMcpTransportNone: "无",
+    settingsMcpTransportStdio: "stdio",
+    settingsMcpVaultLabel: "Vault",
+    settingsMcpClientIdLabel: "客户端",
+    settingsMcpReadOnlyBadge: "只读",
+    settingsMcpReadWriteBadge: "读写提案",
+    settingsMcpCapabilitiesLabel: "允许的能力",
+    settingsMcpToolsLabel: "允许的工具",
+    settingsMcpNoneListed: "无",
+    settingsMcpConnectionsHeading: "/mcp 客户端连接",
+    settingsMcpConnectionsEmpty: "当前未连接外部 /mcp 客户端。",
+    settingsMcpConnectionsTruncated: "仅显示前 {count} 个连接。",
+    settingsMcpConnectionStatusConnected: "已连接",
+    settingsMcpConnectionStatusDisconnected: "已断开",
+    settingsMcpConnectionStatusError: "错误",
+    settingsMcpConnectionTargetLabel: "目标",
+    settingsMcpConnectionCapabilityLabel: "能力",
+    settingsMcpConnectionAttachedLabel: "连接时间",
+    settingsMcpRecentErrorsHeading: "最近错误摘要",
+    settingsMcpRecentErrorsEmpty: "最近没有 MCP 错误。",
+    settingsMcpErrorsTruncated: "仅显示最近 {count} 条已脱敏错误。",
+    settingsMcpErrorSourceLocal: "本地 MCP",
+    settingsMcpErrorSourceClient: "/mcp 客户端",
+    settingsMcpGeneratedAtLabel: "更新于",
     headerToggleSidebar: "切换左侧浏览器",
     headerToggleInspector: "切换右侧文档检查器",
     headerSaveButton: "保存",

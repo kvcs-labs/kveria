@@ -693,6 +693,7 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       "getActivePluginContributions",
       "getAgentSessionHistory",
       "getGpuStatus",
+      "getMcpStatus",
       "getPathForFile",
       "getProfile",
       "getVaultMountStatus",

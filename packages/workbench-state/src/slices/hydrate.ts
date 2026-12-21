@@ -8,6 +8,7 @@ import {
   normalizeProfileConfig,
 } from "@kveria/core";
 import { resolveAgentProviderPresets } from "../helpers/agent-chat-helpers.ts";
+import { sanitizeUserErrorMessage } from "../helpers/error-sanitizer.ts";
 import type { WorkbenchSliceContext } from "../runtime/context.ts";
 import type { WorkbenchState } from "../store-types.ts";
 
@@ -52,6 +53,17 @@ export function createHydrateSlice(ctx: WorkbenchSliceContext): HydrateSlice {
             set({ gpuStatus: gpu });
           } catch {
             // Ignore GPU status failure in headless browser stubs.
+          }
+        }
+        if (bridge.getMcpStatus !== undefined) {
+          try {
+            const mcpStatus = await bridge.getMcpStatus();
+            set({ mcpStatus, mcpStatusError: null });
+          } catch (error: unknown) {
+            set({
+              mcpStatus: null,
+              mcpStatusError: sanitizeUserErrorMessage(error, get().locale),
+            });
           }
         }
         if (bridge.getProfile === undefined) {

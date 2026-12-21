@@ -149,6 +149,7 @@ import type {
   VaultSourceMountOverride,
   VaultTargetFallbackReason,
 } from "@kveria/storage";
+import { redactSecretsAndPaths } from "@kveria/storage";
 import {
   IPC_CHANNELS,
   IPC_EVENT_CHANNELS,
@@ -1494,6 +1495,176 @@ export interface DoctorRunResponse {
   readonly sqliteIntegrity: SqliteIntegrityReport;
   readonly kvcsDoctor: DoctorReport;
   readonly ok: boolean;
+}
+
+/** Hard bounds applied to every `kveria:mcp:status` response field and array. */
+export const MCP_STATUS_LIMITS = {
+  maxConnections: 32,
+  maxToolsPerServer: 128,
+  maxCapabilitiesPerServer: 64,
+  maxRecentErrors: 16,
+  maxServerIdLength: 64,
+  maxToolNameLength: 128,
+  maxQualifiedToolNameLength: 200,
+  maxCapabilityLength: 64,
+  maxTargetLength: 256,
+  maxDisplayNameLength: 120,
+  maxErrorSummaryLength: 240,
+  maxTimestampLength: 40,
+} as const;
+
+/** Local Kveria MCP server lifecycle state reported by `kveria:mcp:status`. */
+export type McpLocalServerState =
+  "disabled" | "running" | "error" | "unavailable";
+
+/** Transport kind for an attached `/mcp` client connection. */
+export type McpConnectionTransport = "stdio" | "remote" | "custom";
+
+/** Remote MCP transport protocol reported for `remote` connections. */
+export type McpRemoteProtocol = "streamable-http" | "sse";
+
+/** Connection status for an attached `/mcp` client server. */
+export type McpConnectionState = "connected" | "disconnected" | "error";
+
+/** Origin of a redacted recent MCP error summary. */
+export type McpStatusErrorSource = "local-mcp" | "mcp-client";
+
+/** Request payload accepted by `kveria:mcp:status`. */
+export interface McpStatusRequest {
+  /** Optional attached `/mcp` server identifier to filter connections. */
+  readonly serverId?: string;
+}
+
+/** Allowlisted MCP tool summary without descriptions, schemas, or source text. */
+export interface McpStatusToolSummary {
+  /** Tool name advertised by the Local MCP server or external MCP server. */
+  readonly name: string;
+  /** Optional collision-free qualified tool identifier (`mcp__<server>__<tool>`). */
+  readonly qualifiedName?: string;
+  /** Optional capability gating the tool (`vault:read`, `vault:write`, etc.). */
+  readonly capability?: string;
+  /** Whether the tool advertises read-only behavior. */
+  readonly readOnly?: boolean;
+  /** Whether the tool advertises destructive behavior. */
+  readonly destructive?: boolean;
+}
+
+/** Bounded, K-10 redacted recent MCP error summary safe for IPC transport. */
+export interface McpStatusErrorSummary {
+  /** Whether the error originated from the Local MCP server or a `/mcp` client. */
+  readonly source: McpStatusErrorSource;
+  /** Stable uppercase error code token (for example `CAPABILITY_DENIED`). */
+  readonly code: string;
+  /** Bounded single-line K-10 redacted error summary without secrets or host paths. */
+  readonly summary: string;
+  /** Optional server identifier associated with the error. */
+  readonly serverId?: string;
+  /** Optional ISO-8601 UTC timestamp when the error was observed. */
+  readonly occurredAt?: string;
+}
+
+/** Live status for the Kveria Local MCP server. */
+export interface McpLocalServerStatus {
+  /** Current Local MCP server lifecycle state. */
+  readonly status: McpLocalServerState;
+  /** Whether the Local MCP server is enabled for the active profile/Vault. */
+  readonly enabled: boolean;
+  /** Active transport (`"stdio"` when running, `"none"` otherwise). */
+  readonly transport: "stdio" | "none";
+  /** Active Vault identifier when bound, validated against the Vault ID grammar. */
+  readonly vaultId?: string;
+  /** Optional stable Local MCP client identifier. */
+  readonly clientId?: string;
+  /** Whether the Local MCP server is scoped read-only. */
+  readonly readOnly: boolean;
+  /** Allowlisted capability identifiers enforced by the Local MCP ACL. */
+  readonly allowlistedCapabilities: readonly string[];
+  /** Allowlisted tools exposed by the Local MCP server. */
+  readonly allowlistedTools: readonly McpStatusToolSummary[];
+  /** Bounded recent redacted Local MCP error summaries. */
+  readonly recentErrors: readonly McpStatusErrorSummary[];
+}
+
+/** Live status for a single attached `/mcp` client connection. */
+export interface McpClientConnectionStatus {
+  /** Stable attached server identifier (`^[a-z0-9][a-z0-9._-]{0,63}$`). */
+  readonly id: string;
+  /** Sanitized human-readable server display name. */
+  readonly displayName: string;
+  /** Transport mechanism (`"stdio"`, `"remote"`, or `"custom"`). */
+  readonly transport: McpConnectionTransport;
+  /** Remote transport protocol when `transport === "remote"`. */
+  readonly protocol?: McpRemoteProtocol;
+  /** Current connection status. */
+  readonly status: McpConnectionState;
+  /** Sanitized command basename or credential-free endpoint origin. */
+  readonly target: string;
+  /** Capability gated by the security lattice for this connection. */
+  readonly capability: string;
+  /** ISO-8601 UTC timestamp when the server attached. */
+  readonly attachedAt: string;
+  /** Allowlisted discovered tools without descriptions or JSON schemas. */
+  readonly allowlistedTools: readonly McpStatusToolSummary[];
+  /** Bounded recent redacted connection error summaries. */
+  readonly recentErrors: readonly McpStatusErrorSummary[];
+}
+
+/** Response returned by `kveria:mcp:status`. */
+export interface McpStatusResult {
+  /** ISO-8601 UTC timestamp when the snapshot was generated. */
+  readonly generatedAt: string;
+  /** Whether global MCP/plugin execution is enabled for the active profile. */
+  readonly globalEnabled: boolean;
+  /** Whether Air-Gapped intranet-only mode is active. */
+  readonly airGapped: boolean;
+  /** Local MCP server state and capability allowlist status. */
+  readonly localServer: McpLocalServerStatus;
+  /** Bounded `/mcp` client connection snapshots sorted deterministically by `id`. */
+  readonly connections: readonly McpClientConnectionStatus[];
+  /** Whether additional `/mcp` connections were omitted by the bound. */
+  readonly connectionsTruncated: boolean;
+  /** Bounded aggregated recent error summaries sorted newest-first. */
+  readonly recentErrors: readonly McpStatusErrorSummary[];
+  /** Whether additional recent errors were omitted by the bound. */
+  readonly recentErrorsTruncated: boolean;
+}
+
+/** Partial raw MCP telemetry snapshot accepted from a host status provider. */
+export interface McpStatusSnapshot {
+  /** Optional ISO-8601 timestamp override; invalid values fall back to host clock. */
+  readonly generatedAt?: string;
+  /** Optional global MCP/plugin execution flag override. */
+  readonly globalEnabled?: boolean;
+  /** Optional Air-Gapped mode flag override. */
+  readonly airGapped?: boolean;
+  /** Optional Local MCP server telemetry snapshot. */
+  readonly localServer?: Partial<McpLocalServerStatus>;
+  /** Optional `/mcp` client connection telemetry snapshots. */
+  readonly connections?: readonly McpClientConnectionStatus[];
+  /** Optional recent redacted error summaries. */
+  readonly recentErrors?: readonly McpStatusErrorSummary[];
+}
+
+/** Defaults applied while sanitizing a host MCP status snapshot. */
+export interface McpStatusDefaults {
+  /** Default global MCP/plugin execution flag. */
+  readonly globalEnabled: boolean;
+  /** Default Air-Gapped mode flag. */
+  readonly airGapped: boolean;
+  /** Default Local MCP server state used when the snapshot omits fields. */
+  readonly localServer: McpLocalServerStatus;
+}
+
+/** Options accepted by `sanitizeMcpStatusSnapshot`. */
+export interface SanitizeMcpStatusOptions {
+  /** Deterministic fallback values for missing or malformed snapshot fields. */
+  readonly defaults: McpStatusDefaults;
+  /** Optional attached server identifier filter applied to connections. */
+  readonly filterServerId?: string;
+  /** Optional ISO-8601 clock used when the snapshot omits `generatedAt`. */
+  readonly nowIso?: () => string;
+  /** Optional explicit secret literals scrubbed alongside K-10 patterns. */
+  readonly knownSecrets?: readonly string[];
 }
 
 /** High-level activation status returned by plugin lifecycle IPC channels. */
@@ -9943,5 +10114,1352 @@ export function validateVaultCreateWorkflowRequest(
     ...(content !== undefined ? { content } : {}),
     ...(overwrite !== undefined ? { overwrite } : {}),
     ...(autoRenameOnCollision !== undefined ? { autoRenameOnCollision } : {}),
+  };
+}
+
+const MCP_SERVER_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const MCP_CLIENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const MCP_CAPABILITY_RE = /^[A-Za-z][A-Za-z0-9:._-]{0,63}$/;
+const MCP_TOOL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const MCP_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
+const MCP_LOCAL_SERVER_STATES: ReadonlySet<string> = new Set([
+  "disabled",
+  "running",
+  "error",
+  "unavailable",
+]);
+const MCP_CONNECTION_TRANSPORTS: ReadonlySet<string> = new Set([
+  "stdio",
+  "remote",
+  "custom",
+]);
+const MCP_REMOTE_PROTOCOLS: ReadonlySet<string> = new Set([
+  "streamable-http",
+  "sse",
+]);
+const MCP_CONNECTION_STATES: ReadonlySet<string> = new Set([
+  "connected",
+  "disconnected",
+  "error",
+]);
+const MCP_ERROR_SOURCES: ReadonlySet<string> = new Set([
+  "local-mcp",
+  "mcp-client",
+]);
+
+function isPlainRecordValue(value: unknown): value is Record<string, unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (Object.getPrototypeOf(value) === Object.prototype ||
+      Object.getPrototypeOf(value) === null)
+  );
+}
+
+function sanitizeMcpText(
+  raw: unknown,
+  maxLength: number,
+  knownSecrets?: readonly string[],
+): string {
+  if (typeof raw !== "string") {
+    return "";
+  }
+  let text = redactSecretsAndPaths(raw, {
+    redactSecrets: true,
+    redactPaths: true,
+    ...(knownSecrets !== undefined && knownSecrets.length > 0
+      ? { knownSecrets }
+      : {}),
+  });
+  text = text.replace(
+    /\b([a-z][a-z0-9+.-]*:\/\/[^\s?#]+)[?#][^\s]*/gi,
+    "$1?[REDACTED]",
+  );
+  text = text.replace(/[\u0000-\u001f\u007f]+/g, " ");
+  text = text.replace(/\s+/g, " ").trim();
+  if (text.length > maxLength) {
+    return `${text.slice(0, Math.max(0, maxLength - 1))}…`;
+  }
+  return text;
+}
+
+function sanitizeMcpIsoTimestamp(raw: unknown, fallback: string): string {
+  if (typeof raw !== "string") {
+    return fallback;
+  }
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MCP_STATUS_LIMITS.maxTimestampLength ||
+    /[\u0000-\u001f\u007f]/.test(trimmed) ||
+    Number.isNaN(Date.parse(trimmed))
+  ) {
+    return fallback;
+  }
+  return trimmed;
+}
+
+function sanitizeMcpCapabilities(raw: unknown): readonly string[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const capabilities: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (capabilities.length >= MCP_STATUS_LIMITS.maxCapabilitiesPerServer) {
+      break;
+    }
+    if (typeof item !== "string") {
+      continue;
+    }
+    const trimmed = item.trim();
+    if (
+      trimmed.length === 0 ||
+      trimmed.length > MCP_STATUS_LIMITS.maxCapabilityLength ||
+      !MCP_CAPABILITY_RE.test(trimmed) ||
+      seen.has(trimmed)
+    ) {
+      continue;
+    }
+    seen.add(trimmed);
+    capabilities.push(trimmed);
+  }
+  return capabilities;
+}
+
+function sanitizeMcpTools(raw: unknown): readonly McpStatusToolSummary[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const tools: McpStatusToolSummary[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (tools.length >= MCP_STATUS_LIMITS.maxToolsPerServer) {
+      break;
+    }
+    let nameRaw: unknown;
+    let qualifiedRaw: unknown;
+    let capabilityRaw: unknown;
+    let readOnlyRaw: unknown;
+    let destructiveRaw: unknown;
+    if (typeof item === "string") {
+      nameRaw = item;
+    } else if (isPlainRecordValue(item)) {
+      nameRaw = item.name;
+      qualifiedRaw = item.qualifiedName;
+      capabilityRaw = item.capability;
+      readOnlyRaw = item.readOnly;
+      destructiveRaw = item.destructive;
+    } else {
+      continue;
+    }
+    if (typeof nameRaw !== "string") {
+      continue;
+    }
+    const name = nameRaw.trim();
+    if (
+      name.length === 0 ||
+      name.length > MCP_STATUS_LIMITS.maxToolNameLength ||
+      !MCP_TOOL_NAME_RE.test(name)
+    ) {
+      continue;
+    }
+    const qualifiedName =
+      typeof qualifiedRaw === "string" &&
+      qualifiedRaw.trim().length > 0 &&
+      qualifiedRaw.trim().length <=
+        MCP_STATUS_LIMITS.maxQualifiedToolNameLength &&
+      MCP_TOOL_NAME_RE.test(qualifiedRaw.trim())
+        ? qualifiedRaw.trim()
+        : undefined;
+    const capability =
+      typeof capabilityRaw === "string" &&
+      capabilityRaw.trim().length > 0 &&
+      MCP_CAPABILITY_RE.test(capabilityRaw.trim())
+        ? capabilityRaw.trim()
+        : undefined;
+    const key = qualifiedName ?? name;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    tools.push({
+      name,
+      ...(qualifiedName !== undefined ? { qualifiedName } : {}),
+      ...(capability !== undefined ? { capability } : {}),
+      ...(typeof readOnlyRaw === "boolean" ? { readOnly: readOnlyRaw } : {}),
+      ...(typeof destructiveRaw === "boolean"
+        ? { destructive: destructiveRaw }
+        : {}),
+    });
+  }
+  return tools;
+}
+
+function sanitizeMcpErrors(
+  raw: unknown,
+  defaultSource: McpStatusErrorSource,
+  defaultServerId: string | undefined,
+  knownSecrets?: readonly string[],
+): {
+  readonly errors: readonly McpStatusErrorSummary[];
+  readonly truncated: boolean;
+} {
+  if (!Array.isArray(raw)) {
+    return { errors: [], truncated: false };
+  }
+  const errors: McpStatusErrorSummary[] = [];
+  let truncated = raw.length > MCP_STATUS_LIMITS.maxRecentErrors;
+  for (const item of raw) {
+    if (errors.length >= MCP_STATUS_LIMITS.maxRecentErrors) {
+      truncated = true;
+      break;
+    }
+    if (!isPlainRecordValue(item)) {
+      continue;
+    }
+    const source =
+      typeof item.source === "string" && MCP_ERROR_SOURCES.has(item.source)
+        ? (item.source as McpStatusErrorSource)
+        : defaultSource;
+    const codeCandidate =
+      typeof item.code === "string"
+        ? item.code
+            .trim()
+            .toUpperCase()
+            .replace(/[^A-Z0-9_]/g, "_")
+            .slice(0, 64)
+        : "ERROR";
+    const code = MCP_ERROR_CODE_RE.test(codeCandidate)
+      ? codeCandidate
+      : "ERROR";
+    const summaryRaw = item.summary ?? item.message;
+    const sanitizedSummary = sanitizeMcpText(
+      summaryRaw,
+      MCP_STATUS_LIMITS.maxErrorSummaryLength,
+      knownSecrets,
+    );
+    const summary =
+      sanitizedSummary.length > 0 ? sanitizedSummary : "MCP error.";
+    let serverId: string | undefined;
+    if (
+      typeof item.serverId === "string" &&
+      MCP_SERVER_ID_RE.test(item.serverId.trim())
+    ) {
+      serverId = item.serverId.trim();
+    } else if (defaultServerId !== undefined) {
+      serverId = defaultServerId;
+    }
+    let occurredAt: string | undefined;
+    if (typeof item.occurredAt === "string") {
+      const trimmed = item.occurredAt.trim();
+      if (
+        trimmed.length > 0 &&
+        trimmed.length <= MCP_STATUS_LIMITS.maxTimestampLength &&
+        !/[\u0000-\u001f\u007f]/.test(trimmed) &&
+        !Number.isNaN(Date.parse(trimmed))
+      ) {
+        occurredAt = trimmed;
+      }
+    }
+    errors.push({
+      source,
+      code,
+      summary,
+      ...(serverId !== undefined ? { serverId } : {}),
+      ...(occurredAt !== undefined ? { occurredAt } : {}),
+    });
+  }
+  return { errors, truncated };
+}
+
+function sanitizeMcpTarget(
+  raw: unknown,
+  transport: McpConnectionTransport,
+  knownSecrets?: readonly string[],
+): string {
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  if (transport === "remote") {
+    try {
+      const parsed = new URL(trimmed);
+      if (
+        (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+        parsed.hostname.length > 0
+      ) {
+        const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+        if (host.length > 0) {
+          const port = parsed.port.length > 0 ? `:${parsed.port}` : "";
+          return `${parsed.protocol}//${host}${port}`;
+        }
+      }
+    } catch {
+      // Fall through to bounded K-10 redaction.
+    }
+    return "unavailable";
+  }
+  if (transport === "stdio") {
+    const base =
+      trimmed
+        .split(/[\\/]+/)
+        .filter((segment) => segment.length > 0)
+        .pop() ?? "";
+    return (
+      sanitizeMcpText(base, MCP_STATUS_LIMITS.maxTargetLength, knownSecrets) ||
+      "stdio"
+    );
+  }
+  return (
+    sanitizeMcpText(trimmed, MCP_STATUS_LIMITS.maxTargetLength, knownSecrets) ||
+    "custom"
+  );
+}
+
+function sanitizeMcpLocalServerSnapshot(
+  raw: unknown,
+  defaults: McpLocalServerStatus,
+  knownSecrets?: readonly string[],
+): McpLocalServerStatus {
+  const record = isPlainRecordValue(raw) ? raw : {};
+  const status =
+    typeof record.status === "string" &&
+    MCP_LOCAL_SERVER_STATES.has(record.status)
+      ? (record.status as McpLocalServerState)
+      : defaults.status;
+  const enabled =
+    typeof record.enabled === "boolean" ? record.enabled : status === "running";
+  const transport =
+    record.transport === "stdio" || record.transport === "none"
+      ? record.transport
+      : status === "running"
+        ? "stdio"
+        : defaults.transport;
+  let vaultId: string | undefined;
+  if (record.vaultId !== undefined) {
+    if (
+      typeof record.vaultId === "string" &&
+      VAULT_ID_RE.test(record.vaultId.trim())
+    ) {
+      vaultId = record.vaultId.trim();
+    } else {
+      vaultId = defaults.vaultId;
+    }
+  } else {
+    vaultId = defaults.vaultId;
+  }
+  let clientId: string | undefined;
+  if (record.clientId !== undefined) {
+    if (
+      typeof record.clientId === "string" &&
+      MCP_CLIENT_ID_RE.test(record.clientId.trim())
+    ) {
+      clientId = record.clientId.trim();
+    }
+  } else {
+    clientId = defaults.clientId;
+  }
+  const readOnly =
+    typeof record.readOnly === "boolean" ? record.readOnly : defaults.readOnly;
+  const allowlistedCapabilities =
+    record.allowlistedCapabilities !== undefined
+      ? sanitizeMcpCapabilities(record.allowlistedCapabilities)
+      : defaults.allowlistedCapabilities;
+  const allowlistedTools =
+    record.allowlistedTools !== undefined
+      ? sanitizeMcpTools(record.allowlistedTools)
+      : defaults.allowlistedTools;
+  const recentErrors =
+    record.recentErrors !== undefined
+      ? sanitizeMcpErrors(
+          record.recentErrors,
+          "local-mcp",
+          undefined,
+          knownSecrets,
+        ).errors
+      : defaults.recentErrors;
+  return {
+    status,
+    enabled,
+    transport,
+    ...(vaultId !== undefined ? { vaultId } : {}),
+    ...(clientId !== undefined ? { clientId } : {}),
+    readOnly,
+    allowlistedCapabilities,
+    allowlistedTools,
+    recentErrors,
+  };
+}
+
+function sanitizeMcpConnectionsSnapshot(
+  raw: unknown,
+  generatedAt: string,
+  filterServerId: string | undefined,
+  knownSecrets?: readonly string[],
+): {
+  readonly connections: readonly McpClientConnectionStatus[];
+  readonly truncated: boolean;
+} {
+  if (!Array.isArray(raw)) {
+    return { connections: [], truncated: false };
+  }
+  const MAX_RAW_CONNECTIONS = MCP_STATUS_LIMITS.maxConnections * 8;
+  let truncated = raw.length > MAX_RAW_CONNECTIONS;
+  const sanitized: McpClientConnectionStatus[] = [];
+  for (const item of raw.slice(0, MAX_RAW_CONNECTIONS)) {
+    if (!isPlainRecordValue(item)) {
+      continue;
+    }
+    const id = typeof item.id === "string" ? item.id.trim() : "";
+    if (id.length === 0 || !MCP_SERVER_ID_RE.test(id)) {
+      continue;
+    }
+    if (filterServerId !== undefined && id !== filterServerId) {
+      continue;
+    }
+    const displayNameRaw = sanitizeMcpText(
+      item.displayName,
+      MCP_STATUS_LIMITS.maxDisplayNameLength,
+      knownSecrets,
+    );
+    const displayName = displayNameRaw.length > 0 ? displayNameRaw : id;
+    const transport =
+      typeof item.transport === "string" &&
+      MCP_CONNECTION_TRANSPORTS.has(item.transport)
+        ? (item.transport as McpConnectionTransport)
+        : "custom";
+    const protocol =
+      transport === "remote" &&
+      typeof item.protocol === "string" &&
+      MCP_REMOTE_PROTOCOLS.has(item.protocol)
+        ? (item.protocol as McpRemoteProtocol)
+        : undefined;
+    const status =
+      typeof item.status === "string" && MCP_CONNECTION_STATES.has(item.status)
+        ? (item.status as McpConnectionState)
+        : "error";
+    const target = sanitizeMcpTarget(item.target, transport, knownSecrets);
+    const capability =
+      typeof item.capability === "string" &&
+      MCP_CAPABILITY_RE.test(item.capability.trim())
+        ? item.capability.trim()
+        : "mcp:client";
+    const attachedAt = sanitizeMcpIsoTimestamp(item.attachedAt, generatedAt);
+    const allowlistedTools = sanitizeMcpTools(
+      item.allowlistedTools ?? item.tools,
+    );
+    const recentErrors = sanitizeMcpErrors(
+      item.recentErrors,
+      "mcp-client",
+      id,
+      knownSecrets,
+    ).errors;
+    sanitized.push({
+      id,
+      displayName,
+      transport,
+      ...(protocol !== undefined ? { protocol } : {}),
+      status,
+      target,
+      capability,
+      attachedAt,
+      allowlistedTools,
+      recentErrors,
+    });
+  }
+  sanitized.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  if (sanitized.length > MCP_STATUS_LIMITS.maxConnections) {
+    truncated = true;
+  }
+  return {
+    connections: sanitized.slice(0, MCP_STATUS_LIMITS.maxConnections),
+    truncated,
+  };
+}
+
+function mergeMcpRecentErrors(
+  localServer: McpLocalServerStatus,
+  connections: readonly McpClientConnectionStatus[],
+  snapshotErrors: unknown,
+  knownSecrets?: readonly string[],
+  extraTruncated = false,
+): {
+  readonly errors: readonly McpStatusErrorSummary[];
+  readonly truncated: boolean;
+} {
+  const combined: McpStatusErrorSummary[] = [];
+  const seen = new Set<string>();
+  let truncated = extraTruncated;
+  const push = (error: McpStatusErrorSummary): void => {
+    const key = `${error.source}|${error.serverId ?? ""}|${error.code}|${error.occurredAt ?? ""}|${error.summary}`;
+    if (seen.has(key)) {
+      return;
+    }
+    seen.add(key);
+    combined.push(error);
+  };
+  const topLevel = sanitizeMcpErrors(
+    snapshotErrors,
+    "local-mcp",
+    undefined,
+    knownSecrets,
+  );
+  if (topLevel.truncated) {
+    truncated = true;
+  }
+  for (const error of topLevel.errors) {
+    push(error);
+  }
+  for (const error of localServer.recentErrors) {
+    push(error);
+  }
+  for (const connection of connections) {
+    for (const error of connection.recentErrors) {
+      push(error);
+    }
+  }
+  combined.sort((a, b) => {
+    const timeA = a.occurredAt !== undefined ? Date.parse(a.occurredAt) : 0;
+    const timeB = b.occurredAt !== undefined ? Date.parse(b.occurredAt) : 0;
+    if (timeA !== timeB) {
+      return timeB - timeA;
+    }
+    if (a.code !== b.code) {
+      return a.code < b.code ? -1 : 1;
+    }
+    if (a.source !== b.source) {
+      return a.source < b.source ? -1 : 1;
+    }
+    if ((a.serverId ?? "") !== (b.serverId ?? "")) {
+      return (a.serverId ?? "") < (b.serverId ?? "") ? -1 : 1;
+    }
+    return a.summary < b.summary ? -1 : a.summary > b.summary ? 1 : 0;
+  });
+  if (combined.length > MCP_STATUS_LIMITS.maxRecentErrors) {
+    truncated = true;
+  }
+  return {
+    errors: combined.slice(0, MCP_STATUS_LIMITS.maxRecentErrors),
+    truncated,
+  };
+}
+
+/**
+ * Validates payload for `kveria:mcp:status`. Accepts `undefined`, an empty
+ * plain object, or `{ serverId? }` and rejects unknown keys, prototype
+ * pollution, and malformed server identifiers.
+ *
+ * @param payload Raw IPC request payload.
+ * @returns Validated `McpStatusRequest`.
+ * @throws {IpcProtocolError} If payload is malformed or contains unexpected keys.
+ */
+export function validateMcpStatusRequest(payload: unknown): McpStatusRequest {
+  const channel = IPC_CHANNELS.mcpStatus;
+  if (payload === undefined) {
+    return {};
+  }
+  const record = assertPlainObject(payload, channel);
+  for (const key of Object.keys(record)) {
+    if (key !== "serverId") {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${channel} received unexpected parameter "${key}".`,
+        channel,
+      );
+    }
+  }
+  let serverId: string | undefined;
+  if (record.serverId !== undefined) {
+    if (typeof record.serverId !== "string") {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        "serverId must be a string.",
+        channel,
+      );
+    }
+    assertNoControlOrNul(record.serverId, "serverId", channel);
+    const trimmed = record.serverId.trim();
+    if (trimmed.length === 0 || !MCP_SERVER_ID_RE.test(trimmed)) {
+      throw new IpcProtocolError(
+        "INVALID_IDENTIFIER",
+        `Invalid serverId: "${record.serverId}".`,
+        channel,
+      );
+    }
+    serverId = trimmed;
+  }
+  return {
+    ...(serverId !== undefined ? { serverId } : {}),
+  };
+}
+
+/**
+ * Normalizes, bounds, and K-10 redacts an untrusted host MCP telemetry
+ * snapshot into a deterministic `McpStatusResult` safe for IPC transport.
+ * Source text, prompts, credentials, and host filesystem paths are never
+ * copied; error summaries and targets are scrubbed and bounded.
+ *
+ * @param payload Raw snapshot supplied by the main-process status provider.
+ * @param options Defaults, optional server filter, clock, and known secrets.
+ * @returns Validated, bounded, redacted `McpStatusResult`.
+ */
+export function sanitizeMcpStatusSnapshot(
+  payload: unknown,
+  options: SanitizeMcpStatusOptions,
+): McpStatusResult {
+  const record = isPlainRecordValue(payload) ? payload : {};
+  const fallbackTimestamp = (() => {
+    try {
+      const candidate = options.nowIso?.() ?? new Date().toISOString();
+      return sanitizeMcpIsoTimestamp(candidate, new Date().toISOString());
+    } catch {
+      return new Date().toISOString();
+    }
+  })();
+  const generatedAt = sanitizeMcpIsoTimestamp(
+    record.generatedAt,
+    fallbackTimestamp,
+  );
+  const globalEnabled =
+    typeof record.globalEnabled === "boolean"
+      ? record.globalEnabled
+      : options.defaults.globalEnabled;
+  const airGapped =
+    typeof record.airGapped === "boolean"
+      ? record.airGapped
+      : options.defaults.airGapped;
+  const localServer = sanitizeMcpLocalServerSnapshot(
+    record.localServer,
+    options.defaults.localServer,
+    options.knownSecrets,
+  );
+  const connectionSnapshot = sanitizeMcpConnectionsSnapshot(
+    record.connections,
+    generatedAt,
+    options.filterServerId,
+    options.knownSecrets,
+  );
+  const mergedErrors = mergeMcpRecentErrors(
+    localServer,
+    connectionSnapshot.connections,
+    record.recentErrors,
+    options.knownSecrets,
+    connectionSnapshot.truncated,
+  );
+  return {
+    generatedAt,
+    globalEnabled,
+    airGapped,
+    localServer,
+    connections: connectionSnapshot.connections,
+    connectionsTruncated: connectionSnapshot.truncated,
+    recentErrors: mergedErrors.errors,
+    recentErrorsTruncated: mergedErrors.truncated,
+  };
+}
+
+function assertMcpClosedKeys(
+  record: Record<string, unknown>,
+  allowedKeys: ReadonlySet<string>,
+  label: string,
+  channel: string,
+): void {
+  for (const key of Object.keys(record)) {
+    if (!allowedKeys.has(key)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${label} contains unsupported field "${key}".`,
+        channel,
+      );
+    }
+  }
+}
+
+function requireMcpStringField(
+  record: Record<string, unknown>,
+  field: string,
+  maxLength: number,
+  label: string,
+  channel: string,
+): string {
+  const value = record[field];
+  if (typeof value !== "string") {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${label}.${field} must be a string.`,
+      channel,
+    );
+  }
+  assertNoControlOrNul(value, `${label}.${field}`, channel);
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > maxLength) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${label}.${field} must be a non-empty string up to ${maxLength} characters.`,
+      channel,
+    );
+  }
+  return trimmed;
+}
+
+function requireMcpBooleanField(
+  record: Record<string, unknown>,
+  field: string,
+  label: string,
+  channel: string,
+): boolean {
+  const value = record[field];
+  if (typeof value !== "boolean") {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${label}.${field} must be a boolean.`,
+      channel,
+    );
+  }
+  return value;
+}
+
+function assertMcpRedactedText(
+  value: string,
+  field: string,
+  channel: string,
+): void {
+  const redacted = redactSecretsAndPaths(value, {
+    redactSecrets: true,
+    redactPaths: true,
+  });
+  if (redacted !== value) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${field} must be K-10 redacted without secrets or host filesystem paths.`,
+      channel,
+    );
+  }
+}
+
+function validateMcpTimestampField(
+  record: Record<string, unknown>,
+  field: string,
+  label: string,
+  channel: string,
+): string {
+  const value = requireMcpStringField(
+    record,
+    field,
+    MCP_STATUS_LIMITS.maxTimestampLength,
+    label,
+    channel,
+  );
+  if (Number.isNaN(Date.parse(value))) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${label}.${field} must be a valid ISO-8601 timestamp.`,
+      channel,
+    );
+  }
+  return value;
+}
+
+function validateMcpToolsField(
+  record: Record<string, unknown>,
+  field: string,
+  label: string,
+  channel: string,
+): readonly McpStatusToolSummary[] {
+  const raw = record[field];
+  if (!Array.isArray(raw)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${label}.${field} must be an array.`,
+      channel,
+    );
+  }
+  if (raw.length > MCP_STATUS_LIMITS.maxToolsPerServer) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${label}.${field} must not exceed ${MCP_STATUS_LIMITS.maxToolsPerServer} entries.`,
+      channel,
+    );
+  }
+  const allowedKeys = new Set([
+    "name",
+    "qualifiedName",
+    "capability",
+    "readOnly",
+    "destructive",
+  ]);
+  const tools: McpStatusToolSummary[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = assertPlainObject(raw[i], channel);
+    const itemLabel = `${label}.${field}[${i}]`;
+    assertMcpClosedKeys(item, allowedKeys, itemLabel, channel);
+    const name = requireMcpStringField(
+      item,
+      "name",
+      MCP_STATUS_LIMITS.maxToolNameLength,
+      itemLabel,
+      channel,
+    );
+    if (!MCP_TOOL_NAME_RE.test(name)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${itemLabel}.name must be a valid MCP tool identifier.`,
+        channel,
+      );
+    }
+    let qualifiedName: string | undefined;
+    if (item.qualifiedName !== undefined) {
+      qualifiedName = requireMcpStringField(
+        item,
+        "qualifiedName",
+        MCP_STATUS_LIMITS.maxQualifiedToolNameLength,
+        itemLabel,
+        channel,
+      );
+      if (!MCP_TOOL_NAME_RE.test(qualifiedName)) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          `${itemLabel}.qualifiedName must be a valid qualified MCP tool identifier.`,
+          channel,
+        );
+      }
+    }
+    let capability: string | undefined;
+    if (item.capability !== undefined) {
+      capability = requireMcpStringField(
+        item,
+        "capability",
+        MCP_STATUS_LIMITS.maxCapabilityLength,
+        itemLabel,
+        channel,
+      );
+      if (!MCP_CAPABILITY_RE.test(capability)) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          `${itemLabel}.capability must be a valid capability identifier.`,
+          channel,
+        );
+      }
+    }
+    const readOnly =
+      item.readOnly !== undefined
+        ? requireMcpBooleanField(item, "readOnly", itemLabel, channel)
+        : undefined;
+    const destructive =
+      item.destructive !== undefined
+        ? requireMcpBooleanField(item, "destructive", itemLabel, channel)
+        : undefined;
+    tools.push({
+      name,
+      ...(qualifiedName !== undefined ? { qualifiedName } : {}),
+      ...(capability !== undefined ? { capability } : {}),
+      ...(readOnly !== undefined ? { readOnly } : {}),
+      ...(destructive !== undefined ? { destructive } : {}),
+    });
+  }
+  return tools;
+}
+
+function validateMcpErrorsField(
+  record: Record<string, unknown>,
+  field: string,
+  label: string,
+  channel: string,
+): readonly McpStatusErrorSummary[] {
+  const raw = record[field];
+  if (!Array.isArray(raw)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${label}.${field} must be an array.`,
+      channel,
+    );
+  }
+  if (raw.length > MCP_STATUS_LIMITS.maxRecentErrors) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${label}.${field} must not exceed ${MCP_STATUS_LIMITS.maxRecentErrors} entries.`,
+      channel,
+    );
+  }
+  const allowedKeys = new Set([
+    "source",
+    "code",
+    "summary",
+    "serverId",
+    "occurredAt",
+  ]);
+  const errors: McpStatusErrorSummary[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = assertPlainObject(raw[i], channel);
+    const itemLabel = `${label}.${field}[${i}]`;
+    assertMcpClosedKeys(item, allowedKeys, itemLabel, channel);
+    const source = requireMcpStringField(
+      item,
+      "source",
+      32,
+      itemLabel,
+      channel,
+    );
+    if (!MCP_ERROR_SOURCES.has(source)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${itemLabel}.source must be "local-mcp" or "mcp-client".`,
+        channel,
+      );
+    }
+    const code = requireMcpStringField(item, "code", 64, itemLabel, channel);
+    if (!MCP_ERROR_CODE_RE.test(code)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${itemLabel}.code must be an uppercase error code token.`,
+        channel,
+      );
+    }
+    const summary = requireMcpStringField(
+      item,
+      "summary",
+      MCP_STATUS_LIMITS.maxErrorSummaryLength,
+      itemLabel,
+      channel,
+    );
+    assertMcpRedactedText(summary, `${itemLabel}.summary`, channel);
+    let serverId: string | undefined;
+    if (item.serverId !== undefined) {
+      serverId = requireMcpStringField(
+        item,
+        "serverId",
+        MCP_STATUS_LIMITS.maxServerIdLength,
+        itemLabel,
+        channel,
+      );
+      if (!MCP_SERVER_ID_RE.test(serverId)) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          `${itemLabel}.serverId must be a valid MCP server identifier.`,
+          channel,
+        );
+      }
+    }
+    const occurredAt =
+      item.occurredAt !== undefined
+        ? validateMcpTimestampField(item, "occurredAt", itemLabel, channel)
+        : undefined;
+    errors.push({
+      source: source as McpStatusErrorSource,
+      code,
+      summary,
+      ...(serverId !== undefined ? { serverId } : {}),
+      ...(occurredAt !== undefined ? { occurredAt } : {}),
+    });
+  }
+  return errors;
+}
+
+function validateMcpCapabilitiesField(
+  record: Record<string, unknown>,
+  field: string,
+  label: string,
+  channel: string,
+): readonly string[] {
+  const raw = record[field];
+  if (!Array.isArray(raw)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${label}.${field} must be an array.`,
+      channel,
+    );
+  }
+  if (raw.length > MCP_STATUS_LIMITS.maxCapabilitiesPerServer) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${label}.${field} must not exceed ${MCP_STATUS_LIMITS.maxCapabilitiesPerServer} entries.`,
+      channel,
+    );
+  }
+  const capabilities: string[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i];
+    if (typeof item !== "string") {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${label}.${field}[${i}] must be a string.`,
+        channel,
+      );
+    }
+    assertNoControlOrNul(item, `${label}.${field}[${i}]`, channel);
+    const trimmed = item.trim();
+    if (trimmed.length === 0 || !MCP_CAPABILITY_RE.test(trimmed)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${label}.${field}[${i}] must be a valid capability identifier.`,
+        channel,
+      );
+    }
+    capabilities.push(trimmed);
+  }
+  return capabilities;
+}
+
+/**
+ * Strictly validates a `kveria:mcp:status` response before it crosses the IPC
+ * boundary, enforcing closed keys, bounds, safe identifiers, and K-10 redaction
+ * of error summaries and targets.
+ *
+ * @param payload Raw response payload.
+ * @returns Validated `McpStatusResult`.
+ * @throws {IpcProtocolError} If any field, bound, or redaction invariant fails.
+ */
+export function validateMcpStatusResult(payload: unknown): McpStatusResult {
+  const channel = IPC_CHANNELS.mcpStatus;
+  const record = assertPlainObject(payload, channel);
+  assertMcpClosedKeys(
+    record,
+    new Set([
+      "generatedAt",
+      "globalEnabled",
+      "airGapped",
+      "localServer",
+      "connections",
+      "connectionsTruncated",
+      "recentErrors",
+      "recentErrorsTruncated",
+    ]),
+    "mcpStatus",
+    channel,
+  );
+  const generatedAt = validateMcpTimestampField(
+    record,
+    "generatedAt",
+    "mcpStatus",
+    channel,
+  );
+  const globalEnabled = requireMcpBooleanField(
+    record,
+    "globalEnabled",
+    "mcpStatus",
+    channel,
+  );
+  const airGapped = requireMcpBooleanField(
+    record,
+    "airGapped",
+    "mcpStatus",
+    channel,
+  );
+
+  const localRecord = assertPlainObject(record.localServer, channel);
+  const localLabel = "mcpStatus.localServer";
+  assertMcpClosedKeys(
+    localRecord,
+    new Set([
+      "status",
+      "enabled",
+      "transport",
+      "vaultId",
+      "clientId",
+      "readOnly",
+      "allowlistedCapabilities",
+      "allowlistedTools",
+      "recentErrors",
+    ]),
+    localLabel,
+    channel,
+  );
+  const localStatus = requireMcpStringField(
+    localRecord,
+    "status",
+    32,
+    localLabel,
+    channel,
+  );
+  if (!MCP_LOCAL_SERVER_STATES.has(localStatus)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${localLabel}.status is invalid.`,
+      channel,
+    );
+  }
+  const localEnabled = requireMcpBooleanField(
+    localRecord,
+    "enabled",
+    localLabel,
+    channel,
+  );
+  const localTransport = requireMcpStringField(
+    localRecord,
+    "transport",
+    16,
+    localLabel,
+    channel,
+  );
+  if (localTransport !== "stdio" && localTransport !== "none") {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `${localLabel}.transport must be "stdio" or "none".`,
+      channel,
+    );
+  }
+  let localVaultId: string | undefined;
+  if (localRecord.vaultId !== undefined) {
+    localVaultId = requireMcpStringField(
+      localRecord,
+      "vaultId",
+      MCP_STATUS_LIMITS.maxServerIdLength,
+      localLabel,
+      channel,
+    );
+    if (!VAULT_ID_RE.test(localVaultId)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${localLabel}.vaultId must be a valid Vault identifier.`,
+        channel,
+      );
+    }
+  }
+  let localClientId: string | undefined;
+  if (localRecord.clientId !== undefined) {
+    localClientId = requireMcpStringField(
+      localRecord,
+      "clientId",
+      MCP_STATUS_LIMITS.maxCapabilityLength * 2,
+      localLabel,
+      channel,
+    );
+    if (!MCP_CLIENT_ID_RE.test(localClientId)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${localLabel}.clientId must be a valid client identifier.`,
+        channel,
+      );
+    }
+  }
+  const localReadOnly = requireMcpBooleanField(
+    localRecord,
+    "readOnly",
+    localLabel,
+    channel,
+  );
+  const localCapabilities = validateMcpCapabilitiesField(
+    localRecord,
+    "allowlistedCapabilities",
+    localLabel,
+    channel,
+  );
+  const localTools = validateMcpToolsField(
+    localRecord,
+    "allowlistedTools",
+    localLabel,
+    channel,
+  );
+  const localErrors = validateMcpErrorsField(
+    localRecord,
+    "recentErrors",
+    localLabel,
+    channel,
+  );
+  const localServer: McpLocalServerStatus = {
+    status: localStatus as McpLocalServerState,
+    enabled: localEnabled,
+    transport: localTransport,
+    ...(localVaultId !== undefined ? { vaultId: localVaultId } : {}),
+    ...(localClientId !== undefined ? { clientId: localClientId } : {}),
+    readOnly: localReadOnly,
+    allowlistedCapabilities: localCapabilities,
+    allowlistedTools: localTools,
+    recentErrors: localErrors,
+  };
+
+  const rawConnections = record.connections;
+  if (!Array.isArray(rawConnections)) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      "mcpStatus.connections must be an array.",
+      channel,
+    );
+  }
+  if (rawConnections.length > MCP_STATUS_LIMITS.maxConnections) {
+    throw new IpcProtocolError(
+      "INVALID_PAYLOAD",
+      `mcpStatus.connections must not exceed ${MCP_STATUS_LIMITS.maxConnections} entries.`,
+      channel,
+    );
+  }
+  const connections: McpClientConnectionStatus[] = [];
+  for (let i = 0; i < rawConnections.length; i += 1) {
+    const connRecord = assertPlainObject(rawConnections[i], channel);
+    const label = `mcpStatus.connections[${i}]`;
+    assertMcpClosedKeys(
+      connRecord,
+      new Set([
+        "id",
+        "displayName",
+        "transport",
+        "protocol",
+        "status",
+        "target",
+        "capability",
+        "attachedAt",
+        "allowlistedTools",
+        "recentErrors",
+      ]),
+      label,
+      channel,
+    );
+    const id = requireMcpStringField(
+      connRecord,
+      "id",
+      MCP_STATUS_LIMITS.maxServerIdLength,
+      label,
+      channel,
+    );
+    if (!MCP_SERVER_ID_RE.test(id)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${label}.id must be a valid MCP server identifier.`,
+        channel,
+      );
+    }
+    const displayName = requireMcpStringField(
+      connRecord,
+      "displayName",
+      MCP_STATUS_LIMITS.maxDisplayNameLength,
+      label,
+      channel,
+    );
+    const transport = requireMcpStringField(
+      connRecord,
+      "transport",
+      16,
+      label,
+      channel,
+    );
+    if (!MCP_CONNECTION_TRANSPORTS.has(transport)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${label}.transport is invalid.`,
+        channel,
+      );
+    }
+    let protocol: McpRemoteProtocol | undefined;
+    if (connRecord.protocol !== undefined) {
+      const rawProtocol = requireMcpStringField(
+        connRecord,
+        "protocol",
+        32,
+        label,
+        channel,
+      );
+      if (transport !== "remote" || !MCP_REMOTE_PROTOCOLS.has(rawProtocol)) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          `${label}.protocol is only valid for remote streamable-http or sse transports.`,
+          channel,
+        );
+      }
+      protocol = rawProtocol as McpRemoteProtocol;
+    }
+    const status = requireMcpStringField(
+      connRecord,
+      "status",
+      32,
+      label,
+      channel,
+    );
+    if (!MCP_CONNECTION_STATES.has(status)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${label}.status is invalid.`,
+        channel,
+      );
+    }
+    const target = requireMcpStringField(
+      connRecord,
+      "target",
+      MCP_STATUS_LIMITS.maxTargetLength,
+      label,
+      channel,
+    );
+    assertMcpRedactedText(target, `${label}.target`, channel);
+    if (
+      transport === "remote" &&
+      target !== "unavailable" &&
+      !/^https?:\/\/[^\s/?#@]+$/i.test(target)
+    ) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${label}.target must be a credential-free HTTP(S) origin.`,
+        channel,
+      );
+    }
+    const capability = requireMcpStringField(
+      connRecord,
+      "capability",
+      MCP_STATUS_LIMITS.maxCapabilityLength,
+      label,
+      channel,
+    );
+    if (!MCP_CAPABILITY_RE.test(capability)) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${label}.capability must be a valid capability identifier.`,
+        channel,
+      );
+    }
+    const attachedAt = validateMcpTimestampField(
+      connRecord,
+      "attachedAt",
+      label,
+      channel,
+    );
+    const allowlistedTools = validateMcpToolsField(
+      connRecord,
+      "allowlistedTools",
+      label,
+      channel,
+    );
+    const recentErrors = validateMcpErrorsField(
+      connRecord,
+      "recentErrors",
+      label,
+      channel,
+    );
+    connections.push({
+      id,
+      displayName,
+      transport: transport as McpConnectionTransport,
+      ...(protocol !== undefined ? { protocol } : {}),
+      status: status as McpConnectionState,
+      target,
+      capability,
+      attachedAt,
+      allowlistedTools,
+      recentErrors,
+    });
+  }
+  const connectionsTruncated = requireMcpBooleanField(
+    record,
+    "connectionsTruncated",
+    "mcpStatus",
+    channel,
+  );
+  const recentErrors = validateMcpErrorsField(
+    record,
+    "recentErrors",
+    "mcpStatus",
+    channel,
+  );
+  const recentErrorsTruncated = requireMcpBooleanField(
+    record,
+    "recentErrorsTruncated",
+    "mcpStatus",
+    channel,
+  );
+  return {
+    generatedAt,
+    globalEnabled,
+    airGapped,
+    localServer,
+    connections,
+    connectionsTruncated,
+    recentErrors,
+    recentErrorsTruncated,
   };
 }
