@@ -445,7 +445,7 @@ export function VaultGrepDialog({
                 id={inputId}
                 type="search"
                 role="combobox"
-                aria-expanded={matches.length > 0}
+                aria-expanded={true}
                 aria-controls={`${inputId}-listbox`}
                 aria-activedescendant={
                   matches[clampedIndex] !== undefined

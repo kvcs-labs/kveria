@@ -1604,7 +1604,7 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     await page.keyboard.press("Control+Shift+P");
     const palette = page.getByTestId("kveria-command-palette");
     await expect(palette).toBeVisible();
-    await palette.getByRole("searchbox").fill("Agent 终端监控");
+    await palette.getByRole("combobox").fill("Agent 终端监控");
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("kveria-agents-panel")).toContainText(
       "external-acp",
@@ -1828,7 +1828,7 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     await page.keyboard.press("Control+Shift+P");
     const palette = page.getByTestId("kveria-command-palette");
     await expect(palette).toBeVisible();
-    await palette.getByRole("searchbox").fill("QCCE Evidence");
+    await palette.getByRole("combobox").fill("QCCE Evidence");
     await page.keyboard.press("Enter");
     await expect(palette).not.toBeVisible();
     await expect(
@@ -3300,7 +3300,7 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     await page.keyboard.press("Control+Shift+P");
     const palette = page.getByTestId("kveria-command-palette");
     await expect(palette).toBeVisible();
-    await palette.getByRole("searchbox").fill("Agent Multiplexer");
+    await palette.getByRole("combobox").fill("Agent Multiplexer");
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("kveria-agents-panel")).toHaveCount(1);
 
@@ -5137,7 +5137,7 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     await page.keyboard.press("Control+Shift+P");
     const palette = page.getByTestId("kveria-command-palette");
     await expect(palette).toBeVisible();
-    await palette.getByRole("searchbox").fill("Switch to Agent Multiplexer");
+    await palette.getByRole("combobox").fill("Switch to Agent Multiplexer");
     await page.keyboard.press("Enter");
     const providerSelect = page.getByTestId("kveria-agent-provider-select");
     await expect(providerSelect).toBeVisible();
@@ -5302,7 +5302,7 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     await expect(dialog).not.toBeVisible();
     await page.keyboard.press("Control+Shift+P");
     const palette = page.getByTestId("kveria-command-palette");
-    await palette.getByRole("searchbox").fill("Switch to Agent Multiplexer");
+    await palette.getByRole("combobox").fill("Switch to Agent Multiplexer");
     await page.keyboard.press("Enter");
     const agentProviderSelect = page.getByTestId(
       "kveria-agent-provider-select",
@@ -5511,7 +5511,7 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     await page.keyboard.press("Control+Shift+P");
     const palette = page.getByTestId("kveria-command-palette");
     await expect(palette).toBeVisible();
-    await palette.getByRole("searchbox").fill("Switch to Agent Multiplexer");
+    await palette.getByRole("combobox").fill("Switch to Agent Multiplexer");
     await page.keyboard.press("Enter");
     const providerSelect = page.getByTestId("kveria-agent-provider-select");
     await expect(providerSelect).toBeVisible();
@@ -5665,7 +5665,7 @@ test.describe("Kveria Desktop Workbench Release-Gate E2E", () => {
     await page.keyboard.press("Control+Shift+P");
     const palette = page.getByTestId("kveria-command-palette");
     await expect(palette).toBeVisible();
-    await palette.getByRole("searchbox").fill("Switch to Agent Multiplexer");
+    await palette.getByRole("combobox").fill("Switch to Agent Multiplexer");
     await page.keyboard.press("Enter");
     const providerSelect = page.getByTestId("kveria-agent-provider-select");
     await expect(providerSelect).toBeVisible();

@@ -557,7 +557,7 @@ test.describe("Saved Vault Graph views as .kvcanvas E2E", () => {
     await page.getByTestId("kveria-ribbon-palette").click();
     const palette = page.getByTestId("kveria-command-palette");
     await expect(palette).toBeVisible();
-    await palette.getByRole("searchbox").fill("Save Graph View as Canvas");
+    await palette.getByRole("combobox").fill("Save Graph View as Canvas");
     await expect(palette).toContainText("Save Graph View as Canvas");
     await page.keyboard.press("Enter");
     await expect(palette).not.toBeVisible();

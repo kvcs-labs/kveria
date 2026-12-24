@@ -1480,7 +1480,7 @@ nodes:
     await page.getByTestId("kveria-ribbon-palette").click();
     const palette = page.getByTestId("kveria-command-palette");
     await expect(palette).toBeVisible();
-    await palette.getByRole("searchbox").fill("Switch to Agent Multiplexer");
+    await palette.getByRole("combobox").fill("Switch to Agent Multiplexer");
     await expect(palette).toContainText("Switch to Agent Multiplexer");
     await page.keyboard.press("Enter");
     await expect(palette).not.toBeVisible();

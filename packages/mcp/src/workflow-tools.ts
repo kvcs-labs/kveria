@@ -296,6 +296,7 @@ function assertNoSymlinkPrefixAndConfine(
   canonicalRoot: string,
   segments: readonly string[],
   requireExistingLeaf: boolean,
+  leafMustBeFile = true,
 ): boolean {
   let current = canonicalRoot;
   for (let i = 0; i < segments.length; i += 1) {
@@ -318,14 +319,14 @@ function assertNoSymlinkPrefixAndConfine(
       error.code = "CAPABILITY_DENIED";
       throw error;
     }
-    if (isLeaf && !stat.isFile()) {
+    if (isLeaf && leafMustBeFile && !stat.isFile()) {
       const error = new Error(
         "Vault note target must be a regular file.",
       ) as Error & { code: string };
       error.code = "INVALID_INPUT";
       throw error;
     }
-    if (!isLeaf && !stat.isDirectory()) {
+    if ((!isLeaf || !leafMustBeFile) && !stat.isDirectory()) {
       const error = new Error(
         "Vault note parent path must be a directory.",
       ) as Error & { code: string };
@@ -603,6 +604,7 @@ function buildMcpWorkflowHost(
       assertNoSymlinkPrefixAndConfine(
         preferred.canonicalRoot,
         segments.slice(0, -1),
+        false,
         false,
       );
       const contentNew = request.content ?? "";

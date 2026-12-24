@@ -718,10 +718,12 @@ const WEEKDAY_MAP: Readonly<Record<string, number>> = {
   Sat: 6,
 };
 
+const MAX_TIMEZONE_FORMATTER_CACHE_SIZE = 256;
 const TIMEZONE_FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat>();
 
 function getTimeZoneFormatter(timezone: string): Intl.DateTimeFormat {
-  let formatter = TIMEZONE_FORMATTER_CACHE.get(timezone);
+  const key = timezone.toLowerCase();
+  let formatter = TIMEZONE_FORMATTER_CACHE.get(key);
   if (formatter === undefined) {
     formatter = new Intl.DateTimeFormat("en-US", {
       timeZone: timezone,
@@ -734,7 +736,13 @@ function getTimeZoneFormatter(timezone: string): Intl.DateTimeFormat {
       second: "2-digit",
       weekday: "short",
     });
-    TIMEZONE_FORMATTER_CACHE.set(timezone, formatter);
+    if (TIMEZONE_FORMATTER_CACHE.size >= MAX_TIMEZONE_FORMATTER_CACHE_SIZE) {
+      const oldestKey = TIMEZONE_FORMATTER_CACHE.keys().next().value;
+      if (oldestKey !== undefined) {
+        TIMEZONE_FORMATTER_CACHE.delete(oldestKey);
+      }
+    }
+    TIMEZONE_FORMATTER_CACHE.set(key, formatter);
   }
   return formatter;
 }

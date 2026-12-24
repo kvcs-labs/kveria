@@ -325,7 +325,7 @@ export function CommandPaletteDialog({
             id={inputId}
             type="search"
             role="combobox"
-            aria-expanded={filteredItems.length > 0}
+            aria-expanded={true}
             aria-controls={`${inputId}-listbox`}
             aria-activedescendant={
               filteredItems[clampedIndex] !== undefined

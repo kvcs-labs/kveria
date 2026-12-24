@@ -703,7 +703,10 @@ function assertZipActualUncompressedSize(
     }
   }
   if (eocdOffset < 0) {
-    return;
+    throw new EbookParseError(
+      "CORRUPT_FILE",
+      "EPUB archive is missing a valid ZIP end-of-central-directory record.",
+    );
   }
   const entryCount = view.getUint16(eocdOffset + 10, true);
   if (entryCount > maxZipEntries) {
@@ -717,8 +720,12 @@ function assertZipActualUncompressedSize(
   let totalActualBytes = 0;
   for (let i = 0; i < entryCount; i += 1) {
     if (cursor + 46 > totalLen || view.getUint32(cursor, true) !== 0x02014b50) {
-      break;
+      throw new EbookParseError(
+        "CORRUPT_FILE",
+        "EPUB archive contains a truncated or invalid ZIP central directory.",
+      );
     }
+    const flags = view.getUint16(cursor + 8, true);
     const method = view.getUint16(cursor + 10, true);
     const compressedSize = view.getUint32(cursor + 20, true);
     const nameLen = view.getUint16(cursor + 28, true);
@@ -730,7 +737,21 @@ function assertZipActualUncompressedSize(
       localHeaderOffset + 30 > totalLen ||
       view.getUint32(localHeaderOffset, true) !== 0x04034b50
     ) {
-      continue;
+      throw new EbookParseError(
+        "CORRUPT_FILE",
+        "EPUB archive contains an invalid ZIP local file header offset.",
+      );
+    }
+    const localMethod = view.getUint16(localHeaderOffset + 8, true);
+    const localCompressedSize = view.getUint32(localHeaderOffset + 18, true);
+    if (
+      localMethod !== method ||
+      ((flags & 0x08) === 0 && localCompressedSize !== compressedSize)
+    ) {
+      throw new EbookParseError(
+        "CORRUPT_FILE",
+        "EPUB ZIP local and central headers disagree on entry metadata.",
+      );
     }
     const localNameLen = view.getUint16(localHeaderOffset + 26, true);
     const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
@@ -755,7 +776,7 @@ function assertZipActualUncompressedSize(
       let inflated: Buffer;
       try {
         inflated = inflateRawSync(bytes.subarray(dataStart, dataEnd), {
-          maxOutputLength: remaining,
+          maxOutputLength: Math.max(1, remaining),
         });
       } catch (err: unknown) {
         const code =
@@ -771,6 +792,12 @@ function assertZipActualUncompressedSize(
         throw new EbookParseError(
           "CORRUPT_FILE",
           "EPUB archive contains invalid compressed entry data.",
+        );
+      }
+      if (inflated.byteLength > remaining) {
+        throw new EbookParseError(
+          "LIMIT_EXCEEDED",
+          "EPUB archive exceeds the maximum uncompressed byte size.",
         );
       }
       totalActualBytes += inflated.byteLength;

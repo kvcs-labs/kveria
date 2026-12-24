@@ -343,7 +343,12 @@ function drawEdge(
     );
   }
   if (progress >= 1) {
-    const angle = Math.atan2(ey - tailY, ex - tailX);
+    const dx = ex - tailX;
+    const dy = ey - tailY;
+    const angle =
+      Math.hypot(dx, dy) > 1e-6
+        ? Math.atan2(dy, dx)
+        : Math.atan2(ey - sy, ex - sx);
     const size = Math.max(2, 9 * scale);
     const leftX = ex - Math.cos(angle - Math.PI / 6) * size;
     const leftY = ey - Math.sin(angle - Math.PI / 6) * size;
