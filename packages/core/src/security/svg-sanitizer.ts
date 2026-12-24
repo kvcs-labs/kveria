@@ -688,7 +688,7 @@ export function sanitizeSvgContent(svgText: string): string {
 
     const attrsSuffix = safeAttrs.length > 0 ? ` ${safeAttrs.join(" ")}` : "";
     if (localLowerTag === "style" && !selfClosing) {
-      const closeInfo = findStyleClosingTag(svgText, gt + 1);
+      const closeInfo = findStyleClosingTag(svgText, gt + 1, bounds);
       if (closeInfo === null) {
         break;
       }

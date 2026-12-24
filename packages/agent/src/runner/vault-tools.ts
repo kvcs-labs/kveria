@@ -503,7 +503,15 @@ function createCodedError(code: string, message: string): Error {
 function isPrivateOrRestrictedIp(rawIp: string): boolean {
   const normalized = rawIp.trim().toLowerCase();
   if (normalized.startsWith("::ffff:")) {
-    return isPrivateOrRestrictedIp(normalized.slice(7));
+    const mapped = normalized.slice(7);
+    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(mapped);
+    if (hexMatch !== null) {
+      const high = Number.parseInt(hexMatch[1]!, 16);
+      const low = Number.parseInt(hexMatch[2]!, 16);
+      const ipv4 = `${(high >> 8) & 0xff}.${high & 0xff}.${(low >> 8) & 0xff}.${low & 0xff}`;
+      return isPrivateOrRestrictedIp(ipv4);
+    }
+    return isPrivateOrRestrictedIp(mapped);
   }
   if (isIP(normalized) === 4) {
     const octets = normalized.split(".").map(Number);
@@ -599,7 +607,10 @@ async function assertSafeExternalUrl(
     try {
       records = await lookup(hostname, { all: true });
     } catch {
-      records = [];
+      throw createCodedError(
+        "SSRF_BLOCKED",
+        `External fetch failed closed because DNS resolution failed for "${hostname}".`,
+      );
     }
     for (const rec of records) {
       if (isPrivateOrRestrictedIp(rec.address)) {
@@ -1173,6 +1184,12 @@ export function buildVaultTools(
         typeof args.method === "string" && args.method.trim().length > 0
           ? args.method.trim().toUpperCase()
           : "GET";
+      if (method !== "GET" && method !== "HEAD") {
+        throw createCodedError(
+          "INVALID_ARGUMENT",
+          `Unsupported external_fetch method "${method}"; only GET and HEAD are allowed.`,
+        );
+      }
       const useDirectFetch =
         params.externalFetchExecutor === undefined &&
         params.fetchFn !== undefined;
@@ -1186,7 +1203,7 @@ export function buildVaultTools(
       if (params.fetchFn !== undefined) {
         const resp = await (
           params.fetchFn as (u: string, init?: RequestInit) => Promise<Response>
-        )(parsedUrl.toString(), { method, signal });
+        )(parsedUrl.toString(), { method, redirect: "manual", signal });
         const body = await resp.text();
         return {
           ok: resp.ok,

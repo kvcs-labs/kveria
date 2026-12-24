@@ -434,6 +434,15 @@ export function AgentTerminalDrawer({
     }
   }, [currentSessionId, currentOutputBuffer]);
 
+  useEffect(() => {
+    const activeIds = new Set(sessions.map((session) => session.sessionId));
+    for (const id of writtenLengthRef.current.keys()) {
+      if (!activeIds.has(id)) {
+        writtenLengthRef.current.delete(id);
+      }
+    }
+  }, [sessions]);
+
   const handleClearActiveSession = (): void => {
     if (activeSession === null) {
       return;

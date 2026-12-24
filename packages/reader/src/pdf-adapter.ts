@@ -165,6 +165,7 @@ export function createPdfJsRenderAdapter(
         HTMLCanvasElement,
         { cancel?: () => void }
       >();
+      const renderSeqByCanvas = new WeakMap<HTMLCanvasElement, number>();
 
       return {
         pageCount: pdfDoc.numPages,
@@ -186,14 +187,26 @@ export function createPdfJsRenderAdapter(
             throw new RangeError(`PDF render scale must be > 0, got ${scale}.`);
           }
 
+          const nextToken = (renderSeqByCanvas.get(canvas) ?? 0) + 1;
+          renderSeqByCanvas.set(canvas, nextToken);
+          activeRenders.get(canvas)?.cancel?.();
+
           const page = await pdfDoc.getPage(pageNumber);
+          if (renderSeqByCanvas.get(canvas) !== nextToken) {
+            page.cleanup?.();
+            return {
+              pageNumber,
+              width: canvas.width,
+              height: canvas.height,
+              scale,
+            };
+          }
           const viewport = page.getViewport({ scale });
           const width = Math.max(1, Math.ceil(viewport.width));
           const height = Math.max(1, Math.ceil(viewport.height));
           canvas.width = width;
           canvas.height = height;
 
-          activeRenders.get(canvas)?.cancel?.();
           const renderTask = page.render({ canvas, viewport });
           const activeEntry = { cancel: () => renderTask.cancel?.() };
           activeRenders.set(canvas, activeEntry);

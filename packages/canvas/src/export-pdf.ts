@@ -321,8 +321,12 @@ function drawEdge(
   const sy = toY(start.y);
   const ex = toX(end.x);
   const ey = toY(end.y);
+  let tailX = sx;
+  let tailY = sy;
   if (String(edge.type) === "step") {
     const midX = (sx + ex) / 2;
+    tailX = midX;
+    tailY = ey;
     out.push(
       `${formatPdfNumber(sx)} ${formatPdfNumber(sy)} m ${formatPdfNumber(midX)} ${formatPdfNumber(sy)} l ${formatPdfNumber(midX)} ${formatPdfNumber(ey)} l ${formatPdfNumber(ex)} ${formatPdfNumber(ey)} l S`,
     );
@@ -332,12 +336,14 @@ function drawEdge(
     );
   } else {
     const midX = (sx + ex) / 2;
+    tailX = midX;
+    tailY = ey;
     out.push(
       `${formatPdfNumber(sx)} ${formatPdfNumber(sy)} m ${formatPdfNumber(midX)} ${formatPdfNumber(sy)} ${formatPdfNumber(midX)} ${formatPdfNumber(ey)} ${formatPdfNumber(ex)} ${formatPdfNumber(ey)} c S`,
     );
   }
   if (progress >= 1) {
-    const angle = Math.atan2(ey - sy, ex - sx);
+    const angle = Math.atan2(ey - tailY, ex - tailX);
     const size = Math.max(2, 9 * scale);
     const leftX = ex - Math.cos(angle - Math.PI / 6) * size;
     const leftY = ey - Math.sin(angle - Math.PI / 6) * size;

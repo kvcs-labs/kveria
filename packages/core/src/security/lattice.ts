@@ -109,8 +109,8 @@ export function evaluateCapabilityAccess(
   // Layer 5: Vault scope confinement when vault ACLs are present.
   if (
     request.allowedVaultIds !== undefined &&
-    request.activeVaultId !== undefined &&
-    !request.allowedVaultIds.includes(request.activeVaultId)
+    (request.activeVaultId === undefined ||
+      !request.allowedVaultIds.includes(request.activeVaultId))
   ) {
     return {
       verdict: "deny",

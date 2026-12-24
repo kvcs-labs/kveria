@@ -665,11 +665,13 @@ export function StreamdownMathView({
               return isSafeEditorImageSrc(url) ? url : "";
             }
             const trimmed = url.trim();
-            const lower = trimmed.toLowerCase();
+            const normalizedScheme = trimmed
+              .replace(/[\u0000-\u0020\u007f]+/g, "")
+              .toLowerCase();
             if (
-              lower.startsWith("javascript:") ||
-              lower.startsWith("vbscript:") ||
-              lower.startsWith("data:")
+              normalizedScheme.startsWith("javascript:") ||
+              normalizedScheme.startsWith("vbscript:") ||
+              normalizedScheme.startsWith("data:")
             ) {
               return "";
             }

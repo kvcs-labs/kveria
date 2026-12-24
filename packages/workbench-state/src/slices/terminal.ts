@@ -64,13 +64,12 @@ export function createTerminalSlice(ctx: WorkbenchSliceContext): TerminalSlice {
         return null;
       }
 
-      if (bridge.setPtyApproval !== undefined) {
-        await bridge.setPtyApproval({ approved: true });
-      }
-
       const command = input.command?.trim() || "sh";
       const title = input.title?.trim() || command;
       try {
+        if (bridge.setPtyApproval !== undefined) {
+          await bridge.setPtyApproval({ approved: true });
+        }
         const opened = await bridge.openPty({
           command,
           ...(input.args !== undefined ? { args: input.args } : {}),

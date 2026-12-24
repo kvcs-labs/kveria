@@ -444,6 +444,14 @@ export function VaultGrepDialog({
                 ref={inputRef}
                 id={inputId}
                 type="search"
+                role="combobox"
+                aria-expanded={matches.length > 0}
+                aria-controls={`${inputId}-listbox`}
+                aria-activedescendant={
+                  matches[clampedIndex] !== undefined
+                    ? `${inputId}-option-${clampedIndex}`
+                    : undefined
+                }
                 autoFocus
                 data-testid="kveria-vault-grep-input"
                 value={query}
@@ -577,6 +585,7 @@ export function VaultGrepDialog({
           )}
 
           <ul
+            id={`${inputId}-listbox`}
             role="listbox"
             aria-label={t.vaultGrepTitle}
             className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2 text-xs"
@@ -631,6 +640,7 @@ export function VaultGrepDialog({
                   >
                     <button
                       type="button"
+                      id={`${inputId}-option-${idx}`}
                       role="option"
                       aria-selected={isActive}
                       data-testid={`kveria-vault-grep-match-${idx}`}

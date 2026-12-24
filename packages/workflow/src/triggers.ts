@@ -718,18 +718,29 @@ const WEEKDAY_MAP: Readonly<Record<string, number>> = {
   Sat: 6,
 };
 
+const TIMEZONE_FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat>();
+
+function getTimeZoneFormatter(timezone: string): Intl.DateTimeFormat {
+  let formatter = TIMEZONE_FORMATTER_CACHE.get(timezone);
+  if (formatter === undefined) {
+    formatter = new Intl.DateTimeFormat("en-US", {
+      timeZone: timezone,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      weekday: "short",
+    });
+    TIMEZONE_FORMATTER_CACHE.set(timezone, formatter);
+  }
+  return formatter;
+}
+
 function getTimeZoneParts(ms: number, timezone: string): TimeZoneParts {
-  const formatter = new Intl.DateTimeFormat("en-US", {
-    timeZone: timezone,
-    hourCycle: "h23",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    weekday: "short",
-  });
+  const formatter = getTimeZoneFormatter(timezone);
   const parts = formatter.formatToParts(new Date(ms));
   const lookup = (type: string): string =>
     parts.find((part) => part.type === type)?.value ?? "0";
@@ -773,17 +784,28 @@ function localWallTimeToUtcMs(
     }
     candidate = next;
   }
-  const check = getTimeZoneParts(candidate, timezone);
-  if (
-    check.year !== year ||
-    check.month !== month ||
-    check.day !== day ||
-    check.hour !== hour ||
-    check.minute !== minute
-  ) {
+  const matchesWallTime = (ms: number): boolean => {
+    const check = getTimeZoneParts(ms, timezone);
+    return (
+      check.year === year &&
+      check.month === month &&
+      check.day === day &&
+      check.hour === hour &&
+      check.minute === minute
+    );
+  };
+  if (!matchesWallTime(candidate)) {
     return null;
   }
-  return candidate;
+  // During DST fall-back overlaps (notably in UTC-positive zones), iterative
+  // offset lookup can converge to the second occurrence. Prefer the earliest.
+  let earliest = candidate;
+  for (const stepMs of [3_600_000, 1_800_000]) {
+    if (matchesWallTime(earliest - stepMs)) {
+      earliest -= stepMs;
+    }
+  }
+  return earliest;
 }
 
 /**

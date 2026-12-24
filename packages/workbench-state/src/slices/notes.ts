@@ -205,12 +205,16 @@ export function createNotesSlice(ctx: WorkbenchSliceContext): NotesSlice {
         notePath.length > 0 &&
         !notePath.startsWith("$KVERIA_VAULT_PATH")
       ) {
+        const requestedVaultId = state.activeVault.id;
         try {
           const res = await bridge.readNote({
-            vaultId: state.activeVault.id,
+            vaultId: requestedVaultId,
             filePath: notePath,
           });
           set((prev) => {
+            if (prev.activeVault?.id !== requestedVaultId) {
+              return prev;
+            }
             const existingByRes = prev.noteBuffersByPath[res.filePath];
             const existingByNote = prev.noteBuffersByPath[notePath];
             if (

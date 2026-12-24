@@ -324,6 +324,14 @@ export function CommandPaletteDialog({
             ref={inputRef}
             id={inputId}
             type="search"
+            role="combobox"
+            aria-expanded={filteredItems.length > 0}
+            aria-controls={`${inputId}-listbox`}
+            aria-activedescendant={
+              filteredItems[clampedIndex] !== undefined
+                ? `${inputId}-option-${clampedIndex}`
+                : undefined
+            }
             autoFocus
             value={query}
             onChange={(event) => {
@@ -347,6 +355,7 @@ export function CommandPaletteDialog({
       </div>
 
       <ul
+        id={`${inputId}-listbox`}
         role="listbox"
         aria-label={t.commandPaletteTitle}
         className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2 text-xs"
@@ -379,6 +388,7 @@ export function CommandPaletteDialog({
               >
                 <button
                   type="button"
+                  id={`${inputId}-option-${idx}`}
                   role="option"
                   aria-selected={isActive}
                   onMouseEnter={() => setActiveIndex(idx)}
