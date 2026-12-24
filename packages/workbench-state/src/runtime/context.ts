@@ -76,6 +76,7 @@ export function createWorkbenchContext(
     nextJumpSeq: 0,
     nextBufferSeq: 0,
     latestVaultGrepReqSeq: 0,
+    latestVaultSwitchReqSeq: 0,
     latestGraphProjectReqSeq: 0,
     latestQcceQueryReqSeq: 0,
     latestL1PlanReqSeq: 0,

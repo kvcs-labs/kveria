@@ -197,7 +197,16 @@ export function assertMcpCapability(
   }
 }
 
-function resolveEffectiveHorizon(
+/**
+ * Computes the effective K-7 reveal horizon by taking the minimum of requested,
+ * ACL, and manifest bounds.
+ *
+ * @param requested Caller-requested reveal ordinal limit.
+ * @param aclMax ACL-configured reveal ordinal ceiling.
+ * @param manifestMax Vault manifest commit horizon ceiling.
+ * @returns Effective reveal ordinal ceiling, or `null` when unbounded.
+ */
+export function resolveEffectiveHorizon(
   requested: number | null | undefined,
   aclMax: number | null | undefined,
   manifestMax: number | undefined,
@@ -232,7 +241,15 @@ function resolveEffectiveHorizon(
   return bounds.length === 0 ? null : Math.min(...bounds);
 }
 
-function resolveEffectiveAsOf(
+/**
+ * Computes the effective K-7 `asOf` date ceiling by taking the earlier of the
+ * requested and ACL dates.
+ *
+ * @param requested Caller-requested `YYYY-MM-DD` date.
+ * @param aclAsOf ACL-configured `YYYY-MM-DD` ceiling.
+ * @returns Effective `YYYY-MM-DD` ceiling, or `null` when unbounded.
+ */
+export function resolveEffectiveAsOf(
   requested: string | null | undefined,
   aclAsOf: string | null | undefined,
 ): string | null {
@@ -267,7 +284,14 @@ function resolveEffectiveAsOf(
   return cleanRequested <= cleanAcl ? cleanRequested : cleanAcl;
 }
 
-function resolveAllowedDocIdSet(
+/**
+ * Resolves the set of non-retracted document IDs belonging to allowed
+ * `SourceRef` entries under the active MCP ACL.
+ *
+ * @param options MCP server options containing the ACL and database.
+ * @returns Allowed `docId` set, or `undefined` when unrestricted.
+ */
+export function resolveAllowedDocIdSet(
   options: KveriaMcpServerOptions,
 ): ReadonlySet<string> | undefined {
   const { acl, database } = options;
@@ -286,7 +310,14 @@ function resolveAllowedDocIdSet(
   return allowed;
 }
 
-function isSensitivePathSegment(segment: string): boolean {
+/**
+ * Checks whether a path segment names a sensitive file or directory that must
+ * never be exposed through Vault read/write tools.
+ *
+ * @param segment Single relative path segment.
+ * @returns `true` if the segment is sensitive.
+ */
+export function isSensitivePathSegment(segment: string): boolean {
   const lower = segment.toLowerCase();
   if (
     lower === ".env" ||

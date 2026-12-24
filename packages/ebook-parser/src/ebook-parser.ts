@@ -1,3 +1,4 @@
+import { inflateRawSync } from "node:zlib";
 import { DOMParser, XMLSerializer } from "@xmldom/xmldom";
 import {
   EbookParseError,
@@ -685,6 +686,125 @@ function assertMobiNotEncrypted(bytes: Uint8Array): void {
   }
 }
 
+function assertZipActualUncompressedSize(
+  arrayBuffer: ArrayBuffer,
+  maxUncompressedBytes: number,
+  maxZipEntries: number,
+): void {
+  const view = new DataView(arrayBuffer);
+  const bytes = new Uint8Array(arrayBuffer);
+  const totalLen = bytes.byteLength;
+  const minEocdOffset = Math.max(0, totalLen - 65_557);
+  let eocdOffset = -1;
+  for (let i = totalLen - 22; i >= minEocdOffset; i -= 1) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) {
+    throw new EbookParseError(
+      "CORRUPT_FILE",
+      "EPUB archive is missing a valid ZIP end-of-central-directory record.",
+    );
+  }
+  const entryCount = view.getUint16(eocdOffset + 10, true);
+  if (entryCount > maxZipEntries) {
+    throw new EbookParseError(
+      "LIMIT_EXCEEDED",
+      `EPUB archive exceeds the ${maxZipEntries}-entry limit.`,
+    );
+  }
+  const cdOffset = view.getUint32(eocdOffset + 16, true);
+  let cursor = cdOffset;
+  let totalActualBytes = 0;
+  for (let i = 0; i < entryCount; i += 1) {
+    if (cursor + 46 > totalLen || view.getUint32(cursor, true) !== 0x02014b50) {
+      throw new EbookParseError(
+        "CORRUPT_FILE",
+        "EPUB archive contains a truncated or invalid ZIP central directory.",
+      );
+    }
+    const flags = view.getUint16(cursor + 8, true);
+    const method = view.getUint16(cursor + 10, true);
+    const compressedSize = view.getUint32(cursor + 20, true);
+    const nameLen = view.getUint16(cursor + 28, true);
+    const extraLen = view.getUint16(cursor + 30, true);
+    const commentLen = view.getUint16(cursor + 32, true);
+    const localHeaderOffset = view.getUint32(cursor + 42, true);
+    cursor += 46 + nameLen + extraLen + commentLen;
+    if (
+      localHeaderOffset + 30 > totalLen ||
+      view.getUint32(localHeaderOffset, true) !== 0x04034b50
+    ) {
+      throw new EbookParseError(
+        "CORRUPT_FILE",
+        "EPUB archive contains an invalid ZIP local file header offset.",
+      );
+    }
+    const localMethod = view.getUint16(localHeaderOffset + 8, true);
+    const localCompressedSize = view.getUint32(localHeaderOffset + 18, true);
+    if (
+      localMethod !== method ||
+      ((flags & 0x08) === 0 && localCompressedSize !== compressedSize)
+    ) {
+      throw new EbookParseError(
+        "CORRUPT_FILE",
+        "EPUB ZIP local and central headers disagree on entry metadata.",
+      );
+    }
+    const localNameLen = view.getUint16(localHeaderOffset + 26, true);
+    const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
+    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    const dataEnd = dataStart + compressedSize;
+    if (dataEnd > totalLen) {
+      throw new EbookParseError(
+        "CORRUPT_FILE",
+        "EPUB ZIP entry extends past archive boundary.",
+      );
+    }
+    const remaining = maxUncompressedBytes - totalActualBytes;
+    if (method === 0) {
+      if (compressedSize > remaining) {
+        throw new EbookParseError(
+          "LIMIT_EXCEEDED",
+          "EPUB archive exceeds the maximum uncompressed byte size.",
+        );
+      }
+      totalActualBytes += compressedSize;
+    } else if (method === 8) {
+      let inflated: Buffer;
+      try {
+        inflated = inflateRawSync(bytes.subarray(dataStart, dataEnd), {
+          maxOutputLength: Math.max(1, remaining),
+        });
+      } catch (err: unknown) {
+        const code =
+          typeof err === "object" && err !== null
+            ? (err as { readonly code?: unknown }).code
+            : undefined;
+        if (code === "ERR_BUFFER_TOO_LARGE") {
+          throw new EbookParseError(
+            "LIMIT_EXCEEDED",
+            "EPUB archive exceeds the maximum uncompressed byte size.",
+          );
+        }
+        throw new EbookParseError(
+          "CORRUPT_FILE",
+          "EPUB archive contains invalid compressed entry data.",
+        );
+      }
+      if (inflated.byteLength > remaining) {
+        throw new EbookParseError(
+          "LIMIT_EXCEEDED",
+          "EPUB archive exceeds the maximum uncompressed byte size.",
+        );
+      }
+      totalActualBytes += inflated.byteLength;
+    }
+  }
+}
+
 async function assertEpubNotEncrypted(
   arrayBuffer: ArrayBuffer,
   limits: ResolvedEbookLimits,
@@ -714,6 +834,11 @@ async function assertEpubNotEncrypted(
       );
     }
   }
+  assertZipActualUncompressedSize(
+    arrayBuffer,
+    limits.maxUncompressedBytes,
+    limits.maxZipEntries,
+  );
   if (filenames.has("META-INF/rights.xml")) {
     throw new EbookParseError(
       "ENCRYPTED_DRM",

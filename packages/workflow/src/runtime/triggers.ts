@@ -616,6 +616,104 @@ export function createWorkflowTriggerController(
         },
       };
     }
+    const active = activeRunsByTrigger.get(row.triggerId);
+    if (active !== undefined && active.size >= row.maxConcurrency) {
+      const eventId = createEventId();
+      const timestamp = nowIso();
+      const message = redactor.redactText(
+        `Trigger concurrency limit (${row.maxConcurrency}) reached.`,
+      );
+      const sanitizedDetail = redactor.sanitizeJsonValue(
+        input.detail as WorkflowJsonValue,
+      ) as WorkflowJsonObject;
+      const inserted = store.insertTriggerEvent({
+        eventId,
+        triggerId: row.triggerId,
+        kind: row.kind,
+        idempotencyKey: input.idempotencyKey,
+        status: "throttled",
+        detailJson: JSON.stringify(sanitizedDetail),
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      });
+      if (!inserted) {
+        return dedupOutcome();
+      }
+      store.updateTriggerEvent(eventId, {
+        status: "throttled",
+        errorCode: "LIMIT_EXCEEDED",
+        errorMessage: message,
+        updatedAt: timestamp,
+      });
+      const structured: WorkflowStructuredError = {
+        code: "LIMIT_EXCEEDED",
+        message,
+      };
+      store.updateTrigger(row.triggerId, {
+        lastFiredAt: timestamp,
+        lastErrorJson: JSON.stringify(structured),
+        updatedAt: timestamp,
+      });
+      return {
+        claimed: true,
+        deduplicated: false,
+        eventId,
+        status: "throttled",
+        runId: null,
+        error: structured,
+      };
+    }
+    const windowStart = new Date(nowMs() - 60_000).toISOString();
+    const recentCount = store.countTriggerEventsSince(
+      row.triggerId,
+      windowStart,
+    );
+    if (recentCount >= row.maxRunsPerMinute) {
+      const eventId = createEventId();
+      const timestamp = nowIso();
+      const message = redactor.redactText(
+        `Trigger rate limit (${row.maxRunsPerMinute}/min) exceeded.`,
+      );
+      const sanitizedDetail = redactor.sanitizeJsonValue(
+        input.detail as WorkflowJsonValue,
+      ) as WorkflowJsonObject;
+      const inserted = store.insertTriggerEvent({
+        eventId,
+        triggerId: row.triggerId,
+        kind: row.kind,
+        idempotencyKey: input.idempotencyKey,
+        status: "rate_limited",
+        detailJson: JSON.stringify(sanitizedDetail),
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      });
+      if (!inserted) {
+        return dedupOutcome();
+      }
+      store.updateTriggerEvent(eventId, {
+        status: "rate_limited",
+        errorCode: "LIMIT_EXCEEDED",
+        errorMessage: message,
+        updatedAt: timestamp,
+      });
+      const structured: WorkflowStructuredError = {
+        code: "LIMIT_EXCEEDED",
+        message,
+      };
+      store.updateTrigger(row.triggerId, {
+        lastFiredAt: timestamp,
+        lastErrorJson: JSON.stringify(structured),
+        updatedAt: timestamp,
+      });
+      return {
+        claimed: true,
+        deduplicated: false,
+        eventId,
+        status: "rate_limited",
+        runId: null,
+        error: structured,
+      };
+    }
     const eventId = createEventId();
     const createdAt = nowIso();
     const sanitizedDetail = redactor.sanitizeJsonValue(
@@ -665,26 +763,6 @@ export function createWorkflowTriggerController(
         error: structured,
       };
     };
-    const active = activeRunsByTrigger.get(row.triggerId);
-    if (active !== undefined && active.size >= row.maxConcurrency) {
-      return failOutcome(
-        "throttled",
-        "LIMIT_EXCEEDED",
-        `Trigger concurrency limit (${row.maxConcurrency}) reached.`,
-      );
-    }
-    const windowStart = new Date(nowMs() - 60_000).toISOString();
-    const recentCount = store.countTriggerEventsSince(
-      row.triggerId,
-      windowStart,
-    );
-    if (recentCount > row.maxRunsPerMinute) {
-      return failOutcome(
-        "rate_limited",
-        "LIMIT_EXCEEDED",
-        `Trigger rate limit (${row.maxRunsPerMinute}/min) exceeded.`,
-      );
-    }
     let delegate: WorkflowTriggerRunDelegate;
     try {
       delegate = requireDelegate();

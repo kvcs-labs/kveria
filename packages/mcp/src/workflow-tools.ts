@@ -1,7 +1,10 @@
 import {
+  closeSync,
+  constants as fsConstants,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -45,6 +48,13 @@ import type {
   WorkflowTriggerRunDelegate,
   WorkflowTriggerSourceRoot,
 } from "@kveria/workflow/core";
+import {
+  assertMcpCapability,
+  isSensitivePathSegment,
+  resolveAllowedDocIdSet,
+  resolveEffectiveAsOf,
+  resolveEffectiveHorizon,
+} from "./tools.ts";
 import {
   KveriaMcpError,
   type KveriaMcpErrorCode,
@@ -278,24 +288,81 @@ function resolveMcpConfinedRoots(
   return roots;
 }
 
+function hasSensitivePathSegment(segments: readonly string[]): boolean {
+  return segments.some((segment) => isSensitivePathSegment(segment));
+}
+
+function assertNoSymlinkPrefixAndConfine(
+  canonicalRoot: string,
+  segments: readonly string[],
+  requireExistingLeaf: boolean,
+  leafMustBeFile = true,
+): boolean {
+  let current = canonicalRoot;
+  for (let i = 0; i < segments.length; i += 1) {
+    current = join(current, segments[i]!);
+    const isLeaf = i === segments.length - 1;
+    if (!existsSync(current)) {
+      if (isLeaf && !requireExistingLeaf) {
+        return false;
+      }
+      if (!isLeaf && !requireExistingLeaf) {
+        return false;
+      }
+      return false;
+    }
+    const stat = lstatSync(current);
+    if (stat.isSymbolicLink()) {
+      const error = new Error(
+        "Vault note path must not traverse symbolic links.",
+      ) as Error & { code: string };
+      error.code = "CAPABILITY_DENIED";
+      throw error;
+    }
+    if (isLeaf && leafMustBeFile && !stat.isFile()) {
+      const error = new Error(
+        "Vault note target must be a regular file.",
+      ) as Error & { code: string };
+      error.code = "INVALID_INPUT";
+      throw error;
+    }
+    if ((!isLeaf || !leafMustBeFile) && !stat.isDirectory()) {
+      const error = new Error(
+        "Vault note parent path must be a directory.",
+      ) as Error & { code: string };
+      error.code = "INVALID_INPUT";
+      throw error;
+    }
+    const real = realpathSync(current);
+    if (real !== canonicalRoot && !real.startsWith(`${canonicalRoot}${sep}`)) {
+      const error = new Error(
+        "Vault note path resolves outside the confined SourceRef root.",
+      ) as Error & { code: string };
+      error.code = "CAPABILITY_DENIED";
+      throw error;
+    }
+  }
+  return true;
+}
+
+function writeTempFileNoFollow(tempPath: string, content: string): void {
+  const noFollow = fsConstants.O_NOFOLLOW ?? 0;
+  const flags =
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | noFollow;
+  const fd = openSync(tempPath, flags, 0o644);
+  try {
+    writeFileSync(fd, content, { encoding: "utf8" });
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function buildMcpWorkflowHost(
   options: McpWorkflowToolControllerOptions,
 ): WorkflowNodeExecutionHost {
   const env = options.env ?? process.env;
   const manifest = options.manifest;
   const acl = options.acl;
-  const readAllowed =
-    (acl.profileGrants["vault:read"] ?? "deny") === "allow" &&
-    (acl.manifestDeclared === undefined ||
-      (typeof acl.manifestDeclared === "boolean"
-        ? acl.manifestDeclared
-        : acl.manifestDeclared.includes("vault:read")));
-  const writeAllowed =
-    (acl.profileGrants["vault:write"] ?? "deny") === "allow" &&
-    (acl.manifestDeclared === undefined ||
-      (typeof acl.manifestDeclared === "boolean"
-        ? acl.manifestDeclared
-        : acl.manifestDeclared.includes("vault:write")));
   const roots = () =>
     resolveMcpConfinedRoots(
       manifest,
@@ -311,11 +378,29 @@ function buildMcpWorkflowHost(
     error.nodeId = nodeId;
     return error;
   };
+  const assertCapability = (
+    nodeId: string,
+    capability: "vault:read" | "vault:write",
+    sourceRefId?: string,
+  ): void => {
+    try {
+      assertMcpCapability(acl, capability, sourceRefId, manifest.id);
+    } catch (error: unknown) {
+      if (error instanceof KveriaMcpError) {
+        const wrapped = new Error(error.message) as Error & {
+          code: string;
+          nodeId: string;
+        };
+        wrapped.code = "CAPABILITY_DENIED";
+        wrapped.nodeId = nodeId;
+        throw wrapped;
+      }
+      throw error;
+    }
+  };
   return {
     searchVault(request) {
-      if (!readAllowed) {
-        throw denied(request.nodeId, "vault:read");
-      }
+      assertCapability(request.nodeId, "vault:read");
       const limit = Math.min(Math.max(1, request.limit ?? 5), 50);
       const grep = grepVaultSources({
         manifest,
@@ -325,6 +410,9 @@ function buildMcpWorkflowHost(
         maxMatches: limit,
         env,
         vaultBaseDir: options.vaultDir,
+        ...(acl.allowedSourceRefIds !== undefined
+          ? { allowedSourceRefIds: acl.allowedSourceRefIds }
+          : {}),
       });
       const allowedSources = acl.allowedSourceRefIds;
       const matches = grep.matches
@@ -346,9 +434,7 @@ function buildMcpWorkflowHost(
       return { output: matches as unknown as WorkflowJsonValue };
     },
     async queryQcce(request) {
-      if (!readAllowed) {
-        throw denied(request.nodeId, "vault:read");
-      }
+      assertCapability(request.nodeId, "vault:read");
       if (options.database === undefined || options.ledger === undefined) {
         const error = new Error(
           "QCCE database/ledger is unavailable for MCP workflow execution.",
@@ -357,11 +443,28 @@ function buildMcpWorkflowHost(
         error.nodeId = request.nodeId;
         throw error;
       }
+      const maxRevealOrdinal = resolveEffectiveHorizon(
+        undefined,
+        acl.maxRevealOrdinal,
+        manifest.kvcsCommitHorizon,
+      );
+      const asOf = resolveEffectiveAsOf(undefined, acl.asOf);
+      const allowedDocIds = resolveAllowedDocIdSet({
+        manifest,
+        vaultDir: options.vaultDir,
+        env,
+        acl,
+        database: options.database,
+        ledger: options.ledger,
+      });
       const result = runKvcsQcceQuery({
         ledger: options.ledger,
         database: options.database,
         question: request.query,
         maxCards: request.limit ?? 5,
+        ...(maxRevealOrdinal !== null ? { maxRevealOrdinal } : {}),
+        ...(asOf !== null ? { asOf } : {}),
+        ...(allowedDocIds !== undefined ? { allowedDocIds } : {}),
       });
       return {
         output: result.cards.slice(0, request.limit ?? 5).map((card) => ({
@@ -377,9 +480,7 @@ function buildMcpWorkflowHost(
       };
     },
     async readNote(request) {
-      if (!readAllowed) {
-        throw denied(request.nodeId, "vault:read");
-      }
+      assertCapability(request.nodeId, "vault:read");
       const segments = splitConfinedPath(request.path);
       if (segments === null) {
         const error = new Error(
@@ -388,6 +489,9 @@ function buildMcpWorkflowHost(
         error.code = "INVALID_INPUT";
         error.nodeId = request.nodeId;
         throw error;
+      }
+      if (hasSensitivePathSegment(segments)) {
+        throw denied(request.nodeId, "vault:read");
       }
       for (const root of roots()) {
         const candidate = join(root.canonicalRoot, ...segments);
@@ -432,9 +536,7 @@ function buildMcpWorkflowHost(
       throw error;
     },
     async writeNote(request) {
-      if (!writeAllowed) {
-        throw denied(request.nodeId, "vault:write");
-      }
+      assertCapability(request.nodeId, "vault:write");
       const segments = splitConfinedPath(request.path);
       if (segments === null) {
         const error = new Error(
@@ -444,6 +546,9 @@ function buildMcpWorkflowHost(
         error.nodeId = request.nodeId;
         throw error;
       }
+      if (hasSensitivePathSegment(segments)) {
+        throw denied(request.nodeId, "vault:write");
+      }
       for (const root of roots()) {
         if (getSourceRefAccess(root.source) === "read-only") {
           continue;
@@ -452,6 +557,8 @@ function buildMcpWorkflowHost(
         if (!existsSync(candidate)) {
           continue;
         }
+        assertCapability(request.nodeId, "vault:write", root.source.id);
+        assertNoSymlinkPrefixAndConfine(root.canonicalRoot, segments, true);
         assertSourceRefWritable(root.source, "workflow vault.write_note");
         const content = request.content ?? "";
         const tempPath = join(
@@ -459,7 +566,7 @@ function buildMcpWorkflowHost(
           `.${segments[segments.length - 1]}.${process.pid}.${Date.now().toString(36)}.tmp`,
         );
         try {
-          writeFileSync(tempPath, content, { encoding: "utf8", mode: 0o644 });
+          writeTempFileNoFollow(tempPath, content);
           renameSync(tempPath, candidate);
         } catch (error: unknown) {
           try {
@@ -489,16 +596,33 @@ function buildMcpWorkflowHost(
       if (preferred === undefined) {
         throw denied(request.nodeId, "vault:write");
       }
+      assertCapability(request.nodeId, "vault:write", preferred.source.id);
+      assertNoSymlinkPrefixAndConfine(preferred.canonicalRoot, segments, false);
       assertSourceRefWritable(preferred.source, "workflow vault.write_note");
       const candidate = join(preferred.canonicalRoot, ...segments);
       mkdirSync(dirname(candidate), { recursive: true });
+      assertNoSymlinkPrefixAndConfine(
+        preferred.canonicalRoot,
+        segments.slice(0, -1),
+        false,
+        false,
+      );
       const contentNew = request.content ?? "";
       const tempNew = join(
         dirname(candidate),
         `.${segments[segments.length - 1]}.${process.pid}.${Date.now().toString(36)}.tmp`,
       );
-      writeFileSync(tempNew, contentNew, { encoding: "utf8", mode: 0o644 });
-      renameSync(tempNew, candidate);
+      try {
+        writeTempFileNoFollow(tempNew, contentNew);
+        renameSync(tempNew, candidate);
+      } catch (error: unknown) {
+        try {
+          rmSync(tempNew, { force: true });
+        } catch {
+          // Best-effort cleanup.
+        }
+        throw error;
+      }
       return {
         output: {
           ok: true,
@@ -509,9 +633,7 @@ function buildMcpWorkflowHost(
       };
     },
     async addCanvasEvidence(request) {
-      if (!writeAllowed) {
-        throw denied(request.nodeId, "vault:write");
-      }
+      assertCapability(request.nodeId, "vault:write");
       const store = createVaultCanvasAgentStore({
         manifest,
         vaultDir: options.vaultDir,
@@ -574,9 +696,7 @@ function buildMcpWorkflowHost(
       };
     },
     async generateCanvasNodes(request) {
-      if (!writeAllowed) {
-        throw denied(request.nodeId, "canvas.write");
-      }
+      assertCapability(request.nodeId, "vault:write");
       if (request.signal.aborted) {
         const error = new Error(
           `Workflow node "${request.nodeId}" was cancelled.`,
@@ -766,9 +886,7 @@ function buildMcpWorkflowHost(
       }
     },
     async renderCanvasMotion(request) {
-      if (!readAllowed) {
-        throw denied(request.nodeId, "vault.read");
-      }
+      assertCapability(request.nodeId, "vault:read");
       if (request.format !== "svg" && request.format !== "animated-svg") {
         const error = new Error(
           'Canvas motion render format must be "svg" or "animated-svg".',

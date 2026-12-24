@@ -76,6 +76,7 @@ export function createVaultSlice(ctx: WorkbenchSliceContext): VaultSlice {
     removeNodeByPathFromTree,
     removePathsFromVaultState,
     rewriteRenamedPathKey,
+    runtime,
     set,
     syncMountStatusAndAutoPrompt,
     syncVaultTreeFromBridge,
@@ -87,6 +88,7 @@ export function createVaultSlice(ctx: WorkbenchSliceContext): VaultSlice {
     },
 
     openQuickstartVaultAsync: async (vaultRootUri) => {
+      const reqSeq = ++runtime.latestVaultSwitchReqSeq;
       const state = get();
       const resolvedRootUri = vaultRootUri ?? "$KVERIA_VAULT_PATH/quickstart";
       const seeded = createInitialVaultData(
@@ -127,6 +129,9 @@ export function createVaultSlice(ctx: WorkbenchSliceContext): VaultSlice {
             seedIfEmpty: true,
             ...(vaultRootUri !== undefined ? { rootUri: vaultRootUri } : {}),
           });
+          if (reqSeq !== runtime.latestVaultSwitchReqSeq) {
+            return false;
+          }
           set({
             activeVault: res.manifest,
             attachmentStorageMode: getVaultAttachmentStorageMode(res.manifest),
@@ -138,6 +143,9 @@ export function createVaultSlice(ctx: WorkbenchSliceContext): VaultSlice {
             ...clearedGraphState(),
           });
           await syncVaultTreeFromBridge(bridge, res.manifest.id);
+          if (reqSeq !== runtime.latestVaultSwitchReqSeq) {
+            return false;
+          }
           if (get().activeTabId === "graph") {
             refreshGraphIfNeeded(false);
           }
@@ -182,8 +190,12 @@ export function createVaultSlice(ctx: WorkbenchSliceContext): VaultSlice {
         return false;
       }
       if (bridge.openVault !== undefined) {
+        const reqSeq = ++runtime.latestVaultSwitchReqSeq;
         try {
           const res = await bridge.openVault({ vaultIdOrPath: target });
+          if (reqSeq !== runtime.latestVaultSwitchReqSeq) {
+            return false;
+          }
           set({
             activeVault: res.manifest,
             vaultMountReport: res.mountReport ?? null,
@@ -203,7 +215,13 @@ export function createVaultSlice(ctx: WorkbenchSliceContext): VaultSlice {
             ...clearedGraphState(),
           });
           await syncVaultTreeFromBridge(bridge, res.manifest.id);
+          if (reqSeq !== runtime.latestVaultSwitchReqSeq) {
+            return false;
+          }
           await syncMountStatusAndAutoPrompt(bridge, res.manifest.id);
+          if (reqSeq !== runtime.latestVaultSwitchReqSeq) {
+            return false;
+          }
           if (get().activeTabId === "graph") {
             refreshGraphIfNeeded(false);
           }
@@ -215,6 +233,9 @@ export function createVaultSlice(ctx: WorkbenchSliceContext): VaultSlice {
           }
           return true;
         } catch (err: unknown) {
+          if (reqSeq !== runtime.latestVaultSwitchReqSeq) {
+            return false;
+          }
           set({
             recoveryError: sanitizeUserErrorMessage(err, get().locale),
           });
@@ -250,11 +271,15 @@ export function createVaultSlice(ctx: WorkbenchSliceContext): VaultSlice {
       const folderName =
         targetDir.split(/[\\/]/).filter(Boolean).pop() ?? "Local Vault";
       if (bridge?.createVault !== undefined) {
+        const reqSeq = ++runtime.latestVaultSwitchReqSeq;
         try {
           const created = await bridge.createVault({
             name: folderName,
             rootPath: targetDir,
           });
+          if (reqSeq !== runtime.latestVaultSwitchReqSeq) {
+            return false;
+          }
           set({
             activeVault: created.manifest,
             vaultMountReport: null,
@@ -279,17 +304,24 @@ export function createVaultSlice(ctx: WorkbenchSliceContext): VaultSlice {
             created.manifest.id,
             created.initialNotePath,
           );
+          if (reqSeq !== runtime.latestVaultSwitchReqSeq) {
+            return false;
+          }
           if (get().activeTabId === "graph") {
             refreshGraphIfNeeded(false);
           }
           return true;
         } catch (err: unknown) {
+          if (reqSeq !== runtime.latestVaultSwitchReqSeq) {
+            return false;
+          }
           set({
             recoveryError: sanitizeUserErrorMessage(err, get().locale),
           });
           return false;
         }
       }
+      runtime.latestVaultSwitchReqSeq += 1;
       const localManifest = createQuickstartVaultManifest(
         folderName,
         targetDir,
@@ -322,6 +354,7 @@ export function createVaultSlice(ctx: WorkbenchSliceContext): VaultSlice {
       }
       const bridge = getBridge();
       if (bridge?.createVault !== undefined) {
+        const reqSeq = ++runtime.latestVaultSwitchReqSeq;
         try {
           const created = await bridge.createVault({
             name: cleanName,
@@ -329,6 +362,9 @@ export function createVaultSlice(ctx: WorkbenchSliceContext): VaultSlice {
               ? { rootPath: rootPath.trim() }
               : {}),
           });
+          if (reqSeq !== runtime.latestVaultSwitchReqSeq) {
+            return false;
+          }
           set({
             activeVault: created.manifest,
             vaultMountReport: null,
@@ -353,11 +389,17 @@ export function createVaultSlice(ctx: WorkbenchSliceContext): VaultSlice {
             created.manifest.id,
             created.initialNotePath,
           );
+          if (reqSeq !== runtime.latestVaultSwitchReqSeq) {
+            return false;
+          }
           if (get().activeTabId === "graph") {
             refreshGraphIfNeeded(false);
           }
           return true;
         } catch (err: unknown) {
+          if (reqSeq !== runtime.latestVaultSwitchReqSeq) {
+            return false;
+          }
           set({
             recoveryError: sanitizeUserErrorMessage(err, get().locale),
           });

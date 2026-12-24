@@ -1,10 +1,4 @@
-import {
-  useEffect,
-  useRef,
-  useState,
-  type CSSProperties,
-  type ReactNode,
-} from "react";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import {
   isSafeEditorImageSrc,
   parseKveriaAnchorUri,
@@ -152,61 +146,56 @@ export function AnchorLinkPreview({
 }: AnchorLinkPreviewProps) {
   const t = getEditorTranslations(locale);
   const safeUri = parseSafeAnchorHref(uri);
-  const pendingRef = useRef<Promise<VisualAnchorPreview | null> | null>(null);
   const [resolvedPreview, setResolvedPreview] =
-    useState<VisualAnchorPreview | null>(() => {
-      if (preview !== undefined) {
-        return preview;
-      }
-      if (resolvePreview === undefined || safeUri === null) {
-        return null;
-      }
-      const result = resolvePreview(safeUri);
-      if (
-        result !== null &&
-        typeof result === "object" &&
-        "then" in result &&
-        typeof result.then === "function"
-      ) {
-        pendingRef.current = result;
-        return null;
-      }
-      return (result as VisualAnchorPreview | null) ?? null;
-    });
+    useState<VisualAnchorPreview | null>(() => preview ?? null);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     if (preview !== undefined) {
       setResolvedPreview(preview);
+      setLoading(false);
       return;
     }
-    const pending = pendingRef.current;
-    if (pending === null) {
+    if (resolvePreview === undefined || safeUri === null) {
+      setResolvedPreview(null);
+      setLoading(false);
       return;
     }
-    pendingRef.current = null;
     let cancelled = false;
-    setLoading(true);
-    void pending
-      .then((value) => {
-        if (!cancelled) {
-          setResolvedPreview(value);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setResolvedPreview(null);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      });
+    const result = resolvePreview(safeUri);
+    if (
+      result !== null &&
+      typeof result === "object" &&
+      "then" in result &&
+      typeof result.then === "function"
+    ) {
+      setLoading(true);
+      void result
+        .then((value) => {
+          if (!cancelled) {
+            setResolvedPreview(value);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setResolvedPreview(null);
+          }
+        })
+        .finally(() => {
+          if (!cancelled) {
+            setLoading(false);
+          }
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+    setResolvedPreview((result as VisualAnchorPreview | null) ?? null);
+    setLoading(false);
     return () => {
       cancelled = true;
     };
-  }, [preview, safeUri]);
+  }, [preview, safeUri, resolvePreview]);
 
   if (safeUri === null) {
     return (

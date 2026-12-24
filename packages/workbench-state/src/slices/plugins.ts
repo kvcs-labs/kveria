@@ -403,7 +403,6 @@ export function createPluginsSlice(ctx: WorkbenchSliceContext): PluginsSlice {
 
       const bridge = getBridge();
       if (bridge?.installLocalPlugin !== undefined) {
-        const prevPlugins = state.installedPlugins;
         return bridge
           .installLocalPlugin({
             bundlePath: trimmed,
@@ -509,7 +508,6 @@ export function createPluginsSlice(ctx: WorkbenchSliceContext): PluginsSlice {
             },
             (err: unknown) => {
               set({
-                installedPlugins: prevPlugins,
                 pluginNotice: null,
                 pluginError: sanitizeUserErrorMessage(err, get().locale),
               });

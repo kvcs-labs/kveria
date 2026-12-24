@@ -100,6 +100,25 @@ function SandboxGrip({ nodeId }: { readonly nodeId: string }): ReactNode {
  * @param props Node snapshot, sandbox descriptor, labels and host callbacks.
  * @returns Isolated iframe or localized fallback card.
  */
+function isAllowedSandboxRendererUrl(rawUrl: string | null): boolean {
+  if (rawUrl === null || rawUrl.length === 0) {
+    return false;
+  }
+  if (rawUrl.startsWith("/")) {
+    return !rawUrl.startsWith("//");
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      parsed.protocol === "kveria-plugin-asset:" ||
+      parsed.protocol === "https:" ||
+      parsed.protocol === "http:"
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function SandboxedNodeRenderer(
   props: SandboxedNodeRendererProps,
 ): ReactNode {
@@ -149,7 +168,10 @@ export function SandboxedNodeRenderer(
     sandboxHost,
     onUpdateData,
   };
-  const effectiveUrl = url ?? resolvedAssetUrl;
+  const rawEffectiveUrl = url ?? resolvedAssetUrl;
+  const effectiveUrl = isAllowedSandboxRendererUrl(rawEffectiveUrl)
+    ? rawEffectiveUrl
+    : null;
   const hasRendererSource = effectiveUrl !== null;
 
   const disposeBridge = useCallback((): void => {
@@ -248,6 +270,7 @@ export function SandboxedNodeRenderer(
         });
       },
       onRendererError: (message) => {
+        disposeBridge();
         setErrorMessage(message);
         setStatus("error");
       },
@@ -274,7 +297,7 @@ export function SandboxedNodeRenderer(
     });
     bridgeRef.current = bridge;
     return bridge;
-  }, [node.id, renderer]);
+  }, [disposeBridge, node.id, renderer]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent): void => {
@@ -349,8 +372,11 @@ export function SandboxedNodeRenderer(
     if (bridge === null || bridge.isDisposed || status !== "ready") {
       return;
     }
+    if (!(renderer.capabilities ?? []).includes("node.read")) {
+      return;
+    }
     bridge.notify("node.updated", displayData);
-  }, [displayData, status]);
+  }, [displayData, renderer.capabilities, status]);
 
   const handleFrameLoad = (event: SyntheticEvent<HTMLIFrameElement>): void => {
     void event;

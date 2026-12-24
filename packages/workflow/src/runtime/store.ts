@@ -1263,7 +1263,7 @@ export async function openWorkflowStore(
       const row = adapter
         .prepare(
           `SELECT COUNT(*) AS count FROM workflow_trigger_events
-           WHERE trigger_id = ? AND created_at >= ?`,
+           WHERE trigger_id = ? AND created_at >= ? AND status = 'started'`,
         )
         .get(triggerId, sinceIso);
       return Number(row?.count ?? 0);
