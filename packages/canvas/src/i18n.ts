@@ -157,6 +157,24 @@ export interface CanvasTranslationCatalog {
   readonly canvasEraserModeObjectHint: string;
   /** Tooltip hint for stroke-split eraser mode. */
   readonly canvasEraserModeSplitHint: string;
+  /** Toolbar label for the geometric shape drawing tool. */
+  readonly canvasToolShape: string;
+  /** Group label for shape kind selectors. */
+  readonly canvasShapeKindLabel: string;
+  /** Label for straight line shape tool. */
+  readonly canvasShapeLine: string;
+  /** Label for arrow shape tool. */
+  readonly canvasShapeArrow: string;
+  /** Label for rectangle shape tool. */
+  readonly canvasShapeRectangle: string;
+  /** Label for ellipse shape tool. */
+  readonly canvasShapeEllipse: string;
+  /** Tooltip hint explaining Shift snapping on geometric shapes. */
+  readonly canvasShapeSnapHint: string;
+  /** Label for freehand hold-to-snap shape regularization toggle. */
+  readonly canvasShapeAutoSnapLabel: string;
+  /** Tooltip hint for freehand hold-to-snap shape regularization. */
+  readonly canvasShapeAutoSnapHint: string;
   readonly canvasConflictTitle: string;
   readonly canvasConflictBody: string;
   readonly canvasConflictReload: string;
@@ -863,6 +881,17 @@ const EN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasEraserModeSplit: "Split",
   canvasEraserModeObjectHint: "Erase entire intersected strokes",
   canvasEraserModeSplitHint: "Erase only touched segments and split strokes",
+  canvasToolShape: "Shape",
+  canvasShapeKindLabel: "Shape",
+  canvasShapeLine: "Line",
+  canvasShapeArrow: "Arrow",
+  canvasShapeRectangle: "Rectangle",
+  canvasShapeEllipse: "Ellipse",
+  canvasShapeSnapHint:
+    "Hold Shift to snap angles (45°) or lock 1:1 aspect ratio",
+  canvasShapeAutoSnapLabel: "Auto-snap",
+  canvasShapeAutoSnapHint:
+    "Pause briefly at stroke end to snap freehand strokes to lines, rectangles, or ellipses",
   canvasConflictTitle: "Canvas changed on disk",
   canvasConflictBody:
     "External edits were detected. Reload from disk or overwrite disk with your local canvas.",
@@ -1331,6 +1360,15 @@ const ZH_CN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasEraserModeSplit: "分段",
   canvasEraserModeObjectHint: "整条删除触碰到的笔迹",
   canvasEraserModeSplitHint: "仅擦除经过的局部并将笔迹分段",
+  canvasToolShape: "图形",
+  canvasShapeKindLabel: "形状",
+  canvasShapeLine: "直线",
+  canvasShapeArrow: "箭头",
+  canvasShapeRectangle: "矩形",
+  canvasShapeEllipse: "椭圆",
+  canvasShapeSnapHint: "按住 Shift 吸附 45° 角度或锁定 1:1 比例",
+  canvasShapeAutoSnapLabel: "自动规整",
+  canvasShapeAutoSnapHint: "落笔末尾稍作停顿，自动规整为直线、矩形或椭圆",
   canvasConflictTitle: "磁盘上的画布已更改",
   canvasConflictBody:
     "检测到外部编辑。请从磁盘重新加载，或用本地画布覆盖磁盘。",

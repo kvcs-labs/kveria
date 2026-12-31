@@ -19,6 +19,7 @@ export * from "./migrations.ts";
 export * from "./stroke-outline.ts";
 export * from "./ink-geometry.ts";
 export * from "./brush-presets.ts";
+export * from "./shape-geometry.ts";
 export * from "./stylus-input.ts";
 export * from "./history.ts";
 export * from "./export-hooks.ts";

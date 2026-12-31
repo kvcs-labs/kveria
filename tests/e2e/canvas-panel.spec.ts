@@ -2224,4 +2224,129 @@ test.describe("Hybrid Canvas Panel E2E", () => {
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });
+
+  test("draws geometric shapes (line, arrow, rectangle, ellipse) with Shift snapping", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installCanvasBridge(page, { locale: "en", theme: "light" });
+    await page.goto("/");
+    await page.getByTestId("kveria-ribbon-canvas").click();
+    const { surfaceId } = await waitForCanvasReady(page);
+
+    const host = page.getByTestId("kveria-canvas-surface-host");
+    const hostBox = await host.boundingBox();
+    if (hostBox === null) {
+      throw new Error("Expected canvas host bounding box");
+    }
+
+    // Activate Shape tool via keyboard shortcut S.
+    await host.focus();
+    await page.keyboard.press("s");
+    const brushBar = page.getByTestId("kveria-canvas-brush-bar");
+    await expect(brushBar).toBeVisible();
+    await expect(brushBar).toHaveAttribute("data-brush-tool", "shape");
+
+    // 1. Shift-snapped horizontal line.
+    await page.keyboard.down("Shift");
+    await page.mouse.move(hostBox.x + 120, hostBox.y + 160);
+    await page.mouse.down();
+    await page.mouse.move(hostBox.x + 260, hostBox.y + 180, { steps: 6 });
+    await page.mouse.up();
+    await page.keyboard.up("Shift");
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
+      )
+      .toBe(1);
+    let snapshot = await getCanvasSnapshot(page, surfaceId);
+    const lineStroke = snapshot.runtime!.document.strokes[0]!;
+    const lineMeta = lineStroke.extensions?.["kveria.shape"] as Record<
+      string,
+      unknown
+    >;
+    expect(lineMeta.kind).toBe("line");
+    expect(lineMeta.constrained).toBe(true);
+    expect(
+      Math.abs(Number(lineMeta.endY) - Number(lineMeta.startY)),
+    ).toBeLessThan(1);
+
+    // 2. Arrow shape.
+    await page.getByTestId("kveria-canvas-shape-kind-arrow").click();
+    await page.mouse.move(hostBox.x + 120, hostBox.y + 220);
+    await page.mouse.down();
+    await page.mouse.move(hostBox.x + 260, hostBox.y + 220, { steps: 6 });
+    await page.mouse.up();
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
+      )
+      .toBe(2);
+    snapshot = await getCanvasSnapshot(page, surfaceId);
+    expect(
+      (
+        snapshot.runtime!.document.strokes[1]!.extensions?.[
+          "kveria.shape"
+        ] as Record<string, unknown>
+      ).kind,
+    ).toBe("arrow");
+
+    // 3. Shift-constrained square rectangle.
+    await page.getByTestId("kveria-canvas-shape-kind-rectangle").click();
+    await page.keyboard.down("Shift");
+    await page.mouse.move(hostBox.x + 300, hostBox.y + 150);
+    await page.mouse.down();
+    await page.mouse.move(hostBox.x + 420, hostBox.y + 210, { steps: 6 });
+    await page.mouse.up();
+    await page.keyboard.up("Shift");
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
+      )
+      .toBe(3);
+    snapshot = await getCanvasSnapshot(page, surfaceId);
+    const rectMeta = snapshot.runtime!.document.strokes[2]!.extensions?.[
+      "kveria.shape"
+    ] as Record<string, unknown>;
+    expect(rectMeta.kind).toBe("rectangle");
+    expect(rectMeta.constrained).toBe(true);
+    const rectW = Math.abs(Number(rectMeta.endX) - Number(rectMeta.startX));
+    const rectH = Math.abs(Number(rectMeta.endY) - Number(rectMeta.startY));
+    expect(Math.abs(rectW - rectH)).toBeLessThan(2);
+
+    // 4. Ellipse shape + Undo.
+    await page.getByTestId("kveria-canvas-shape-kind-ellipse").click();
+    await page.mouse.move(hostBox.x + 460, hostBox.y + 150);
+    await page.mouse.down();
+    await page.mouse.move(hostBox.x + 560, hostBox.y + 220, { steps: 6 });
+    await page.mouse.up();
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
+      )
+      .toBe(4);
+    snapshot = await getCanvasSnapshot(page, surfaceId);
+    expect(
+      (
+        snapshot.runtime!.document.strokes[3]!.extensions?.[
+          "kveria.shape"
+        ] as Record<string, unknown>
+      ).kind,
+    ).toBe("ellipse");
+
+    await page.getByTestId("kveria-canvas-undo").click();
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
+      )
+      .toBe(3);
+
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
 });
