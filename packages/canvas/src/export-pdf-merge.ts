@@ -142,16 +142,83 @@ function parseRgb(color: string): readonly [number, number, number] {
   return [0, 0, 0];
 }
 
+function isAsciiDigit(code: number): boolean {
+  return code >= 0x30 && code <= 0x39;
+}
+
+function isPdfWhitespace(code: number): boolean {
+  return (
+    code === 0x20 ||
+    code === 0x09 ||
+    code === 0x0a ||
+    code === 0x0d ||
+    code === 0x0c ||
+    code === 0x00
+  );
+}
+
+function isPdfDelimiterOrWs(code: number): boolean {
+  return (
+    isPdfWhitespace(code) ||
+    code === 0x2f || // /
+    code === 0x3c || // <
+    code === 0x3e || // >
+    code === 0x5b || // [
+    code === 0x5d || // ]
+    code === 0x28 || // (
+    code === 0x29 // )
+  );
+}
+
 function parseIndirectObjects(pdfText: string): Map<number, ParsedPdfObject> {
   const map = new Map<number, ParsedPdfObject>();
-  const objRegex = /(\d+)\s+0\s+obj\b/g;
-  let match: RegExpExecArray | null;
-  while ((match = objRegex.exec(pdfText)) !== null) {
-    const id = Number.parseInt(match[1] ?? "", 10);
+  const len = pdfText.length;
+  let searchFrom = 0;
+  while (searchFrom < len) {
+    const markerIdx = pdfText.indexOf("obj", searchFrom);
+    if (markerIdx < 0) {
+      break;
+    }
+    searchFrom = markerIdx + 3;
+    // Require word boundary after "obj".
+    if (
+      markerIdx + 3 < len &&
+      !isPdfDelimiterOrWs(pdfText.charCodeAt(markerIdx + 3))
+    ) {
+      continue;
+    }
+    // Walk backward across whitespace to parse generation "0", then whitespace, then object id digits.
+    let cursor = markerIdx - 1;
+    while (cursor >= 0 && isPdfWhitespace(pdfText.charCodeAt(cursor))) {
+      cursor -= 1;
+    }
+    if (cursor < 0 || pdfText.charCodeAt(cursor) !== 0x30) {
+      continue;
+    }
+    const genStart = cursor;
+    cursor -= 1;
+    if (genStart === 0 || !isPdfWhitespace(pdfText.charCodeAt(cursor))) {
+      continue;
+    }
+    while (cursor >= 0 && isPdfWhitespace(pdfText.charCodeAt(cursor))) {
+      cursor -= 1;
+    }
+    const idEnd = cursor + 1;
+    while (cursor >= 0 && isAsciiDigit(pdfText.charCodeAt(cursor))) {
+      cursor -= 1;
+    }
+    const idStart = cursor + 1;
+    if (idStart >= idEnd) {
+      continue;
+    }
+    if (idStart > 0 && !isPdfDelimiterOrWs(pdfText.charCodeAt(idStart - 1))) {
+      continue;
+    }
+    const id = Number.parseInt(pdfText.slice(idStart, idEnd), 10);
     if (!Number.isFinite(id)) {
       continue;
     }
-    const bodyStart = match.index + match[0].length;
+    const bodyStart = markerIdx + 3;
     const endIdx = pdfText.indexOf("endobj", bodyStart);
     if (endIdx < 0) {
       continue;
@@ -160,8 +227,49 @@ function parseIndirectObjects(pdfText: string): Map<number, ParsedPdfObject> {
     const streamIdx = body.indexOf("stream");
     const dictPart = (streamIdx >= 0 ? body.slice(0, streamIdx) : body).trim();
     map.set(id, { id, dict: dictPart });
+    searchFrom = endIdx + 6;
   }
   return map;
+}
+
+function extractLastTrailerDict(pdfText: string): string | undefined {
+  let searchEnd = pdfText.length;
+  while (searchEnd > 0) {
+    const idx = pdfText.lastIndexOf("trailer", searchEnd);
+    if (idx < 0) {
+      return undefined;
+    }
+    let cursor = idx + 7;
+    while (
+      cursor < pdfText.length &&
+      isPdfWhitespace(pdfText.charCodeAt(cursor))
+    ) {
+      cursor += 1;
+    }
+    if (pdfText.startsWith("<<", cursor)) {
+      const dictStart = cursor;
+      let depth = 0;
+      while (cursor + 1 < pdfText.length) {
+        const pair = pdfText.slice(cursor, cursor + 2);
+        if (pair === "<<") {
+          depth += 1;
+          cursor += 2;
+          continue;
+        }
+        if (pair === ">>") {
+          depth -= 1;
+          cursor += 2;
+          if (depth === 0) {
+            return pdfText.slice(dictStart, cursor);
+          }
+          continue;
+        }
+        cursor += 1;
+      }
+    }
+    searchEnd = idx - 1;
+  }
+  return undefined;
 }
 
 function parseMediaBox(
@@ -369,8 +477,7 @@ export function mergeCanvasInkIntoPdf(
   }
 
   // Extract the latest trailer dictionary (supports PDFs with prior incremental updates).
-  const trailerMatches = [...pdfText.matchAll(/trailer\s*(<<[\s\S]*?>>)/g)];
-  const lastTrailer = trailerMatches[trailerMatches.length - 1]?.[1];
+  const lastTrailer = extractLastTrailerDict(pdfText);
   if (lastTrailer === undefined) {
     throw new CanvasDocumentError(
       "INVALID_IMPORT_DATA",
