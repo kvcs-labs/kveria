@@ -103,6 +103,50 @@ export interface CanvasTranslationCatalog {
   readonly canvasInkPenOnlyEnabled: string;
   /** Screen-reader announcement when pen-only mode is turned off. */
   readonly canvasInkPenOnlyDisabled: string;
+  /** Accessible label for the contextual inline brush toolbar. */
+  readonly canvasInkBrushToolbarLabel: string;
+  /** Label for the brush color swatch group. */
+  readonly canvasBrushColorLabel: string;
+  /** Accessible label for the custom hex color input. */
+  readonly canvasBrushCustomColorLabel: string;
+  /** Swatch label for the theme primary ink color. */
+  readonly canvasBrushColorThemeInk: string;
+  /** Swatch label for the theme accent color. */
+  readonly canvasBrushColorAccent: string;
+  /** Swatch label for crimson ink. */
+  readonly canvasBrushColorCrimson: string;
+  /** Swatch label for amber ink. */
+  readonly canvasBrushColorAmber: string;
+  /** Swatch label for emerald ink. */
+  readonly canvasBrushColorEmerald: string;
+  /** Swatch label for cobalt ink. */
+  readonly canvasBrushColorCobalt: string;
+  /** Swatch label for violet ink. */
+  readonly canvasBrushColorViolet: string;
+  /** Swatch label for yellow highlighter. */
+  readonly canvasBrushColorYellow: string;
+  /** Swatch label for lime highlighter. */
+  readonly canvasBrushColorLime: string;
+  /** Swatch label for sky highlighter. */
+  readonly canvasBrushColorSky: string;
+  /** Swatch label for pink highlighter. */
+  readonly canvasBrushColorPink: string;
+  /** Swatch label for orange highlighter. */
+  readonly canvasBrushColorOrange: string;
+  /** Label for the brush width preset/slider controls. */
+  readonly canvasBrushWidthLabel: string;
+  /** Label for the brush opacity slider control. */
+  readonly canvasBrushOpacityLabel: string;
+  /** Label for the stroke streamline/stabilizer slider control. */
+  readonly canvasBrushStreamlineLabel: string;
+  /** Label for the stroke smoothing slider control. */
+  readonly canvasBrushSmoothingLabel: string;
+  /** Label for the pressure thinning slider control. */
+  readonly canvasBrushThinningLabel: string;
+  /** Label for resetting the active brush back to defaults. */
+  readonly canvasBrushResetLabel: string;
+  /** Screen-reader announcement when brush settings are reset. */
+  readonly canvasBrushResetAnnouncement: string;
   readonly canvasConflictTitle: string;
   readonly canvasConflictBody: string;
   readonly canvasConflictReload: string;
@@ -782,6 +826,28 @@ const EN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
     "Palm rejection: accept stylus pen input only for Ink tools",
   canvasInkPenOnlyEnabled: "Pen-only Ink mode enabled",
   canvasInkPenOnlyDisabled: "Pen-only Ink mode disabled",
+  canvasInkBrushToolbarLabel: "Brush settings",
+  canvasBrushColorLabel: "Color",
+  canvasBrushCustomColorLabel: "Custom color",
+  canvasBrushColorThemeInk: "Theme ink",
+  canvasBrushColorAccent: "Accent",
+  canvasBrushColorCrimson: "Crimson",
+  canvasBrushColorAmber: "Amber",
+  canvasBrushColorEmerald: "Emerald",
+  canvasBrushColorCobalt: "Cobalt",
+  canvasBrushColorViolet: "Violet",
+  canvasBrushColorYellow: "Yellow",
+  canvasBrushColorLime: "Lime",
+  canvasBrushColorSky: "Sky",
+  canvasBrushColorPink: "Pink",
+  canvasBrushColorOrange: "Orange",
+  canvasBrushWidthLabel: "Width",
+  canvasBrushOpacityLabel: "Opacity",
+  canvasBrushStreamlineLabel: "Stabilizer",
+  canvasBrushSmoothingLabel: "Smoothing",
+  canvasBrushThinningLabel: "Thinning",
+  canvasBrushResetLabel: "Reset",
+  canvasBrushResetAnnouncement: "Brush settings reset to defaults",
   canvasConflictTitle: "Canvas changed on disk",
   canvasConflictBody:
     "External edits were detected. Reload from disk or overwrite disk with your local canvas.",
@@ -1223,6 +1289,28 @@ const ZH_CN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasInkPenOnlyHint: "防误触：墨迹工具仅接受手写笔输入",
   canvasInkPenOnlyEnabled: "已开启仅手写笔落墨模式",
   canvasInkPenOnlyDisabled: "已关闭仅手写笔落墨模式",
+  canvasInkBrushToolbarLabel: "画笔设置",
+  canvasBrushColorLabel: "颜色",
+  canvasBrushCustomColorLabel: "自定义颜色",
+  canvasBrushColorThemeInk: "主题墨色",
+  canvasBrushColorAccent: "强调色",
+  canvasBrushColorCrimson: "绯红",
+  canvasBrushColorAmber: "琥珀",
+  canvasBrushColorEmerald: "翠绿",
+  canvasBrushColorCobalt: "钴蓝",
+  canvasBrushColorViolet: "紫罗兰",
+  canvasBrushColorYellow: "明黄",
+  canvasBrushColorLime: "青柠",
+  canvasBrushColorSky: "天蓝",
+  canvasBrushColorPink: "粉红",
+  canvasBrushColorOrange: "橙色",
+  canvasBrushWidthLabel: "粗细",
+  canvasBrushOpacityLabel: "不透明度",
+  canvasBrushStreamlineLabel: "防抖",
+  canvasBrushSmoothingLabel: "平滑",
+  canvasBrushThinningLabel: "压感粗细",
+  canvasBrushResetLabel: "重置",
+  canvasBrushResetAnnouncement: "画笔设置已重置为默认值",
   canvasConflictTitle: "磁盘上的画布已更改",
   canvasConflictBody:
     "检测到外部编辑。请从磁盘重新加载，或用本地画布覆盖磁盘。",

@@ -126,7 +126,9 @@ export function sliceCanvasStrokePoints(
  * @returns Deterministic outline polygon and bounds.
  */
 export function computePartialStrokeOutline(
-  stroke: Pick<CanvasStroke, "points" | "width" | "tool">,
+  stroke: Pick<CanvasStroke, "points" | "width" | "tool"> & {
+    readonly extensions?: CanvasStroke["extensions"];
+  },
   progress: number,
   options: StrokeOutlineOptions = {},
 ): StrokeOutlineResult {
@@ -145,6 +147,9 @@ export function computePartialStrokeOutline(
       points: sliced,
       width: stroke.width,
       tool: stroke.tool,
+      ...(stroke.extensions !== undefined
+        ? { extensions: stroke.extensions }
+        : {}),
     },
     options,
   );

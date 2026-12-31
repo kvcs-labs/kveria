@@ -112,6 +112,22 @@ import {
   strokesInLasso,
 } from "./ink-geometry.ts";
 import {
+  CANVAS_ERASER_WIDTH_PRESETS,
+  CANVAS_HIGHLIGHTER_COLOR_SWATCHES,
+  CANVAS_HIGHLIGHTER_WIDTH_PRESETS,
+  CANVAS_PEN_COLOR_SWATCHES,
+  CANVAS_PEN_WIDTH_PRESETS,
+  clampBrushOpacity,
+  clampBrushSizePx,
+  clampUnitBrushParam,
+  createInitialBrushState,
+  cssColorToHexInput,
+  normalizeBrushHexColor,
+  type CanvasInkBrushSettings,
+  type CanvasInkBrushState,
+  type CanvasInkBrushTool,
+} from "./brush-presets.ts";
+import {
   isInteractiveSpaceControl,
   isPenEraserPointer,
   isTempPanPointer,
@@ -297,6 +313,8 @@ export interface CanvasPanelProps {
   ) => void;
   /** Initial state for pen-only palm rejection mode on Ink tools (defaults to `false`). */
   readonly defaultPenOnlyInk?: boolean;
+  /** Initial active Canvas tool mode (defaults to `"select"`). */
+  readonly defaultToolMode?: CanvasToolMode;
 }
 
 type FlowNode = Node<CanvasFlowNodeData>;
@@ -857,6 +875,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     onSelectionChange,
     onAskAgentAboutSelection,
     defaultPenOnlyInk = false,
+    defaultToolMode = "select",
   } = props;
   const registry = nodeRegistry ?? getDefaultCanvasNodeRegistry();
 
@@ -875,7 +894,8 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
   );
   const themeRef = useRef(theme);
   themeRef.current = theme;
-  const [toolMode, setToolModeState] = useState<CanvasToolMode>("select");
+  const [toolMode, setToolModeState] =
+    useState<CanvasToolMode>(defaultToolMode);
   const [penOnlyInk, setPenOnlyInk] = useState(defaultPenOnlyInk);
   const [spacePanActive, setSpacePanActive] = useState(false);
   const spacePanRef = useRef(false);
@@ -1037,6 +1057,74 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
   const resolvedConfig = useMemo(
     () => resolveCanvasSurfaceConfig({ user: canvasConfig }),
     [canvasConfig],
+  );
+  const brushConfigKey = useMemo(
+    () => JSON.stringify(resolvedConfig.ink.brushes),
+    [resolvedConfig.ink.brushes],
+  );
+  const [brushState, setBrushState] = useState<CanvasInkBrushState>(() =>
+    createInitialBrushState(resolvedConfig),
+  );
+  const prevBrushConfigKeyRef = useRef(brushConfigKey);
+  useEffect(() => {
+    if (prevBrushConfigKeyRef.current !== brushConfigKey) {
+      prevBrushConfigKeyRef.current = brushConfigKey;
+      setBrushState(createInitialBrushState(resolvedConfig));
+    }
+  }, [brushConfigKey, resolvedConfig]);
+  const updateActiveBrush = useCallback(
+    (
+      tool: CanvasInkBrushTool,
+      patch: Partial<CanvasInkBrushSettings>,
+    ): void => {
+      setBrushState((previous) => {
+        const current = previous[tool];
+        const next: CanvasInkBrushSettings = {
+          color: patch.color ?? current.color,
+          sizePx:
+            patch.sizePx !== undefined
+              ? clampBrushSizePx(patch.sizePx, tool)
+              : current.sizePx,
+          opacity:
+            patch.opacity !== undefined
+              ? clampBrushOpacity(patch.opacity)
+              : current.opacity,
+          thinning:
+            patch.thinning !== undefined
+              ? clampUnitBrushParam(patch.thinning, current.thinning)
+              : current.thinning,
+          smoothing:
+            patch.smoothing !== undefined
+              ? clampUnitBrushParam(patch.smoothing, current.smoothing)
+              : current.smoothing,
+          streamline:
+            patch.streamline !== undefined
+              ? clampUnitBrushParam(patch.streamline, current.streamline)
+              : current.streamline,
+        };
+        return { ...previous, [tool]: next };
+      });
+    },
+    [],
+  );
+  const updateEraserSize = useCallback((sizePx: number): void => {
+    setBrushState((previous) => ({
+      ...previous,
+      eraserSizePx: clampBrushSizePx(sizePx, "eraser"),
+    }));
+  }, []);
+  const resetActiveBrush = useCallback(
+    (tool: CanvasInkBrushTool | "eraser"): void => {
+      const defaults = createInitialBrushState(resolvedConfig);
+      setBrushState((previous) => {
+        if (tool === "eraser") {
+          return { ...previous, eraserSizePx: defaults.eraserSizePx };
+        }
+        return { ...previous, [tool]: defaults[tool] };
+      });
+      announce(t.canvasBrushResetAnnouncement);
+    },
+    [announce, resolvedConfig, t.canvasBrushResetAnnouncement],
   );
   const resolvedGraphConfig = useMemo(
     () => resolveGraphCanvasConfig({ user: graphConfig }),
@@ -4593,8 +4681,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       gesture: EraseGesture,
     ): void => {
       const zoom = Math.max(0.1, runtime.viewport.zoom);
-      const eraserBrush = resolvedConfig.ink.brushes.eraser;
-      const tolerance = Math.max(4, eraserBrush.sizePx / 2) / zoom;
+      const tolerance = Math.max(4, brushState.eraserSizePx / 2) / zoom;
       const strokes = runtime.getEditableStrokesTopmostFirst();
       let hit = hitTestInkAtPoint(strokes, world, tolerance, {
         skipIds: gesture.erased,
@@ -4611,7 +4698,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
         runtime.setErasedPreviewIds([...gesture.erased]);
       }
     },
-    [resolvedConfig.ink.brushes.eraser.sizePx, runtime],
+    [brushState.eraserSizePx, runtime],
   );
 
   const startTempPanGesture = (
@@ -4726,9 +4813,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
         return;
       }
       const brush =
-        toolMode === "highlighter"
-          ? resolvedConfig.ink.brushes.highlighter
-          : resolvedConfig.ink.brushes.pen;
+        toolMode === "highlighter" ? brushState.highlighter : brushState.pen;
       const color = resolveCanvasColor(brush.color, themeRef.current);
       const point = strokePointFromPointer(event);
       const points: CanvasStrokePoint[] = [point];
@@ -4743,6 +4828,9 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
         extensions: {
           "kveria.brush": {
             simulatedPressure: event.pointerType !== "pen",
+            thinning: brush.thinning,
+            smoothing: brush.smoothing,
+            streamline: brush.streamline,
           },
         },
       };
@@ -7962,6 +8050,340 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
             onContextMenu={(event) => event.preventDefault()}
           />
         )}
+        {/* Contextual inline brush toolbar */}
+        {(toolMode === "pen" ||
+          toolMode === "highlighter" ||
+          toolMode === "eraser") && (
+          <div
+            role="toolbar"
+            aria-label={t.canvasInkBrushToolbarLabel}
+            data-testid="kveria-canvas-brush-bar"
+            data-brush-tool={toolMode}
+            className="absolute top-2 left-1/2 z-30 flex max-w-[calc(100%-1rem)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-lg border px-2 py-1 text-[11px] shadow-sm"
+            onPointerDown={(event) => event.stopPropagation()}
+            onMouseDown={(event) => event.stopPropagation()}
+            style={{
+              backgroundColor: "var(--surface-panel)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            {toolMode === "eraser" ? (
+              <>
+                <div
+                  role="group"
+                  aria-label={t.canvasBrushWidthLabel}
+                  className="flex items-center gap-1"
+                >
+                  <span style={{ color: "var(--text-muted)" }}>
+                    {t.canvasBrushWidthLabel}
+                  </span>
+                  {CANVAS_ERASER_WIDTH_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      data-testid={`kveria-canvas-brush-width-${preset}`}
+                      aria-pressed={
+                        Math.abs(brushState.eraserSizePx - preset) < 0.01
+                      }
+                      disabled={readOnly}
+                      onClick={() => updateEraserSize(preset)}
+                      className="kveria-pill-chip px-1.5 py-0.5 text-[10px] tabular-nums"
+                      data-active={
+                        Math.abs(brushState.eraserSizePx - preset) < 0.01
+                          ? "true"
+                          : "false"
+                      }
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                  <input
+                    type="range"
+                    data-testid="kveria-canvas-brush-width-slider"
+                    aria-label={t.canvasBrushWidthLabel}
+                    aria-valuetext={`${brushState.eraserSizePx}px`}
+                    min={4}
+                    max={96}
+                    step={2}
+                    disabled={readOnly}
+                    value={brushState.eraserSizePx}
+                    onChange={(event) =>
+                      updateEraserSize(Number(event.target.value))
+                    }
+                    className="h-4 w-20 cursor-pointer accent-current"
+                  />
+                  <span className="min-w-8 text-[10px] tabular-nums">
+                    {brushState.eraserSizePx}px
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  data-testid="kveria-canvas-brush-reset"
+                  disabled={readOnly}
+                  onClick={() => resetActiveBrush("eraser")}
+                  className="kveria-btn px-2 py-0.5 text-[10px]"
+                >
+                  {t.canvasBrushResetLabel}
+                </button>
+              </>
+            ) : (
+              (() => {
+                const activeBrush = brushState[toolMode];
+                const swatches =
+                  toolMode === "highlighter"
+                    ? CANVAS_HIGHLIGHTER_COLOR_SWATCHES
+                    : CANVAS_PEN_COLOR_SWATCHES;
+                const widthPresets =
+                  toolMode === "highlighter"
+                    ? CANVAS_HIGHLIGHTER_WIDTH_PRESETS
+                    : CANVAS_PEN_WIDTH_PRESETS;
+                const widthMin = toolMode === "highlighter" ? 4 : 1;
+                const widthMax = toolMode === "highlighter" ? 64 : 32;
+                const widthStep = toolMode === "highlighter" ? 1 : 0.5;
+                const colorInputHex = cssColorToHexInput(
+                  resolveCanvasColor(activeBrush.color, theme),
+                );
+                return (
+                  <>
+                    <div
+                      role="group"
+                      aria-label={t.canvasBrushColorLabel}
+                      className="flex items-center gap-1"
+                    >
+                      <span style={{ color: "var(--text-muted)" }}>
+                        {t.canvasBrushColorLabel}
+                      </span>
+                      {swatches.map((swatch) => {
+                        const label = swatchTranslation(swatch.id, t);
+                        const isActive = activeBrush.color === swatch.value;
+                        return (
+                          <button
+                            key={swatch.id}
+                            type="button"
+                            data-testid={`kveria-canvas-brush-swatch-${swatch.id}`}
+                            aria-pressed={isActive}
+                            aria-label={label}
+                            title={label}
+                            disabled={readOnly}
+                            onClick={() =>
+                              updateActiveBrush(toolMode, {
+                                color: swatch.value,
+                              })
+                            }
+                            className="inline-flex h-5 w-5 items-center justify-center rounded-full border p-0.5 transition-transform"
+                            style={{
+                              borderColor: isActive
+                                ? "var(--text-primary)"
+                                : "var(--border-subtle)",
+                              outline: isActive
+                                ? "1.5px solid var(--accent)"
+                                : "none",
+                              outlineOffset: "1px",
+                            }}
+                          >
+                            <span
+                              className="block h-3.5 w-3.5 rounded-full"
+                              style={{ backgroundColor: swatch.previewCss }}
+                            />
+                          </button>
+                        );
+                      })}
+                      <input
+                        type="color"
+                        data-testid="kveria-canvas-brush-color-input"
+                        aria-label={t.canvasBrushCustomColorLabel}
+                        title={t.canvasBrushCustomColorLabel}
+                        disabled={readOnly}
+                        value={colorInputHex}
+                        onChange={(event) => {
+                          const normalized = normalizeBrushHexColor(
+                            event.target.value,
+                          );
+                          if (normalized !== null) {
+                            updateActiveBrush(toolMode, { color: normalized });
+                          }
+                        }}
+                        className="h-5 w-6 cursor-pointer rounded border p-0"
+                        style={{
+                          borderColor: "var(--border-subtle)",
+                          backgroundColor: "transparent",
+                        }}
+                      />
+                    </div>
+                    <div
+                      className="h-4 w-px"
+                      style={{ backgroundColor: "var(--border-subtle)" }}
+                    />
+                    <div
+                      role="group"
+                      aria-label={t.canvasBrushWidthLabel}
+                      className="flex items-center gap-1"
+                    >
+                      <span style={{ color: "var(--text-muted)" }}>
+                        {t.canvasBrushWidthLabel}
+                      </span>
+                      {widthPresets.map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          data-testid={`kveria-canvas-brush-width-${preset}`}
+                          aria-pressed={
+                            Math.abs(activeBrush.sizePx - preset) < 0.01
+                          }
+                          disabled={readOnly}
+                          onClick={() =>
+                            updateActiveBrush(toolMode, { sizePx: preset })
+                          }
+                          className="kveria-pill-chip px-1.5 py-0.5 text-[10px] tabular-nums"
+                          data-active={
+                            Math.abs(activeBrush.sizePx - preset) < 0.01
+                              ? "true"
+                              : "false"
+                          }
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                      <input
+                        type="range"
+                        data-testid="kveria-canvas-brush-width-slider"
+                        aria-label={t.canvasBrushWidthLabel}
+                        aria-valuetext={`${activeBrush.sizePx}px`}
+                        min={widthMin}
+                        max={widthMax}
+                        step={widthStep}
+                        disabled={readOnly}
+                        value={activeBrush.sizePx}
+                        onChange={(event) =>
+                          updateActiveBrush(toolMode, {
+                            sizePx: Number(event.target.value),
+                          })
+                        }
+                        className="h-4 w-16 cursor-pointer accent-current"
+                      />
+                      <span className="min-w-8 text-[10px] tabular-nums">
+                        {activeBrush.sizePx}px
+                      </span>
+                    </div>
+                    <div
+                      className="h-4 w-px"
+                      style={{ backgroundColor: "var(--border-subtle)" }}
+                    />
+                    <label className="flex items-center gap-1">
+                      <span style={{ color: "var(--text-muted)" }}>
+                        {t.canvasBrushOpacityLabel}
+                      </span>
+                      <input
+                        type="range"
+                        data-testid="kveria-canvas-brush-opacity-slider"
+                        aria-label={t.canvasBrushOpacityLabel}
+                        aria-valuetext={`${Math.round(activeBrush.opacity * 100)}%`}
+                        min={0.05}
+                        max={1}
+                        step={0.05}
+                        disabled={readOnly}
+                        value={activeBrush.opacity}
+                        onChange={(event) =>
+                          updateActiveBrush(toolMode, {
+                            opacity: Number(event.target.value),
+                          })
+                        }
+                        className="h-4 w-14 cursor-pointer accent-current"
+                      />
+                      <span className="min-w-7 text-[10px] tabular-nums">
+                        {Math.round(activeBrush.opacity * 100)}%
+                      </span>
+                    </label>
+                    <label className="flex items-center gap-1">
+                      <span style={{ color: "var(--text-muted)" }}>
+                        {t.canvasBrushStreamlineLabel}
+                      </span>
+                      <input
+                        type="range"
+                        data-testid="kveria-canvas-brush-streamline-slider"
+                        aria-label={t.canvasBrushStreamlineLabel}
+                        aria-valuetext={`${Math.round(activeBrush.streamline * 100)}%`}
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        disabled={readOnly}
+                        value={activeBrush.streamline}
+                        onChange={(event) =>
+                          updateActiveBrush(toolMode, {
+                            streamline: Number(event.target.value),
+                          })
+                        }
+                        className="h-4 w-14 cursor-pointer accent-current"
+                      />
+                      <span className="min-w-7 text-[10px] tabular-nums">
+                        {Math.round(activeBrush.streamline * 100)}%
+                      </span>
+                    </label>
+                    <label className="flex items-center gap-1">
+                      <span style={{ color: "var(--text-muted)" }}>
+                        {t.canvasBrushSmoothingLabel}
+                      </span>
+                      <input
+                        type="range"
+                        data-testid="kveria-canvas-brush-smoothing-slider"
+                        aria-label={t.canvasBrushSmoothingLabel}
+                        aria-valuetext={`${Math.round(activeBrush.smoothing * 100)}%`}
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        disabled={readOnly}
+                        value={activeBrush.smoothing}
+                        onChange={(event) =>
+                          updateActiveBrush(toolMode, {
+                            smoothing: Number(event.target.value),
+                          })
+                        }
+                        className="h-4 w-14 cursor-pointer accent-current"
+                      />
+                      <span className="min-w-7 text-[10px] tabular-nums">
+                        {Math.round(activeBrush.smoothing * 100)}%
+                      </span>
+                    </label>
+                    <label className="flex items-center gap-1">
+                      <span style={{ color: "var(--text-muted)" }}>
+                        {t.canvasBrushThinningLabel}
+                      </span>
+                      <input
+                        type="range"
+                        data-testid="kveria-canvas-brush-thinning-slider"
+                        aria-label={t.canvasBrushThinningLabel}
+                        aria-valuetext={`${Math.round(activeBrush.thinning * 100)}%`}
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        disabled={readOnly}
+                        value={activeBrush.thinning}
+                        onChange={(event) =>
+                          updateActiveBrush(toolMode, {
+                            thinning: Number(event.target.value),
+                          })
+                        }
+                        className="h-4 w-14 cursor-pointer accent-current"
+                      />
+                      <span className="min-w-7 text-[10px] tabular-nums">
+                        {Math.round(activeBrush.thinning * 100)}%
+                      </span>
+                    </label>
+                    <button
+                      type="button"
+                      data-testid="kveria-canvas-brush-reset"
+                      disabled={readOnly}
+                      onClick={() => resetActiveBrush(toolMode)}
+                      className="kveria-btn px-2 py-0.5 text-[10px]"
+                    >
+                      {t.canvasBrushResetLabel}
+                    </button>
+                  </>
+                );
+              })()
+            )}
+          </div>
+        )}
         <div
           className="pointer-events-none absolute bottom-2 left-2 z-30 rounded border px-2 py-0.5 text-[10px]"
           style={{
@@ -8042,8 +8464,8 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
         {t.canvasShortcutLegend}
       </div>
       <div className="sr-only" data-testid="kveria-canvas-ink-hint">
-        {t.canvasInkBrushesLabel}: pen {resolvedConfig.ink.brushes.pen.sizePx},
-        highlighter {resolvedConfig.ink.brushes.highlighter.sizePx}
+        {t.canvasInkBrushesLabel}: pen {brushState.pen.sizePx}, highlighter{" "}
+        {brushState.highlighter.sizePx}
       </div>
     </div>
   );
@@ -8118,6 +8540,37 @@ function isActorConfigActiveAt(
   const spawnAtMs = config.lifecycle?.spawnAtMs ?? 0;
   const despawnAtMs = config.lifecycle?.despawnAtMs ?? Number.POSITIVE_INFINITY;
   return timeMs >= spawnAtMs && timeMs < despawnAtMs;
+}
+
+function swatchTranslation(id: string, t: CanvasTranslationCatalog): string {
+  switch (id) {
+    case "theme-ink":
+      return t.canvasBrushColorThemeInk;
+    case "accent":
+      return t.canvasBrushColorAccent;
+    case "crimson":
+      return t.canvasBrushColorCrimson;
+    case "amber":
+      return t.canvasBrushColorAmber;
+    case "emerald":
+      return t.canvasBrushColorEmerald;
+    case "cobalt":
+      return t.canvasBrushColorCobalt;
+    case "violet":
+      return t.canvasBrushColorViolet;
+    case "yellow":
+      return t.canvasBrushColorYellow;
+    case "lime":
+      return t.canvasBrushColorLime;
+    case "sky":
+      return t.canvasBrushColorSky;
+    case "pink":
+      return t.canvasBrushColorPink;
+    case "orange":
+      return t.canvasBrushColorOrange;
+    default:
+      return id;
+  }
 }
 
 function toolTranslation(
