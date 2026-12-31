@@ -74,6 +74,7 @@ interface CanvasSnapshot {
         readonly opacity?: number;
         readonly extensions?: Readonly<Record<string, unknown>>;
       }[];
+      readonly extensions?: Readonly<Record<string, unknown>>;
     };
   } | null;
   readonly canvas: {
@@ -2521,6 +2522,57 @@ test.describe("Hybrid Canvas Panel E2E", () => {
           (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
       )
       .toBe(0);
+
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
+
+  test("switches paper background templates, enables A4 paged layout, and appends pages", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installCanvasBridge(page, { locale: "en", theme: "light" });
+    await page.goto("/");
+    await page.getByTestId("kveria-ribbon-canvas").click();
+    const { surfaceId } = await waitForCanvasReady(page);
+
+    const host = page.getByTestId("kveria-canvas-surface-host");
+    await expect(host).toHaveAttribute("data-paper-template", "grid");
+    await expect(host).toHaveAttribute("data-paper-layout", "infinite");
+
+    await page.getByTestId("kveria-canvas-paper-toggle").click();
+    await expect(page.getByTestId("kveria-canvas-paper-bar")).toBeVisible();
+
+    await page
+      .getByTestId("kveria-canvas-paper-template")
+      .selectOption("dot-grid");
+    await expect(host).toHaveAttribute("data-paper-template", "dot-grid");
+
+    await page
+      .getByTestId("kveria-canvas-paper-template")
+      .selectOption("cornell");
+    await expect(host).toHaveAttribute("data-paper-template", "cornell");
+
+    await page.getByTestId("kveria-canvas-paper-layout").selectOption("a4");
+    await expect(host).toHaveAttribute("data-paper-layout", "a4");
+    await expect(host).toHaveAttribute("data-paper-pages", "1");
+
+    await page.getByTestId("kveria-canvas-paper-add-page").click();
+    await expect(host).toHaveAttribute("data-paper-pages", "2");
+    await expect(
+      page.getByTestId("kveria-canvas-paper-page-count"),
+    ).toContainText("2 page(s)");
+
+    // Undo reverts the added page cleanly.
+    await page.getByTestId("kveria-canvas-undo").click();
+    await expect(host).toHaveAttribute("data-paper-pages", "1");
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime?.document
+            .extensions?.["kveria.paper"],
+      )
+      .toEqual({ template: "cornell", layout: "a4", pageCount: 1 });
 
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);

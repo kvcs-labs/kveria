@@ -20,6 +20,7 @@ import {
   type CanvasExportSceneNode,
 } from "./export-common.ts";
 import { readCanvasMotionFrameExtension } from "./motion.ts";
+import { getCanvasPageRects, readCanvasPaperConfig } from "./paper-layout.ts";
 
 interface PdfStringState {
   replaced: number;
@@ -420,6 +421,152 @@ export function serializeCanvasPdfExport(context: CanvasExportAdapterContext): {
       `PDF export was scaled down to fit the ${maxDimension} pt page dimension limit.`,
     );
   }
+  const paper = readCanvasPaperConfig(document.extensions);
+  if (paper.layout === "a4" || paper.layout === "letter") {
+    const pages = getCanvasPageRects({
+      mode: paper.layout,
+      pageCount: paper.pageCount,
+    });
+    const ptScale = 0.75;
+    const state: PdfStringState = { replaced: 0 };
+    const nodeById = new Map(
+      scene.nodes.map((item) => [item.node.id, item.node] as const),
+    );
+    const bg = background !== null ? parsePdfRgb(background, [1, 1, 1]) : null;
+    const pageObjects: string[] = [];
+    const pageKids: string[] = [];
+    for (const page of pages) {
+      const pageWidth = Math.max(1, Math.round(page.width * ptScale));
+      const pageHeight = Math.max(1, Math.round(page.height * ptScale));
+      const toX = (x: number): number => (x - page.x) * ptScale;
+      const toY = (y: number): number => pageHeight - (y - page.y) * ptScale;
+      const ops: string[] = [];
+      ops.push(
+        `q 0 0 ${formatPdfNumber(pageWidth)} ${formatPdfNumber(pageHeight)} re W n`,
+      );
+      if (bg !== null) {
+        ops.push(
+          `${pdfRgbOperator(bg, false)} 0 0 ${formatPdfNumber(pageWidth)} ${formatPdfNumber(pageHeight)} re f`,
+        );
+      }
+      for (const edge of document.edges) {
+        const sourceNode = nodeById.get(edge.source);
+        const targetNode = nodeById.get(edge.target);
+        if (sourceNode === undefined || targetNode === undefined) {
+          continue;
+        }
+        const edgeMinY = Math.min(sourceNode.position.y, targetNode.position.y);
+        const edgeMaxY = Math.max(
+          sourceNode.position.y + sourceNode.size.height,
+          targetNode.position.y + targetNode.size.height,
+        );
+        if (edgeMaxY < page.y || edgeMinY > page.y + page.height) {
+          continue;
+        }
+        const markup = drawEdge(
+          edge,
+          sourceNode,
+          targetNode,
+          palette,
+          scene,
+          options.includeHiddenLayers,
+          toX,
+          toY,
+          ptScale,
+          state,
+        );
+        if (markup !== null) {
+          ops.push(...markup);
+        }
+      }
+      for (const sceneNode of scene.nodes) {
+        const n = sceneNode.node;
+        if (
+          n.position.y + n.size.height < page.y ||
+          n.position.y > page.y + page.height ||
+          n.position.x + n.size.width < page.x ||
+          n.position.x > page.x + page.width
+        ) {
+          continue;
+        }
+        ops.push(...drawNode(sceneNode, palette, toX, toY, ptScale, state));
+      }
+      for (const entry of scene.strokes) {
+        const b = entry.stroke.bounds;
+        if (
+          b.maxY < page.y ||
+          b.minY > page.y + page.height ||
+          b.maxX < page.x ||
+          b.minX > page.x + page.width
+        ) {
+          continue;
+        }
+        const outline = entry.stroke.outline;
+        if (outline.length === 0) {
+          continue;
+        }
+        const color = parsePdfRgb(
+          resolveExportColor(entry.stroke.color, palette, palette.text),
+          [0, 0, 0],
+        );
+        const first = outline[0]!;
+        ops.push(
+          `q ${pdfRgbOperator(color, false)} ${formatPdfNumber(toX(first[0]))} ${formatPdfNumber(toY(first[1]))} m ${outline
+            .slice(1)
+            .map(
+              (point) =>
+                `${formatPdfNumber(toX(point[0]))} ${formatPdfNumber(toY(point[1]))} l`,
+            )
+            .join(" ")} h f Q`,
+        );
+      }
+      ops.push("Q");
+      const contentStream = `${ops.join("\n")}\n`;
+      const pageObjId = 6 + pageObjects.length;
+      const contentObjId = pageObjId + 1;
+      pageKids.push(`${pageObjId} 0 R`);
+      pageObjects.push(
+        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidth} ${pageHeight}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentObjId} 0 R >>`,
+      );
+      pageObjects.push(
+        `<< /Length ${contentStream.length} >>\nstream\n${contentStream}endstream`,
+      );
+    }
+    const metadata = buildCanvasExportFidelityMetadata(
+      context,
+      "pdf",
+      "snapshot",
+    );
+    const objects: string[] = [
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      `<< /Type /Pages /Kids [${pageKids.join(" ")}] /Count ${pages.length} >>`,
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
+      `<< /Title ${pdfLiteralString(title, state)} /Creator (Kveria Canvas) /Producer (Kveria Canvas PDF Export) /CreationDate (D:19700101000000Z) /ModDate (D:19700101000000Z) /KveriaSourceFormat (.kvcanvas) /KveriaSourceSchemaVersion (${String(metadata.sourceSchemaVersion)}) /KveriaDocumentId ${pdfLiteralString(metadata.sourceDocumentId, state)} /KveriaExportFormat (pdf) /KveriaFidelity (snapshot) >>`,
+      ...pageObjects,
+    ];
+    if (state.replaced > 0) {
+      pushUniqueWarning(
+        context.warnings,
+        `PDF export replaced ${state.replaced} character(s) unsupported by the built-in Helvetica encoding with "?".`,
+      );
+    }
+    let pdf = "%PDF-1.7\n%Kveria\n";
+    const offsets: number[] = [];
+    for (let index = 0; index < objects.length; index += 1) {
+      offsets.push(pdf.length);
+      pdf += `${index + 1} 0 obj\n${objects[index] ?? ""}\nendobj\n`;
+    }
+    const xrefOffset = pdf.length;
+    pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+    for (const offset of offsets) {
+      pdf += `${String(offset).padStart(10, "0")} 00000 n \n`;
+    }
+    pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R /Info 5 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+    assertCanvasExportTextSize(pdf, CANVAS_EXPORT_LIMITS.maxPdfBytes);
+    return { content: pdf };
+  }
+
   const pageWidth = Math.max(
     1,
     Math.min(maxDimension, Math.round(scene.width * scale)),

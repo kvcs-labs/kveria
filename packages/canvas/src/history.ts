@@ -35,6 +35,11 @@ import {
   isCanvasGeneratedBy,
 } from "./motion.ts";
 import { normalizeCanvasGeneratorOutput } from "./generator-dsl.ts";
+import {
+  CANVAS_PAPER_EXTENSION_KEY,
+  clampCanvasPaperConfig,
+  type CanvasDocumentPaperConfig,
+} from "./paper-layout.ts";
 import { createCanvasTimeline } from "./builders.ts";
 
 /** Partial node patch accepted by `node/update` commands. */
@@ -193,6 +198,10 @@ export type CanvasCommand =
   | {
       readonly type: "actor-world/set";
       readonly config: CanvasActorWorldConfig | null;
+    }
+  | {
+      readonly type: "paper/set";
+      readonly paper: CanvasDocumentPaperConfig | null;
     }
   | {
       readonly type: "batch";
@@ -1230,6 +1239,32 @@ export function applyCanvasCommand(
         delete extensions[CANVAS_ACTOR_WORLD_EXTENSION_KEY];
       } else {
         extensions[CANVAS_ACTOR_WORLD_EXTENSION_KEY] = config;
+      }
+      if (Object.keys(extensions).length === 0) {
+        const { extensions: _removed, ...rest } = document;
+        void _removed;
+        next = rest as CanvasDocument;
+      } else {
+        next = {
+          ...document,
+          extensions: extensions as CanvasDocument["extensions"],
+        };
+      }
+      break;
+    }
+    case "paper/set": {
+      const extensions: Record<string, unknown> = {
+        ...(document.extensions ?? {}),
+      };
+      if (command.paper === null) {
+        delete extensions[CANVAS_PAPER_EXTENSION_KEY];
+      } else {
+        const clamped = clampCanvasPaperConfig(command.paper);
+        extensions[CANVAS_PAPER_EXTENSION_KEY] = {
+          template: clamped.template,
+          layout: clamped.layout,
+          pageCount: clamped.pageCount,
+        };
       }
       if (Object.keys(extensions).length === 0) {
         const { extensions: _removed, ...rest } = document;

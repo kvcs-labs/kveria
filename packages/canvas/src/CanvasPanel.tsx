@@ -131,6 +131,16 @@ import {
   type CanvasInkBrushTool,
 } from "./brush-presets.ts";
 import {
+  CANVAS_PAGE_LAYOUT_MODES,
+  CANVAS_PAPER_TEMPLATES,
+  MAX_CANVAS_PAGES,
+  readCanvasPaperConfig,
+  shouldAutoAppendCanvasPage,
+  type CanvasDocumentPaperConfig,
+  type CanvasPageLayoutMode,
+  type CanvasPaperTemplate,
+} from "./paper-layout.ts";
+import {
   CANVAS_SHAPE_KINDS,
   buildGeometricShape,
   recognizeFreehandShape,
@@ -965,6 +975,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
   const [stylusBarrelAction, setStylusBarrelAction] =
     useState<CanvasStylusBarrelAction>(defaultStylusBarrelAction);
   const [stylusSettingsOpen, setStylusSettingsOpen] = useState(false);
+  const [paperMenuOpen, setPaperMenuOpen] = useState(false);
   const draftCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const draftCtxRef = useRef<CanvasRenderingContext2D | null>(null);
   const [spacePanActive, setSpacePanActive] = useState(false);
@@ -1215,18 +1226,37 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     () => resolveGraphCanvasConfig({ user: graphConfig }),
     [graphConfig],
   );
+  const document = runtime.getDocument();
+  const paperConfig = useMemo(
+    () => readCanvasPaperConfig(document.extensions),
+    [document.extensions],
+  );
+  const updatePaperConfig = useCallback(
+    (patch: Partial<CanvasDocumentPaperConfig>): void => {
+      if (readOnly) {
+        return;
+      }
+      runtime.execute(
+        {
+          type: "paper/set",
+          paper: { ...paperConfig, ...patch },
+        },
+        "Update paper",
+      );
+    },
+    [paperConfig, readOnly, runtime],
+  );
   const backgroundOptions = useMemo(
     () =>
       resolveCanvasBackgroundOptions(
         resolvedConfig,
         resolvedGraphConfig.background,
         theme,
+        paperConfig,
       ),
-    [resolvedConfig, resolvedGraphConfig.background, theme],
+    [paperConfig, resolvedConfig, resolvedGraphConfig.background, theme],
   );
   const layers = useMemo(() => createCanvasLayers(runtime), [runtime]);
-
-  const document = runtime.getDocument();
   const selectedNode = useMemo(() => {
     if (selectedNodeIds.size !== 1) {
       return undefined;
@@ -5461,7 +5491,31 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
         },
       };
       try {
-        runtime.execute({ type: "ink/add", stroke }, "Draw Shape");
+        const maxY = stroke.points.reduce(
+          (acc, pt) => Math.max(acc, pt[1]),
+          Number.NEGATIVE_INFINITY,
+        );
+        if (shouldAutoAppendCanvasPage(paperConfig, maxY)) {
+          runtime.execute(
+            {
+              type: "batch",
+              label: "Draw Shape",
+              commands: [
+                { type: "ink/add", stroke },
+                {
+                  type: "paper/set",
+                  paper: {
+                    ...paperConfig,
+                    pageCount: paperConfig.pageCount + 1,
+                  },
+                },
+              ],
+            },
+            "Draw Shape",
+          );
+        } else {
+          runtime.execute({ type: "ink/add", stroke }, "Draw Shape");
+        }
         announce(`${gesture.shapeKind} shape added`);
       } catch (error: unknown) {
         announce(error instanceof Error ? error.message : "Invalid shape");
@@ -5492,7 +5546,31 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
           : {}),
       };
       try {
-        runtime.execute({ type: "ink/add", stroke }, "Draw Ink");
+        const maxY = stroke.points.reduce(
+          (acc, pt) => Math.max(acc, pt[1]),
+          Number.NEGATIVE_INFINITY,
+        );
+        if (shouldAutoAppendCanvasPage(paperConfig, maxY)) {
+          runtime.execute(
+            {
+              type: "batch",
+              label: "Draw Ink",
+              commands: [
+                { type: "ink/add", stroke },
+                {
+                  type: "paper/set",
+                  paper: {
+                    ...paperConfig,
+                    pageCount: paperConfig.pageCount + 1,
+                  },
+                },
+              ],
+            },
+            "Draw Ink",
+          );
+        } else {
+          runtime.execute({ type: "ink/add", stroke }, "Draw Ink");
+        }
         announce(`${gesture.tool} stroke added`);
       } catch (error: unknown) {
         announce(error instanceof Error ? error.message : "Invalid Ink stroke");
@@ -6590,6 +6668,17 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
           >
             {t.canvasInkPenOnlyLabel}
           </button>
+          <button
+            type="button"
+            data-testid="kveria-canvas-paper-toggle"
+            aria-expanded={paperMenuOpen}
+            aria-pressed={paperMenuOpen}
+            onClick={() => setPaperMenuOpen((prev) => !prev)}
+            className="kveria-pill-chip px-2 py-0.5 text-[11px] font-medium"
+            data-active={paperMenuOpen ? "true" : "false"}
+          >
+            {t.canvasPaperToggleLabel}
+          </button>
         </div>
 
         <div
@@ -7086,6 +7175,98 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       )}
 
       {/* Layers panel */}
+      {paperMenuOpen && (
+        <div
+          role="group"
+          aria-label={t.canvasPaperToggleLabel}
+          data-testid="kveria-canvas-paper-bar"
+          className="flex flex-wrap items-center gap-2 border-b px-2 py-1 text-[11px]"
+          style={{
+            backgroundColor: "var(--surface-panel)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          <label className="flex items-center gap-1">
+            <span style={{ color: "var(--text-muted)" }}>
+              {t.canvasPaperTemplateLabel}
+            </span>
+            <select
+              data-testid="kveria-canvas-paper-template"
+              disabled={readOnly}
+              value={paperConfig.template}
+              onChange={(event) =>
+                updatePaperConfig({
+                  template: event.target.value as CanvasPaperTemplate,
+                })
+              }
+              className="min-h-6 rounded border px-1 py-0.5 text-[11px]"
+              style={{
+                backgroundColor: "var(--surface-canvas)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-primary)",
+              }}
+            >
+              {CANVAS_PAPER_TEMPLATES.map((template) => (
+                <option key={template} value={template}>
+                  {paperTemplateTranslation(template, t)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex items-center gap-1">
+            <span style={{ color: "var(--text-muted)" }}>
+              {t.canvasPaperLayoutLabel}
+            </span>
+            <select
+              data-testid="kveria-canvas-paper-layout"
+              disabled={readOnly}
+              value={paperConfig.layout}
+              onChange={(event) =>
+                updatePaperConfig({
+                  layout: event.target.value as CanvasPageLayoutMode,
+                })
+              }
+              className="min-h-6 rounded border px-1 py-0.5 text-[11px]"
+              style={{
+                backgroundColor: "var(--surface-canvas)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-primary)",
+              }}
+            >
+              {CANVAS_PAGE_LAYOUT_MODES.map((layout) => (
+                <option key={layout} value={layout}>
+                  {paperLayoutTranslation(layout, t)}
+                </option>
+              ))}
+            </select>
+          </label>
+          {paperConfig.layout !== "infinite" && (
+            <>
+              <span
+                data-testid="kveria-canvas-paper-page-count"
+                className="tabular-nums"
+                style={{ color: "var(--text-muted)" }}
+              >
+                {t.canvasPaperPagesFormat.replace(
+                  "{count}",
+                  String(paperConfig.pageCount),
+                )}
+              </span>
+              <button
+                type="button"
+                data-testid="kveria-canvas-paper-add-page"
+                disabled={readOnly || paperConfig.pageCount >= MAX_CANVAS_PAGES}
+                onClick={() =>
+                  updatePaperConfig({ pageCount: paperConfig.pageCount + 1 })
+                }
+                className="kveria-btn px-2 py-0.5 text-[10px]"
+              >
+                {t.canvasPaperAddPageLabel}
+              </button>
+            </>
+          )}
+        </div>
+      )}
       <div
         role="group"
         aria-label={t.canvasLayersLabel}
@@ -8313,6 +8494,9 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
         data-eraser-mode={eraserMode}
         data-barrel-action={stylusBarrelAction}
         data-pressure-gamma={String(pressureCurve.gamma)}
+        data-paper-template={paperConfig.template}
+        data-paper-layout={paperConfig.layout}
+        data-paper-pages={String(paperConfig.pageCount)}
         className="kveria-canvas-host relative min-h-64 flex-1 touch-none select-none overflow-hidden"
         style={{
           backgroundColor: "var(--surface-canvas)",
@@ -9338,6 +9522,38 @@ function swatchTranslation(id: string, t: CanvasTranslationCatalog): string {
       return t.canvasBrushColorOrange;
     default:
       return id;
+  }
+}
+
+function paperTemplateTranslation(
+  template: CanvasPaperTemplate,
+  t: CanvasTranslationCatalog,
+): string {
+  switch (template) {
+    case "grid":
+      return t.canvasPaperTemplateGrid;
+    case "dot-grid":
+      return t.canvasPaperTemplateDotGrid;
+    case "ruled":
+      return t.canvasPaperTemplateRuled;
+    case "cornell":
+      return t.canvasPaperTemplateCornell;
+    case "blank":
+      return t.canvasPaperTemplateBlank;
+  }
+}
+
+function paperLayoutTranslation(
+  layout: CanvasPageLayoutMode,
+  t: CanvasTranslationCatalog,
+): string {
+  switch (layout) {
+    case "infinite":
+      return t.canvasPaperLayoutInfinite;
+    case "a4":
+      return t.canvasPaperLayoutA4;
+    case "letter":
+      return t.canvasPaperLayoutLetter;
   }
 }
 
