@@ -181,7 +181,9 @@ class CanvasInkStrokeEntity extends CanvasInkEntity {
       renderer.fill(stroke.color);
       renderer.restore();
     }
-    const draft = this.runtime.getDraftStroke();
+    const draft = this.runtime.hasExternalDraftRenderer()
+      ? null
+      : this.runtime.getDraftStroke();
     if (draft !== null) {
       const draftLayer = this.runtime.getLayer(draft.layerId);
       if (draftLayer?.visible !== false) {

@@ -2349,4 +2349,180 @@ test.describe("Hybrid Canvas Panel E2E", () => {
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });
+
+  test("applies stylus pressure curve, captures tilt/twist telemetry, excludes predicted points, and remaps barrel button", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installCanvasBridge(page, { locale: "en", theme: "light" });
+    await page.goto("/");
+    await page.getByTestId("kveria-ribbon-canvas").click();
+    const { surfaceId } = await waitForCanvasReady(page);
+
+    const host = page.getByTestId("kveria-canvas-surface-host");
+    const hostBox = await host.boundingBox();
+    if (hostBox === null) {
+      throw new Error("Expected canvas host bounding box");
+    }
+    await expect(page.getByTestId("kveria-canvas-draft-layer")).toBeAttached();
+
+    // Activate Pen mode, open Stylus settings, select Soft pressure curve.
+    await page.getByTestId("kveria-canvas-tool-pen").click();
+    await page.getByTestId("kveria-canvas-stylus-settings-toggle").click();
+    await expect(
+      page.getByTestId("kveria-canvas-stylus-settings"),
+    ).toBeVisible();
+    await page.getByTestId("kveria-canvas-pressure-preset-soft").click();
+    await expect(host).toHaveAttribute("data-pressure-gamma", "0.65");
+
+    // Dispatch a pen stroke with tilt/twist and a stubbed predicted event.
+    const startX = hostBox.x + 180;
+    const startY = hostBox.y + 220;
+    await page.evaluate(
+      ({ sx, sy }) => {
+        const el = document.querySelector(
+          '[data-testid="kveria-canvas-ink-capture"]',
+        );
+        if (el === null) {
+          throw new Error("Missing ink capture overlay");
+        }
+        el.dispatchEvent(
+          new PointerEvent("pointerdown", {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+            pointerId: 41,
+            pointerType: "pen",
+            isPrimary: true,
+            clientX: sx,
+            clientY: sy,
+            button: 0,
+            buttons: 1,
+            pressure: 0.25,
+            tiltX: 30,
+            tiltY: -15,
+            twist: 45,
+          }),
+        );
+        const moveEv = new PointerEvent("pointermove", {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          pointerId: 41,
+          pointerType: "pen",
+          isPrimary: true,
+          clientX: sx + 80,
+          clientY: sy,
+          button: -1,
+          buttons: 1,
+          pressure: 0.25,
+          tiltX: 30,
+          tiltY: -15,
+          twist: 45,
+        });
+        Object.defineProperty(moveEv, "getPredictedEvents", {
+          value: () => [
+            new PointerEvent("pointermove", {
+              pointerId: 41,
+              pointerType: "pen",
+              clientX: sx + 140,
+              clientY: sy,
+              pressure: 0.9,
+            }),
+          ],
+        });
+        el.dispatchEvent(moveEv);
+        el.dispatchEvent(
+          new PointerEvent("pointerup", {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+            pointerId: 41,
+            pointerType: "pen",
+            isPrimary: true,
+            clientX: sx + 80,
+            clientY: sy,
+            button: 0,
+            buttons: 0,
+            pressure: 0,
+          }),
+        );
+      },
+      { sx: startX, sy: startY },
+    );
+
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
+      )
+      .toBe(1);
+    const snapshot = await getCanvasSnapshot(page, surfaceId);
+    const stroke = snapshot.runtime!.document.strokes[0]!;
+    // Soft preset (gamma 0.65, min 0.05, max 1) maps 0.25 -> ~0.436 (> raw 0.25).
+    expect(stroke.points[0]?.[2]).toBeGreaterThan(0.4);
+    expect(stroke.points[0]?.[2]).toBeLessThan(0.48);
+    // Predicted point at sx + 140 must NOT be persisted.
+    expect(stroke.points.length).toBe(2);
+    const stylusMeta = stroke.extensions?.["kveria.stylus"] as {
+      readonly maxTiltDeg: number;
+      readonly samples: readonly (readonly [number, number, number])[];
+    };
+    expect(stylusMeta.maxTiltDeg).toBeCloseTo(33.5, 1);
+    expect(stylusMeta.samples[0]).toEqual([30, -15, 45]);
+
+    // Remap secondary barrel button to Eraser and erase the stroke with button 2.
+    await page.getByTestId("kveria-canvas-barrel-action-eraser").click();
+    await expect(host).toHaveAttribute("data-barrel-action", "eraser");
+    await page.evaluate(
+      ({ ex, ey }) => {
+        const el = document.querySelector(
+          '[data-testid="kveria-canvas-ink-capture"]',
+        );
+        if (el === null) {
+          throw new Error("Missing ink capture overlay");
+        }
+        el.dispatchEvent(
+          new PointerEvent("pointerdown", {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+            pointerId: 42,
+            pointerType: "pen",
+            isPrimary: true,
+            clientX: ex,
+            clientY: ey,
+            button: 2,
+            buttons: 2,
+            pressure: 0.5,
+          }),
+        );
+        el.dispatchEvent(
+          new PointerEvent("pointerup", {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+            pointerId: 42,
+            pointerType: "pen",
+            isPrimary: true,
+            clientX: ex,
+            clientY: ey,
+            button: 2,
+            buttons: 0,
+            pressure: 0,
+          }),
+        );
+      },
+      { ex: startX + 40, ey: startY },
+    );
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
+      )
+      .toBe(0);
+
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
 });
