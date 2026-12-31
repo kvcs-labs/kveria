@@ -23,6 +23,7 @@ import {
   type CanvasNodeDefinition,
   type CanvasNodeRegistry,
 } from "./node-registry.ts";
+import { renderCanvasLatexToSvgDataUrl } from "./math-render.ts";
 
 /** Localized label subset passed to Canvas React Flow node components. */
 export type CanvasNodeLabels = Pick<
@@ -33,6 +34,9 @@ export type CanvasNodeLabels = Pick<
   | "canvasNodeImageTitle"
   | "canvasNodeVisualTitle"
   | "canvasNodeEvidenceTitle"
+  | "canvasNodeMathTitle"
+  | "canvasNodeMathPlaceholder"
+  | "canvasNodeMathError"
   | "canvasNodeGroupTitle"
   | "canvasNodeGeneratorTitle"
   | "canvasNodeControlTitle"
@@ -127,6 +131,8 @@ function titleForType(node: CanvasNode, labels: CanvasNodeLabels): string {
       return labels.canvasNodeVisualTitle;
     case "evidence":
       return labels.canvasNodeEvidenceTitle;
+    case "math":
+      return labels.canvasNodeMathTitle;
     case "group":
       return labels.canvasNodeGroupTitle;
     case "generator":
@@ -511,13 +517,21 @@ function CanvasFlowNodeCard({
   const node = data.node;
   const { labels, readOnly, definition, locale } = data;
   const [draftText, setDraftText] = useState(() =>
-    node.type === "note" ? readString(node.data, "text") : "",
+    node.type === "note"
+      ? readString(node.data, "text")
+      : node.type === "math"
+        ? readString(node.data, "latex")
+        : "",
   );
   const [draftGroupTitle, setDraftGroupTitle] = useState(() =>
     node.type === "group" ? readString(node.data, "title") : "",
   );
   const committedText =
-    node.type === "note" ? readString(node.data, "text") : "";
+    node.type === "note"
+      ? readString(node.data, "text")
+      : node.type === "math"
+        ? readString(node.data, "latex")
+        : "";
   const committedGroupTitle =
     node.type === "group" ? readString(node.data, "title") : "";
   useEffect(() => {
@@ -700,6 +714,99 @@ function CanvasFlowNodeCard({
           >
             Group container
           </span>
+        </div>
+      ) : node.type === "math" ? (
+        <div className="flex min-h-0 flex-1 flex-col gap-1 p-2">
+          <div className="flex items-center gap-1.5">
+            <NodeDragGrip nodeId={id} />
+            <span
+              className="rounded px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide"
+              style={{
+                backgroundColor: "var(--md-secondary-container)",
+                color: "var(--md-on-secondary-container)",
+              }}
+            >
+              {labels.canvasNodeMathTitle}
+            </span>
+            <EditableTitle
+              value={readString(node.data, "title")}
+              placeholder={labels.canvasNodeMathTitle}
+              testId={`kveria-canvas-node-title-${id}`}
+              readOnly={readOnly}
+              onCommit={(title) => data.onUpdateData(id, { title })}
+            />
+          </div>
+          {(() => {
+            const latex = draftText.trim();
+            if (latex.length === 0) {
+              return (
+                <div
+                  className="flex min-h-[42px] items-center justify-center rounded px-2 py-1 text-[10px]"
+                  style={{
+                    color: "var(--text-muted)",
+                    backgroundColor: "var(--surface-canvas)",
+                  }}
+                >
+                  {labels.canvasNodeMathPlaceholder}
+                </div>
+              );
+            }
+            const rendered = renderCanvasLatexToSvgDataUrl(latex, {
+              displayMode: node.data.displayMode !== false,
+              emPx: 18,
+            });
+            if (rendered.ok) {
+              return (
+                <div
+                  className="flex min-h-[42px] items-center justify-center overflow-hidden rounded px-2 py-1"
+                  style={{ backgroundColor: "var(--surface-canvas)" }}
+                >
+                  <img
+                    data-testid={`kveria-canvas-node-math-preview-${id}`}
+                    src={rendered.dataUrl}
+                    alt={latex}
+                    className="max-h-24 max-w-full object-contain"
+                  />
+                </div>
+              );
+            }
+            return (
+              <div
+                data-testid={`kveria-canvas-node-math-error-${id}`}
+                className="rounded px-2 py-1 text-[10px]"
+                style={{
+                  color: "var(--status-error)",
+                  backgroundColor: "var(--surface-canvas)",
+                }}
+              >
+                {labels.canvasNodeMathError}: {rendered.error}
+              </div>
+            );
+          })()}
+          <textarea
+            data-testid={`kveria-canvas-node-latex-${id}`}
+            aria-label={labels.canvasNodeMathPlaceholder}
+            value={draftText}
+            readOnly={readOnly}
+            placeholder={labels.canvasNodeMathPlaceholder}
+            onChange={(event) => setDraftText(event.target.value)}
+            onBlur={() => {
+              if (draftText !== committedText) {
+                data.onUpdateData(id, { latex: draftText });
+              }
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") {
+                event.stopPropagation();
+              }
+            }}
+            rows={2}
+            className="nodrag nowheel nopan min-h-[36px] resize-none rounded border border-transparent bg-transparent p-1 font-mono text-[10px] leading-snug outline-none focus:border-current"
+            style={{
+              color: "var(--text-primary)",
+              backgroundColor: "var(--surface-canvas)",
+            }}
+          />
         </div>
       ) : node.type === "note" ? (
         <div className="flex min-h-0 flex-1 flex-col gap-1 p-2">

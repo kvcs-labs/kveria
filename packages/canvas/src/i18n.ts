@@ -64,6 +64,9 @@ export interface CanvasTranslationCatalog {
   readonly canvasNodeImageTitle: string;
   readonly canvasNodeVisualTitle: string;
   readonly canvasNodeEvidenceTitle: string;
+  readonly canvasNodeMathTitle: string;
+  readonly canvasNodeMathPlaceholder: string;
+  readonly canvasNodeMathError: string;
   readonly canvasNodeGroupTitle: string;
   readonly canvasNodeGeneratorTitle: string;
   readonly canvasNodeOpenReference: string;
@@ -237,6 +240,24 @@ export interface CanvasTranslationCatalog {
   readonly canvasInkScaleDownLabel: string;
   /** Label for scaling selected Ink strokes up by 10%. */
   readonly canvasInkScaleUpLabel: string;
+  /** Label for button that links selected Ink strokes to Vault/K-5/KVCS. */
+  readonly canvasInkLinkLabel: string;
+  /** Label for Ink link target kind selector. */
+  readonly canvasInkLinkKindLabel: string;
+  /** Label for Vault path field in Ink link popover. */
+  readonly canvasInkLinkPathLabel: string;
+  /** Label for KVCS node ID field in Ink link popover. */
+  readonly canvasInkLinkKvcsIdLabel: string;
+  /** Label for optional K-5 citation quote/span field. */
+  readonly canvasInkLinkCitationLabel: string;
+  /** Label for apply button in Ink link popover. */
+  readonly canvasInkLinkApplyLabel: string;
+  /** Label for button opening linked target of selected Ink strokes. */
+  readonly canvasInkOpenLinkLabel: string;
+  /** Label for PDF backdrop status chip. */
+  readonly canvasPdfBackdropPagesFormat: string;
+  /** Label for exporting annotated PDF with merged vector Ink. */
+  readonly canvasPdfExportAnnotatedLabel: string;
   readonly canvasConflictTitle: string;
   readonly canvasConflictBody: string;
   readonly canvasConflictReload: string;
@@ -879,6 +900,9 @@ const EN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasNodeImageTitle: "Image",
   canvasNodeVisualTitle: "Visual Reference",
   canvasNodeEvidenceTitle: "Evidence",
+  canvasNodeMathTitle: "Math",
+  canvasNodeMathPlaceholder: "Enter LaTeX formula (e.g. \\frac{1}{2} + x^2)…",
+  canvasNodeMathError: "Formula render fallback",
   canvasNodeGroupTitle: "Group",
   canvasNodeGeneratorTitle: "Generator",
   canvasNodeOpenReference: "Open reference",
@@ -986,6 +1010,15 @@ const EN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasInkRotateCwLabel: "+15°",
   canvasInkScaleDownLabel: "-10%",
   canvasInkScaleUpLabel: "+10%",
+  canvasInkLinkLabel: "Link Ink",
+  canvasInkLinkKindLabel: "Kind",
+  canvasInkLinkPathLabel: "Vault path",
+  canvasInkLinkKvcsIdLabel: "KVCS ID",
+  canvasInkLinkCitationLabel: "Citation",
+  canvasInkLinkApplyLabel: "Apply link",
+  canvasInkOpenLinkLabel: "Open link",
+  canvasPdfBackdropPagesFormat: "PDF · {count} page(s)",
+  canvasPdfExportAnnotatedLabel: "Export PDF + Ink",
   canvasConflictTitle: "Canvas changed on disk",
   canvasConflictBody:
     "External edits were detected. Reload from disk or overwrite disk with your local canvas.",
@@ -1391,6 +1424,9 @@ const ZH_CN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasNodeImageTitle: "图片",
   canvasNodeVisualTitle: "视觉引用",
   canvasNodeEvidenceTitle: "证据",
+  canvasNodeMathTitle: "公式",
+  canvasNodeMathPlaceholder: "输入 LaTeX 公式（如 \\frac{1}{2} + x^2）…",
+  canvasNodeMathError: "公式渲染回退",
   canvasNodeGroupTitle: "分组",
   canvasNodeGeneratorTitle: "生成器",
   canvasNodeOpenReference: "打开引用",
@@ -1494,6 +1530,15 @@ const ZH_CN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasInkRotateCwLabel: "+15°",
   canvasInkScaleDownLabel: "-10%",
   canvasInkScaleUpLabel: "+10%",
+  canvasInkLinkLabel: "关联墨迹",
+  canvasInkLinkKindLabel: "类型",
+  canvasInkLinkPathLabel: "Vault 路径",
+  canvasInkLinkKvcsIdLabel: "KVCS ID",
+  canvasInkLinkCitationLabel: "引用说明",
+  canvasInkLinkApplyLabel: "应用关联",
+  canvasInkOpenLinkLabel: "打开关联",
+  canvasPdfBackdropPagesFormat: "PDF · {count} 页",
+  canvasPdfExportAnnotatedLabel: "导出批注 PDF",
   canvasConflictTitle: "磁盘上的画布已更改",
   canvasConflictBody:
     "检测到外部编辑。请从磁盘重新加载，或用本地画布覆盖磁盘。",

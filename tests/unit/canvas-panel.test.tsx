@@ -313,6 +313,7 @@ describe("CanvasPanel hybrid component", () => {
     const layersA = createCanvasLayers(runtimeA);
     const layersB = createCanvasLayers(runtimeB);
     expect(layersA.map((layer) => layer.id)).toEqual([
+      CANVAS_PANEL_LAYER_IDS.pdfBackdrop,
       CANVAS_PANEL_LAYER_IDS.ink,
       CANVAS_PANEL_LAYER_IDS.hud,
     ]);

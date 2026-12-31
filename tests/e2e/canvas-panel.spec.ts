@@ -23,6 +23,7 @@ interface CanvasSnapshot {
     readonly documentId: string;
     readonly nodeCount: number;
     readonly edgeCount: number;
+    readonly resourceCount?: number;
     readonly strokeCount: number;
     readonly dirty: boolean;
     readonly canUndo: boolean;
@@ -2657,6 +2658,112 @@ test.describe("Hybrid Canvas Panel E2E", () => {
         return { color: cur.color, width: cur.width };
       })
       .toEqual({ color: "#059669", width: 10 });
+
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
+
+  test("adds LaTeX Math node preview and links Ink stroke to Vault/KVCS with atomic undo", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installCanvasBridge(page, { locale: "en", theme: "light" });
+    await page.goto("/");
+    await expect(
+      page.getByTestId("kveria-explorer-vault-switcher"),
+    ).toContainText("Canvas Vault");
+    await page.getByTestId("kveria-ribbon-canvas").click();
+    const { panel, surfaceId } = await waitForCanvasReady(page);
+
+    // Add a Math node and verify CSP-safe SVG data URL preview renders.
+    await page.getByTestId("kveria-canvas-add-math").click();
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime?.nodeCount,
+      )
+      .toBe(1);
+    const mathNodeId = (await getCanvasSnapshot(page, surfaceId)).runtime!
+      .document.nodes[0]!.id;
+    const latexInput = panel.getByTestId(
+      `kveria-canvas-node-latex-${mathNodeId}`,
+    );
+    await latexInput.fill("\\frac{1}{2} + x^2");
+    await latexInput.blur();
+    const mathPreview = panel.getByTestId(
+      `kveria-canvas-node-math-preview-${mathNodeId}`,
+    );
+    await expect(mathPreview).toBeVisible();
+    expect(await mathPreview.getAttribute("src")).toContain(
+      "data:image/svg+xml;charset=utf-8,",
+    );
+
+    // Draw an Ink stroke, select it, and link it to a Vault note + KVCS ID.
+    const hostBox = await page
+      .getByTestId("kveria-canvas-surface-host")
+      .boundingBox();
+    if (hostBox === null) {
+      throw new Error("Expected canvas host box");
+    }
+    await page.getByTestId("kveria-canvas-tool-pen").click();
+    await page.mouse.move(hostBox.x + 120, hostBox.y + hostBox.height - 90);
+    await page.mouse.down();
+    await page.mouse.move(hostBox.x + 260, hostBox.y + hostBox.height - 90, {
+      steps: 8,
+    });
+    await page.mouse.up();
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
+      )
+      .toBe(1);
+
+    await page.getByTestId("kveria-canvas-tool-select").click();
+    await page.mouse.click(hostBox.x + 190, hostBox.y + hostBox.height - 90);
+    await expect(page.getByTestId("kveria-canvas-ink-selection")).toBeVisible();
+
+    await page.getByTestId("kveria-canvas-ink-link-btn").click();
+    await expect(
+      page.getByTestId("kveria-canvas-ink-link-popover"),
+    ).toBeVisible();
+    await page
+      .getByTestId("kveria-canvas-ink-link-kind")
+      .selectOption("kvcs-node");
+    await page
+      .getByTestId("kveria-canvas-ink-link-path")
+      .fill("notes/energy.md");
+    await page.getByTestId("kveria-canvas-ink-link-kvcs-id").fill("kvcs-e2e-1");
+    await page.getByTestId("kveria-canvas-ink-link-apply").click();
+
+    await expect
+      .poll(async () => {
+        const stroke = (await getCanvasSnapshot(page, surfaceId)).runtime!
+          .document.strokes[0] as unknown as {
+          anchor?: { resource?: { path?: string } };
+          extensions?: Record<string, { kvcsNodeId?: string }>;
+        };
+        return {
+          path: stroke.anchor?.resource?.path,
+          kvcsNodeId: stroke.extensions?.["kveria.inkLink"]?.kvcsNodeId,
+        };
+      })
+      .toEqual({ path: "notes/energy.md", kvcsNodeId: "kvcs-e2e-1" });
+
+    // Atomic undo removes both the link metadata and auto-created resource.
+    await page.getByTestId("kveria-canvas-undo").click();
+    await expect
+      .poll(async () => {
+        const snap = (await getCanvasSnapshot(page, surfaceId)).runtime!;
+        const stroke = snap.document.strokes[0] as unknown as {
+          extensions?: Record<string, unknown>;
+        };
+        return {
+          hasLink: stroke.extensions?.["kveria.inkLink"] !== undefined,
+          resources: snap.resourceCount,
+        };
+      })
+      .toEqual({ hasLink: false, resources: 0 });
 
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);

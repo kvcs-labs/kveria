@@ -146,6 +146,18 @@ import {
   type CanvasPaperTemplate,
 } from "./paper-layout.ts";
 import {
+  anchorStrokeToPdfBackdrop,
+  readCanvasPdfBackdropConfig,
+  type CanvasPdfBackdropHost,
+} from "./pdf-backdrop.ts";
+import {
+  buildInkRegionLinkCommand,
+  extractCanvasInkBacklinks,
+  readCanvasInkLink,
+  type CanvasInkBacklinkEntry,
+  type CanvasInkLinkKind,
+} from "./ink-links.ts";
+import {
   CANVAS_SHAPE_KINDS,
   buildGeometricShape,
   recognizeFreehandShape,
@@ -361,6 +373,14 @@ export interface CanvasPanelProps {
   readonly defaultPressureCurve?: Partial<CanvasPressureCurveConfig>;
   /** Initial stylus secondary barrel button action (defaults to `"pan"`). */
   readonly defaultStylusBarrelAction?: CanvasStylusBarrelAction;
+  /** Optional host/plugin adapter supplying rasterized PDF backdrop pages. */
+  readonly pdfBackdropHost?: CanvasPdfBackdropHost;
+  /** Called when the user activates "Open link" on linked Ink strokes. */
+  readonly onOpenInkLink?: (entry: CanvasInkBacklinkEntry) => void;
+  /** Called when the user activates "Export PDF + Ink" for an active PDF backdrop. */
+  readonly onExportAnnotatedPdf?: (
+    document: CanvasDocument,
+  ) => void | Promise<void>;
 }
 
 type FlowNode = Node<CanvasFlowNodeData>;
@@ -494,6 +514,9 @@ function canvasNodeLabels(t: CanvasTranslationCatalog): CanvasNodeLabels {
     canvasNodeImageTitle: t.canvasNodeImageTitle,
     canvasNodeVisualTitle: t.canvasNodeVisualTitle,
     canvasNodeEvidenceTitle: t.canvasNodeEvidenceTitle,
+    canvasNodeMathTitle: t.canvasNodeMathTitle,
+    canvasNodeMathPlaceholder: t.canvasNodeMathPlaceholder,
+    canvasNodeMathError: t.canvasNodeMathError,
     canvasNodeGroupTitle: t.canvasNodeGroupTitle,
     canvasNodeGeneratorTitle: t.canvasNodeGeneratorTitle,
     canvasNodeControlTitle: t.canvasNodeControlTitle,
@@ -962,6 +985,9 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     defaultAutoSnapShapes = false,
     defaultPressureCurve,
     defaultStylusBarrelAction = "pan",
+    pdfBackdropHost,
+    onOpenInkLink,
+    onExportAnnotatedPdf,
   } = props;
   const registry = nodeRegistry ?? getDefaultCanvasNodeRegistry();
 
@@ -982,6 +1008,14 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
   themeRef.current = theme;
   const [toolMode, setToolModeState] =
     useState<CanvasToolMode>(defaultToolMode);
+  const [inkLinkOpen, setInkLinkOpen] = useState(false);
+  const [inkLinkKind, setInkLinkKind] =
+    useState<CanvasInkLinkKind>("vault-note");
+  const [inkLinkPath, setInkLinkPath] = useState(
+    () => defaultReference?.path ?? "",
+  );
+  const [inkLinkKvcsId, setInkLinkKvcsId] = useState("");
+  const [inkLinkCitation, setInkLinkCitation] = useState("");
   const [eraserMode, setEraserMode] =
     useState<CanvasEraserMode>(defaultEraserMode);
   const [shapeKind, setShapeKind] = useState<CanvasShapeKind>(defaultShapeKind);
@@ -1275,7 +1309,14 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       ),
     [paperConfig, resolvedConfig, resolvedGraphConfig.background, theme],
   );
-  const layers = useMemo(() => createCanvasLayers(runtime), [runtime]);
+  const pdfBackdropConfig = useMemo(
+    () => readCanvasPdfBackdropConfig(document.extensions),
+    [document.extensions],
+  );
+  const layers = useMemo(
+    () => createCanvasLayers(runtime, { pdfBackdropHost }),
+    [pdfBackdropHost, runtime],
+  );
   const selectedNode = useMemo(() => {
     if (selectedNodeIds.size !== 1) {
       return undefined;
@@ -3321,6 +3362,15 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
             ...(defaultReference !== undefined
               ? { reference: defaultReference }
               : {}),
+          });
+        } else if (type === "math") {
+          node = createCanvasNode("math", {
+            id: createCanvasLocalId("math"),
+            position,
+            zIndex,
+            title: t.canvasNodeMathTitle,
+            latex: "",
+            displayMode: true,
           });
         } else if (type === "control") {
           node = createCanvasNode("control", {
@@ -5526,7 +5576,20 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
         },
       };
       try {
-        const maxY = stroke.points.reduce(
+        let finalStroke = stroke;
+        if (pdfBackdropConfig !== null) {
+          const pdfRes = document.resources.find(
+            (res) => res.id === pdfBackdropConfig.resourceId,
+          );
+          if (pdfRes !== undefined) {
+            finalStroke = anchorStrokeToPdfBackdrop(
+              stroke,
+              pdfBackdropConfig,
+              pdfRes,
+            );
+          }
+        }
+        const maxY = finalStroke.points.reduce(
           (acc, pt) => Math.max(acc, pt[1]),
           Number.NEGATIVE_INFINITY,
         );
@@ -5536,7 +5599,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
               type: "batch",
               label: "Draw Shape",
               commands: [
-                { type: "ink/add", stroke },
+                { type: "ink/add", stroke: finalStroke },
                 {
                   type: "paper/set",
                   paper: {
@@ -5549,7 +5612,10 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
             "Draw Shape",
           );
         } else {
-          runtime.execute({ type: "ink/add", stroke }, "Draw Shape");
+          runtime.execute(
+            { type: "ink/add", stroke: finalStroke },
+            "Draw Shape",
+          );
         }
         announce(`${gesture.shapeKind} shape added`);
       } catch (error: unknown) {
@@ -5581,7 +5647,20 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
           : {}),
       };
       try {
-        const maxY = stroke.points.reduce(
+        let finalStroke = stroke;
+        if (pdfBackdropConfig !== null) {
+          const pdfRes = document.resources.find(
+            (res) => res.id === pdfBackdropConfig.resourceId,
+          );
+          if (pdfRes !== undefined) {
+            finalStroke = anchorStrokeToPdfBackdrop(
+              stroke,
+              pdfBackdropConfig,
+              pdfRes,
+            );
+          }
+        }
+        const maxY = finalStroke.points.reduce(
           (acc, pt) => Math.max(acc, pt[1]),
           Number.NEGATIVE_INFINITY,
         );
@@ -5591,7 +5670,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
               type: "batch",
               label: "Draw Ink",
               commands: [
-                { type: "ink/add", stroke },
+                { type: "ink/add", stroke: finalStroke },
                 {
                   type: "paper/set",
                   paper: {
@@ -5604,7 +5683,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
             "Draw Ink",
           );
         } else {
-          runtime.execute({ type: "ink/add", stroke }, "Draw Ink");
+          runtime.execute({ type: "ink/add", stroke: finalStroke }, "Draw Ink");
         }
         announce(`${gesture.tool} stroke added`);
       } catch (error: unknown) {
@@ -6915,6 +6994,40 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
           </button>
           <button
             type="button"
+            data-testid="kveria-canvas-add-math"
+            disabled={readOnly}
+            onClick={() => addCanvasNode("math")}
+            className="kveria-btn px-2 py-0.5 text-[11px]"
+          >
+            {t.canvasNodeMathTitle}
+          </button>
+          {pdfBackdropConfig !== null && (
+            <span
+              data-testid="kveria-canvas-pdf-backdrop-indicator"
+              className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px]"
+              style={{
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-secondary)",
+              }}
+            >
+              {t.canvasPdfBackdropPagesFormat.replace(
+                "{count}",
+                String(pdfBackdropConfig.pageCount),
+              )}
+              {onExportAnnotatedPdf !== undefined && (
+                <button
+                  type="button"
+                  data-testid="kveria-canvas-export-annotated-pdf"
+                  onClick={() => void onExportAnnotatedPdf(document)}
+                  className="kveria-btn ml-1 px-1.5 py-0 text-[10px]"
+                >
+                  {t.canvasPdfExportAnnotatedLabel}
+                </button>
+              )}
+            </span>
+          )}
+          <button
+            type="button"
             data-testid="kveria-canvas-add-group"
             disabled={readOnly}
             onClick={() => addCanvasNode("group")}
@@ -7455,6 +7568,175 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
                   {label}
                 </button>
               ))}
+              <div className="relative inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="kveria-canvas-ink-link-btn"
+                  disabled={readOnly}
+                  aria-expanded={inkLinkOpen}
+                  onClick={() => setInkLinkOpen((prev) => !prev)}
+                  className="kveria-btn px-2 py-0.5 text-[10px]"
+                >
+                  {t.canvasInkLinkLabel}
+                </button>
+                {(() => {
+                  const firstLinked = runtime
+                    .getSelectedStrokes()
+                    .find((s) => readCanvasInkLink(s.extensions) !== null);
+                  if (
+                    firstLinked === undefined ||
+                    onOpenInkLink === undefined
+                  ) {
+                    return null;
+                  }
+                  const entry = extractCanvasInkBacklinks(document).find(
+                    (item) => item.strokeIds.includes(firstLinked.id),
+                  );
+                  if (entry === undefined) {
+                    return null;
+                  }
+                  return (
+                    <button
+                      type="button"
+                      data-testid="kveria-canvas-ink-open-link"
+                      onClick={() => onOpenInkLink(entry)}
+                      className="kveria-btn px-2 py-0.5 text-[10px]"
+                    >
+                      {t.canvasInkOpenLinkLabel}
+                    </button>
+                  );
+                })()}
+                {inkLinkOpen && (
+                  <div
+                    data-testid="kveria-canvas-ink-link-popover"
+                    className="absolute left-0 top-full z-40 mt-1 flex w-64 flex-col gap-1.5 rounded border p-2 text-[10px] shadow-md"
+                    style={{
+                      backgroundColor: "var(--surface-elevated)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                  >
+                    <label className="flex items-center justify-between gap-2">
+                      <span>{t.canvasInkLinkKindLabel}</span>
+                      <select
+                        data-testid="kveria-canvas-ink-link-kind"
+                        value={inkLinkKind}
+                        onChange={(event) =>
+                          setInkLinkKind(
+                            event.target.value as CanvasInkLinkKind,
+                          )
+                        }
+                        className="rounded border px-1 py-0.5 text-[10px]"
+                        style={{
+                          borderColor: "var(--border-subtle)",
+                          backgroundColor: "var(--surface-canvas)",
+                          color: "var(--text-primary)",
+                        }}
+                      >
+                        <option value="vault-note">Vault note</option>
+                        <option value="k5-citation">K-5 citation</option>
+                        <option value="kvcs-node">KVCS node</option>
+                      </select>
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span>{t.canvasInkLinkPathLabel}</span>
+                      <input
+                        type="text"
+                        data-testid="kveria-canvas-ink-link-path"
+                        value={inkLinkPath}
+                        placeholder="notes/topic.md"
+                        onChange={(event) => setInkLinkPath(event.target.value)}
+                        onKeyDown={(event) => event.stopPropagation()}
+                        className="rounded border px-1.5 py-0.5 text-[10px]"
+                        style={{
+                          borderColor: "var(--border-subtle)",
+                          backgroundColor: "var(--surface-canvas)",
+                          color: "var(--text-primary)",
+                        }}
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span>{t.canvasInkLinkKvcsIdLabel}</span>
+                      <input
+                        type="text"
+                        data-testid="kveria-canvas-ink-link-kvcs-id"
+                        value={inkLinkKvcsId}
+                        placeholder="kvcs-claim-1"
+                        onChange={(event) =>
+                          setInkLinkKvcsId(event.target.value)
+                        }
+                        onKeyDown={(event) => event.stopPropagation()}
+                        className="rounded border px-1.5 py-0.5 text-[10px]"
+                        style={{
+                          borderColor: "var(--border-subtle)",
+                          backgroundColor: "var(--surface-canvas)",
+                          color: "var(--text-primary)",
+                        }}
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span>{t.canvasInkLinkCitationLabel}</span>
+                      <input
+                        type="text"
+                        data-testid="kveria-canvas-ink-link-citation"
+                        value={inkLinkCitation}
+                        onChange={(event) =>
+                          setInkLinkCitation(event.target.value)
+                        }
+                        onKeyDown={(event) => event.stopPropagation()}
+                        className="rounded border px-1.5 py-0.5 text-[10px]"
+                        style={{
+                          borderColor: "var(--border-subtle)",
+                          backgroundColor: "var(--surface-canvas)",
+                          color: "var(--text-primary)",
+                        }}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      data-testid="kveria-canvas-ink-link-apply"
+                      onClick={() => {
+                        const cleanPath = inkLinkPath.trim();
+                        const cleanKvcs = inkLinkKvcsId.trim();
+                        try {
+                          const cmd = buildInkRegionLinkCommand(document, {
+                            strokeIds: selectedStrokeIds,
+                            kind: inkLinkKind,
+                            ...(cleanPath.length > 0
+                              ? {
+                                  resource: {
+                                    sourceRefId:
+                                      defaultReference?.sourceRefId ??
+                                      "ink-link-ref",
+                                    path: cleanPath,
+                                  },
+                                }
+                              : {}),
+                            ...(cleanKvcs.length > 0
+                              ? { kvcsNodeId: cleanKvcs }
+                              : {}),
+                            ...(inkLinkCitation.trim().length > 0
+                              ? { citation: inkLinkCitation.trim() }
+                              : {}),
+                          });
+                          runtime.execute(cmd, "Link Ink Region");
+                          setInkLinkOpen(false);
+                          announce("Ink linked");
+                        } catch (error: unknown) {
+                          announce(
+                            error instanceof Error
+                              ? error.message
+                              : "Invalid Ink link",
+                          );
+                        }
+                      }}
+                      className="kveria-btn px-2 py-0.5 text-[10px]"
+                    >
+                      {t.canvasInkLinkApplyLabel}
+                    </button>
+                  </div>
+                )}
+              </div>
               <button
                 type="button"
                 data-testid="kveria-canvas-ink-delete"

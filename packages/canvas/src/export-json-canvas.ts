@@ -117,6 +117,13 @@ function jsonCanvasTextForNode(
       }
       return parts.join("\n\n");
     }
+    case "math": {
+      const latex = getCanvasNodeStringField(node, "latex");
+      if (latex === null || latex.trim().length === 0) {
+        return title;
+      }
+      return `${title}\n\n$$\n${latex.trim()}\n$$`;
+    }
     case "vault-note": {
       const parts = [title];
       const excerpt = getCanvasNodeStringField(node, "excerpt");

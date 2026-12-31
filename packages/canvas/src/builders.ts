@@ -79,6 +79,8 @@ export interface CanvasCreateNodeOptions {
   readonly anchorId?: string;
   readonly quote?: string;
   readonly citation?: string;
+  readonly latex?: string;
+  readonly displayMode?: boolean;
   readonly color?: string;
   readonly generator?: CanvasCreateGeneratorDataOptions;
   /** Optional actor config attached as `extensions["kveria.actor"]`. */
@@ -161,6 +163,11 @@ export function createCanvasNode(
       if (options.reference !== undefined) {
         data.reference = options.reference;
       }
+      break;
+    case "math":
+      data.title = options.title ?? "Math";
+      data.latex = options.latex ?? "";
+      data.displayMode = options.displayMode ?? true;
       break;
     case "group":
       data.title = options.title ?? "Group";

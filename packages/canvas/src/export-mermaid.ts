@@ -29,6 +29,10 @@ function mermaidLabelForNode(
       const text = getCanvasNodeStringField(node, "text");
       return text === null ? title : `${title}: ${text}`;
     }
+    case "math": {
+      const latex = getCanvasNodeStringField(node, "latex");
+      return latex === null ? title : `${title}: ${latex}`;
+    }
     case "vault-note": {
       const excerpt = getCanvasNodeStringField(node, "excerpt");
       return excerpt === null ? title : `${title}: ${excerpt}`;

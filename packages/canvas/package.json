@@ -21,6 +21,7 @@
     "@kveria/canvas-surface": "workspace:*",
     "@kveria/core": "workspace:*",
     "@vectojs/core": "1.40.1",
+    "@vectojs/tex": "0.1.5",
     "@xyflow/react": "13.1.0",
     "perfect-freehand": "1.2.3",
     "react": "19.3.1",

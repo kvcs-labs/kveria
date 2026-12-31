@@ -172,6 +172,13 @@ export interface CanvasEvidenceNodeData {
   readonly reference?: CanvasResourceRef;
 }
 
+/** Typed data payload for LaTeX math cards rendered via `@vectojs/tex`. */
+export interface CanvasMathNodeData {
+  readonly title?: string;
+  readonly latex: string;
+  readonly displayMode?: boolean;
+}
+
 /** Typed data payload for generator nodes. */
 export interface CanvasGeneratorData {
   readonly title: string;
@@ -506,6 +513,7 @@ export type CanvasKnownNodeData =
   | CanvasImageNodeData
   | CanvasVisualReferenceNodeData
   | CanvasEvidenceNodeData
+  | CanvasMathNodeData
   | CanvasGroupNodeData
   | CanvasGeneratorData
   | CanvasControlNodeData;

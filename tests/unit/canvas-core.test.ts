@@ -825,10 +825,12 @@ describe("@kveria/canvas headless core", () => {
 
     const layers = createCanvasLayers(runtime);
     expect(layers.map((layer) => layer.id)).toEqual([
+      CANVAS_PANEL_LAYER_IDS.pdfBackdrop,
       CANVAS_PANEL_LAYER_IDS.ink,
       CANVAS_PANEL_LAYER_IDS.hud,
     ]);
     expect(layers[0]?.order).toBeLessThan(layers[1]?.order ?? 0);
+    expect(layers[1]?.order).toBeLessThan(layers[2]?.order ?? 0);
     unsubscribe();
     runtime.dispose();
   });

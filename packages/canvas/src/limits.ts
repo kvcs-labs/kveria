@@ -220,6 +220,7 @@ export const CANVAS_NODE_TYPES = [
   "image",
   "visual-reference",
   "evidence",
+  "math",
   "group",
   "generator",
   "control",

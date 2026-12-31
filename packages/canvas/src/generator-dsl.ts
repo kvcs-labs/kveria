@@ -1451,6 +1451,8 @@ function defaultNodeSize(type: string): { width: number; height: number } {
       return { width: 280, height: 160 };
     case "evidence":
       return { width: 280, height: 148 };
+    case "math":
+      return { width: 280, height: 168 };
     case "group":
       return { width: 420, height: 280 };
     case "generator":

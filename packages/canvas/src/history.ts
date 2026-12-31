@@ -44,6 +44,15 @@ import {
   clampCanvasPaperConfig,
   type CanvasDocumentPaperConfig,
 } from "./paper-layout.ts";
+import {
+  CANVAS_PDF_BACKDROP_EXTENSION_KEY,
+  clampCanvasPdfBackdropConfig,
+  type CanvasPdfBackdropConfig,
+} from "./pdf-backdrop.ts";
+import {
+  CANVAS_INK_LINK_EXTENSION_KEY,
+  type CanvasInkLinkMetadata,
+} from "./ink-links.ts";
 import { createCanvasTimeline } from "./builders.ts";
 
 /** Partial node patch accepted by `node/update` commands. */
@@ -211,6 +220,17 @@ export type CanvasCommand =
   | {
       readonly type: "paper/set";
       readonly paper: CanvasDocumentPaperConfig | null;
+    }
+  | {
+      readonly type: "pdf-backdrop/set";
+      readonly backdrop: CanvasPdfBackdropConfig | null;
+    }
+  | {
+      readonly type: "ink/link";
+      readonly ids: readonly string[];
+      readonly target?: CanvasStroke["target"] | null;
+      readonly anchor?: CanvasStroke["anchor"] | null;
+      readonly link?: CanvasInkLinkMetadata | null;
     }
   | {
       readonly type: "batch";
@@ -1290,6 +1310,96 @@ export function applyCanvasCommand(
           extensions: extensions as CanvasDocument["extensions"],
         };
       }
+      break;
+    }
+    case "pdf-backdrop/set": {
+      const extensions: Record<string, unknown> = {
+        ...(document.extensions ?? {}),
+      };
+      if (command.backdrop === null) {
+        delete extensions[CANVAS_PDF_BACKDROP_EXTENSION_KEY];
+      } else {
+        const clamped = clampCanvasPdfBackdropConfig(command.backdrop);
+        if (clamped === null) {
+          throw new CanvasDocumentError(
+            "INVALID_COMMAND",
+            "PDF backdrop requires a non-empty resourceId.",
+          );
+        }
+        if (!document.resources.some((res) => res.id === clamped.resourceId)) {
+          throw new CanvasDocumentError(
+            "MISSING_REFERENCE",
+            `PDF backdrop resource "${clamped.resourceId}" does not exist.`,
+          );
+        }
+        extensions[CANVAS_PDF_BACKDROP_EXTENSION_KEY] = {
+          resourceId: clamped.resourceId,
+          pageCount: clamped.pageCount,
+          ...(clamped.pages !== undefined ? { pages: clamped.pages } : {}),
+          ...(clamped.pageGap !== undefined
+            ? { pageGap: clamped.pageGap }
+            : {}),
+          ...(clamped.opacity !== undefined
+            ? { opacity: clamped.opacity }
+            : {}),
+        };
+      }
+      if (Object.keys(extensions).length === 0) {
+        const { extensions: _removed, ...rest } = document;
+        void _removed;
+        next = rest as CanvasDocument;
+      } else {
+        next = {
+          ...document,
+          extensions: extensions as CanvasDocument["extensions"],
+        };
+      }
+      break;
+    }
+    case "ink/link": {
+      const idSet = new Set(command.ids);
+      if (idSet.size === 0) {
+        throw new CanvasDocumentError(
+          "INVALID_COMMAND",
+          "ink/link requires at least one stroke id.",
+        );
+      }
+      next = {
+        ...document,
+        strokes: document.strokes.map((stroke) => {
+          if (!idSet.has(stroke.id)) {
+            return stroke;
+          }
+          const updated: Record<string, unknown> = { ...stroke };
+          if (command.target === null) {
+            delete updated.target;
+          } else if (command.target !== undefined) {
+            updated.target = command.target;
+          }
+          if (command.anchor === null) {
+            delete updated.anchor;
+          } else if (command.anchor !== undefined) {
+            updated.anchor = command.anchor;
+          }
+          if (command.link === null) {
+            if (stroke.extensions !== undefined) {
+              const ext: Record<string, unknown> = { ...stroke.extensions };
+              delete ext[CANVAS_INK_LINK_EXTENSION_KEY];
+              if (Object.keys(ext).length === 0) {
+                delete updated.extensions;
+              } else {
+                updated.extensions = ext;
+              }
+            }
+          } else if (command.link !== undefined) {
+            updated.extensions = {
+              ...(stroke.extensions ?? {}),
+              [CANVAS_INK_LINK_EXTENSION_KEY]: command.link,
+            };
+          }
+          return updated as unknown as CanvasStroke;
+        }),
+      };
       break;
     }
     case "paper/set": {
