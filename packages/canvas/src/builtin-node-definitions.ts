@@ -61,6 +61,33 @@ function noteValidationHook(
   return issues;
 }
 
+function mathValidationHook(
+  data: Readonly<Record<string, unknown>>,
+): readonly CanvasNodeValidationIssue[] {
+  const issues: CanvasNodeValidationIssue[] = [];
+  const latex = data.latex;
+  if (latex !== undefined && typeof latex !== "string") {
+    issues.push({ field: "data.latex", message: "must be a string." });
+  } else if (typeof latex === "string") {
+    if (latex.length > CANVAS_LIMITS.maxTextChars) {
+      issues.push({
+        field: "data.latex",
+        message: `must not exceed ${CANVAS_LIMITS.maxTextChars} characters.`,
+      });
+    }
+    if (UNSAFE_NOTE_MARKUP.some((pattern) => pattern.test(latex))) {
+      issues.push({
+        field: "data.latex",
+        message: "must not contain HTML/scripts or unsafe URI schemes.",
+      });
+    }
+  }
+  if (data.displayMode !== undefined && typeof data.displayMode !== "boolean") {
+    issues.push({ field: "data.displayMode", message: "must be a boolean." });
+  }
+  return issues;
+}
+
 function groupValidationHook(
   data: Readonly<Record<string, unknown>>,
 ): readonly CanvasNodeValidationIssue[] {
@@ -498,6 +525,73 @@ export const BUILTIN_CANVAS_NODE_DEFINITIONS: readonly CanvasNodeDefinition[] =
         defaultHeight: 148,
         minWidth: 120,
         minHeight: 72,
+        resizable: true,
+      },
+      status: "stable",
+    },
+    {
+      type: "math",
+      typeVersion: 1,
+      label: { en: "Math", "zh-CN": "公式" },
+      description: {
+        en: "LaTeX math formula card rendered via @vectojs/tex.",
+        "zh-CN": "使用 @vectojs/tex 渲染的 LaTeX 数学公式卡片。",
+      },
+      category: "knowledge",
+      icon: "math",
+      ...makePorts("any"),
+      configSchema: {
+        fields: [
+          {
+            key: "title",
+            type: "text",
+            label: { en: "Title", "zh-CN": "标题" },
+            maxLength: CANVAS_LIMITS.maxTitleChars,
+            defaultValue: "Math",
+          },
+          {
+            key: "latex",
+            type: "textarea",
+            label: { en: "LaTeX", "zh-CN": "LaTeX 公式" },
+            maxLength: CANVAS_LIMITS.maxTextChars,
+            defaultValue: "",
+          },
+          {
+            key: "displayMode",
+            type: "boolean",
+            label: { en: "Display mode", "zh-CN": "块级公式" },
+            defaultValue: true,
+          },
+        ],
+      },
+      defaultData: { title: "Math", latex: "", displayMode: true },
+      validateData: mathValidationHook,
+      renderer: {
+        tier: "trusted",
+        componentId: "builtin:math",
+        bundled: true,
+      },
+      exportCapabilities: [
+        { format: "markdown", kind: "semantic" },
+        { format: "mermaid", kind: "semantic" },
+        { format: "svg", kind: "static-frame" },
+        { format: "html", kind: "static-frame" },
+        { format: "png", kind: "snapshot" },
+        { format: "pdf", kind: "snapshot" },
+        { format: "excalidraw", kind: "semantic" },
+        { format: "drawio", kind: "semantic" },
+      ],
+      agentDescription:
+        "LaTeX formula card carrying title, latex source string, and displayMode boolean.",
+      agentReadableFields: ["title", "latex", "displayMode"],
+      agentWritableFields: ["title", "latex", "displayMode"],
+      migrations: [],
+      styleDefaults: {},
+      layoutHints: {
+        defaultWidth: 280,
+        defaultHeight: 168,
+        minWidth: 160,
+        minHeight: 96,
         resizable: true,
       },
       status: "stable",

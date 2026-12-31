@@ -124,6 +124,15 @@ function renderNodeSection(
       }
       break;
     }
+    case "math": {
+      const latex = getCanvasNodeStringField(node, "latex");
+      if (latex !== null && latex.trim().length > 0) {
+        out.push("$$");
+        out.push(latex.trim());
+        out.push("$$");
+      }
+      break;
+    }
     case "group":
       break;
     case "control": {

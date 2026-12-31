@@ -1028,6 +1028,13 @@ export function buildCanvasNodeVisualLines(
       }
       break;
     }
+    case "math": {
+      const latex = getCanvasNodeStringField(node, "latex");
+      if (latex !== null) {
+        lines.push(latex);
+      }
+      break;
+    }
     case "group": {
       break;
     }

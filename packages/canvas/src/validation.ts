@@ -2966,6 +2966,8 @@ function validateNodeData(
       "anchorId",
       "quote",
       "citation",
+      "latex",
+      "displayMode",
       "color",
       "collapsed",
     ]),
@@ -2992,6 +2994,27 @@ function validateNodeData(
     });
     if (text !== null) {
       out.text = text;
+    }
+  } else if (nodeType === "math") {
+    const latex = validateStringValue(
+      rawData.latex ?? "",
+      `${path}.latex`,
+      errors,
+      {
+        allowEmpty: true,
+        allowNewlines: true,
+        maxChars: CANVAS_LIMITS.maxTextChars,
+      },
+    );
+    if (latex !== null) {
+      out.latex = latex;
+    }
+    if (rawData.displayMode !== undefined) {
+      if (typeof rawData.displayMode !== "boolean") {
+        addError(errors, `${path}.displayMode`, "must be a boolean.");
+      } else {
+        out.displayMode = rawData.displayMode;
+      }
     }
   } else if (nodeType === "group") {
     const title = validateStringValue(

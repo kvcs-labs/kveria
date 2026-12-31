@@ -22,9 +22,19 @@ import {
   computeStrokeBounds,
 } from "./ink-geometry.ts";
 import { CanvasInkTileCache, formatInkTileZoomKey } from "./ink-tile-cache.ts";
+import {
+  CanvasPdfBackdropPageCache,
+  computePdfBackdropPageRects,
+  computeVisiblePdfPages,
+  formatPdfBackdropZoomKey,
+  readCanvasPdfBackdropConfig,
+  type CanvasPdfBackdropHost,
+  type CanvasPdfDocumentLike,
+} from "./pdf-backdrop.ts";
 
 /** Stable layer identifiers registered by the Canvas VectoJS surface. */
 export const CANVAS_PANEL_LAYER_IDS = {
+  pdfBackdrop: "canvas-pdf-backdrop",
   ink: "canvas-ink",
   hud: "canvas-ink-hud",
 } as const;
@@ -496,13 +506,269 @@ class CanvasInkHudLayer extends BaseCanvasInkLayer {
   }
 }
 
+class CanvasPdfBackdropEntity extends Entity {
+  private readonly runtime: CanvasRuntime;
+  private readonly host: CanvasPdfBackdropHost | undefined;
+  private readonly pageCache =
+    new CanvasPdfBackdropPageCache<HTMLCanvasElement>({ maxPages: 12 });
+  private theme: CanvasTheme | null = null;
+  private viewport: CanvasViewport | null = null;
+  private loadedResourceId: string | null = null;
+  private pdfDocPromise: Promise<CanvasPdfDocumentLike | null> | null = null;
+  private pdfDoc: CanvasPdfDocumentLike | null = null;
+  private readonly pendingPages = new Set<string>();
+  private disposed = false;
+
+  constructor(runtime: CanvasRuntime, host?: CanvasPdfBackdropHost) {
+    super(CANVAS_PANEL_LAYER_IDS.pdfBackdrop);
+    this.runtime = runtime;
+    this.host = host;
+    this.interactive = false;
+    this.a11yProjection = "never";
+    this.a11yHidden = true;
+  }
+
+  setTheme(theme: CanvasTheme): void {
+    this.theme = theme;
+  }
+
+  setViewport(viewport: CanvasViewport): void {
+    this.viewport = viewport;
+  }
+
+  override getA11yAttributes(): A11yAttributes {
+    return {
+      tag: "div",
+      role: "presentation",
+      pointerEvents: "none",
+    };
+  }
+
+  override getBounds(): null {
+    return null;
+  }
+
+  override isPointInside(): boolean {
+    return false;
+  }
+
+  override destroy(): void {
+    this.disposed = true;
+    this.pendingPages.clear();
+    this.pageCache.dispose();
+    if (this.pdfDoc !== null) {
+      void this.pdfDoc.destroy().catch(() => {});
+      this.pdfDoc = null;
+    }
+    this.pdfDocPromise = null;
+    this.loadedResourceId = null;
+    super.destroy();
+  }
+
+  private ensureDocument(resourceId: string): void {
+    if (this.host === undefined || this.loadedResourceId === resourceId) {
+      return;
+    }
+    if (this.pdfDoc !== null) {
+      void this.pdfDoc.destroy().catch(() => {});
+      this.pdfDoc = null;
+    }
+    this.pendingPages.clear();
+    this.pageCache.invalidate();
+    this.loadedResourceId = resourceId;
+    const resource = this.runtime
+      .getRenderableDocument()
+      .resources.find((item) => item.id === resourceId);
+    if (resource === undefined) {
+      this.pdfDocPromise = null;
+      return;
+    }
+    const promise = this.host
+      .loadDocument(resource)
+      .then((doc) => {
+        if (this.disposed || this.loadedResourceId !== resourceId) {
+          void doc?.destroy().catch(() => {});
+          return null;
+        }
+        this.pdfDoc = doc;
+        if (doc !== null) {
+          this.runtime.requestRedraw("canvas-pdf-loaded");
+        }
+        return doc;
+      })
+      .catch(() => null);
+    this.pdfDocPromise = promise;
+  }
+
+  private requestPageRender(
+    resourceId: string,
+    pageNumber: number,
+    zoomKey: string,
+    scale: number,
+  ): void {
+    const doc = this.pdfDoc;
+    if (doc === null || this.disposed) {
+      return;
+    }
+    if (typeof globalThis.document === "undefined") {
+      return;
+    }
+    const pendingKey = `${resourceId}:${pageNumber}:${zoomKey}`;
+    if (this.pendingPages.has(pendingKey)) {
+      return;
+    }
+    this.pendingPages.add(pendingKey);
+    const canvas = globalThis.document.createElement("canvas");
+    void doc
+      .renderPage(pageNumber, canvas, Math.max(0.25, Math.min(4, scale)))
+      .then(() => {
+        if (this.disposed || this.loadedResourceId !== resourceId) {
+          return;
+        }
+        this.pageCache.set({ resourceId, pageNumber, zoomKey }, canvas);
+        this.runtime.requestRedraw("canvas-pdf-page-ready");
+      })
+      .catch(() => {})
+      .finally(() => {
+        this.pendingPages.delete(pendingKey);
+      });
+  }
+
+  override render(renderer: IRenderer): void {
+    const theme = this.theme;
+    const viewport = this.viewport ?? this.runtime.viewport;
+    if (theme === null || viewport.width <= 0 || viewport.height <= 0) {
+      return;
+    }
+    const doc = this.runtime.getRenderableDocument();
+    const config = readCanvasPdfBackdropConfig(doc.extensions);
+    if (config === null) {
+      return;
+    }
+    this.ensureDocument(config.resourceId);
+    void this.pdfDocPromise;
+    const pages = computePdfBackdropPageRects(config);
+    const visibleWorld = viewport.getVisibleWorldBounds();
+    const visiblePages = computeVisiblePdfPages(pages, visibleWorld, 1);
+    if (visiblePages.length === 0) {
+      return;
+    }
+    const zoom = Math.max(0.1, viewport.zoom);
+    const zoomKey = formatPdfBackdropZoomKey(zoom);
+    const opacity = config.opacity ?? 1;
+
+    renderer.save();
+    renderer.translate(viewport.panX, viewport.panY);
+    renderer.scale(viewport.zoom, viewport.zoom);
+    for (const page of visiblePages) {
+      renderer.save();
+      renderer.setGlobalAlpha(opacity);
+      renderer.beginPath();
+      renderer.roundRect(page.x, page.y, page.width, page.height, 2);
+      renderer.fill("#ffffff");
+      const cached = this.pageCache.get({
+        resourceId: config.resourceId,
+        pageNumber: page.pageNumber,
+        zoomKey,
+      });
+      if (cached !== null) {
+        renderer.drawImage(
+          cached as unknown as CanvasImageSource,
+          page.x,
+          page.y,
+          page.width,
+          page.height,
+        );
+      } else {
+        this.requestPageRender(
+          config.resourceId,
+          page.pageNumber,
+          zoomKey,
+          zoom,
+        );
+      }
+      renderer.beginPath();
+      renderer.roundRect(page.x, page.y, page.width, page.height, 2);
+      renderer.stroke(theme.paint.border, 1 / zoom);
+      renderer.restore();
+    }
+    renderer.restore();
+    renderer.flush();
+  }
+}
+
+class CanvasPdfBackdropLayer implements CanvasLayer {
+  public readonly id = CANVAS_PANEL_LAYER_IDS.pdfBackdrop;
+  public readonly order = 10;
+  public readonly hitTestPriority = 10;
+  public readonly interactive = false;
+  public visible = true;
+  public readonly entity: CanvasPdfBackdropEntity;
+  private mountedScene: Scene | null = null;
+
+  constructor(runtime: CanvasRuntime, host?: CanvasPdfBackdropHost) {
+    this.entity = new CanvasPdfBackdropEntity(runtime, host);
+  }
+
+  public mount(scene: Scene, context: CanvasLayerContext): void {
+    this.entity.setViewport(context.viewport);
+    this.entity.setTheme(context.theme);
+    if (this.mountedScene === scene) {
+      return;
+    }
+    if (this.mountedScene !== null) {
+      this.mountedScene.remove(this.entity);
+    }
+    scene.add(this.entity);
+    this.mountedScene = scene;
+  }
+
+  public unmount(scene: Scene): void {
+    if (this.mountedScene === scene) {
+      scene.remove(this.entity);
+      this.mountedScene = null;
+    }
+  }
+
+  public getWorldBounds(): null {
+    return null;
+  }
+
+  public updateTheme(theme: CanvasTheme): void {
+    this.entity.setTheme(theme);
+  }
+
+  public updateViewport(viewport: CanvasViewport): void {
+    this.entity.setViewport(viewport);
+  }
+
+  public dispose(): void {
+    this.entity.destroy();
+    this.mountedScene = null;
+  }
+}
+
+/** Optional configuration accepted by {@link createCanvasLayers}. */
+export interface CreateCanvasLayersOptions {
+  /** Optional host/plugin adapter rendering rasterized PDF backdrop pages. */
+  readonly pdfBackdropHost?: CanvasPdfBackdropHost;
+}
+
 /**
- * Creates the VectoJS canvas layers for Canvas Panel Ink and selection HUD.
+ * Creates the VectoJS canvas layers for PDF backdrops, Ink and selection HUD.
  * Each mounted Canvas Panel owns its own entities/layers (never a global canvas).
  *
  * @param runtime Canvas runtime providing document and interaction state.
- * @returns Ordered Ink + HUD layers ready for `CanvasSurface`.
+ * @param options Optional PDF backdrop host adapter.
+ * @returns Ordered PDF backdrop + Ink + HUD layers ready for `CanvasSurface`.
  */
-export function createCanvasLayers(runtime: CanvasRuntime): CanvasLayer[] {
-  return [new CanvasInkStrokeLayer(runtime), new CanvasInkHudLayer(runtime)];
+export function createCanvasLayers(
+  runtime: CanvasRuntime,
+  options: CreateCanvasLayersOptions = {},
+): CanvasLayer[] {
+  return [
+    new CanvasPdfBackdropLayer(runtime, options.pdfBackdropHost),
+    new CanvasInkStrokeLayer(runtime),
+    new CanvasInkHudLayer(runtime),
+  ];
 }
