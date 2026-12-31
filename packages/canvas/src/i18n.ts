@@ -147,6 +147,16 @@ export interface CanvasTranslationCatalog {
   readonly canvasBrushResetLabel: string;
   /** Screen-reader announcement when brush settings are reset. */
   readonly canvasBrushResetAnnouncement: string;
+  /** Accessible label for the eraser mode toggle group. */
+  readonly canvasEraserModeLabel: string;
+  /** Label for whole-stroke object eraser mode. */
+  readonly canvasEraserModeObject: string;
+  /** Label for segment stroke-split eraser mode. */
+  readonly canvasEraserModeSplit: string;
+  /** Tooltip hint for object eraser mode. */
+  readonly canvasEraserModeObjectHint: string;
+  /** Tooltip hint for stroke-split eraser mode. */
+  readonly canvasEraserModeSplitHint: string;
   readonly canvasConflictTitle: string;
   readonly canvasConflictBody: string;
   readonly canvasConflictReload: string;
@@ -848,6 +858,11 @@ const EN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasBrushThinningLabel: "Thinning",
   canvasBrushResetLabel: "Reset",
   canvasBrushResetAnnouncement: "Brush settings reset to defaults",
+  canvasEraserModeLabel: "Mode",
+  canvasEraserModeObject: "Object",
+  canvasEraserModeSplit: "Split",
+  canvasEraserModeObjectHint: "Erase entire intersected strokes",
+  canvasEraserModeSplitHint: "Erase only touched segments and split strokes",
   canvasConflictTitle: "Canvas changed on disk",
   canvasConflictBody:
     "External edits were detected. Reload from disk or overwrite disk with your local canvas.",
@@ -1311,6 +1326,11 @@ const ZH_CN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasBrushThinningLabel: "压感粗细",
   canvasBrushResetLabel: "重置",
   canvasBrushResetAnnouncement: "画笔设置已重置为默认值",
+  canvasEraserModeLabel: "模式",
+  canvasEraserModeObject: "整笔",
+  canvasEraserModeSplit: "分段",
+  canvasEraserModeObjectHint: "整条删除触碰到的笔迹",
+  canvasEraserModeSplitHint: "仅擦除经过的局部并将笔迹分段",
   canvasConflictTitle: "磁盘上的画布已更改",
   canvasConflictBody:
     "检测到外部编辑。请从磁盘重新加载，或用本地画布覆盖磁盘。",

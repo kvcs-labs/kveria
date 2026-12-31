@@ -2008,4 +2008,220 @@ test.describe("Hybrid Canvas Panel E2E", () => {
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });
+
+  test("splits pressure strokes with split eraser mode, undoes atomically, and shares mode with pen tail eraser", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installCanvasBridge(page, { locale: "en", theme: "light" });
+    await page.goto("/");
+    await page.getByTestId("kveria-ribbon-canvas").click();
+    const { surfaceId } = await waitForCanvasReady(page);
+
+    const host = page.getByTestId("kveria-canvas-surface-host");
+    const hostBox = await host.boundingBox();
+    if (hostBox === null) {
+      throw new Error("Expected canvas host bounding box");
+    }
+
+    const dispatchPointerGesture = async (
+      targetTestId: string,
+      steps: readonly {
+        readonly type: "pointerdown" | "pointermove" | "pointerup";
+        readonly clientX: number;
+        readonly clientY: number;
+        readonly pointerType: "pen" | "mouse";
+        readonly button: number;
+        readonly buttons: number;
+        readonly pressure: number;
+        readonly pointerId: number;
+      }[],
+    ): Promise<void> => {
+      await page.evaluate(
+        ({ testId, events }) => {
+          const el = document.querySelector(`[data-testid="${testId}"]`);
+          if (el === null) {
+            throw new Error(`Missing target ${testId}`);
+          }
+          for (const ev of events) {
+            el.dispatchEvent(
+              new PointerEvent(ev.type, {
+                bubbles: true,
+                cancelable: true,
+                composed: true,
+                pointerId: ev.pointerId,
+                pointerType: ev.pointerType,
+                isPrimary: true,
+                clientX: ev.clientX,
+                clientY: ev.clientY,
+                button: ev.button,
+                buttons: ev.buttons,
+                pressure: ev.pressure,
+              }),
+            );
+          }
+        },
+        { testId: targetTestId, events: steps },
+      );
+    };
+
+    // Draw a long horizontal pen stroke with pressure 0.2 -> 0.8.
+    await page.getByTestId("kveria-canvas-tool-pen").click();
+    const startX = hostBox.x + 140;
+    const strokeY = hostBox.y + 220;
+    await dispatchPointerGesture("kveria-canvas-ink-capture", [
+      {
+        type: "pointerdown",
+        clientX: startX,
+        clientY: strokeY,
+        pointerType: "pen",
+        button: 0,
+        buttons: 1,
+        pressure: 0.2,
+        pointerId: 31,
+      },
+      {
+        type: "pointermove",
+        clientX: startX + 240,
+        clientY: strokeY,
+        pointerType: "pen",
+        button: -1,
+        buttons: 1,
+        pressure: 0.8,
+        pointerId: 31,
+      },
+      {
+        type: "pointerup",
+        clientX: startX + 240,
+        clientY: strokeY,
+        pointerType: "pen",
+        button: 0,
+        buttons: 0,
+        pressure: 0,
+        pointerId: 31,
+      },
+    ]);
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
+      )
+      .toBe(1);
+
+    // Switch to Eraser and enable Split mode.
+    await page.getByTestId("kveria-canvas-tool-eraser").click();
+    await page.getByTestId("kveria-canvas-eraser-mode-split").click();
+    await expect(host).toHaveAttribute("data-eraser-mode", "split");
+
+    // Swipe vertically across the middle of the stroke to split it in two.
+    const cutX = startX + 120;
+    await dispatchPointerGesture("kveria-canvas-ink-capture", [
+      {
+        type: "pointerdown",
+        clientX: cutX,
+        clientY: strokeY - 30,
+        pointerType: "mouse",
+        button: 0,
+        buttons: 1,
+        pressure: 0.5,
+        pointerId: 32,
+      },
+      {
+        type: "pointermove",
+        clientX: cutX,
+        clientY: strokeY + 30,
+        pointerType: "mouse",
+        button: -1,
+        buttons: 1,
+        pressure: 0.5,
+        pointerId: 32,
+      },
+      {
+        type: "pointerup",
+        clientX: cutX,
+        clientY: strokeY + 30,
+        pointerType: "mouse",
+        button: 0,
+        buttons: 0,
+        pressure: 0,
+        pointerId: 32,
+      },
+    ]);
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
+      )
+      .toBe(2);
+    const afterSplit = await getCanvasSnapshot(page, surfaceId);
+    const [leftFrag, rightFrag] = afterSplit.runtime!.document.strokes;
+    expect(leftFrag?.points[0]?.[2]).toBeCloseTo(0.2, 2);
+    expect(rightFrag?.points[rightFrag.points.length - 1]?.[2]).toBeCloseTo(
+      0.8,
+      2,
+    );
+
+    // Single Undo restores the original unsplit stroke.
+    await page.getByTestId("kveria-canvas-undo").click();
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
+      )
+      .toBe(1);
+
+    // Redo restores the two fragments.
+    await page.getByTestId("kveria-canvas-redo").click();
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
+      )
+      .toBe(2);
+
+    // Switch back to Pen mode; pen tail eraser respects Split mode.
+    await page.getByTestId("kveria-canvas-tool-pen").click();
+    const tailCutX = startX + 55;
+    await dispatchPointerGesture("kveria-canvas-ink-capture", [
+      {
+        type: "pointerdown",
+        clientX: tailCutX,
+        clientY: strokeY - 30,
+        pointerType: "pen",
+        button: 5,
+        buttons: 32,
+        pressure: 0.6,
+        pointerId: 33,
+      },
+      {
+        type: "pointermove",
+        clientX: tailCutX,
+        clientY: strokeY + 30,
+        pointerType: "pen",
+        button: -1,
+        buttons: 32,
+        pressure: 0.6,
+        pointerId: 33,
+      },
+      {
+        type: "pointerup",
+        clientX: tailCutX,
+        clientY: strokeY + 30,
+        pointerType: "pen",
+        button: 5,
+        buttons: 0,
+        pressure: 0,
+        pointerId: 33,
+      },
+    ]);
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
+      )
+      .toBe(3);
+
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
 });

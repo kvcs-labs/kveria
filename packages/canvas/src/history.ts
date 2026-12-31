@@ -72,6 +72,12 @@ export interface CanvasLayerPatch {
   readonly kind?: CanvasLayer["kind"];
 }
 
+/** Atomic stroke replacement mapping one removed stroke id to `0..N` replacements. */
+export interface CanvasStrokeReplacement {
+  readonly removeId: string;
+  readonly addStrokes: readonly CanvasStroke[];
+}
+
 /** Partial stroke patch accepted by `ink/update` / `ink/style` commands. */
 export interface CanvasStrokePatch {
   readonly layerId?: string;
@@ -164,6 +170,10 @@ export type CanvasCommand =
       readonly dy: number;
     }
   | { readonly type: "ink/delete"; readonly ids: readonly string[] }
+  | {
+      readonly type: "ink/replace";
+      readonly replacements: readonly CanvasStrokeReplacement[];
+    }
   | {
       readonly type: "timeline/replace";
       readonly timeline: CanvasTimeline | null;
@@ -1068,6 +1078,49 @@ export function applyCanvasCommand(
       next = {
         ...document,
         strokes: document.strokes.filter((stroke) => !removeIds.has(stroke.id)),
+      };
+      break;
+    }
+    case "ink/replace": {
+      const replacementMap = new Map<string, readonly CanvasStroke[]>();
+      for (const entry of command.replacements) {
+        if (replacementMap.has(entry.removeId)) {
+          throw new CanvasDocumentError(
+            "INVALID_COMMAND",
+            `Duplicate ink/replace removeId "${entry.removeId}".`,
+          );
+        }
+        replacementMap.set(entry.removeId, entry.addStrokes);
+      }
+      const nextStrokes: CanvasStroke[] = [];
+      const seenIds = new Set<string>();
+      for (const stroke of document.strokes) {
+        const replacements = replacementMap.get(stroke.id);
+        if (replacements !== undefined) {
+          for (const added of replacements) {
+            if (seenIds.has(added.id)) {
+              throw new CanvasDocumentError(
+                "DUPLICATE_ID",
+                `Stroke "${added.id}" already exists.`,
+              );
+            }
+            seenIds.add(added.id);
+            nextStrokes.push(added);
+          }
+          continue;
+        }
+        if (seenIds.has(stroke.id)) {
+          throw new CanvasDocumentError(
+            "DUPLICATE_ID",
+            `Stroke "${stroke.id}" already exists.`,
+          );
+        }
+        seenIds.add(stroke.id);
+        nextStrokes.push(stroke);
+      }
+      next = {
+        ...document,
+        strokes: nextStrokes,
       };
       break;
     }

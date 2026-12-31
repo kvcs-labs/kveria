@@ -367,3 +367,271 @@ export function boundsContainPoint(
     point.y <= bounds.maxY + pad
   );
 }
+
+/** Eraser behavior mode: remove whole strokes or split intersected segments. */
+export type CanvasEraserMode = "object" | "split";
+
+/** Result of splitting a stroke point sequence with a circular eraser. */
+export interface SplitStrokeResult {
+  /** Whether the eraser circle intersected and modified the stroke. */
+  readonly hit: boolean;
+  /** Surviving sub-stroke point sequences (`0..N`). */
+  readonly fragments: readonly (readonly CanvasStrokePoint[])[];
+}
+
+/** Result of splitting a persisted {@link CanvasStroke} with a circular eraser. */
+export interface SplitCanvasStrokeResult {
+  /** Whether the eraser circle intersected and modified the stroke. */
+  readonly hit: boolean;
+  /** Replacement strokes preserving style, layer, metadata, and extensions. */
+  readonly replacements: readonly CanvasStroke[];
+}
+
+function roundCoord(value: number): number {
+  return Math.round(value * 1000) / 1000;
+}
+
+function pointsClose(a: CanvasStrokePoint, b: CanvasStrokePoint): boolean {
+  return Math.hypot(b[0] - a[0], b[1] - a[1]) <= 1e-4;
+}
+
+function lerpStrokePoint(
+  a: CanvasStrokePoint,
+  b: CanvasStrokePoint,
+  t: number,
+): CanvasStrokePoint {
+  const safeT = Math.max(0, Math.min(1, t));
+  const x = roundCoord(a[0] + (b[0] - a[0]) * safeT);
+  const y = roundCoord(a[1] + (b[1] - a[1]) * safeT);
+  const pa = a[2];
+  const pb = b[2];
+  if (
+    typeof pa === "number" &&
+    Number.isFinite(pa) &&
+    typeof pb === "number" &&
+    Number.isFinite(pb)
+  ) {
+    const p = roundCoord(Math.max(0, Math.min(1, pa + (pb - pa) * safeT)));
+    return [x, y, p];
+  }
+  return [x, y];
+}
+
+function pushUniquePoint(
+  fragment: CanvasStrokePoint[],
+  point: CanvasStrokePoint,
+): void {
+  const last = fragment[fragment.length - 1];
+  if (last === undefined || !pointsClose(last, point)) {
+    fragment.push(point);
+  }
+}
+
+function polylineLength(points: readonly CanvasStrokePoint[]): number {
+  let total = 0;
+  for (let index = 0; index < points.length - 1; index += 1) {
+    const a = points[index];
+    const b = points[index + 1];
+    if (a !== undefined && b !== undefined) {
+      total += Math.hypot(b[0] - a[0], b[1] - a[1]);
+    }
+  }
+  return total;
+}
+
+/**
+ * Splits a raw stroke polyline by subtracting a circular eraser footprint.
+ *
+ * Uses exact segment-circle intersection (`|A + t(B - A) - C|^2 = r^2`) and
+ * linearly interpolates optional pressure values at cut boundaries.
+ *
+ * Time complexity: `O(N)` for `N` stroke points. Space complexity: `O(N)`.
+ *
+ * @param points Raw world-space stroke points.
+ * @param width Persisted stroke base width in world units.
+ * @param center Eraser circle center in world coordinates.
+ * @param eraserRadius Eraser radius in world coordinates.
+ * @returns Whether the stroke was hit and its surviving fragments.
+ */
+export function splitStrokePointsByCircle(
+  points: readonly CanvasStrokePoint[],
+  width: number,
+  center: CanvasWorldPoint,
+  eraserRadius: number,
+): SplitStrokeResult {
+  if (points.length === 0) {
+    return { hit: false, fragments: [] };
+  }
+  const radius =
+    Math.max(0.5, finiteOrZero(eraserRadius)) +
+    Math.max(0.5, finiteOrZero(width) / 2);
+  const bounds = computeStrokeBounds(points, radius);
+  if (
+    center.x < bounds.minX ||
+    center.x > bounds.maxX ||
+    center.y < bounds.minY ||
+    center.y > bounds.maxY
+  ) {
+    return { hit: false, fragments: [points] };
+  }
+  if (points.length === 1) {
+    const only = points[0];
+    if (only === undefined) {
+      return { hit: false, fragments: [] };
+    }
+    const inside = Math.hypot(only[0] - center.x, only[1] - center.y) <= radius;
+    return inside
+      ? { hit: true, fragments: [] }
+      : { hit: false, fragments: [points] };
+  }
+
+  let hit = false;
+  const rawFragments: CanvasStrokePoint[][] = [];
+  let current: CanvasStrokePoint[] = [];
+  const flushCurrent = (): void => {
+    if (current.length > 0) {
+      rawFragments.push(current);
+      current = [];
+    }
+  };
+
+  for (let index = 0; index < points.length - 1; index += 1) {
+    const a = points[index];
+    const b = points[index + 1];
+    if (a === undefined || b === undefined) {
+      continue;
+    }
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const fx = a[0] - center.x;
+    const fy = a[1] - center.y;
+    const quadA = dx * dx + dy * dy;
+    const quadB = 2 * (fx * dx + fy * dy);
+    const quadC = fx * fx + fy * fy - radius * radius;
+
+    if (quadA <= 1e-12) {
+      if (quadC <= 0) {
+        hit = true;
+        flushCurrent();
+      } else {
+        pushUniquePoint(current, a);
+      }
+      continue;
+    }
+
+    const disc = quadB * quadB - 4 * quadA * quadC;
+    if (disc < 0) {
+      pushUniquePoint(current, a);
+      pushUniquePoint(current, b);
+      continue;
+    }
+
+    const sqrtDisc = Math.sqrt(disc);
+    const t1 = (-quadB - sqrtDisc) / (2 * quadA);
+    const t2 = (-quadB + sqrtDisc) / (2 * quadA);
+    const enter = Math.max(0, t1);
+    const exit = Math.min(1, t2);
+    if (exit <= 0 || enter >= 1 || (exit - enter <= 1e-9 && quadC > 0)) {
+      pushUniquePoint(current, a);
+      pushUniquePoint(current, b);
+      continue;
+    }
+
+    hit = true;
+    if (enter > 1e-6) {
+      pushUniquePoint(current, a);
+      pushUniquePoint(current, lerpStrokePoint(a, b, enter));
+    }
+    flushCurrent();
+    if (exit < 1 - 1e-6) {
+      pushUniquePoint(current, lerpStrokePoint(a, b, exit));
+      pushUniquePoint(current, b);
+    }
+  }
+  flushCurrent();
+
+  if (!hit) {
+    return { hit: false, fragments: [points] };
+  }
+
+  const validFragments: CanvasStrokePoint[][] = [];
+  for (const fragment of rawFragments) {
+    if (fragment.length >= 2 && polylineLength(fragment) >= 0.5) {
+      validFragments.push(fragment);
+    }
+  }
+  return { hit: true, fragments: validFragments };
+}
+
+/**
+ * Splits a persisted {@link CanvasStroke} against a circular eraser, preserving
+ * layer, tool, color, width, opacity, target, anchor, and extensions on every
+ * surviving fragment.
+ *
+ * Time complexity: `O(N)` for `N` points. Space complexity: `O(N)`.
+ *
+ * @param stroke Source stroke to test and split.
+ * @param center Eraser circle center in world coordinates.
+ * @param eraserRadius Eraser radius in world coordinates.
+ * @param allocateId Factory returning unique IDs for newly created fragments.
+ * @returns Whether the stroke was hit and its replacement stroke list.
+ */
+export function splitCanvasStrokeByCircle(
+  stroke: CanvasStroke,
+  center: CanvasWorldPoint,
+  eraserRadius: number,
+  allocateId: () => string,
+): SplitCanvasStrokeResult {
+  const result = splitStrokePointsByCircle(
+    stroke.points,
+    stroke.width,
+    center,
+    eraserRadius,
+  );
+  if (!result.hit) {
+    return { hit: false, replacements: [stroke] };
+  }
+  const replacements: CanvasStroke[] = result.fragments.map((points) => ({
+    ...stroke,
+    id: allocateId(),
+    points,
+  }));
+  return { hit: true, replacements };
+}
+
+/**
+ * Linearly samples eraser centers between two consecutive pointer samples so
+ * fast stylus swipes do not skip over thin strokes.
+ *
+ * Time complexity: `O(K)` where `K <= maxSteps`. Space complexity: `O(K)`.
+ *
+ * @param from Previous world-space eraser center, or `null` for stroke start.
+ * @param to Current world-space eraser center.
+ * @param stepSize Maximum spacing between consecutive samples in world units.
+ * @param maxSteps Hard cap on emitted samples per move event (defaults to `64`).
+ * @returns Ordered list of sample centers ending at `to`.
+ */
+export function sampleEraserPath(
+  from: CanvasWorldPoint | null,
+  to: CanvasWorldPoint,
+  stepSize: number,
+  maxSteps = 64,
+): readonly CanvasWorldPoint[] {
+  if (from === null) {
+    return [to];
+  }
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const dist = Math.hypot(dx, dy);
+  const safeStep = Math.max(1, finiteOrZero(stepSize));
+  if (dist <= safeStep) {
+    return [to];
+  }
+  const steps = Math.min(Math.max(1, maxSteps), Math.ceil(dist / safeStep));
+  const samples: CanvasWorldPoint[] = [];
+  for (let index = 1; index <= steps; index += 1) {
+    const t = index / steps;
+    samples.push({ x: from.x + dx * t, y: from.y + dy * t });
+  }
+  return samples;
+}

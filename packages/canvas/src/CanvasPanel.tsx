@@ -108,8 +108,11 @@ import {
 } from "./i18n.ts";
 import {
   hitTestInkAtPoint,
+  sampleEraserPath,
   sortLayersInDrawOrder,
+  splitCanvasStrokeByCircle,
   strokesInLasso,
+  type CanvasEraserMode,
 } from "./ink-geometry.ts";
 import {
   CANVAS_ERASER_WIDTH_PRESETS,
@@ -315,6 +318,8 @@ export interface CanvasPanelProps {
   readonly defaultPenOnlyInk?: boolean;
   /** Initial active Canvas tool mode (defaults to `"select"`). */
   readonly defaultToolMode?: CanvasToolMode;
+  /** Initial eraser mode (`"object"` or `"split"`, defaults to `"object"`). */
+  readonly defaultEraserMode?: CanvasEraserMode;
 }
 
 type FlowNode = Node<CanvasFlowNodeData>;
@@ -344,8 +349,11 @@ interface StrokeGesture {
 interface EraseGesture {
   readonly kind: "erase";
   readonly source: "host" | "overlay";
+  readonly mode: CanvasEraserMode;
   readonly pointerId: number;
   readonly erased: Set<string>;
+  readonly workingStrokes: Map<string, readonly CanvasStroke[]>;
+  lastWorld: { readonly x: number; readonly y: number } | null;
 }
 
 interface LassoGesture {
@@ -876,6 +884,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     onAskAgentAboutSelection,
     defaultPenOnlyInk = false,
     defaultToolMode = "select",
+    defaultEraserMode = "object",
   } = props;
   const registry = nodeRegistry ?? getDefaultCanvasNodeRegistry();
 
@@ -896,6 +905,8 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
   themeRef.current = theme;
   const [toolMode, setToolModeState] =
     useState<CanvasToolMode>(defaultToolMode);
+  const [eraserMode, setEraserMode] =
+    useState<CanvasEraserMode>(defaultEraserMode);
   const [penOnlyInk, setPenOnlyInk] = useState(defaultPenOnlyInk);
   const [spacePanActive, setSpacePanActive] = useState(false);
   const spacePanRef = useRef(false);
@@ -1122,9 +1133,17 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
         }
         return { ...previous, [tool]: defaults[tool] };
       });
+      if (tool === "eraser") {
+        setEraserMode(defaultEraserMode);
+      }
       announce(t.canvasBrushResetAnnouncement);
     },
-    [announce, resolvedConfig, t.canvasBrushResetAnnouncement],
+    [
+      announce,
+      defaultEraserMode,
+      resolvedConfig,
+      t.canvasBrushResetAnnouncement,
+    ],
   );
   const resolvedGraphConfig = useMemo(
     () => resolveGraphCanvasConfig({ user: graphConfig }),
@@ -4681,24 +4700,126 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       gesture: EraseGesture,
     ): void => {
       const zoom = Math.max(0.1, runtime.viewport.zoom);
-      const tolerance = Math.max(4, brushState.eraserSizePx / 2) / zoom;
+      const eraserRadius = Math.max(4, brushState.eraserSizePx / 2) / zoom;
+      const samples = sampleEraserPath(
+        gesture.lastWorld,
+        world,
+        Math.max(1, eraserRadius * 0.5),
+      );
+      gesture.lastWorld = world;
       const strokes = runtime.getEditableStrokesTopmostFirst();
-      let hit = hitTestInkAtPoint(strokes, world, tolerance, {
-        skipIds: gesture.erased,
-      });
+
+      if (gesture.mode === "object") {
+        let changed = false;
+        for (const sample of samples) {
+          let hit = hitTestInkAtPoint(strokes, sample, eraserRadius, {
+            skipIds: gesture.erased,
+          });
+          while (hit !== null) {
+            gesture.erased.add(hit.id);
+            changed = true;
+            hit = hitTestInkAtPoint(strokes, sample, eraserRadius, {
+              skipIds: gesture.erased,
+            });
+          }
+        }
+        if (changed) {
+          runtime.setErasedPreviewIds([...gesture.erased]);
+        }
+        return;
+      }
+
       let changed = false;
-      while (hit !== null) {
-        gesture.erased.add(hit.id);
-        changed = true;
-        hit = hitTestInkAtPoint(strokes, world, tolerance, {
-          skipIds: gesture.erased,
-        });
+      for (const sample of samples) {
+        for (const [canonicalId, fragments] of gesture.workingStrokes) {
+          let entryChanged = false;
+          const nextFragments: CanvasStroke[] = [];
+          for (const fragment of fragments) {
+            const split = splitCanvasStrokeByCircle(
+              fragment,
+              sample,
+              eraserRadius,
+              () => createCanvasLocalId("ink"),
+            );
+            if (split.hit) {
+              entryChanged = true;
+              nextFragments.push(...split.replacements);
+            } else {
+              nextFragments.push(fragment);
+            }
+          }
+          if (entryChanged) {
+            gesture.workingStrokes.set(canonicalId, nextFragments);
+            changed = true;
+          }
+        }
+        for (const stroke of strokes) {
+          if (gesture.workingStrokes.has(stroke.id)) {
+            continue;
+          }
+          const split = splitCanvasStrokeByCircle(
+            stroke,
+            sample,
+            eraserRadius,
+            () => createCanvasLocalId("ink"),
+          );
+          if (split.hit) {
+            gesture.workingStrokes.set(stroke.id, split.replacements);
+            changed = true;
+          }
+        }
       }
       if (changed) {
-        runtime.setErasedPreviewIds([...gesture.erased]);
+        runtime.setSplitErasePreview(
+          [...gesture.workingStrokes.keys()],
+          [...gesture.workingStrokes.values()].flat(),
+        );
       }
     },
     [brushState.eraserSizePx, runtime],
+  );
+
+  const commitEraseGesture = useCallback(
+    (
+      gesture: EraseGesture,
+      finalWorld: { readonly x: number; readonly y: number } | null,
+      commit: boolean,
+    ): void => {
+      if (commit && finalWorld !== null) {
+        eraseAtWorld(finalWorld, gesture);
+      }
+      runtime.clearErasedPreviewIds();
+      if (!commit) {
+        runtime.requestRedraw("canvas-erase-cancel");
+        return;
+      }
+      if (gesture.mode === "object") {
+        const ids = [...gesture.erased];
+        if (ids.length > 0) {
+          runtime.execute({ type: "ink/delete", ids }, "Erase Ink");
+          announce("Ink erased");
+        } else {
+          runtime.requestRedraw("canvas-erase-cancel");
+        }
+        return;
+      }
+      const replacements = [...gesture.workingStrokes.entries()].map(
+        ([removeId, addStrokes]) => ({ removeId, addStrokes }),
+      );
+      if (replacements.length > 0) {
+        try {
+          runtime.execute({ type: "ink/replace", replacements }, "Erase Ink");
+          announce("Ink erased");
+        } catch (error: unknown) {
+          announce(
+            error instanceof Error ? error.message : "Unable to split Ink",
+          );
+        }
+      } else {
+        runtime.requestRedraw("canvas-erase-cancel");
+      }
+    },
+    [announce, eraseAtWorld, runtime],
   );
 
   const startTempPanGesture = (
@@ -4794,8 +4915,11 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       const gesture: EraseGesture = {
         kind: "erase",
         source: "overlay",
+        mode: eraserMode,
         pointerId: event.pointerId,
         erased: new Set(),
+        workingStrokes: new Map(),
+        lastWorld: null,
       };
       gestureRef.current = gesture;
       eraseAtWorld(hostLocalWorld(event.clientX, event.clientY), gesture);
@@ -4970,17 +5094,11 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       return;
     }
     if (gesture.kind === "erase") {
-      if (commit) {
-        eraseAtWorld(hostLocalWorld(event.clientX, event.clientY), gesture);
-      }
-      const ids = [...gesture.erased];
-      runtime.clearErasedPreviewIds();
-      if (commit && ids.length > 0) {
-        runtime.execute({ type: "ink/delete", ids }, "Erase Ink");
-        announce("Ink erased");
-      } else {
-        runtime.requestRedraw("canvas-erase-cancel");
-      }
+      commitEraseGesture(
+        gesture,
+        commit ? hostLocalWorld(event.clientX, event.clientY) : null,
+        commit,
+      );
       return;
     }
     if (gesture.kind === "lasso") {
@@ -5053,8 +5171,11 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       const gesture: EraseGesture = {
         kind: "erase",
         source: "host",
+        mode: eraserMode,
         pointerId: event.pointerId,
         erased: new Set(),
+        workingStrokes: new Map(),
+        lastWorld: null,
       };
       gestureRef.current = gesture;
       eraseAtWorld(hostLocalWorld(event.clientX, event.clientY), gesture);
@@ -5189,15 +5310,11 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     releasePointerCapture(event.currentTarget, event.pointerId);
     gestureRef.current = null;
     if (gesture.kind === "erase") {
-      eraseAtWorld(hostLocalWorld(event.clientX, event.clientY), gesture);
-      const ids = [...gesture.erased];
-      runtime.clearErasedPreviewIds();
-      if (ids.length > 0) {
-        runtime.execute({ type: "ink/delete", ids }, "Erase Ink");
-        announce("Ink erased");
-      } else {
-        runtime.requestRedraw("canvas-erase-cancel");
-      }
+      commitEraseGesture(
+        gesture,
+        hostLocalWorld(event.clientX, event.clientY),
+        true,
+      );
       return;
     }
     if (gesture.kind === "move") {
@@ -7774,6 +7891,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
         data-testid="kveria-canvas-surface-host"
         data-space-pan={spacePanActive ? "true" : "false"}
         data-pen-only={penOnlyInk ? "true" : "false"}
+        data-eraser-mode={eraserMode}
         className="kveria-canvas-host relative min-h-64 flex-1 touch-none select-none overflow-hidden"
         style={{
           backgroundColor: "var(--surface-canvas)",
@@ -8069,6 +8187,47 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
           >
             {toolMode === "eraser" ? (
               <>
+                <div
+                  role="group"
+                  aria-label={t.canvasEraserModeLabel}
+                  className="flex items-center gap-1"
+                >
+                  <span style={{ color: "var(--text-muted)" }}>
+                    {t.canvasEraserModeLabel}
+                  </span>
+                  {(
+                    [
+                      [
+                        "object",
+                        t.canvasEraserModeObject,
+                        t.canvasEraserModeObjectHint,
+                      ],
+                      [
+                        "split",
+                        t.canvasEraserModeSplit,
+                        t.canvasEraserModeSplitHint,
+                      ],
+                    ] as const
+                  ).map(([mode, label, hint]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      data-testid={`kveria-canvas-eraser-mode-${mode}`}
+                      aria-pressed={eraserMode === mode}
+                      title={hint}
+                      disabled={readOnly}
+                      onClick={() => setEraserMode(mode)}
+                      className="kveria-pill-chip px-1.5 py-0.5 text-[10px]"
+                      data-active={eraserMode === mode ? "true" : "false"}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div
+                  className="h-4 w-px"
+                  style={{ backgroundColor: "var(--border-subtle)" }}
+                />
                 <div
                   role="group"
                   aria-label={t.canvasBrushWidthLabel}

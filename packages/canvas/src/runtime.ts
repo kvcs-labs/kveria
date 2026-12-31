@@ -102,6 +102,7 @@ export class CanvasRuntime {
   private draftStroke: CanvasStroke | null = null;
   private draftLasso: CanvasWorldPolygon = [];
   private erasedPreviewIds = new Set<string>();
+  private splitPreviewStrokes: readonly CanvasStroke[] = [];
   private motionFrameValue: CanvasMotionFrame | null = null;
   private disposed = false;
 
@@ -268,6 +269,7 @@ export class CanvasRuntime {
     this.draftStroke = null;
     this.draftLasso = [];
     this.erasedPreviewIds.clear();
+    this.splitPreviewStrokes = [];
     if (
       !validated.layers.some((layer) => layer.id === this.activeLayerIdValue)
     ) {
@@ -385,7 +387,12 @@ export class CanvasRuntime {
     const layerById = new Map(
       renderable.layers.map((layer) => [layer.id, layer] as const),
     );
-    const ordered = renderable.strokes
+    const ordered = [
+      ...renderable.strokes.filter(
+        (stroke) => !this.erasedPreviewIds.has(stroke.id),
+      ),
+      ...this.splitPreviewStrokes,
+    ]
       .map((stroke, index) => ({ stroke, index }))
       .sort((left, right) => {
         const leftOrder = layerOrder.get(left.stroke.layerId) ?? -1;
@@ -400,9 +407,6 @@ export class CanvasRuntime {
       readonly layer: CanvasLayer | undefined;
     }[] = [];
     for (const { stroke } of ordered) {
-      if (this.erasedPreviewIds.has(stroke.id)) {
-        continue;
-      }
       const layer = layerById.get(stroke.layerId);
       if (layer !== undefined && !layer.visible) {
         continue;
@@ -470,7 +474,32 @@ export class CanvasRuntime {
       return;
     }
     this.erasedPreviewIds = new Set(ids);
+    this.splitPreviewStrokes = [];
     this.requestRedraw("canvas-erase-preview");
+  }
+
+  /**
+   * Sets hidden canonical stroke ids and transient split replacement fragments
+   * rendered during an in-progress split-erase gesture.
+   *
+   * @param hiddenIds Canonical stroke IDs replaced during preview.
+   * @param previewStrokes Transient surviving fragments to render.
+   */
+  setSplitErasePreview(
+    hiddenIds: readonly string[],
+    previewStrokes: readonly CanvasStroke[],
+  ): void {
+    if (this.disposed) {
+      return;
+    }
+    this.erasedPreviewIds = new Set(hiddenIds);
+    this.splitPreviewStrokes = [...previewStrokes];
+    this.requestRedraw("canvas-split-erase-preview");
+  }
+
+  /** Returns transient split-erase preview fragments. */
+  getSplitPreviewStrokes(): readonly CanvasStroke[] {
+    return this.splitPreviewStrokes;
   }
 
   /** Returns preview-erased stroke ids. */
@@ -478,9 +507,10 @@ export class CanvasRuntime {
     return [...this.erasedPreviewIds];
   }
 
-  /** Clears preview-erased stroke ids. */
+  /** Clears preview-erased stroke ids and split-erase preview fragments. */
   clearErasedPreviewIds(): void {
     this.erasedPreviewIds.clear();
+    this.splitPreviewStrokes = [];
   }
 
   /** Computes world bounds of all document strokes or an empty bounds. */
@@ -657,6 +687,7 @@ export class CanvasRuntime {
     this.draftStroke = null;
     this.draftLasso = [];
     this.erasedPreviewIds.clear();
+    this.splitPreviewStrokes = [];
     if (this.ownsViewport) {
       this.viewport.dispose();
     }
