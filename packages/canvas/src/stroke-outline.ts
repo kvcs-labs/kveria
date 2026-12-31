@@ -1,4 +1,5 @@
 import getStroke from "perfect-freehand";
+import { readCanvasBrushExtension } from "./brush-presets.ts";
 import { CANVAS_LIMITS } from "./limits.ts";
 import type {
   CanvasBounds,
@@ -446,13 +447,19 @@ export function computeStrokeOutline(
  * @returns Vector outline and bounds ready for rendering/export.
  */
 export function computePersistedStrokeOutline(
-  stroke: Pick<CanvasStroke, "points" | "width" | "tool">,
+  stroke: Pick<CanvasStroke, "points" | "width" | "tool"> & {
+    readonly extensions?: CanvasStroke["extensions"];
+  },
   options: StrokeOutlineOptions = {},
 ): StrokeOutlineResult {
+  const brushExtension = readCanvasBrushExtension(stroke.extensions);
   return computeOutlineInternal(
     stroke.points,
     {
-      thinning: stroke.tool === "highlighter" ? 0 : 0.5,
+      thinning:
+        brushExtension.thinning ?? (stroke.tool === "highlighter" ? 0 : 0.5),
+      smoothing: brushExtension.smoothing ?? 0.5,
+      streamline: brushExtension.streamline ?? 0.5,
       ...options,
       size: options.size ?? stroke.width,
     },

@@ -70,6 +70,9 @@ interface CanvasSnapshot {
         readonly points: readonly (readonly number[])[];
         readonly color: string;
         readonly layerId: string;
+        readonly width?: number;
+        readonly opacity?: number;
+        readonly extensions?: Readonly<Record<string, unknown>>;
       }[];
     };
   } | null;
@@ -1890,6 +1893,117 @@ test.describe("Hybrid Canvas Panel E2E", () => {
           (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
       )
       .toBe(0);
+
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
+
+  test("configures pen and highlighter presets via the inline brush toolbar", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installCanvasBridge(page, { locale: "en", theme: "light" });
+    await page.goto("/");
+    await page.getByTestId("kveria-ribbon-canvas").click();
+    const { surfaceId } = await waitForCanvasReady(page);
+
+    await expect(page.getByTestId("kveria-canvas-brush-bar")).toHaveCount(0);
+
+    // Activate Pen tool and configure swatch, width, opacity, and stabilizer.
+    await page.getByTestId("kveria-canvas-tool-pen").click();
+    const brushBar = page.getByTestId("kveria-canvas-brush-bar");
+    await expect(brushBar).toBeVisible();
+    await expect(brushBar).toHaveAttribute("data-brush-tool", "pen");
+
+    await page.getByTestId("kveria-canvas-brush-swatch-crimson").click();
+    await page.getByTestId("kveria-canvas-brush-width-8").click();
+    await page.getByTestId("kveria-canvas-brush-opacity-slider").fill("0.75");
+    await page
+      .getByTestId("kveria-canvas-brush-streamline-slider")
+      .fill("0.85");
+    await page.getByTestId("kveria-canvas-brush-smoothing-slider").fill("0.7");
+    await page.getByTestId("kveria-canvas-brush-thinning-slider").fill("0.3");
+
+    const host = page.getByTestId("kveria-canvas-surface-host");
+    const hostBox = await host.boundingBox();
+    if (hostBox === null) {
+      throw new Error("Expected canvas host bounding box");
+    }
+
+    const drawStroke = async (offsetY: number): Promise<void> => {
+      const startX = hostBox.x + 160;
+      const startY = hostBox.y + 160 + offsetY;
+      await page.mouse.move(startX, startY);
+      await page.mouse.down();
+      await page.mouse.move(startX + 120, startY + 20, { steps: 6 });
+      await page.mouse.up();
+    };
+
+    await drawStroke(0);
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
+      )
+      .toBe(1);
+    let snapshot = await getCanvasSnapshot(page, surfaceId);
+    const penStroke = snapshot.runtime!.document.strokes[0]!;
+    expect(penStroke.color).toBe("#dc2626");
+    expect(penStroke.width).toBe(8);
+    expect(penStroke.opacity).toBeCloseTo(0.75, 2);
+    const penExt = penStroke.extensions?.["kveria.brush"] as
+      Record<string, unknown> | undefined;
+    expect(penExt?.streamline).toBeCloseTo(0.85, 2);
+    expect(penExt?.smoothing).toBeCloseTo(0.7, 2);
+    expect(penExt?.thinning).toBeCloseTo(0.3, 2);
+
+    // Highlighter maintains independent swatch settings.
+    await page.getByTestId("kveria-canvas-tool-highlighter").click();
+    await expect(brushBar).toHaveAttribute("data-brush-tool", "highlighter");
+    await page.getByTestId("kveria-canvas-brush-swatch-yellow").click();
+    await drawStroke(40);
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
+      )
+      .toBe(2);
+    snapshot = await getCanvasSnapshot(page, surfaceId);
+    const highlighterStroke = snapshot.runtime!.document.strokes[1]!;
+    expect(highlighterStroke.tool).toBe("highlighter");
+    expect(highlighterStroke.color).toBe("#facc15");
+
+    // Switching back to Pen preserves previous Pen settings; custom hex works.
+    await page.getByTestId("kveria-canvas-tool-pen").click();
+    await expect(
+      page.getByTestId("kveria-canvas-brush-width-8"),
+    ).toHaveAttribute("aria-pressed", "true");
+    await page.getByTestId("kveria-canvas-brush-color-input").fill("#123456");
+    await drawStroke(80);
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
+      )
+      .toBe(3);
+    snapshot = await getCanvasSnapshot(page, surfaceId);
+    const customStroke = snapshot.runtime!.document.strokes[2]!;
+    expect(customStroke.color).toBe("#123456");
+    expect(customStroke.width).toBe(8);
+
+    // Reset restores Pen defaults.
+    await page.getByTestId("kveria-canvas-brush-reset").click();
+    await drawStroke(120);
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
+      )
+      .toBe(4);
+    snapshot = await getCanvasSnapshot(page, surfaceId);
+    const resetStroke = snapshot.runtime!.document.strokes[3]!;
+    expect(resetStroke.width).toBe(2);
+    expect(resetStroke.opacity).toBe(1);
 
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
