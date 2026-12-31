@@ -138,11 +138,21 @@ import {
   type CanvasShapePoint,
 } from "./shape-geometry.ts";
 import {
+  CANVAS_PRESSURE_CURVE_PRESETS,
+  applyPressureCurve,
+  buildCanvasStylusExtension,
+  clampPressureCurve,
+  extractStylusSample,
   isInteractiveSpaceControl,
   isPenEraserPointer,
   isTempPanPointer,
+  readPredictedPointerEvents,
   shouldAcceptInkPointer,
+  type CanvasPressureCurveConfig,
+  type CanvasStylusBarrelAction,
+  type CanvasStylusSample,
 } from "./stylus-input.ts";
+import { computePersistedStrokeOutline } from "./stroke-outline.ts";
 import { createCanvasLayers } from "./layers.ts";
 import {
   CANVAS_FLOW_NODE_TYPES,
@@ -331,6 +341,10 @@ export interface CanvasPanelProps {
   readonly defaultShapeKind?: CanvasShapeKind;
   /** Initial state for freehand hold-to-snap shape regularization (defaults to `false`). */
   readonly defaultAutoSnapShapes?: boolean;
+  /** Initial stylus pressure curve parameters (defaults to linear identity). */
+  readonly defaultPressureCurve?: Partial<CanvasPressureCurveConfig>;
+  /** Initial stylus secondary barrel button action (defaults to `"pan"`). */
+  readonly defaultStylusBarrelAction?: CanvasStylusBarrelAction;
 }
 
 type FlowNode = Node<CanvasFlowNodeData>;
@@ -355,6 +369,8 @@ interface StrokeGesture {
   readonly tool: "pen" | "highlighter";
   readonly stroke: CanvasStroke;
   readonly points: CanvasStrokePoint[];
+  readonly stylusSamples: CanvasStylusSample[];
+  predictedPoints: CanvasStrokePoint[];
   snappedStroke: CanvasStroke | null;
 }
 
@@ -915,6 +931,8 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     defaultEraserMode = "object",
     defaultShapeKind = "line",
     defaultAutoSnapShapes = false,
+    defaultPressureCurve,
+    defaultStylusBarrelAction = "pan",
   } = props;
   const registry = nodeRegistry ?? getDefaultCanvasNodeRegistry();
 
@@ -941,6 +959,14 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
   const [autoSnapShapes, setAutoSnapShapes] = useState(defaultAutoSnapShapes);
   const holdSnapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [penOnlyInk, setPenOnlyInk] = useState(defaultPenOnlyInk);
+  const [pressureCurve, setPressureCurve] = useState<CanvasPressureCurveConfig>(
+    () => clampPressureCurve(defaultPressureCurve),
+  );
+  const [stylusBarrelAction, setStylusBarrelAction] =
+    useState<CanvasStylusBarrelAction>(defaultStylusBarrelAction);
+  const [stylusSettingsOpen, setStylusSettingsOpen] = useState(false);
+  const draftCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const draftCtxRef = useRef<CanvasRenderingContext2D | null>(null);
   const [spacePanActive, setSpacePanActive] = useState(false);
   const spacePanRef = useRef(false);
   const [activePanning, setActivePanning] = useState(false);
@@ -1172,12 +1198,15 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       });
       if (tool === "eraser") {
         setEraserMode(defaultEraserMode);
+      } else if (tool === "pen") {
+        setPressureCurve(clampPressureCurve(defaultPressureCurve));
       }
       announce(t.canvasBrushResetAnnouncement);
     },
     [
       announce,
       defaultEraserMode,
+      defaultPressureCurve,
       resolvedConfig,
       t.canvasBrushResetAnnouncement,
     ],
@@ -4674,18 +4703,118 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     [],
   );
 
+  const paintDraftOverlay = useCallback(
+    (draft: CanvasStroke | null): void => {
+      const canvas = draftCanvasRef.current;
+      const ctx = draftCtxRef.current;
+      if (canvas === null || ctx === null) {
+        runtime.requestRedraw("canvas-ink-draft");
+        return;
+      }
+      const viewport = runtime.viewport;
+      if (viewport.width <= 0 || viewport.height <= 0) {
+        return;
+      }
+      const dpr =
+        typeof window !== "undefined" &&
+        Number.isFinite(window.devicePixelRatio)
+          ? Math.max(1, window.devicePixelRatio)
+          : 1;
+      const targetWidth = Math.max(1, Math.round(viewport.width * dpr));
+      const targetHeight = Math.max(1, Math.round(viewport.height * dpr));
+      if (canvas.width !== targetWidth || canvas.height !== targetHeight) {
+        canvas.width = targetWidth;
+        canvas.height = targetHeight;
+      }
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (draft === null) {
+        return;
+      }
+      const draftLayer = runtime.getLayer(draft.layerId);
+      if (draftLayer?.visible === false) {
+        return;
+      }
+      const computed = computePersistedStrokeOutline(draft, { last: false });
+      const first = computed.outline[0];
+      if (first === undefined) {
+        return;
+      }
+      const alpha = Math.max(
+        0,
+        Math.min(1, draft.opacity * (draftLayer?.opacity ?? 1)),
+      );
+      if (alpha <= 0) {
+        return;
+      }
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.translate(viewport.panX, viewport.panY);
+      ctx.scale(viewport.zoom, viewport.zoom);
+      ctx.globalAlpha = alpha;
+      ctx.beginPath();
+      ctx.moveTo(first[0], first[1]);
+      for (let index = 1; index < computed.outline.length; index += 1) {
+        const point = computed.outline[index];
+        if (point !== undefined) {
+          ctx.lineTo(point[0], point[1]);
+        }
+      }
+      ctx.closePath();
+      ctx.fillStyle = draft.color;
+      ctx.fill();
+      ctx.restore();
+    },
+    [runtime],
+  );
+
+  useEffect(() => {
+    const canvas = draftCanvasRef.current;
+    if (canvas === null || typeof canvas.getContext !== "function") {
+      runtime.setExternalDraftRenderer(false);
+      return;
+    }
+    let ctx: CanvasRenderingContext2D | null = null;
+    try {
+      ctx =
+        canvas.getContext("2d", { desynchronized: true }) ??
+        canvas.getContext("2d");
+    } catch {
+      ctx = null;
+    }
+    draftCtxRef.current = ctx;
+    runtime.setExternalDraftRenderer(ctx !== null);
+    return () => {
+      draftCtxRef.current = null;
+      runtime.setExternalDraftRenderer(false);
+    };
+  }, [runtime]);
+
+  useEffect(() => {
+    if (draftCtxRef.current !== null) {
+      paintDraftOverlay(runtime.getDraftStroke());
+    }
+  }, [paintDraftOverlay, runtime, viewportTick]);
+
   const scheduleInkPreview = useCallback((): void => {
-    if (typeof requestAnimationFrame === "undefined") {
+    const flush = (): void => {
       const gesture = gestureRef.current;
       if (gesture?.kind === "stroke") {
-        runtime.setDraftStroke({
+        const preview: CanvasStroke = gesture.snappedStroke ?? {
           ...gesture.stroke,
-          points: [...gesture.points],
-        });
-        runtime.requestRedraw("canvas-ink-draft");
+          points:
+            gesture.predictedPoints.length > 0
+              ? [...gesture.points, ...gesture.predictedPoints]
+              : [...gesture.points],
+        };
+        runtime.setDraftStroke(preview);
+        paintDraftOverlay(preview);
       } else if (gesture?.kind === "lasso") {
         runtime.setDraftLasso(gesture.points);
       }
+    };
+    if (typeof requestAnimationFrame === "undefined") {
+      flush();
       return;
     }
     if (rafRef.current !== null) {
@@ -4693,18 +4822,9 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     }
     rafRef.current = requestAnimationFrame(() => {
       rafRef.current = null;
-      const gesture = gestureRef.current;
-      if (gesture?.kind === "stroke") {
-        runtime.setDraftStroke({
-          ...gesture.stroke,
-          points: [...gesture.points],
-        });
-        runtime.requestRedraw("canvas-ink-draft");
-      } else if (gesture?.kind === "lasso") {
-        runtime.setDraftLasso(gesture.points);
-      }
+      flush();
     });
-  }, [runtime]);
+  }, [paintDraftOverlay, runtime]);
 
   const hostLocalWorld = useCallback(
     (
@@ -4739,11 +4859,11 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
         typeof event.pressure === "number" &&
         Number.isFinite(event.pressure)
       ) {
-        return [x, y, roundCoord(Math.max(0, Math.min(1, event.pressure)))];
+        return [x, y, applyPressureCurve(event.pressure, pressureCurve)];
       }
       return [x, y];
     },
-    [hostLocalWorld],
+    [hostLocalWorld, pressureCurve],
   );
 
   const coalescedPointerEvents = (
@@ -4961,7 +5081,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
   const handleInkPointerDown = (
     event: ReactPointerEvent<HTMLDivElement>,
   ): void => {
-    if (isTempPanPointer(event, spacePanRef.current)) {
+    if (isTempPanPointer(event, spacePanRef.current, stylusBarrelAction)) {
       startTempPanGesture(event, "overlay");
       return;
     }
@@ -4971,7 +5091,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     if (!shouldAcceptInkPointer(event, penOnlyInk)) {
       return;
     }
-    const penEraser = isPenEraserPointer(event);
+    const penEraser = isPenEraserPointer(event, stylusBarrelAction);
     if (!penEraser && event.button !== 0) {
       return;
     }
@@ -5069,6 +5189,16 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       const color = resolveCanvasColor(brush.color, themeRef.current);
       const point = strokePointFromPointer(event);
       const points: CanvasStrokePoint[] = [point];
+      const initialSample = extractStylusSample(
+        event.nativeEvent as unknown as {
+          readonly pointerType?: string;
+          readonly tiltX?: number;
+          readonly tiltY?: number;
+          readonly twist?: number;
+        },
+      );
+      const stylusSamples: CanvasStylusSample[] =
+        initialSample !== null ? [initialSample] : [];
       const stroke: CanvasStroke = {
         id: createCanvasLocalId("ink"),
         layerId,
@@ -5093,10 +5223,12 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
         tool: toolMode,
         stroke,
         points,
+        stylusSamples,
+        predictedPoints: [],
         snappedStroke: null,
       };
       runtime.setDraftStroke({ ...stroke, points: [...points] });
-      runtime.requestRedraw("canvas-ink-start");
+      paintDraftOverlay({ ...stroke, points: [...points] });
       return;
     }
     if (toolMode === "lasso") {
@@ -5158,8 +5290,33 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
           continue;
         }
         gesture.points.push(next);
+        const sample = extractStylusSample(pointerEvent);
+        if (sample !== null) {
+          gesture.stylusSamples.push(sample);
+        }
         moved = true;
       }
+      // Capture predicted tip positions for low-latency preview only (never persisted).
+      const lastReal = gesture.points[gesture.points.length - 1];
+      const predictedEvents = readPredictedPointerEvents(
+        event.nativeEvent as PointerEvent & {
+          readonly getPredictedEvents?: () => readonly PointerEvent[];
+        },
+      );
+      const predictedPoints: CanvasStrokePoint[] = [];
+      if (lastReal !== undefined && predictedEvents.length > 0) {
+        for (const predictedEvent of predictedEvents) {
+          const nextPredicted = strokePointFromPointer(predictedEvent);
+          const dist = Math.hypot(
+            nextPredicted[0] - lastReal[0],
+            nextPredicted[1] - lastReal[1],
+          );
+          if (dist <= 120) {
+            predictedPoints.push(nextPredicted);
+          }
+        }
+      }
+      gesture.predictedPoints = predictedPoints;
       if (moved) {
         gesture.snappedStroke = null;
         if (holdSnapTimerRef.current !== null) {
@@ -5206,7 +5363,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
             };
             activeGesture.snappedStroke = snapped;
             runtime.setDraftStroke(snapped);
-            runtime.requestRedraw("canvas-shape-autosnap");
+            paintDraftOverlay(snapped);
           }, 450);
         }
       }
@@ -5275,6 +5432,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     }
     if (gesture.kind === "shape") {
       runtime.clearDraftStroke();
+      paintDraftOverlay(null);
       if (!commit) {
         runtime.requestRedraw("canvas-shape-cancel");
         return;
@@ -5312,13 +5470,26 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     }
     if (gesture.kind === "stroke") {
       runtime.clearDraftStroke();
+      paintDraftOverlay(null);
       if (!commit) {
         runtime.requestRedraw("canvas-ink-cancel");
         return;
       }
+      const stylusTelemetry = buildCanvasStylusExtension(gesture.stylusSamples);
       const stroke: CanvasStroke = gesture.snappedStroke ?? {
         ...gesture.stroke,
         points: [...gesture.points],
+        ...(stylusTelemetry !== null
+          ? {
+              extensions: {
+                ...(gesture.stroke.extensions ?? {}),
+                "kveria.stylus": {
+                  maxTiltDeg: stylusTelemetry.maxTiltDeg,
+                  samples: stylusTelemetry.samples,
+                },
+              },
+            }
+          : {}),
       };
       try {
         runtime.execute({ type: "ink/add", stroke }, "Draw Ink");
@@ -5372,6 +5543,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     gestureRef.current = null;
     setActivePanning(false);
     runtime.clearDraftStroke();
+    paintDraftOverlay(null);
     runtime.clearDraftLasso();
     runtime.clearErasedPreviewIds();
     runtime.requestRedraw("canvas-gesture-cancel");
@@ -5390,16 +5562,22 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       target.closest(
         ".react-flow__controls, .react-flow__minimap, .react-flow__panel, .react-flow__attribution, button, input, textarea, select, a, [contenteditable='true']",
       ) !== null;
-    if (!onControl && isTempPanPointer(event, spacePanRef.current)) {
+    if (
+      !onControl &&
+      isTempPanPointer(event, spacePanRef.current, stylusBarrelAction)
+    ) {
       startTempPanGesture(event, "host");
       return;
     }
     if (
       !readOnly &&
       !onControl &&
-      isPenEraserPointer(event) &&
+      isPenEraserPointer(event, stylusBarrelAction) &&
       shouldAcceptInkPointer(event, penOnlyInk)
     ) {
+      if (event.button === 2) {
+        suppressHostContextMenuRef.current = true;
+      }
       event.preventDefault();
       event.stopPropagation();
       try {
@@ -8133,6 +8311,8 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
         data-space-pan={spacePanActive ? "true" : "false"}
         data-pen-only={penOnlyInk ? "true" : "false"}
         data-eraser-mode={eraserMode}
+        data-barrel-action={stylusBarrelAction}
+        data-pressure-gamma={String(pressureCurve.gamma)}
         className="kveria-canvas-host relative min-h-64 flex-1 touch-none select-none overflow-hidden"
         style={{
           backgroundColor: "var(--surface-canvas)",
@@ -8386,6 +8566,12 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
             />
           </ReactFlow>
         </div>
+        <canvas
+          ref={draftCanvasRef}
+          data-testid="kveria-canvas-draft-layer"
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-[15] h-full w-full"
+        />
         {inkCaptureActive && (
           <div
             ref={overlayRef}
@@ -8814,18 +9000,33 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
                       </>
                     )}
                     {toolMode === "pen" && (
-                      <button
-                        type="button"
-                        data-testid="kveria-canvas-shape-autosnap"
-                        aria-pressed={autoSnapShapes}
-                        title={t.canvasShapeAutoSnapHint}
-                        disabled={readOnly}
-                        onClick={() => setAutoSnapShapes((prev) => !prev)}
-                        className="kveria-pill-chip px-1.5 py-0.5 text-[10px]"
-                        data-active={autoSnapShapes ? "true" : "false"}
-                      >
-                        {t.canvasShapeAutoSnapLabel}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          data-testid="kveria-canvas-shape-autosnap"
+                          aria-pressed={autoSnapShapes}
+                          title={t.canvasShapeAutoSnapHint}
+                          disabled={readOnly}
+                          onClick={() => setAutoSnapShapes((prev) => !prev)}
+                          className="kveria-pill-chip px-1.5 py-0.5 text-[10px]"
+                          data-active={autoSnapShapes ? "true" : "false"}
+                        >
+                          {t.canvasShapeAutoSnapLabel}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="kveria-canvas-stylus-settings-toggle"
+                          aria-expanded={stylusSettingsOpen}
+                          aria-pressed={stylusSettingsOpen}
+                          title={t.canvasStylusSettingsHint}
+                          disabled={readOnly}
+                          onClick={() => setStylusSettingsOpen((prev) => !prev)}
+                          className="kveria-pill-chip px-1.5 py-0.5 text-[10px]"
+                          data-active={stylusSettingsOpen ? "true" : "false"}
+                        >
+                          {t.canvasStylusSettingsLabel}
+                        </button>
+                      </>
                     )}
                     <button
                       type="button"
@@ -8836,6 +9037,115 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
                     >
                       {t.canvasBrushResetLabel}
                     </button>
+                    {toolMode === "pen" && stylusSettingsOpen && (
+                      <div
+                        data-testid="kveria-canvas-stylus-settings"
+                        className="flex basis-full flex-wrap items-center gap-2 border-t pt-1"
+                        style={{ borderColor: "var(--border-subtle)" }}
+                      >
+                        <div
+                          role="group"
+                          aria-label={t.canvasPressureCurveLabel}
+                          className="flex items-center gap-1"
+                        >
+                          <span style={{ color: "var(--text-muted)" }}>
+                            {t.canvasPressureCurveLabel}
+                          </span>
+                          {(
+                            [
+                              ["soft", t.canvasPressurePresetSoft],
+                              ["linear", t.canvasPressurePresetLinear],
+                              ["firm", t.canvasPressurePresetFirm],
+                            ] as const
+                          ).map(([key, label]) => {
+                            const preset = CANVAS_PRESSURE_CURVE_PRESETS[key];
+                            const isActive =
+                              Math.abs(pressureCurve.gamma - preset.gamma) <
+                                0.01 &&
+                              Math.abs(
+                                pressureCurve.minPressure - preset.minPressure,
+                              ) < 0.01;
+                            return (
+                              <button
+                                key={key}
+                                type="button"
+                                data-testid={`kveria-canvas-pressure-preset-${key}`}
+                                aria-pressed={isActive}
+                                disabled={readOnly}
+                                onClick={() => setPressureCurve(preset)}
+                                className="kveria-pill-chip px-1.5 py-0.5 text-[10px]"
+                                data-active={isActive ? "true" : "false"}
+                              >
+                                {label}
+                              </button>
+                            );
+                          })}
+                          <label className="flex items-center gap-1">
+                            <span style={{ color: "var(--text-muted)" }}>
+                              {t.canvasPressureGammaLabel}
+                            </span>
+                            <input
+                              type="range"
+                              data-testid="kveria-canvas-pressure-gamma-slider"
+                              aria-label={t.canvasPressureGammaLabel}
+                              aria-valuetext={pressureCurve.gamma.toFixed(2)}
+                              min={0.3}
+                              max={3}
+                              step={0.05}
+                              disabled={readOnly}
+                              value={pressureCurve.gamma}
+                              onChange={(event) =>
+                                setPressureCurve((prev) =>
+                                  clampPressureCurve({
+                                    ...prev,
+                                    gamma: Number(event.target.value),
+                                  }),
+                                )
+                              }
+                              className="h-4 w-14 cursor-pointer accent-current"
+                            />
+                            <span className="min-w-7 text-[10px] tabular-nums">
+                              {pressureCurve.gamma.toFixed(2)}
+                            </span>
+                          </label>
+                        </div>
+                        <div
+                          className="h-4 w-px"
+                          style={{ backgroundColor: "var(--border-subtle)" }}
+                        />
+                        <div
+                          role="group"
+                          aria-label={t.canvasBarrelActionLabel}
+                          className="flex items-center gap-1"
+                        >
+                          <span style={{ color: "var(--text-muted)" }}>
+                            {t.canvasBarrelActionLabel}
+                          </span>
+                          {(
+                            [
+                              ["pan", t.canvasBarrelActionPan],
+                              ["eraser", t.canvasBarrelActionEraser],
+                              ["none", t.canvasBarrelActionNone],
+                            ] as const
+                          ).map(([action, label]) => (
+                            <button
+                              key={action}
+                              type="button"
+                              data-testid={`kveria-canvas-barrel-action-${action}`}
+                              aria-pressed={stylusBarrelAction === action}
+                              disabled={readOnly}
+                              onClick={() => setStylusBarrelAction(action)}
+                              className="kveria-pill-chip px-1.5 py-0.5 text-[10px]"
+                              data-active={
+                                stylusBarrelAction === action ? "true" : "false"
+                              }
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </>
                 );
               })()

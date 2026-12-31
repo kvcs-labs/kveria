@@ -103,6 +103,7 @@ export class CanvasRuntime {
   private draftLasso: CanvasWorldPolygon = [];
   private erasedPreviewIds = new Set<string>();
   private splitPreviewStrokes: readonly CanvasStroke[] = [];
+  private externalDraftRenderer = false;
   private motionFrameValue: CanvasMotionFrame | null = null;
   private disposed = false;
 
@@ -449,6 +450,21 @@ export class CanvasRuntime {
     this.draftStroke = null;
   }
 
+  /**
+   * Declares whether an external low-latency overlay canvas is rendering the
+   * active in-progress draft stroke so VectoJS avoids double-compositing it.
+   *
+   * @param enabled `true` when an external draft overlay is mounted.
+   */
+  setExternalDraftRenderer(enabled: boolean): void {
+    this.externalDraftRenderer = enabled;
+  }
+
+  /** Returns whether an external low-latency overlay owns draft stroke rendering. */
+  hasExternalDraftRenderer(): boolean {
+    return this.externalDraftRenderer;
+  }
+
   /** Sets the in-progress lasso polygon preview. */
   setDraftLasso(polygon: readonly CanvasWorldPolygonPoint[]): void {
     if (this.disposed) {
@@ -688,6 +704,7 @@ export class CanvasRuntime {
     this.draftLasso = [];
     this.erasedPreviewIds.clear();
     this.splitPreviewStrokes = [];
+    this.externalDraftRenderer = false;
     if (this.ownsViewport) {
       this.viewport.dispose();
     }

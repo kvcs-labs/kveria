@@ -175,6 +175,28 @@ export interface CanvasTranslationCatalog {
   readonly canvasShapeAutoSnapLabel: string;
   /** Tooltip hint for freehand hold-to-snap shape regularization. */
   readonly canvasShapeAutoSnapHint: string;
+  /** Label for the stylus hardware settings toggle button. */
+  readonly canvasStylusSettingsLabel: string;
+  /** Tooltip hint for stylus pressure curve and barrel button settings. */
+  readonly canvasStylusSettingsHint: string;
+  /** Label for the pressure curve preset group. */
+  readonly canvasPressureCurveLabel: string;
+  /** Soft pressure curve preset label. */
+  readonly canvasPressurePresetSoft: string;
+  /** Linear pressure curve preset label. */
+  readonly canvasPressurePresetLinear: string;
+  /** Firm pressure curve preset label. */
+  readonly canvasPressurePresetFirm: string;
+  /** Label for the pressure curve gamma slider. */
+  readonly canvasPressureGammaLabel: string;
+  /** Label for the stylus barrel button mapping group. */
+  readonly canvasBarrelActionLabel: string;
+  /** Barrel button action: temporary pan. */
+  readonly canvasBarrelActionPan: string;
+  /** Barrel button action: eraser. */
+  readonly canvasBarrelActionEraser: string;
+  /** Barrel button action: disabled. */
+  readonly canvasBarrelActionNone: string;
   readonly canvasConflictTitle: string;
   readonly canvasConflictBody: string;
   readonly canvasConflictReload: string;
@@ -892,6 +914,18 @@ const EN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasShapeAutoSnapLabel: "Auto-snap",
   canvasShapeAutoSnapHint:
     "Pause briefly at stroke end to snap freehand strokes to lines, rectangles, or ellipses",
+  canvasStylusSettingsLabel: "Stylus",
+  canvasStylusSettingsHint:
+    "Configure stylus pressure curve and barrel button action",
+  canvasPressureCurveLabel: "Pressure curve",
+  canvasPressurePresetSoft: "Soft",
+  canvasPressurePresetLinear: "Linear",
+  canvasPressurePresetFirm: "Firm",
+  canvasPressureGammaLabel: "Gamma",
+  canvasBarrelActionLabel: "Barrel button",
+  canvasBarrelActionPan: "Pan",
+  canvasBarrelActionEraser: "Eraser",
+  canvasBarrelActionNone: "Off",
   canvasConflictTitle: "Canvas changed on disk",
   canvasConflictBody:
     "External edits were detected. Reload from disk or overwrite disk with your local canvas.",
@@ -1369,6 +1403,17 @@ const ZH_CN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasShapeSnapHint: "按住 Shift 吸附 45° 角度或锁定 1:1 比例",
   canvasShapeAutoSnapLabel: "自动规整",
   canvasShapeAutoSnapHint: "落笔末尾稍作停顿，自动规整为直线、矩形或椭圆",
+  canvasStylusSettingsLabel: "压感笔",
+  canvasStylusSettingsHint: "调节数位笔压感曲线与笔身侧键功能",
+  canvasPressureCurveLabel: "压感曲线",
+  canvasPressurePresetSoft: "轻柔",
+  canvasPressurePresetLinear: "线性",
+  canvasPressurePresetFirm: "偏硬",
+  canvasPressureGammaLabel: "伽马",
+  canvasBarrelActionLabel: "笔身侧键",
+  canvasBarrelActionPan: "平移",
+  canvasBarrelActionEraser: "橡皮擦",
+  canvasBarrelActionNone: "关闭",
   canvasConflictTitle: "磁盘上的画布已更改",
   canvasConflictBody:
     "检测到外部编辑。请从磁盘重新加载，或用本地画布覆盖磁盘。",
