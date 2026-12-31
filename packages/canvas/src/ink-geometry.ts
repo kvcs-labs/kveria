@@ -635,3 +635,168 @@ export function sampleEraserPath(
   }
   return samples;
 }
+
+/** 2D affine scale + rotation transform centered at `(originX, originY)`. */
+export interface CanvasStrokeTransform {
+  readonly originX: number;
+  readonly originY: number;
+  readonly scaleX: number;
+  readonly scaleY: number;
+  readonly rotationRad: number;
+}
+
+/** Interactive handle identifiers on an Ink selection bounding box. */
+export type InkTransformHandleKind = "nw" | "ne" | "se" | "sw" | "rotate";
+
+function clampScaleFactor(value: number): number {
+  if (!Number.isFinite(value) || value === 0) {
+    return 1;
+  }
+  const sign = value < 0 ? -1 : 1;
+  return sign * Math.max(0.05, Math.min(20, Math.abs(value)));
+}
+
+/**
+ * Applies scale and rotation around `(originX, originY)` to raw stroke points
+ * while preserving optional per-point pressure values.
+ *
+ * Time complexity: `O(N)` for `N` points. Space complexity: `O(N)`.
+ *
+ * @param points Source raw stroke points.
+ * @param transform Affine scale + rotation descriptor.
+ * @returns Transformed stroke points rounded to 3 decimal places.
+ */
+export function transformStrokePoints(
+  points: readonly CanvasStrokePoint[],
+  transform: CanvasStrokeTransform,
+): CanvasStrokePoint[] {
+  const ox = finiteOrZero(transform.originX);
+  const oy = finiteOrZero(transform.originY);
+  const sx = clampScaleFactor(transform.scaleX);
+  const sy = clampScaleFactor(transform.scaleY);
+  const angle = Number.isFinite(transform.rotationRad)
+    ? transform.rotationRad
+    : 0;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  return points.map((point) => {
+    const dx = (point[0] - ox) * sx;
+    const dy = (point[1] - oy) * sy;
+    const rx = roundCoord(ox + dx * cos - dy * sin);
+    const ry = roundCoord(oy + dx * sin + dy * cos);
+    return point.length >= 3 && point[2] !== undefined
+      ? [rx, ry, point[2]]
+      : [rx, ry];
+  });
+}
+
+/**
+ * Computes the union axis-aligned bounding box of one or more strokes padded
+ * by half stroke width plus an optional visual margin.
+ *
+ * Time complexity: `O(sum N_i)`. Space complexity: `O(1)`.
+ *
+ * @param strokes Selected strokes to enclose.
+ * @param margin Extra padding in world units (defaults to `4`).
+ * @returns Combined bounds, or `null` when `strokes` is empty.
+ */
+export function computeCombinedStrokesBounds(
+  strokes: readonly Pick<CanvasStroke, "points" | "width">[],
+  margin = 4,
+): CanvasBounds | null {
+  if (strokes.length === 0) {
+    return null;
+  }
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const stroke of strokes) {
+    if (stroke.points.length === 0) {
+      continue;
+    }
+    const bounds = computeStrokeBounds(
+      stroke.points,
+      Math.max(0.5, stroke.width / 2) + Math.max(0, finiteOrZero(margin)),
+    );
+    minX = Math.min(minX, bounds.minX);
+    minY = Math.min(minY, bounds.minY);
+    maxX = Math.max(maxX, bounds.maxX);
+    maxY = Math.max(maxY, bounds.maxY);
+  }
+  if (!Number.isFinite(minX)) {
+    return null;
+  }
+  return {
+    minX,
+    minY,
+    maxX,
+    maxY,
+    width: maxX - minX,
+    height: maxY - minY,
+  };
+}
+
+/**
+ * Computes world-space centers for the 4 corner scale handles and the top
+ * rotation handle of an Ink selection bounding box.
+ *
+ * Time complexity: `O(1)`. Space complexity: `O(1)`.
+ *
+ * @param bounds Combined selection bounding box in world coordinates.
+ * @param zoom Active viewport zoom factor.
+ * @returns Map of handle kinds to world coordinates.
+ */
+export function computeInkSelectionHandles(
+  bounds: CanvasBounds,
+  zoom: number,
+): Readonly<Record<InkTransformHandleKind, CanvasWorldPoint>> {
+  const safeZoom = Math.max(0.1, finiteOrZero(zoom) || 1);
+  return {
+    nw: { x: bounds.minX, y: bounds.minY },
+    ne: { x: bounds.maxX, y: bounds.minY },
+    se: { x: bounds.maxX, y: bounds.maxY },
+    sw: { x: bounds.minX, y: bounds.maxY },
+    rotate: {
+      x: (bounds.minX + bounds.maxX) / 2,
+      y: bounds.minY - 24 / safeZoom,
+    },
+  };
+}
+
+/**
+ * Hit-tests a world point against the interactive transform handles of an Ink
+ * selection bounding box.
+ *
+ * Time complexity: `O(1)`. Space complexity: `O(1)`.
+ *
+ * @param bounds Combined selection bounding box in world coordinates.
+ * @param worldPoint Pointer position in world coordinates.
+ * @param zoom Active viewport zoom factor.
+ * @param hitRadiusPx Screen-space hit radius in CSS pixels (defaults to `10`).
+ * @returns Matched handle kind, or `null` when none is hit.
+ */
+export function hitTestInkSelectionHandle(
+  bounds: CanvasBounds,
+  worldPoint: CanvasWorldPoint,
+  zoom: number,
+  hitRadiusPx = 10,
+): InkTransformHandleKind | null {
+  const safeZoom = Math.max(0.1, finiteOrZero(zoom) || 1);
+  const tolerance = Math.max(4, hitRadiusPx) / safeZoom;
+  const handles = computeInkSelectionHandles(bounds, safeZoom);
+  const order: readonly InkTransformHandleKind[] = [
+    "rotate",
+    "nw",
+    "ne",
+    "se",
+    "sw",
+  ];
+  for (const kind of order) {
+    const pt = handles[kind];
+    if (Math.hypot(worldPoint.x - pt.x, worldPoint.y - pt.y) <= tolerance) {
+      return kind;
+    }
+  }
+  return null;
+}

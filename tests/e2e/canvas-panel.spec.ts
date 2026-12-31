@@ -2577,4 +2577,88 @@ test.describe("Hybrid Canvas Panel E2E", () => {
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });
+
+  test("transforms, rotates, scales, and batch-restyles selected Ink strokes", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installCanvasBridge(page, { locale: "en", theme: "light" });
+    await page.goto("/");
+    await page.getByTestId("kveria-ribbon-canvas").click();
+    const { surfaceId } = await waitForCanvasReady(page);
+
+    const host = page.getByTestId("kveria-canvas-surface-host");
+    const hostBox = await host.boundingBox();
+    if (hostBox === null) {
+      throw new Error("Expected canvas host bounding box");
+    }
+
+    // Draw a horizontal pen stroke.
+    await page.getByTestId("kveria-canvas-tool-pen").click();
+    const sx = hostBox.x + 180;
+    const sy = hostBox.y + 220;
+    await page.mouse.move(sx, sy);
+    await page.mouse.down();
+    await page.mouse.move(sx + 120, sy, { steps: 6 });
+    await page.mouse.up();
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
+      )
+      .toBe(1);
+
+    // Lasso-select the stroke.
+    await page.getByTestId("kveria-canvas-tool-lasso").click();
+    await page.mouse.move(sx - 30, sy - 30);
+    await page.mouse.down();
+    await page.mouse.move(sx + 150, sy - 30, { steps: 4 });
+    await page.mouse.move(sx + 150, sy + 30, { steps: 4 });
+    await page.mouse.move(sx - 30, sy + 30, { steps: 4 });
+    await page.mouse.move(sx - 30, sy - 30, { steps: 4 });
+    await page.mouse.up();
+    await expect(page.getByTestId("kveria-canvas-ink-selection")).toBeVisible();
+
+    const before = (await getCanvasSnapshot(page, surfaceId)).runtime!.document
+      .strokes[0]!;
+    const beforeSpanX =
+      Math.max(...before.points.map((p) => p[0]!)) -
+      Math.min(...before.points.map((p) => p[0]!));
+
+    // Scale up via quick control, rotate +15°, recolor, and restyle width.
+    await page.getByTestId("kveria-canvas-ink-scale-up").click();
+    await expect
+      .poll(async () => {
+        const cur = (await getCanvasSnapshot(page, surfaceId)).runtime!.document
+          .strokes[0]!;
+        return (
+          Math.max(...cur.points.map((p) => p[0]!)) -
+          Math.min(...cur.points.map((p) => p[0]!))
+        );
+      })
+      .toBeGreaterThan(beforeSpanX * 1.05);
+
+    await page.getByTestId("kveria-canvas-ink-rotate-cw").click();
+    await expect
+      .poll(async () => {
+        const cur = (await getCanvasSnapshot(page, surfaceId)).runtime!.document
+          .strokes[0]!;
+        const ys = cur.points.map((p) => p[1]!);
+        return Math.max(...ys) - Math.min(...ys);
+      })
+      .toBeGreaterThan(10);
+
+    await page.getByTestId("kveria-canvas-ink-recolor-input").fill("#059669");
+    await page.getByTestId("kveria-canvas-ink-restyle-width").fill("10");
+    await expect
+      .poll(async () => {
+        const cur = (await getCanvasSnapshot(page, surfaceId)).runtime!.document
+          .strokes[0]!;
+        return { color: cur.color, width: cur.width };
+      })
+      .toEqual({ color: "#059669", width: 10 });
+
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
 });

@@ -223,6 +223,20 @@ export interface CanvasTranslationCatalog {
   readonly canvasPaperAddPageLabel: string;
   /** Formatted page count badge label. */
   readonly canvasPaperPagesFormat: string;
+  /** Label for batch recolor input on selected Ink strokes. */
+  readonly canvasInkRecolorLabel: string;
+  /** Label for batch width slider on selected Ink strokes. */
+  readonly canvasInkRestyleWidthLabel: string;
+  /** Label for batch opacity slider on selected Ink strokes. */
+  readonly canvasInkRestyleOpacityLabel: string;
+  /** Label for rotating selected Ink strokes -15 degrees. */
+  readonly canvasInkRotateCcwLabel: string;
+  /** Label for rotating selected Ink strokes +15 degrees. */
+  readonly canvasInkRotateCwLabel: string;
+  /** Label for scaling selected Ink strokes down by 10%. */
+  readonly canvasInkScaleDownLabel: string;
+  /** Label for scaling selected Ink strokes up by 10%. */
+  readonly canvasInkScaleUpLabel: string;
   readonly canvasConflictTitle: string;
   readonly canvasConflictBody: string;
   readonly canvasConflictReload: string;
@@ -965,6 +979,13 @@ const EN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasPaperLayoutLetter: "Letter pages",
   canvasPaperAddPageLabel: "+ Page",
   canvasPaperPagesFormat: "{count} page(s)",
+  canvasInkRecolorLabel: "Recolor",
+  canvasInkRestyleWidthLabel: "Width",
+  canvasInkRestyleOpacityLabel: "Opacity",
+  canvasInkRotateCcwLabel: "-15°",
+  canvasInkRotateCwLabel: "+15°",
+  canvasInkScaleDownLabel: "-10%",
+  canvasInkScaleUpLabel: "+10%",
   canvasConflictTitle: "Canvas changed on disk",
   canvasConflictBody:
     "External edits were detected. Reload from disk or overwrite disk with your local canvas.",
@@ -1466,6 +1487,13 @@ const ZH_CN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasPaperLayoutLetter: "Letter 分页",
   canvasPaperAddPageLabel: "+ 加页",
   canvasPaperPagesFormat: "{count} 页",
+  canvasInkRecolorLabel: "改色",
+  canvasInkRestyleWidthLabel: "线宽",
+  canvasInkRestyleOpacityLabel: "不透明度",
+  canvasInkRotateCcwLabel: "-15°",
+  canvasInkRotateCwLabel: "+15°",
+  canvasInkScaleDownLabel: "-10%",
+  canvasInkScaleUpLabel: "+10%",
   canvasConflictTitle: "磁盘上的画布已更改",
   canvasConflictBody:
     "检测到外部编辑。请从磁盘重新加载，或用本地画布覆盖磁盘。",
