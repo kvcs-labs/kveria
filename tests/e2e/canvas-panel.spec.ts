@@ -1495,4 +1495,403 @@ test.describe("Hybrid Canvas Panel E2E", () => {
     expect(tracker.consoleErrors).toEqual([]);
     expect(tracker.pageErrors).toEqual([]);
   });
+
+  test("supports stylus pressure, palm rejection, pen tail eraser, and temporary panning", async ({
+    page,
+  }) => {
+    const tracker = attachErrorTracker(page);
+    await installCanvasBridge(page, { locale: "en", theme: "light" });
+    await page.goto("/");
+    await page.getByTestId("kveria-ribbon-canvas").click();
+    const { surfaceId } = await waitForCanvasReady(page);
+
+    const host = page.getByTestId("kveria-canvas-surface-host");
+    const hostBox = await host.boundingBox();
+    if (hostBox === null) {
+      throw new Error("Expected canvas host bounding box");
+    }
+
+    const dispatchPointerGesture = async (
+      targetTestId: string,
+      steps: readonly {
+        readonly type: "pointerdown" | "pointermove" | "pointerup";
+        readonly clientX: number;
+        readonly clientY: number;
+        readonly pointerType: "pen" | "touch" | "mouse";
+        readonly button: number;
+        readonly buttons: number;
+        readonly pressure: number;
+        readonly pointerId: number;
+      }[],
+    ): Promise<void> => {
+      await page.evaluate(
+        ({ testId, events }) => {
+          const el = document.querySelector(`[data-testid="${testId}"]`);
+          if (el === null) {
+            throw new Error(`Missing target ${testId}`);
+          }
+          for (const ev of events) {
+            el.dispatchEvent(
+              new PointerEvent(ev.type, {
+                bubbles: true,
+                cancelable: true,
+                composed: true,
+                pointerId: ev.pointerId,
+                pointerType: ev.pointerType,
+                isPrimary: true,
+                clientX: ev.clientX,
+                clientY: ev.clientY,
+                button: ev.button,
+                buttons: ev.buttons,
+                pressure: ev.pressure,
+              }),
+            );
+          }
+        },
+        { testId: targetTestId, events: steps },
+      );
+    };
+
+    // Switch to Pen mode.
+    await page.getByTestId("kveria-canvas-tool-pen").click();
+    await expect(page.getByTestId("kveria-canvas-ink-capture")).toBeVisible();
+
+    const startX = hostBox.x + 180;
+    const startY = hostBox.y + 180;
+
+    // 1. Stylus pen stroke preserves real hardware pressure.
+    await dispatchPointerGesture("kveria-canvas-ink-capture", [
+      {
+        type: "pointerdown",
+        clientX: startX,
+        clientY: startY,
+        pointerType: "pen",
+        button: 0,
+        buttons: 1,
+        pressure: 0.2,
+        pointerId: 11,
+      },
+      {
+        type: "pointermove",
+        clientX: startX + 60,
+        clientY: startY + 12,
+        pointerType: "pen",
+        button: -1,
+        buttons: 1,
+        pressure: 0.6,
+        pointerId: 11,
+      },
+      {
+        type: "pointermove",
+        clientX: startX + 120,
+        clientY: startY + 24,
+        pointerType: "pen",
+        button: -1,
+        buttons: 1,
+        pressure: 0.9,
+        pointerId: 11,
+      },
+      {
+        type: "pointerup",
+        clientX: startX + 120,
+        clientY: startY + 24,
+        pointerType: "pen",
+        button: 0,
+        buttons: 0,
+        pressure: 0,
+        pointerId: 11,
+      },
+    ]);
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
+      )
+      .toBe(1);
+    let snapshot = await getCanvasSnapshot(page, surfaceId);
+    const firstStroke = snapshot.runtime!.document.strokes[0]!;
+    expect(firstStroke.points[0]?.[2]).toBeCloseTo(0.2, 2);
+    expect(firstStroke.points[1]?.[2]).toBeCloseTo(0.6, 2);
+    expect(firstStroke.points[2]?.[2]).toBeCloseTo(0.9, 2);
+
+    // 2. Palm rejection: Pen only ignores touch/mouse and accepts pen.
+    await page.getByTestId("kveria-canvas-pen-only").click();
+    await expect(host).toHaveAttribute("data-pen-only", "true");
+    await dispatchPointerGesture("kveria-canvas-ink-capture", [
+      {
+        type: "pointerdown",
+        clientX: startX,
+        clientY: startY + 60,
+        pointerType: "touch",
+        button: 0,
+        buttons: 1,
+        pressure: 0.5,
+        pointerId: 12,
+      },
+      {
+        type: "pointermove",
+        clientX: startX + 80,
+        clientY: startY + 60,
+        pointerType: "touch",
+        button: -1,
+        buttons: 1,
+        pressure: 0.5,
+        pointerId: 12,
+      },
+      {
+        type: "pointerup",
+        clientX: startX + 80,
+        clientY: startY + 60,
+        pointerType: "touch",
+        button: 0,
+        buttons: 0,
+        pressure: 0,
+        pointerId: 12,
+      },
+    ]);
+    await dispatchPointerGesture("kveria-canvas-ink-capture", [
+      {
+        type: "pointerdown",
+        clientX: startX,
+        clientY: startY + 90,
+        pointerType: "mouse",
+        button: 0,
+        buttons: 1,
+        pressure: 0.5,
+        pointerId: 13,
+      },
+      {
+        type: "pointermove",
+        clientX: startX + 80,
+        clientY: startY + 90,
+        pointerType: "mouse",
+        button: -1,
+        buttons: 1,
+        pressure: 0.5,
+        pointerId: 13,
+      },
+      {
+        type: "pointerup",
+        clientX: startX + 80,
+        clientY: startY + 90,
+        pointerType: "mouse",
+        button: 0,
+        buttons: 0,
+        pressure: 0,
+        pointerId: 13,
+      },
+    ]);
+    expect(
+      (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
+    ).toBe(1);
+
+    // Draw a second pen stroke while Pen only is active.
+    const secondY = startY + 120;
+    await dispatchPointerGesture("kveria-canvas-ink-capture", [
+      {
+        type: "pointerdown",
+        clientX: startX,
+        clientY: secondY,
+        pointerType: "pen",
+        button: 0,
+        buttons: 1,
+        pressure: 0.5,
+        pointerId: 14,
+      },
+      {
+        type: "pointermove",
+        clientX: startX + 100,
+        clientY: secondY,
+        pointerType: "pen",
+        button: -1,
+        buttons: 1,
+        pressure: 0.7,
+        pointerId: 14,
+      },
+      {
+        type: "pointerup",
+        clientX: startX + 100,
+        clientY: secondY,
+        pointerType: "pen",
+        button: 0,
+        buttons: 0,
+        pressure: 0,
+        pointerId: 14,
+      },
+    ]);
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
+      )
+      .toBe(2);
+
+    // 3a. Pen tail eraser erases stroke in Pen mode without switching tools.
+    await dispatchPointerGesture("kveria-canvas-ink-capture", [
+      {
+        type: "pointerdown",
+        clientX: startX + 50,
+        clientY: startY + 10,
+        pointerType: "pen",
+        button: 5,
+        buttons: 32,
+        pressure: 0.6,
+        pointerId: 15,
+      },
+      {
+        type: "pointerup",
+        clientX: startX + 50,
+        clientY: startY + 10,
+        pointerType: "pen",
+        button: 5,
+        buttons: 0,
+        pressure: 0,
+        pointerId: 15,
+      },
+    ]);
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
+      )
+      .toBe(1);
+
+    // 4. Space-hold temporary pan & stylus barrel pan in Pen mode.
+    await host.focus();
+    const beforeSpacePan = (await getCanvasSnapshot(page, surfaceId)).runtime!
+      .viewport;
+    await page.keyboard.down("Space");
+    await expect(host).toHaveAttribute("data-space-pan", "true");
+    await dispatchPointerGesture("kveria-canvas-ink-capture", [
+      {
+        type: "pointerdown",
+        clientX: startX + 200,
+        clientY: startY + 200,
+        pointerType: "mouse",
+        button: 0,
+        buttons: 1,
+        pressure: 0.5,
+        pointerId: 16,
+      },
+      {
+        type: "pointermove",
+        clientX: startX + 280,
+        clientY: startY + 240,
+        pointerType: "mouse",
+        button: -1,
+        buttons: 1,
+        pressure: 0.5,
+        pointerId: 16,
+      },
+      {
+        type: "pointerup",
+        clientX: startX + 280,
+        clientY: startY + 240,
+        pointerType: "mouse",
+        button: 0,
+        buttons: 0,
+        pressure: 0,
+        pointerId: 16,
+      },
+    ]);
+    await page.keyboard.up("Space");
+    await expect(host).toHaveAttribute("data-space-pan", "false");
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime!.viewport.panX,
+      )
+      .toBeCloseTo(beforeSpacePan.panX + 80, 1);
+    expect(
+      (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
+    ).toBe(1);
+
+    // Pen secondary barrel button pans in Pen mode without creating a stroke.
+    const beforeBarrelPan = (await getCanvasSnapshot(page, surfaceId)).runtime!
+      .viewport;
+    await dispatchPointerGesture("kveria-canvas-ink-capture", [
+      {
+        type: "pointerdown",
+        clientX: startX + 200,
+        clientY: startY + 200,
+        pointerType: "pen",
+        button: 2,
+        buttons: 2,
+        pressure: 0,
+        pointerId: 17,
+      },
+      {
+        type: "pointermove",
+        clientX: startX + 140,
+        clientY: startY + 170,
+        pointerType: "pen",
+        button: -1,
+        buttons: 2,
+        pressure: 0,
+        pointerId: 17,
+      },
+      {
+        type: "pointerup",
+        clientX: startX + 140,
+        clientY: startY + 170,
+        pointerType: "pen",
+        button: 2,
+        buttons: 0,
+        pressure: 0,
+        pointerId: 17,
+      },
+    ]);
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime!.viewport.panX,
+      )
+      .toBeCloseTo(beforeBarrelPan.panX - 60, 1);
+    expect(
+      (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
+    ).toBe(1);
+
+    // 3b. Pen tail eraser also erases in Select mode.
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("kveria-canvas-ink-capture")).toHaveCount(0);
+    snapshot = await getCanvasSnapshot(page, surfaceId);
+    const remainingStroke = snapshot.runtime!.document.strokes[0]!;
+    const vp = snapshot.runtime!.viewport;
+    const midPoint = remainingStroke.points[0]!;
+    const eraseX =
+      hostBox.x + vp.translation.x + midPoint[0]! * vp.translation.zoom;
+    const eraseY =
+      hostBox.y + vp.translation.y + midPoint[1]! * vp.translation.zoom;
+    await dispatchPointerGesture("kveria-canvas-surface-host", [
+      {
+        type: "pointerdown",
+        clientX: eraseX,
+        clientY: eraseY,
+        pointerType: "pen",
+        button: 5,
+        buttons: 32,
+        pressure: 0.6,
+        pointerId: 18,
+      },
+      {
+        type: "pointerup",
+        clientX: eraseX,
+        clientY: eraseY,
+        pointerType: "pen",
+        button: 5,
+        buttons: 0,
+        pressure: 0,
+        pointerId: 18,
+      },
+    ]);
+    await expect
+      .poll(
+        async () =>
+          (await getCanvasSnapshot(page, surfaceId)).runtime?.strokeCount,
+      )
+      .toBe(0);
+
+    expect(tracker.consoleErrors).toEqual([]);
+    expect(tracker.pageErrors).toEqual([]);
+  });
 });

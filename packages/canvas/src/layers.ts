@@ -185,7 +185,7 @@ class CanvasInkStrokeEntity extends CanvasInkEntity {
     if (draft !== null) {
       const draftLayer = this.runtime.getLayer(draft.layerId);
       if (draftLayer?.visible !== false) {
-        const computed = computePersistedStrokeOutline(draft);
+        const computed = computePersistedStrokeOutline(draft, { last: false });
         if (computed.outline.length > 0) {
           const alpha = clampUnit(draft.opacity * (draftLayer?.opacity ?? 1));
           if (alpha > 0) {

@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
@@ -110,6 +111,12 @@ import {
   sortLayersInDrawOrder,
   strokesInLasso,
 } from "./ink-geometry.ts";
+import {
+  isInteractiveSpaceControl,
+  isPenEraserPointer,
+  isTempPanPointer,
+  shouldAcceptInkPointer,
+} from "./stylus-input.ts";
 import { createCanvasLayers } from "./layers.ts";
 import {
   CANVAS_FLOW_NODE_TYPES,
@@ -288,6 +295,8 @@ export interface CanvasPanelProps {
   readonly onAskAgentAboutSelection?: (
     selection: CanvasAgentSelectionSummary,
   ) => void;
+  /** Initial state for pen-only palm rejection mode on Ink tools (defaults to `false`). */
+  readonly defaultPenOnlyInk?: boolean;
 }
 
 type FlowNode = Node<CanvasFlowNodeData>;
@@ -307,6 +316,7 @@ interface FlowNodeCallbacks {
 
 interface StrokeGesture {
   readonly kind: "stroke";
+  readonly source: "overlay";
   readonly pointerId: number;
   readonly tool: "pen" | "highlighter";
   readonly stroke: CanvasStroke;
@@ -315,24 +325,38 @@ interface StrokeGesture {
 
 interface EraseGesture {
   readonly kind: "erase";
+  readonly source: "host" | "overlay";
   readonly pointerId: number;
   readonly erased: Set<string>;
 }
 
 interface LassoGesture {
   readonly kind: "lasso";
+  readonly source: "overlay";
   readonly pointerId: number;
   readonly points: Array<{ readonly x: number; readonly y: number }>;
 }
 
 interface MoveInkGesture {
   readonly kind: "move";
+  readonly source: "host";
   readonly pointerId: number;
   readonly start: { readonly x: number; readonly y: number };
   readonly ids: string[];
 }
 
-type InkGesture = StrokeGesture | EraseGesture | LassoGesture | MoveInkGesture;
+interface PanGesture {
+  readonly kind: "pan";
+  readonly source: "host" | "overlay";
+  readonly pointerId: number;
+  readonly startClientX: number;
+  readonly startClientY: number;
+  readonly startPanX: number;
+  readonly startPanY: number;
+}
+
+type InkGesture =
+  StrokeGesture | EraseGesture | LassoGesture | MoveInkGesture | PanGesture;
 
 const ROUND_FACTOR = 1000;
 
@@ -832,6 +856,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     onUndoAgentChange,
     onSelectionChange,
     onAskAgentAboutSelection,
+    defaultPenOnlyInk = false,
   } = props;
   const registry = nodeRegistry ?? getDefaultCanvasNodeRegistry();
 
@@ -851,6 +876,11 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
   const themeRef = useRef(theme);
   themeRef.current = theme;
   const [toolMode, setToolModeState] = useState<CanvasToolMode>("select");
+  const [penOnlyInk, setPenOnlyInk] = useState(defaultPenOnlyInk);
+  const [spacePanActive, setSpacePanActive] = useState(false);
+  const spacePanRef = useRef(false);
+  const [activePanning, setActivePanning] = useState(false);
+  const suppressHostContextMenuRef = useRef(false);
   const [selectedNodeIds, setSelectedNodeIdsState] = useState<Set<string>>(
     () => new Set<string>(),
   );
@@ -4242,6 +4272,20 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
         handleSave();
         return;
       }
+      if (
+        !mod &&
+        !event.altKey &&
+        (event.code === "Space" || event.key === " ")
+      ) {
+        if (!isInteractiveSpaceControl(event.target)) {
+          event.preventDefault();
+          if (!spacePanRef.current) {
+            spacePanRef.current = true;
+            setSpacePanActive(true);
+          }
+          return;
+        }
+      }
       if (editable) {
         return;
       }
@@ -4346,8 +4390,45 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
         fitView();
       }
     };
+    const resetSpacePan = (): void => {
+      if (spacePanRef.current) {
+        spacePanRef.current = false;
+        setSpacePanActive(false);
+      }
+    };
+    const onKeyUp = (event: KeyboardEvent): void => {
+      if (event.code === "Space" || event.key === " ") {
+        resetSpacePan();
+      }
+    };
+    const onVisibilityChange = (): void => {
+      if (
+        typeof globalThis.document !== "undefined" &&
+        globalThis.document.hidden
+      ) {
+        resetSpacePan();
+      }
+    };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", resetSpacePan);
+    if (typeof globalThis.document !== "undefined") {
+      globalThis.document.addEventListener(
+        "visibilitychange",
+        onVisibilityChange,
+      );
+    }
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", resetSpacePan);
+      if (typeof globalThis.document !== "undefined") {
+        globalThis.document.removeEventListener(
+          "visibilitychange",
+          onVisibilityChange,
+        );
+      }
+    };
   }, [
     copySelection,
     deleteSelection,
@@ -4533,10 +4614,86 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     [resolvedConfig.ink.brushes.eraser.sizePx, runtime],
   );
 
+  const startTempPanGesture = (
+    event: ReactPointerEvent<HTMLDivElement>,
+    source: "host" | "overlay",
+  ): void => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.button === 2 && source === "host") {
+      suppressHostContextMenuRef.current = true;
+    }
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // Synthetic pointers may not support capture.
+    }
+    gestureRef.current = {
+      kind: "pan",
+      source,
+      pointerId: event.pointerId,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      startPanX: runtime.viewport.panX,
+      startPanY: runtime.viewport.panY,
+    };
+    setActivePanning(true);
+  };
+
+  const updateTempPanGesture = (
+    event: ReactPointerEvent<HTMLDivElement>,
+    gesture: PanGesture,
+  ): void => {
+    const nextX = roundCoord(
+      Math.max(
+        -CANVAS_LIMITS.maxCoordinate,
+        Math.min(
+          CANVAS_LIMITS.maxCoordinate,
+          gesture.startPanX + (event.clientX - gesture.startClientX),
+        ),
+      ),
+    );
+    const nextY = roundCoord(
+      Math.max(
+        -CANVAS_LIMITS.maxCoordinate,
+        Math.min(
+          CANVAS_LIMITS.maxCoordinate,
+          gesture.startPanY + (event.clientY - gesture.startClientY),
+        ),
+      ),
+    );
+    runtime.viewport.setTranslation({
+      x: nextX,
+      y: nextY,
+      zoom: runtime.viewport.zoom,
+    });
+  };
+
+  const finishTempPanGesture = (
+    event: ReactPointerEvent<HTMLDivElement>,
+    gesture: PanGesture,
+  ): void => {
+    updateTempPanGesture(event, gesture);
+    releasePointerCapture(event.currentTarget, event.pointerId);
+    gestureRef.current = null;
+    setActivePanning(false);
+  };
+
   const handleInkPointerDown = (
     event: ReactPointerEvent<HTMLDivElement>,
   ): void => {
-    if (event.button !== 0 || readOnly) {
+    if (isTempPanPointer(event, spacePanRef.current)) {
+      startTempPanGesture(event, "overlay");
+      return;
+    }
+    if (readOnly) {
+      return;
+    }
+    if (!shouldAcceptInkPointer(event, penOnlyInk)) {
+      return;
+    }
+    const penEraser = isPenEraserPointer(event);
+    if (!penEraser && event.button !== 0) {
       return;
     }
     event.preventDefault();
@@ -4546,8 +4703,17 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     } catch {
       // Synthetic pointers may not support capture.
     }
-    const rect = event.currentTarget.getBoundingClientRect();
-    void rect;
+    if (penEraser || toolMode === "eraser") {
+      const gesture: EraseGesture = {
+        kind: "erase",
+        source: "overlay",
+        pointerId: event.pointerId,
+        erased: new Set(),
+      };
+      gestureRef.current = gesture;
+      eraseAtWorld(hostLocalWorld(event.clientX, event.clientY), gesture);
+      return;
+    }
     if (toolMode === "pen" || toolMode === "highlighter") {
       const layerId = runtime.getActiveLayerId();
       const activeLayer = runtime.getLayer(layerId);
@@ -4582,6 +4748,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       };
       gestureRef.current = {
         kind: "stroke",
+        source: "overlay",
         pointerId: event.pointerId,
         tool: toolMode,
         stroke,
@@ -4591,20 +4758,11 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       runtime.requestRedraw("canvas-ink-start");
       return;
     }
-    if (toolMode === "eraser") {
-      const gesture: EraseGesture = {
-        kind: "erase",
-        pointerId: event.pointerId,
-        erased: new Set(),
-      };
-      gestureRef.current = gesture;
-      eraseAtWorld(hostLocalWorld(event.clientX, event.clientY), gesture);
-      return;
-    }
     if (toolMode === "lasso") {
       const point = hostLocalWorld(event.clientX, event.clientY);
       const gesture: LassoGesture = {
         kind: "lasso",
+        source: "overlay",
         pointerId: event.pointerId,
         points: [{ x: point.x, y: point.y }],
       };
@@ -4619,13 +4777,17 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     const gesture = gestureRef.current;
     if (
       gesture === null ||
-      gesture.kind === "move" ||
+      gesture.source !== "overlay" ||
       gesture.pointerId !== event.pointerId
     ) {
       return;
     }
     event.preventDefault();
     event.stopPropagation();
+    if (gesture.kind === "pan") {
+      updateTempPanGesture(event, gesture);
+      return;
+    }
     if (gesture.kind === "stroke") {
       for (const pointerEvent of coalescedPointerEvents(event)) {
         if (gesture.points.length >= CANVAS_LIMITS.maxPointsPerStroke) {
@@ -4679,9 +4841,15 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     const gesture = gestureRef.current;
     if (
       gesture === null ||
-      gesture.kind === "move" ||
+      gesture.source !== "overlay" ||
       gesture.pointerId !== event.pointerId
     ) {
+      return;
+    }
+    if (gesture.kind === "pan") {
+      event.preventDefault();
+      event.stopPropagation();
+      finishTempPanGesture(event, gesture);
       return;
     }
     event.preventDefault();
@@ -4757,6 +4925,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       return;
     }
     gestureRef.current = null;
+    setActivePanning(false);
     runtime.clearDraftStroke();
     runtime.clearDraftLasso();
     runtime.clearErasedPreviewIds();
@@ -4766,6 +4935,43 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
   const handleHostPointerDownCapture = (
     event: ReactPointerEvent<HTMLDivElement>,
   ): void => {
+    if (inkCaptureActive) {
+      return;
+    }
+    const target = event.target as Element | null;
+    const onControl =
+      target !== null &&
+      typeof target.closest === "function" &&
+      target.closest(
+        ".react-flow__controls, .react-flow__minimap, .react-flow__panel, .react-flow__attribution, button, input, textarea, select, a, [contenteditable='true']",
+      ) !== null;
+    if (!onControl && isTempPanPointer(event, spacePanRef.current)) {
+      startTempPanGesture(event, "host");
+      return;
+    }
+    if (
+      !readOnly &&
+      !onControl &&
+      isPenEraserPointer(event) &&
+      shouldAcceptInkPointer(event, penOnlyInk)
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      try {
+        event.currentTarget.setPointerCapture(event.pointerId);
+      } catch {
+        // Synthetic pointers may not support capture.
+      }
+      const gesture: EraseGesture = {
+        kind: "erase",
+        source: "host",
+        pointerId: event.pointerId,
+        erased: new Set(),
+      };
+      gestureRef.current = gesture;
+      eraseAtWorld(hostLocalWorld(event.clientX, event.clientY), gesture);
+      return;
+    }
     if (
       toolMode !== "select" ||
       readOnly ||
@@ -4776,7 +4982,6 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     ) {
       return;
     }
-    const target = event.target as Element | null;
     if (
       target === null ||
       typeof target.closest !== "function" ||
@@ -4814,6 +5019,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     const ids = runtime.getSelectedStrokeIds();
     gestureRef.current = {
       kind: "move",
+      source: "host",
       pointerId: event.pointerId,
       start: world,
       ids,
@@ -4827,19 +5033,50 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     }
   };
 
+  const handleHostMouseDownCapture = (
+    event: ReactMouseEvent<HTMLDivElement>,
+  ): void => {
+    if (gestureRef.current?.source === "host") {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  };
+
+  const handleHostContextMenu = (
+    event: ReactMouseEvent<HTMLDivElement>,
+  ): void => {
+    if (suppressHostContextMenuRef.current) {
+      suppressHostContextMenuRef.current = false;
+      event.preventDefault();
+    }
+  };
+
   const handleHostPointerMove = (
     event: ReactPointerEvent<HTMLDivElement>,
   ): void => {
     const gesture = gestureRef.current;
     if (
       gesture === null ||
-      gesture.kind !== "move" ||
+      gesture.source !== "host" ||
       gesture.pointerId !== event.pointerId
     ) {
       return;
     }
     event.preventDefault();
     event.stopPropagation();
+    if (gesture.kind === "pan") {
+      updateTempPanGesture(event, gesture);
+      return;
+    }
+    if (gesture.kind === "erase") {
+      for (const pointerEvent of coalescedPointerEvents(event)) {
+        eraseAtWorld(
+          hostLocalWorld(pointerEvent.clientX, pointerEvent.clientY),
+          gesture,
+        );
+      }
+      return;
+    }
   };
 
   const handleHostPointerUp = (
@@ -4848,26 +5085,48 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     const gesture = gestureRef.current;
     if (
       gesture === null ||
-      gesture.kind !== "move" ||
+      gesture.source !== "host" ||
       gesture.pointerId !== event.pointerId
     ) {
+      return;
+    }
+    if (gesture.kind === "pan") {
+      event.preventDefault();
+      event.stopPropagation();
+      finishTempPanGesture(event, gesture);
       return;
     }
     event.preventDefault();
     event.stopPropagation();
     releasePointerCapture(event.currentTarget, event.pointerId);
     gestureRef.current = null;
-    const end = hostLocalWorld(event.clientX, event.clientY);
-    const dx = roundCoord(end.x - gesture.start.x);
-    const dy = roundCoord(end.y - gesture.start.y);
-    if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
-      try {
-        runtime.execute(
-          { type: "ink/move", ids: gesture.ids, dx, dy },
-          "Move Ink",
-        );
-      } catch (error: unknown) {
-        announce(error instanceof Error ? error.message : "Unable to move Ink");
+    if (gesture.kind === "erase") {
+      eraseAtWorld(hostLocalWorld(event.clientX, event.clientY), gesture);
+      const ids = [...gesture.erased];
+      runtime.clearErasedPreviewIds();
+      if (ids.length > 0) {
+        runtime.execute({ type: "ink/delete", ids }, "Erase Ink");
+        announce("Ink erased");
+      } else {
+        runtime.requestRedraw("canvas-erase-cancel");
+      }
+      return;
+    }
+    if (gesture.kind === "move") {
+      const end = hostLocalWorld(event.clientX, event.clientY);
+      const dx = roundCoord(end.x - gesture.start.x);
+      const dy = roundCoord(end.y - gesture.start.y);
+      if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+        try {
+          runtime.execute(
+            { type: "ink/move", ids: gesture.ids, dx, dy },
+            "Move Ink",
+          );
+        } catch (error: unknown) {
+          announce(
+            error instanceof Error ? error.message : "Unable to move Ink",
+          );
+        }
       }
     }
   };
@@ -4876,14 +5135,29 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     event: ReactPointerEvent<HTMLDivElement>,
   ): void => {
     const gesture = gestureRef.current;
-    if (gesture === null || gesture.pointerId !== event.pointerId) {
+    if (
+      gesture === null ||
+      gesture.source !== "host" ||
+      gesture.pointerId !== event.pointerId
+    ) {
       return;
     }
     releasePointerCapture(event.currentTarget, event.pointerId);
     gestureRef.current = null;
-    if (gesture.kind === "move") {
+    if (gesture.kind === "pan") {
+      setActivePanning(false);
+    } else if (gesture.kind === "erase") {
+      runtime.clearErasedPreviewIds();
+      runtime.requestRedraw("canvas-erase-cancel");
+    } else if (gesture.kind === "move") {
       runtime.requestRedraw("canvas-ink-move-cancel");
     }
+  };
+
+  const handleHostLostPointerCapture = (
+    event: ReactPointerEvent<HTMLDivElement>,
+  ): void => {
+    handleHostPointerCancel(event);
   };
 
   const inkCaptureActive =
@@ -5671,6 +5945,26 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
             className="kveria-btn px-2 py-0.5 text-[11px]"
           >
             {t.canvasToolClear}
+          </button>
+          <button
+            type="button"
+            data-testid="kveria-canvas-pen-only"
+            aria-pressed={penOnlyInk}
+            aria-label={t.canvasInkPenOnlyLabel}
+            title={t.canvasInkPenOnlyHint}
+            onClick={() => {
+              setPenOnlyInk((prev) => {
+                const next = !prev;
+                announce(
+                  next ? t.canvasInkPenOnlyEnabled : t.canvasInkPenOnlyDisabled,
+                );
+                return next;
+              });
+            }}
+            className="kveria-pill-chip px-2 py-0.5 text-[11px] font-medium"
+            data-active={penOnlyInk ? "true" : "false"}
+          >
+            {t.canvasInkPenOnlyLabel}
           </button>
         </div>
 
@@ -7390,15 +7684,27 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       <div
         ref={canvasHostRef}
         data-testid="kveria-canvas-surface-host"
-        className="kveria-canvas-host relative min-h-64 flex-1 select-none overflow-hidden"
-        style={{ backgroundColor: "var(--surface-canvas)" }}
+        data-space-pan={spacePanActive ? "true" : "false"}
+        data-pen-only={penOnlyInk ? "true" : "false"}
+        className="kveria-canvas-host relative min-h-64 flex-1 touch-none select-none overflow-hidden"
+        style={{
+          backgroundColor: "var(--surface-canvas)",
+          cursor: activePanning
+            ? "grabbing"
+            : spacePanActive
+              ? "grab"
+              : undefined,
+        }}
         tabIndex={0}
         role="application"
         aria-label={t.canvasFocusRegionLabel}
         onPointerDownCapture={handleHostPointerDownCapture}
+        onMouseDownCapture={handleHostMouseDownCapture}
         onPointerMove={handleHostPointerMove}
         onPointerUp={handleHostPointerUp}
         onPointerCancel={handleHostPointerCancel}
+        onLostPointerCapture={handleHostLostPointerCapture}
+        onContextMenu={handleHostContextMenu}
       >
         <div className="pointer-events-none absolute inset-0 z-0">
           <CanvasSurface
@@ -7640,7 +7946,13 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
             data-ink-tool={toolMode}
             className="absolute inset-0 z-20 touch-none select-none"
             style={{
-              cursor: toolMode === "eraser" ? "cell" : "crosshair",
+              cursor: activePanning
+                ? "grabbing"
+                : spacePanActive
+                  ? "grab"
+                  : toolMode === "eraser"
+                    ? "cell"
+                    : "crosshair",
             }}
             onPointerDown={handleInkPointerDown}
             onPointerMove={handleInkPointerMove}

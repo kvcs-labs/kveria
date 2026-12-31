@@ -95,6 +95,14 @@ export interface CanvasTranslationCatalog {
   readonly canvasInkSemanticLabel: string;
   readonly canvasInkToolActive: string;
   readonly canvasInkSaved: string;
+  /** Label for the pen-only palm rejection toggle button. */
+  readonly canvasInkPenOnlyLabel: string;
+  /** Tooltip hint describing pen-only palm rejection mode. */
+  readonly canvasInkPenOnlyHint: string;
+  /** Screen-reader announcement when pen-only mode is turned on. */
+  readonly canvasInkPenOnlyEnabled: string;
+  /** Screen-reader announcement when pen-only mode is turned off. */
+  readonly canvasInkPenOnlyDisabled: string;
   readonly canvasConflictTitle: string;
   readonly canvasConflictBody: string;
   readonly canvasConflictReload: string;
@@ -769,6 +777,11 @@ const EN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasInkSemanticLabel: "Canvas Ink strokes",
   canvasInkToolActive: "{tool} tool active",
   canvasInkSaved: "Canvas saved",
+  canvasInkPenOnlyLabel: "Pen only",
+  canvasInkPenOnlyHint:
+    "Palm rejection: accept stylus pen input only for Ink tools",
+  canvasInkPenOnlyEnabled: "Pen-only Ink mode enabled",
+  canvasInkPenOnlyDisabled: "Pen-only Ink mode disabled",
   canvasConflictTitle: "Canvas changed on disk",
   canvasConflictBody:
     "External edits were detected. Reload from disk or overwrite disk with your local canvas.",
@@ -1206,6 +1219,10 @@ const ZH_CN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasInkSemanticLabel: "画布墨迹笔迹",
   canvasInkToolActive: "已激活{tool}工具",
   canvasInkSaved: "画布已保存",
+  canvasInkPenOnlyLabel: "仅手写笔",
+  canvasInkPenOnlyHint: "防误触：墨迹工具仅接受手写笔输入",
+  canvasInkPenOnlyEnabled: "已开启仅手写笔落墨模式",
+  canvasInkPenOnlyDisabled: "已关闭仅手写笔落墨模式",
   canvasConflictTitle: "磁盘上的画布已更改",
   canvasConflictBody:
     "检测到外部编辑。请从磁盘重新加载，或用本地画布覆盖磁盘。",
