@@ -18,6 +18,8 @@ export * from "./validation.ts";
 export * from "./migrations.ts";
 export * from "./stroke-outline.ts";
 export * from "./ink-geometry.ts";
+export * from "./spatial-index.ts";
+export * from "./ink-tile-cache.ts";
 export * from "./brush-presets.ts";
 export * from "./paper-layout.ts";
 export * from "./shape-geometry.ts";

@@ -4947,7 +4947,23 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
         Math.max(1, eraserRadius * 0.5),
       );
       gesture.lastWorld = world;
-      const strokes = runtime.getEditableStrokesTopmostFirst();
+      let minX = Number.POSITIVE_INFINITY;
+      let minY = Number.POSITIVE_INFINITY;
+      let maxX = Number.NEGATIVE_INFINITY;
+      let maxY = Number.NEGATIVE_INFINITY;
+      for (const sample of samples) {
+        if (sample.x < minX) minX = sample.x;
+        if (sample.y < minY) minY = sample.y;
+        if (sample.x > maxX) maxX = sample.x;
+        if (sample.y > maxY) maxY = sample.y;
+      }
+      const queryMargin = eraserRadius + 16;
+      const strokes = runtime.queryEditableStrokesInBounds({
+        x: minX - queryMargin,
+        y: minY - queryMargin,
+        width: maxX - minX + queryMargin * 2,
+        height: maxY - minY + queryMargin * 2,
+      });
 
       if (gesture.mode === "object") {
         let changed = false;
@@ -5610,8 +5626,23 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
         runtime.requestRedraw("canvas-lasso-cancel");
         return;
       }
+      let minX = Number.POSITIVE_INFINITY;
+      let minY = Number.POSITIVE_INFINITY;
+      let maxX = Number.NEGATIVE_INFINITY;
+      let maxY = Number.NEGATIVE_INFINITY;
+      for (const pt of gesture.points) {
+        if (pt.x < minX) minX = pt.x;
+        if (pt.y < minY) minY = pt.y;
+        if (pt.x > maxX) maxX = pt.x;
+        if (pt.y > maxY) maxY = pt.y;
+      }
       const hits = strokesInLasso(
-        runtime.getEditableStrokesTopmostFirst(),
+        runtime.queryEditableStrokesInBounds({
+          x: minX,
+          y: minY,
+          width: Math.max(1, maxX - minX),
+          height: Math.max(1, maxY - minY),
+        }),
         gesture.points,
       );
       const ids = hits.map((stroke) => stroke.id);
@@ -5763,7 +5794,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     }
     const tolerance = 4 / Math.max(0.1, runtime.viewport.zoom);
     const hit = hitTestInkAtPoint(
-      runtime.getEditableStrokesTopmostFirst(),
+      runtime.queryEditableStrokesAtPoint(world, tolerance),
       world,
       tolerance,
     );
