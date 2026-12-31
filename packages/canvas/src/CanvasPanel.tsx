@@ -131,6 +131,13 @@ import {
   type CanvasInkBrushTool,
 } from "./brush-presets.ts";
 import {
+  CANVAS_SHAPE_KINDS,
+  buildGeometricShape,
+  recognizeFreehandShape,
+  type CanvasShapeKind,
+  type CanvasShapePoint,
+} from "./shape-geometry.ts";
+import {
   isInteractiveSpaceControl,
   isPenEraserPointer,
   isTempPanPointer,
@@ -320,6 +327,10 @@ export interface CanvasPanelProps {
   readonly defaultToolMode?: CanvasToolMode;
   /** Initial eraser mode (`"object"` or `"split"`, defaults to `"object"`). */
   readonly defaultEraserMode?: CanvasEraserMode;
+  /** Initial geometric shape tool kind (defaults to `"line"`). */
+  readonly defaultShapeKind?: CanvasShapeKind;
+  /** Initial state for freehand hold-to-snap shape regularization (defaults to `false`). */
+  readonly defaultAutoSnapShapes?: boolean;
 }
 
 type FlowNode = Node<CanvasFlowNodeData>;
@@ -344,6 +355,18 @@ interface StrokeGesture {
   readonly tool: "pen" | "highlighter";
   readonly stroke: CanvasStroke;
   readonly points: CanvasStrokePoint[];
+  snappedStroke: CanvasStroke | null;
+}
+
+interface ShapeGesture {
+  readonly kind: "shape";
+  readonly source: "overlay";
+  readonly pointerId: number;
+  readonly shapeKind: CanvasShapeKind;
+  readonly start: CanvasShapePoint;
+  lastEnd: CanvasShapePoint;
+  constrained: boolean;
+  readonly stroke: CanvasStroke;
 }
 
 interface EraseGesture {
@@ -382,7 +405,12 @@ interface PanGesture {
 }
 
 type InkGesture =
-  StrokeGesture | EraseGesture | LassoGesture | MoveInkGesture | PanGesture;
+  | StrokeGesture
+  | ShapeGesture
+  | EraseGesture
+  | LassoGesture
+  | MoveInkGesture
+  | PanGesture;
 
 const ROUND_FACTOR = 1000;
 
@@ -885,6 +913,8 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     defaultPenOnlyInk = false,
     defaultToolMode = "select",
     defaultEraserMode = "object",
+    defaultShapeKind = "line",
+    defaultAutoSnapShapes = false,
   } = props;
   const registry = nodeRegistry ?? getDefaultCanvasNodeRegistry();
 
@@ -907,6 +937,9 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     useState<CanvasToolMode>(defaultToolMode);
   const [eraserMode, setEraserMode] =
     useState<CanvasEraserMode>(defaultEraserMode);
+  const [shapeKind, setShapeKind] = useState<CanvasShapeKind>(defaultShapeKind);
+  const [autoSnapShapes, setAutoSnapShapes] = useState(defaultAutoSnapShapes);
+  const holdSnapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [penOnlyInk, setPenOnlyInk] = useState(defaultPenOnlyInk);
   const [spacePanActive, setSpacePanActive] = useState(false);
   const spacePanRef = useRef(false);
@@ -1059,6 +1092,10 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       ) {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
+      }
+      if (holdSnapTimerRef.current !== null) {
+        clearTimeout(holdSnapTimerRef.current);
+        holdSnapTimerRef.current = null;
       }
       runtime.dispose();
     },
@@ -4435,8 +4472,27 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       if (mod || event.altKey) {
         return;
       }
+      if (event.key === "Shift") {
+        const gesture = gestureRef.current;
+        if (gesture?.kind === "shape" && !gesture.constrained) {
+          gesture.constrained = true;
+          const built = buildGeometricShape(
+            gesture.shapeKind,
+            gesture.start,
+            gesture.lastEnd,
+            { constrain: true, strokeWidth: gesture.stroke.width },
+          );
+          runtime.setDraftStroke({ ...gesture.stroke, points: built.points });
+          runtime.requestRedraw("canvas-shape-draft");
+        }
+        return;
+      }
       if (event.key === "Escape") {
         event.preventDefault();
+        if (holdSnapTimerRef.current !== null) {
+          clearTimeout(holdSnapTimerRef.current);
+          holdSnapTimerRef.current = null;
+        }
         gestureRef.current = null;
         runtime.clearDraftStroke();
         runtime.clearDraftLasso();
@@ -4489,6 +4545,8 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
         setToolMode("pen");
       } else if (key === "y") {
         setToolMode("highlighter");
+      } else if (key === "s") {
+        setToolMode("shape");
       } else if (key === "e") {
         setToolMode("eraser");
       } else if (key === "l") {
@@ -4506,6 +4564,19 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     const onKeyUp = (event: KeyboardEvent): void => {
       if (event.code === "Space" || event.key === " ") {
         resetSpacePan();
+      } else if (event.key === "Shift") {
+        const gesture = gestureRef.current;
+        if (gesture?.kind === "shape" && gesture.constrained) {
+          gesture.constrained = false;
+          const built = buildGeometricShape(
+            gesture.shapeKind,
+            gesture.start,
+            gesture.lastEnd,
+            { constrain: false, strokeWidth: gesture.stroke.width },
+          );
+          runtime.setDraftStroke({ ...gesture.stroke, points: built.points });
+          runtime.requestRedraw("canvas-shape-draft");
+        }
       }
     };
     const onVisibilityChange = (): void => {
@@ -4925,6 +4996,63 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       eraseAtWorld(hostLocalWorld(event.clientX, event.clientY), gesture);
       return;
     }
+    if (toolMode === "shape") {
+      const layerId = runtime.getActiveLayerId();
+      const activeLayer = runtime.getLayer(layerId);
+      if (
+        activeLayer === undefined ||
+        !activeLayer.visible ||
+        activeLayer.locked
+      ) {
+        announce("Active Ink layer is locked or hidden");
+        return;
+      }
+      const brush = brushState.pen;
+      const color = resolveCanvasColor(brush.color, themeRef.current);
+      const start = hostLocalWorld(event.clientX, event.clientY);
+      const built = buildGeometricShape(shapeKind, start, start, {
+        constrain: event.shiftKey,
+        strokeWidth: brush.sizePx,
+      });
+      const stroke: CanvasStroke = {
+        id: createCanvasLocalId("ink"),
+        layerId,
+        tool: "pen",
+        points: built.points,
+        color,
+        width: brush.sizePx,
+        opacity: brush.opacity,
+        extensions: {
+          "kveria.brush": {
+            simulatedPressure: false,
+            thinning: 0,
+            smoothing: 0,
+            streamline: 0,
+          },
+          "kveria.shape": {
+            kind: shapeKind,
+            startX: built.start.x,
+            startY: built.start.y,
+            endX: built.end.x,
+            endY: built.end.y,
+            constrained: built.constrained,
+          },
+        },
+      };
+      gestureRef.current = {
+        kind: "shape",
+        source: "overlay",
+        pointerId: event.pointerId,
+        shapeKind,
+        start: built.start,
+        lastEnd: built.end,
+        constrained: event.shiftKey,
+        stroke,
+      };
+      runtime.setDraftStroke(stroke);
+      runtime.requestRedraw("canvas-shape-start");
+      return;
+    }
     if (toolMode === "pen" || toolMode === "highlighter") {
       const layerId = runtime.getActiveLayerId();
       const activeLayer = runtime.getLayer(layerId);
@@ -4965,6 +5093,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
         tool: toolMode,
         stroke,
         points,
+        snappedStroke: null,
       };
       runtime.setDraftStroke({ ...stroke, points: [...points] });
       runtime.requestRedraw("canvas-ink-start");
@@ -5000,7 +5129,21 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       updateTempPanGesture(event, gesture);
       return;
     }
+    if (gesture.kind === "shape") {
+      gesture.lastEnd = hostLocalWorld(event.clientX, event.clientY);
+      gesture.constrained = event.shiftKey;
+      const built = buildGeometricShape(
+        gesture.shapeKind,
+        gesture.start,
+        gesture.lastEnd,
+        { constrain: gesture.constrained, strokeWidth: gesture.stroke.width },
+      );
+      runtime.setDraftStroke({ ...gesture.stroke, points: built.points });
+      runtime.requestRedraw("canvas-shape-draft");
+      return;
+    }
     if (gesture.kind === "stroke") {
+      let moved = false;
       for (const pointerEvent of coalescedPointerEvents(event)) {
         if (gesture.points.length >= CANVAS_LIMITS.maxPointsPerStroke) {
           break;
@@ -5015,6 +5158,57 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
           continue;
         }
         gesture.points.push(next);
+        moved = true;
+      }
+      if (moved) {
+        gesture.snappedStroke = null;
+        if (holdSnapTimerRef.current !== null) {
+          clearTimeout(holdSnapTimerRef.current);
+          holdSnapTimerRef.current = null;
+        }
+        if (autoSnapShapes && gesture.tool === "pen") {
+          const activeGesture = gesture;
+          holdSnapTimerRef.current = setTimeout(() => {
+            holdSnapTimerRef.current = null;
+            if (gestureRef.current !== activeGesture) {
+              return;
+            }
+            const recognized = recognizeFreehandShape(activeGesture.points);
+            if (recognized === null) {
+              return;
+            }
+            const built = buildGeometricShape(
+              recognized.kind,
+              recognized.start,
+              recognized.end,
+              { strokeWidth: activeGesture.stroke.width },
+            );
+            const snapped: CanvasStroke = {
+              ...activeGesture.stroke,
+              points: built.points,
+              extensions: {
+                ...(activeGesture.stroke.extensions ?? {}),
+                "kveria.brush": {
+                  simulatedPressure: false,
+                  thinning: 0,
+                  smoothing: 0,
+                  streamline: 0,
+                },
+                "kveria.shape": {
+                  kind: recognized.kind,
+                  startX: built.start.x,
+                  startY: built.start.y,
+                  endX: built.end.x,
+                  endY: built.end.y,
+                  constrained: false,
+                },
+              },
+            };
+            activeGesture.snappedStroke = snapped;
+            runtime.setDraftStroke(snapped);
+            runtime.requestRedraw("canvas-shape-autosnap");
+          }, 450);
+        }
       }
       scheduleInkPreview();
       return;
@@ -5075,13 +5269,54 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
+    if (holdSnapTimerRef.current !== null) {
+      clearTimeout(holdSnapTimerRef.current);
+      holdSnapTimerRef.current = null;
+    }
+    if (gesture.kind === "shape") {
+      runtime.clearDraftStroke();
+      if (!commit) {
+        runtime.requestRedraw("canvas-shape-cancel");
+        return;
+      }
+      const endWorld = hostLocalWorld(event.clientX, event.clientY);
+      const constrained = event.shiftKey || gesture.constrained;
+      const built = buildGeometricShape(
+        gesture.shapeKind,
+        gesture.start,
+        endWorld,
+        { constrain: constrained, strokeWidth: gesture.stroke.width },
+      );
+      const stroke: CanvasStroke = {
+        ...gesture.stroke,
+        points: built.points,
+        extensions: {
+          ...(gesture.stroke.extensions ?? {}),
+          "kveria.shape": {
+            kind: built.kind,
+            startX: built.start.x,
+            startY: built.start.y,
+            endX: built.end.x,
+            endY: built.end.y,
+            constrained: built.constrained,
+          },
+        },
+      };
+      try {
+        runtime.execute({ type: "ink/add", stroke }, "Draw Shape");
+        announce(`${gesture.shapeKind} shape added`);
+      } catch (error: unknown) {
+        announce(error instanceof Error ? error.message : "Invalid shape");
+      }
+      return;
+    }
     if (gesture.kind === "stroke") {
       runtime.clearDraftStroke();
       if (!commit) {
         runtime.requestRedraw("canvas-ink-cancel");
         return;
       }
-      const stroke: CanvasStroke = {
+      const stroke: CanvasStroke = gesture.snappedStroke ?? {
         ...gesture.stroke,
         points: [...gesture.points],
       };
@@ -5129,6 +5364,10 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     const gesture = gestureRef.current;
     if (gesture === null) {
       return;
+    }
+    if (holdSnapTimerRef.current !== null) {
+      clearTimeout(holdSnapTimerRef.current);
+      holdSnapTimerRef.current = null;
     }
     gestureRef.current = null;
     setActivePanning(false);
@@ -5368,6 +5607,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
   const inkCaptureActive =
     toolMode === "pen" ||
     toolMode === "highlighter" ||
+    toolMode === "shape" ||
     toolMode === "eraser" ||
     toolMode === "lasso";
   const nodesDraggable = !readOnly && toolMode === "select";
@@ -6124,6 +6364,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
               ["pan", "H", t.canvasToolPan],
               ["pen", "P", t.canvasToolPen],
               ["highlighter", "Y", t.canvasToolHighlighter],
+              ["shape", "S", t.canvasToolShape],
               ["eraser", "E", t.canvasToolEraser],
               ["lasso", "L", t.canvasToolLasso],
             ] as const
@@ -8171,6 +8412,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
         {/* Contextual inline brush toolbar */}
         {(toolMode === "pen" ||
           toolMode === "highlighter" ||
+          toolMode === "shape" ||
           toolMode === "eraser") && (
           <div
             role="toolbar"
@@ -8287,23 +8529,62 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
               </>
             ) : (
               (() => {
-                const activeBrush = brushState[toolMode];
+                const isShapeTool = toolMode === "shape";
+                const brushTool: CanvasInkBrushTool =
+                  toolMode === "highlighter" ? "highlighter" : "pen";
+                const activeBrush = brushState[brushTool];
                 const swatches =
-                  toolMode === "highlighter"
+                  brushTool === "highlighter"
                     ? CANVAS_HIGHLIGHTER_COLOR_SWATCHES
                     : CANVAS_PEN_COLOR_SWATCHES;
                 const widthPresets =
-                  toolMode === "highlighter"
+                  brushTool === "highlighter"
                     ? CANVAS_HIGHLIGHTER_WIDTH_PRESETS
                     : CANVAS_PEN_WIDTH_PRESETS;
-                const widthMin = toolMode === "highlighter" ? 4 : 1;
-                const widthMax = toolMode === "highlighter" ? 64 : 32;
-                const widthStep = toolMode === "highlighter" ? 1 : 0.5;
+                const widthMin = brushTool === "highlighter" ? 4 : 1;
+                const widthMax = brushTool === "highlighter" ? 64 : 32;
+                const widthStep = brushTool === "highlighter" ? 1 : 0.5;
                 const colorInputHex = cssColorToHexInput(
                   resolveCanvasColor(activeBrush.color, theme),
                 );
                 return (
                   <>
+                    {isShapeTool && (
+                      <>
+                        <div
+                          role="group"
+                          aria-label={t.canvasShapeKindLabel}
+                          className="flex items-center gap-1"
+                        >
+                          <span style={{ color: "var(--text-muted)" }}>
+                            {t.canvasShapeKindLabel}
+                          </span>
+                          {CANVAS_SHAPE_KINDS.map((kind) => {
+                            const label = shapeKindTranslation(kind, t);
+                            const isActive = shapeKind === kind;
+                            return (
+                              <button
+                                key={kind}
+                                type="button"
+                                data-testid={`kveria-canvas-shape-kind-${kind}`}
+                                aria-pressed={isActive}
+                                title={`${label} — ${t.canvasShapeSnapHint}`}
+                                disabled={readOnly}
+                                onClick={() => setShapeKind(kind)}
+                                className="kveria-pill-chip px-1.5 py-0.5 text-[10px]"
+                                data-active={isActive ? "true" : "false"}
+                              >
+                                {label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div
+                          className="h-4 w-px"
+                          style={{ backgroundColor: "var(--border-subtle)" }}
+                        />
+                      </>
+                    )}
                     <div
                       role="group"
                       aria-label={t.canvasBrushColorLabel}
@@ -8325,7 +8606,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
                             title={label}
                             disabled={readOnly}
                             onClick={() =>
-                              updateActiveBrush(toolMode, {
+                              updateActiveBrush(brushTool, {
                                 color: swatch.value,
                               })
                             }
@@ -8359,7 +8640,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
                             event.target.value,
                           );
                           if (normalized !== null) {
-                            updateActiveBrush(toolMode, { color: normalized });
+                            updateActiveBrush(brushTool, { color: normalized });
                           }
                         }}
                         className="h-5 w-6 cursor-pointer rounded border p-0"
@@ -8391,7 +8672,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
                           }
                           disabled={readOnly}
                           onClick={() =>
-                            updateActiveBrush(toolMode, { sizePx: preset })
+                            updateActiveBrush(brushTool, { sizePx: preset })
                           }
                           className="kveria-pill-chip px-1.5 py-0.5 text-[10px] tabular-nums"
                           data-active={
@@ -8414,7 +8695,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
                         disabled={readOnly}
                         value={activeBrush.sizePx}
                         onChange={(event) =>
-                          updateActiveBrush(toolMode, {
+                          updateActiveBrush(brushTool, {
                             sizePx: Number(event.target.value),
                           })
                         }
@@ -8443,7 +8724,7 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
                         disabled={readOnly}
                         value={activeBrush.opacity}
                         onChange={(event) =>
-                          updateActiveBrush(toolMode, {
+                          updateActiveBrush(brushTool, {
                             opacity: Number(event.target.value),
                           })
                         }
@@ -8453,86 +8734,104 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
                         {Math.round(activeBrush.opacity * 100)}%
                       </span>
                     </label>
-                    <label className="flex items-center gap-1">
-                      <span style={{ color: "var(--text-muted)" }}>
-                        {t.canvasBrushStreamlineLabel}
-                      </span>
-                      <input
-                        type="range"
-                        data-testid="kveria-canvas-brush-streamline-slider"
-                        aria-label={t.canvasBrushStreamlineLabel}
-                        aria-valuetext={`${Math.round(activeBrush.streamline * 100)}%`}
-                        min={0}
-                        max={1}
-                        step={0.05}
+                    {!isShapeTool && (
+                      <>
+                        <label className="flex items-center gap-1">
+                          <span style={{ color: "var(--text-muted)" }}>
+                            {t.canvasBrushStreamlineLabel}
+                          </span>
+                          <input
+                            type="range"
+                            data-testid="kveria-canvas-brush-streamline-slider"
+                            aria-label={t.canvasBrushStreamlineLabel}
+                            aria-valuetext={`${Math.round(activeBrush.streamline * 100)}%`}
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            disabled={readOnly}
+                            value={activeBrush.streamline}
+                            onChange={(event) =>
+                              updateActiveBrush(brushTool, {
+                                streamline: Number(event.target.value),
+                              })
+                            }
+                            className="h-4 w-14 cursor-pointer accent-current"
+                          />
+                          <span className="min-w-7 text-[10px] tabular-nums">
+                            {Math.round(activeBrush.streamline * 100)}%
+                          </span>
+                        </label>
+                        <label className="flex items-center gap-1">
+                          <span style={{ color: "var(--text-muted)" }}>
+                            {t.canvasBrushSmoothingLabel}
+                          </span>
+                          <input
+                            type="range"
+                            data-testid="kveria-canvas-brush-smoothing-slider"
+                            aria-label={t.canvasBrushSmoothingLabel}
+                            aria-valuetext={`${Math.round(activeBrush.smoothing * 100)}%`}
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            disabled={readOnly}
+                            value={activeBrush.smoothing}
+                            onChange={(event) =>
+                              updateActiveBrush(brushTool, {
+                                smoothing: Number(event.target.value),
+                              })
+                            }
+                            className="h-4 w-14 cursor-pointer accent-current"
+                          />
+                          <span className="min-w-7 text-[10px] tabular-nums">
+                            {Math.round(activeBrush.smoothing * 100)}%
+                          </span>
+                        </label>
+                        <label className="flex items-center gap-1">
+                          <span style={{ color: "var(--text-muted)" }}>
+                            {t.canvasBrushThinningLabel}
+                          </span>
+                          <input
+                            type="range"
+                            data-testid="kveria-canvas-brush-thinning-slider"
+                            aria-label={t.canvasBrushThinningLabel}
+                            aria-valuetext={`${Math.round(activeBrush.thinning * 100)}%`}
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            disabled={readOnly}
+                            value={activeBrush.thinning}
+                            onChange={(event) =>
+                              updateActiveBrush(brushTool, {
+                                thinning: Number(event.target.value),
+                              })
+                            }
+                            className="h-4 w-14 cursor-pointer accent-current"
+                          />
+                          <span className="min-w-7 text-[10px] tabular-nums">
+                            {Math.round(activeBrush.thinning * 100)}%
+                          </span>
+                        </label>
+                      </>
+                    )}
+                    {toolMode === "pen" && (
+                      <button
+                        type="button"
+                        data-testid="kveria-canvas-shape-autosnap"
+                        aria-pressed={autoSnapShapes}
+                        title={t.canvasShapeAutoSnapHint}
                         disabled={readOnly}
-                        value={activeBrush.streamline}
-                        onChange={(event) =>
-                          updateActiveBrush(toolMode, {
-                            streamline: Number(event.target.value),
-                          })
-                        }
-                        className="h-4 w-14 cursor-pointer accent-current"
-                      />
-                      <span className="min-w-7 text-[10px] tabular-nums">
-                        {Math.round(activeBrush.streamline * 100)}%
-                      </span>
-                    </label>
-                    <label className="flex items-center gap-1">
-                      <span style={{ color: "var(--text-muted)" }}>
-                        {t.canvasBrushSmoothingLabel}
-                      </span>
-                      <input
-                        type="range"
-                        data-testid="kveria-canvas-brush-smoothing-slider"
-                        aria-label={t.canvasBrushSmoothingLabel}
-                        aria-valuetext={`${Math.round(activeBrush.smoothing * 100)}%`}
-                        min={0}
-                        max={1}
-                        step={0.05}
-                        disabled={readOnly}
-                        value={activeBrush.smoothing}
-                        onChange={(event) =>
-                          updateActiveBrush(toolMode, {
-                            smoothing: Number(event.target.value),
-                          })
-                        }
-                        className="h-4 w-14 cursor-pointer accent-current"
-                      />
-                      <span className="min-w-7 text-[10px] tabular-nums">
-                        {Math.round(activeBrush.smoothing * 100)}%
-                      </span>
-                    </label>
-                    <label className="flex items-center gap-1">
-                      <span style={{ color: "var(--text-muted)" }}>
-                        {t.canvasBrushThinningLabel}
-                      </span>
-                      <input
-                        type="range"
-                        data-testid="kveria-canvas-brush-thinning-slider"
-                        aria-label={t.canvasBrushThinningLabel}
-                        aria-valuetext={`${Math.round(activeBrush.thinning * 100)}%`}
-                        min={0}
-                        max={1}
-                        step={0.05}
-                        disabled={readOnly}
-                        value={activeBrush.thinning}
-                        onChange={(event) =>
-                          updateActiveBrush(toolMode, {
-                            thinning: Number(event.target.value),
-                          })
-                        }
-                        className="h-4 w-14 cursor-pointer accent-current"
-                      />
-                      <span className="min-w-7 text-[10px] tabular-nums">
-                        {Math.round(activeBrush.thinning * 100)}%
-                      </span>
-                    </label>
+                        onClick={() => setAutoSnapShapes((prev) => !prev)}
+                        className="kveria-pill-chip px-1.5 py-0.5 text-[10px]"
+                        data-active={autoSnapShapes ? "true" : "false"}
+                      >
+                        {t.canvasShapeAutoSnapLabel}
+                      </button>
+                    )}
                     <button
                       type="button"
                       data-testid="kveria-canvas-brush-reset"
                       disabled={readOnly}
-                      onClick={() => resetActiveBrush(toolMode)}
+                      onClick={() => resetActiveBrush(brushTool)}
                       className="kveria-btn px-2 py-0.5 text-[10px]"
                     >
                       {t.canvasBrushResetLabel}
@@ -8732,6 +9031,22 @@ function swatchTranslation(id: string, t: CanvasTranslationCatalog): string {
   }
 }
 
+function shapeKindTranslation(
+  kind: CanvasShapeKind,
+  t: CanvasTranslationCatalog,
+): string {
+  switch (kind) {
+    case "line":
+      return t.canvasShapeLine;
+    case "arrow":
+      return t.canvasShapeArrow;
+    case "rectangle":
+      return t.canvasShapeRectangle;
+    case "ellipse":
+      return t.canvasShapeEllipse;
+  }
+}
+
 function toolTranslation(
   mode: CanvasToolMode,
   t: CanvasTranslationCatalog,
@@ -8745,6 +9060,8 @@ function toolTranslation(
       return t.canvasToolPen;
     case "highlighter":
       return t.canvasToolHighlighter;
+    case "shape":
+      return t.canvasToolShape;
     case "eraser":
       return t.canvasToolEraser;
     case "lasso":

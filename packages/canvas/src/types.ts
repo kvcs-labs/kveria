@@ -664,7 +664,7 @@ export interface CanvasBounds {
 
 /** Ink tool mode selected in the Canvas panel. */
 export type CanvasToolMode =
-  "select" | "pan" | "pen" | "highlighter" | "eraser" | "lasso";
+  "select" | "pan" | "pen" | "highlighter" | "shape" | "eraser" | "lasso";
 
 /** Deterministic vector stroke representation returned by export hooks. */
 export interface CanvasVectorStrokeExport {
