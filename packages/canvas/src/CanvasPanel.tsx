@@ -107,12 +107,17 @@ import {
   type CanvasTranslationCatalog,
 } from "./i18n.ts";
 import {
+  computeCombinedStrokesBounds,
   hitTestInkAtPoint,
+  hitTestInkSelectionHandle,
   sampleEraserPath,
   sortLayersInDrawOrder,
   splitCanvasStrokeByCircle,
   strokesInLasso,
+  transformStrokePoints,
   type CanvasEraserMode,
+  type CanvasStrokeTransform,
+  type InkTransformHandleKind,
 } from "./ink-geometry.ts";
 import {
   CANVAS_ERASER_WIDTH_PRESETS,
@@ -191,6 +196,7 @@ import {
   resolveCanvasPanelTheme,
 } from "./theme.ts";
 import type {
+  CanvasBounds,
   CanvasDocument,
   CanvasEdge,
   CanvasGeneratorData,
@@ -430,12 +436,25 @@ interface PanGesture {
   readonly startPanY: number;
 }
 
+interface TransformInkGesture {
+  readonly kind: "transform";
+  readonly source: "host";
+  readonly pointerId: number;
+  readonly handle: InkTransformHandleKind;
+  readonly ids: readonly string[];
+  readonly initialStrokes: readonly CanvasStroke[];
+  readonly initialBounds: CanvasBounds;
+  readonly startWorld: { readonly x: number; readonly y: number };
+  currentTransform: CanvasStrokeTransform;
+}
+
 type InkGesture =
   | StrokeGesture
   | ShapeGesture
   | EraseGesture
   | LassoGesture
   | MoveInkGesture
+  | TransformInkGesture
   | PanGesture;
 
 const ROUND_FACTOR = 1000;
@@ -5702,6 +5721,46 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       return;
     }
     const world = hostLocalWorld(event.clientX, event.clientY);
+    const selectedStrokesNow = runtime.getSelectedStrokes();
+    if (selectedStrokesNow.length > 0) {
+      const combinedBounds = computeCombinedStrokesBounds(selectedStrokesNow);
+      if (combinedBounds !== null) {
+        const hitHandle = hitTestInkSelectionHandle(
+          combinedBounds,
+          world,
+          runtime.viewport.zoom,
+        );
+        if (hitHandle !== null) {
+          const originX = (combinedBounds.minX + combinedBounds.maxX) / 2;
+          const originY = (combinedBounds.minY + combinedBounds.maxY) / 2;
+          gestureRef.current = {
+            kind: "transform",
+            source: "host",
+            pointerId: event.pointerId,
+            handle: hitHandle,
+            ids: selectedStrokesNow.map((s) => s.id),
+            initialStrokes: selectedStrokesNow,
+            initialBounds: combinedBounds,
+            startWorld: world,
+            currentTransform: {
+              originX,
+              originY,
+              scaleX: 1,
+              scaleY: 1,
+              rotationRad: 0,
+            },
+          };
+          event.preventDefault();
+          event.stopPropagation();
+          try {
+            event.currentTarget.setPointerCapture(event.pointerId);
+          } catch {
+            // Synthetic pointers may not support capture.
+          }
+          return;
+        }
+      }
+    }
     const tolerance = 4 / Math.max(0.1, runtime.viewport.zoom);
     const hit = hitTestInkAtPoint(
       runtime.getEditableStrokesTopmostFirst(),
@@ -5781,6 +5840,62 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
       }
       return;
     }
+    if (gesture.kind === "transform") {
+      const currentWorld = hostLocalWorld(event.clientX, event.clientY);
+      const b = gesture.initialBounds;
+      let nextTransform: CanvasStrokeTransform;
+      if (gesture.handle === "rotate") {
+        const cx = (b.minX + b.maxX) / 2;
+        const cy = (b.minY + b.maxY) / 2;
+        const startAngle = Math.atan2(
+          gesture.startWorld.y - cy,
+          gesture.startWorld.x - cx,
+        );
+        const curAngle = Math.atan2(currentWorld.y - cy, currentWorld.x - cx);
+        let delta = curAngle - startAngle;
+        if (event.shiftKey) {
+          const snap = Math.PI / 12;
+          delta = Math.round(delta / snap) * snap;
+        }
+        nextTransform = {
+          originX: cx,
+          originY: cy,
+          scaleX: 1,
+          scaleY: 1,
+          rotationRad: delta,
+        };
+      } else {
+        const anchorX =
+          gesture.handle === "nw" || gesture.handle === "sw" ? b.maxX : b.minX;
+        const anchorY =
+          gesture.handle === "nw" || gesture.handle === "ne" ? b.maxY : b.minY;
+        const startDx = gesture.startWorld.x - anchorX;
+        const startDy = gesture.startWorld.y - anchorY;
+        let scaleX =
+          Math.abs(startDx) > 1 ? (currentWorld.x - anchorX) / startDx : 1;
+        let scaleY =
+          Math.abs(startDy) > 1 ? (currentWorld.y - anchorY) / startDy : 1;
+        if (event.shiftKey) {
+          const uniform = Math.max(Math.abs(scaleX), Math.abs(scaleY));
+          scaleX = scaleX < 0 ? -uniform : uniform;
+          scaleY = scaleY < 0 ? -uniform : uniform;
+        }
+        nextTransform = {
+          originX: anchorX,
+          originY: anchorY,
+          scaleX,
+          scaleY,
+          rotationRad: 0,
+        };
+      }
+      gesture.currentTransform = nextTransform;
+      const preview = gesture.initialStrokes.map((stroke) => ({
+        ...stroke,
+        points: transformStrokePoints(stroke.points, nextTransform),
+      }));
+      runtime.setSplitErasePreview(gesture.ids, preview);
+      return;
+    }
   };
 
   const handleHostPointerUp = (
@@ -5810,6 +5925,29 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
         hostLocalWorld(event.clientX, event.clientY),
         true,
       );
+      return;
+    }
+    if (gesture.kind === "transform") {
+      runtime.clearErasedPreviewIds();
+      const tForm = gesture.currentTransform;
+      const changed =
+        Math.abs(tForm.scaleX - 1) > 0.005 ||
+        Math.abs(tForm.scaleY - 1) > 0.005 ||
+        Math.abs(tForm.rotationRad) > 0.005;
+      if (changed) {
+        try {
+          runtime.execute(
+            { type: "ink/transform", ids: gesture.ids, transform: tForm },
+            "Transform Ink",
+          );
+        } catch (error: unknown) {
+          announce(
+            error instanceof Error ? error.message : "Unable to transform Ink",
+          );
+        }
+      } else {
+        runtime.requestRedraw("canvas-ink-transform-cancel");
+      }
       return;
     }
     if (gesture.kind === "move") {
@@ -5849,6 +5987,9 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
     } else if (gesture.kind === "erase") {
       runtime.clearErasedPreviewIds();
       runtime.requestRedraw("canvas-erase-cancel");
+    } else if (gesture.kind === "transform") {
+      runtime.clearErasedPreviewIds();
+      runtime.requestRedraw("canvas-ink-transform-cancel");
     } else if (gesture.kind === "move") {
       runtime.requestRedraw("canvas-ink-move-cancel");
     }
@@ -7160,6 +7301,129 @@ export function CanvasPanel(props: CanvasPanelProps): ReactNode {
               >
                 {t.canvasActionMoveInkLayer}
               </button>
+              <label className="flex items-center gap-1">
+                <span style={{ color: "var(--text-muted)" }}>
+                  {t.canvasInkRecolorLabel}
+                </span>
+                <input
+                  type="color"
+                  data-testid="kveria-canvas-ink-recolor-input"
+                  aria-label={t.canvasInkRecolorLabel}
+                  disabled={readOnly}
+                  defaultValue="#2563eb"
+                  onChange={(event) => {
+                    const normalized = normalizeBrushHexColor(
+                      event.target.value,
+                    );
+                    if (normalized !== null) {
+                      runtime.execute(
+                        {
+                          type: "ink/style",
+                          ids: selectedStrokeIds,
+                          patch: { color: normalized },
+                        },
+                        "Recolor Ink",
+                      );
+                    }
+                  }}
+                  className="h-5 w-6 cursor-pointer rounded border p-0"
+                  style={{
+                    borderColor: "var(--border-subtle)",
+                    backgroundColor: "transparent",
+                  }}
+                />
+              </label>
+              <label className="flex items-center gap-1">
+                <span style={{ color: "var(--text-muted)" }}>
+                  {t.canvasInkRestyleWidthLabel}
+                </span>
+                <input
+                  type="range"
+                  data-testid="kveria-canvas-ink-restyle-width"
+                  aria-label={t.canvasInkRestyleWidthLabel}
+                  min={1}
+                  max={32}
+                  step={1}
+                  disabled={readOnly}
+                  defaultValue={4}
+                  onChange={(event) =>
+                    runtime.execute(
+                      {
+                        type: "ink/style",
+                        ids: selectedStrokeIds,
+                        patch: { width: Number(event.target.value) },
+                      },
+                      "Restyle Ink width",
+                    )
+                  }
+                  className="h-4 w-14 cursor-pointer accent-current"
+                />
+              </label>
+              <label className="flex items-center gap-1">
+                <span style={{ color: "var(--text-muted)" }}>
+                  {t.canvasInkRestyleOpacityLabel}
+                </span>
+                <input
+                  type="range"
+                  data-testid="kveria-canvas-ink-restyle-opacity"
+                  aria-label={t.canvasInkRestyleOpacityLabel}
+                  min={0.1}
+                  max={1}
+                  step={0.05}
+                  disabled={readOnly}
+                  defaultValue={1}
+                  onChange={(event) =>
+                    runtime.execute(
+                      {
+                        type: "ink/style",
+                        ids: selectedStrokeIds,
+                        patch: { opacity: Number(event.target.value) },
+                      },
+                      "Restyle Ink opacity",
+                    )
+                  }
+                  className="h-4 w-14 cursor-pointer accent-current"
+                />
+              </label>
+              {(
+                [
+                  ["rotate-ccw", t.canvasInkRotateCcwLabel, 1, -Math.PI / 12],
+                  ["rotate-cw", t.canvasInkRotateCwLabel, 1, Math.PI / 12],
+                  ["scale-down", t.canvasInkScaleDownLabel, 0.9, 0],
+                  ["scale-up", t.canvasInkScaleUpLabel, 1.1, 0],
+                ] as const
+              ).map(([id, label, scale, rot]) => (
+                <button
+                  key={id}
+                  type="button"
+                  data-testid={`kveria-canvas-ink-${id}`}
+                  disabled={readOnly}
+                  onClick={() => {
+                    const selected = runtime.getSelectedStrokes();
+                    const bounds = computeCombinedStrokesBounds(selected);
+                    if (bounds === null) {
+                      return;
+                    }
+                    runtime.execute(
+                      {
+                        type: "ink/transform",
+                        ids: selected.map((s) => s.id),
+                        transform: {
+                          originX: (bounds.minX + bounds.maxX) / 2,
+                          originY: (bounds.minY + bounds.maxY) / 2,
+                          scaleX: scale,
+                          scaleY: scale,
+                          rotationRad: rot,
+                        },
+                      },
+                      "Transform Ink",
+                    );
+                  }}
+                  className="kveria-btn px-1.5 py-0.5 text-[10px]"
+                >
+                  {label}
+                </button>
+              ))}
               <button
                 type="button"
                 data-testid="kveria-canvas-ink-delete"

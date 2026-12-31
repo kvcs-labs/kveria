@@ -4,7 +4,11 @@ import {
   CANVAS_LIMITS,
   CANVAS_MOTION_LIMITS,
 } from "./limits.ts";
-import { translateStrokePoints } from "./ink-geometry.ts";
+import {
+  transformStrokePoints,
+  translateStrokePoints,
+  type CanvasStrokeTransform,
+} from "./ink-geometry.ts";
 import type {
   CanvasActorConfig,
   CanvasActorWorldConfig,
@@ -173,6 +177,11 @@ export type CanvasCommand =
       readonly ids: readonly string[];
       readonly dx: number;
       readonly dy: number;
+    }
+  | {
+      readonly type: "ink/transform";
+      readonly ids: readonly string[];
+      readonly transform: CanvasStrokeTransform;
     }
   | { readonly type: "ink/delete"; readonly ids: readonly string[] }
   | {
@@ -1077,6 +1086,37 @@ export function applyCanvasCommand(
                   },
                 }
               : {}),
+          };
+        }),
+      };
+      break;
+    }
+    case "ink/transform": {
+      const ids = new Set(command.ids);
+      next = {
+        ...document,
+        strokes: document.strokes.map((stroke) => {
+          if (!ids.has(stroke.id)) {
+            return stroke;
+          }
+          const nextPoints = transformStrokePoints(
+            stroke.points,
+            command.transform,
+          );
+          const nextAnchor =
+            stroke.anchor !== undefined
+              ? (() => {
+                  const [ax, ay] = transformStrokePoints(
+                    [[stroke.anchor.x, stroke.anchor.y]],
+                    command.transform,
+                  )[0]!;
+                  return { ...stroke.anchor, x: ax, y: ay };
+                })()
+              : undefined;
+          return {
+            ...stroke,
+            points: nextPoints,
+            ...(nextAnchor !== undefined ? { anchor: nextAnchor } : {}),
           };
         }),
       };

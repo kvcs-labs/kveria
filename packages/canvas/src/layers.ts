@@ -16,7 +16,11 @@ import { readCanvasMotionFrameExtension } from "./motion.ts";
 import { computePartialStrokeOutline } from "./motion-render.ts";
 import type { CanvasRuntime } from "./runtime.ts";
 import type { CanvasBounds, CanvasStroke } from "./types.ts";
-import { computeStrokeBounds } from "./ink-geometry.ts";
+import {
+  computeCombinedStrokesBounds,
+  computeInkSelectionHandles,
+  computeStrokeBounds,
+} from "./ink-geometry.ts";
 
 /** Stable layer identifiers registered by the Canvas VectoJS surface. */
 export const CANVAS_PANEL_LAYER_IDS = {
@@ -234,6 +238,54 @@ class CanvasInkHudEntity extends CanvasInkEntity {
         6 / zoom,
       );
       renderer.stroke(selectionColor, 1.5 / zoom);
+      renderer.restore();
+    }
+    const combined = computeCombinedStrokesBounds(selected);
+    if (combined !== null && boundsIntersect(combined, cullBounds)) {
+      const handles = computeInkSelectionHandles(combined, zoom);
+      const handleSize = 7 / zoom;
+      const half = handleSize / 2;
+      const topCenterX = (combined.minX + combined.maxX) / 2;
+      renderer.save();
+      renderer.setGlobalAlpha(0.95);
+      renderer.beginPath();
+      renderer.roundRect(
+        combined.minX,
+        combined.minY,
+        combined.width,
+        combined.height,
+        4 / zoom,
+      );
+      renderer.stroke(accent, 1.25 / zoom);
+      // Stem + rotation handle
+      renderer.beginPath();
+      renderer.moveTo(topCenterX, combined.minY);
+      renderer.lineTo(handles.rotate.x, handles.rotate.y);
+      renderer.stroke(accent, 1.25 / zoom);
+      renderer.beginPath();
+      renderer.arc(
+        handles.rotate.x,
+        handles.rotate.y,
+        4.5 / zoom,
+        0,
+        Math.PI * 2,
+        false,
+      );
+      renderer.fill(theme.paint.background);
+      renderer.stroke(accent, 1.5 / zoom);
+      // Corner scale handles
+      for (const corner of [handles.nw, handles.ne, handles.se, handles.sw]) {
+        renderer.beginPath();
+        renderer.roundRect(
+          corner.x - half,
+          corner.y - half,
+          handleSize,
+          handleSize,
+          1 / zoom,
+        );
+        renderer.fill(theme.paint.background);
+        renderer.stroke(accent, 1.5 / zoom);
+      }
       renderer.restore();
     }
     const lasso = this.runtime.getDraftLasso();
