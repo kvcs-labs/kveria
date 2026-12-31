@@ -197,6 +197,32 @@ export interface CanvasTranslationCatalog {
   readonly canvasBarrelActionEraser: string;
   /** Barrel button action: disabled. */
   readonly canvasBarrelActionNone: string;
+  /** Label for the paper settings toolbar button. */
+  readonly canvasPaperToggleLabel: string;
+  /** Label for the paper background template selector. */
+  readonly canvasPaperTemplateLabel: string;
+  /** Grid paper template label. */
+  readonly canvasPaperTemplateGrid: string;
+  /** Dot-grid paper template label. */
+  readonly canvasPaperTemplateDotGrid: string;
+  /** Ruled/lined paper template label. */
+  readonly canvasPaperTemplateRuled: string;
+  /** Cornell notes paper template label. */
+  readonly canvasPaperTemplateCornell: string;
+  /** Blank paper template label. */
+  readonly canvasPaperTemplateBlank: string;
+  /** Label for the paper layout selector. */
+  readonly canvasPaperLayoutLabel: string;
+  /** Infinite canvas layout label. */
+  readonly canvasPaperLayoutInfinite: string;
+  /** A4 paged layout label. */
+  readonly canvasPaperLayoutA4: string;
+  /** Letter paged layout label. */
+  readonly canvasPaperLayoutLetter: string;
+  /** Add page button label. */
+  readonly canvasPaperAddPageLabel: string;
+  /** Formatted page count badge label. */
+  readonly canvasPaperPagesFormat: string;
   readonly canvasConflictTitle: string;
   readonly canvasConflictBody: string;
   readonly canvasConflictReload: string;
@@ -926,6 +952,19 @@ const EN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasBarrelActionPan: "Pan",
   canvasBarrelActionEraser: "Eraser",
   canvasBarrelActionNone: "Off",
+  canvasPaperToggleLabel: "Paper",
+  canvasPaperTemplateLabel: "Template",
+  canvasPaperTemplateGrid: "Grid",
+  canvasPaperTemplateDotGrid: "Dot grid",
+  canvasPaperTemplateRuled: "Ruled",
+  canvasPaperTemplateCornell: "Cornell",
+  canvasPaperTemplateBlank: "Blank",
+  canvasPaperLayoutLabel: "Layout",
+  canvasPaperLayoutInfinite: "Infinite",
+  canvasPaperLayoutA4: "A4 pages",
+  canvasPaperLayoutLetter: "Letter pages",
+  canvasPaperAddPageLabel: "+ Page",
+  canvasPaperPagesFormat: "{count} page(s)",
   canvasConflictTitle: "Canvas changed on disk",
   canvasConflictBody:
     "External edits were detected. Reload from disk or overwrite disk with your local canvas.",
@@ -1414,6 +1453,19 @@ const ZH_CN_CANVAS_TRANSLATIONS: CanvasTranslationCatalog = {
   canvasBarrelActionPan: "平移",
   canvasBarrelActionEraser: "橡皮擦",
   canvasBarrelActionNone: "关闭",
+  canvasPaperToggleLabel: "纸张",
+  canvasPaperTemplateLabel: "背景模板",
+  canvasPaperTemplateGrid: "网格",
+  canvasPaperTemplateDotGrid: "点阵",
+  canvasPaperTemplateRuled: "横线",
+  canvasPaperTemplateCornell: "康奈尔",
+  canvasPaperTemplateBlank: "空白",
+  canvasPaperLayoutLabel: "页面布局",
+  canvasPaperLayoutInfinite: "无限画布",
+  canvasPaperLayoutA4: "A4 分页",
+  canvasPaperLayoutLetter: "Letter 分页",
+  canvasPaperAddPageLabel: "+ 加页",
+  canvasPaperPagesFormat: "{count} 页",
   canvasConflictTitle: "磁盘上的画布已更改",
   canvasConflictBody:
     "检测到外部编辑。请从磁盘重新加载，或用本地画布覆盖磁盘。",

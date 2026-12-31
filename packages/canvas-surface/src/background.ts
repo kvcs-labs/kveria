@@ -25,6 +25,80 @@ export type BackgroundOffscreenCanvasFactory = (
   dpr: number,
 ) => OffscreenCanvasLike | null;
 
+/** Supported paper background template styles. */
+export type CanvasPaperTemplate =
+  "grid" | "dot-grid" | "ruled" | "cornell" | "blank";
+
+/** Supported page layout modes. */
+export type CanvasPageLayoutMode = "infinite" | "a4" | "letter";
+
+/** Continuous vertical paged layout options. */
+export interface CanvasPageLayoutOptions {
+  readonly mode: CanvasPageLayoutMode;
+  readonly pageCount: number;
+  readonly pageGap?: number;
+}
+
+/** World-space rectangle representing one page frame. */
+export interface CanvasPageRect {
+  readonly index: number;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** Canonical page dimensions in 96 CSS DPI world pixels (0.75× -> 72pt PDF). */
+export const CANVAS_PAGE_DIMENSIONS = {
+  a4: { width: 794, height: 1123 },
+  letter: { width: 816, height: 1056 },
+} as const;
+
+/** Default vertical spacing between stacked pages in world pixels. */
+export const DEFAULT_CANVAS_PAGE_GAP = 48;
+
+/**
+ * Computes stacked world-space page rectangles for a paged Canvas layout.
+ * Returns an empty array for `"infinite"` mode.
+ *
+ * Time complexity: `O(P)` for `P` pages. Space complexity: `O(P)`.
+ *
+ * @param layout Page layout configuration.
+ * @returns Ordered list of page rectangles.
+ */
+export function getCanvasPageRects(
+  layout: CanvasPageLayoutOptions,
+): readonly CanvasPageRect[] {
+  if (layout.mode === "infinite") {
+    return [];
+  }
+  const dims = CANVAS_PAGE_DIMENSIONS[layout.mode];
+  const count = Math.max(
+    1,
+    Math.min(
+      200,
+      Math.round(Number.isFinite(layout.pageCount) ? layout.pageCount : 1),
+    ),
+  );
+  const gap =
+    typeof layout.pageGap === "number" &&
+    Number.isFinite(layout.pageGap) &&
+    layout.pageGap >= 0
+      ? layout.pageGap
+      : DEFAULT_CANVAS_PAGE_GAP;
+  const pages: CanvasPageRect[] = [];
+  for (let index = 0; index < count; index += 1) {
+    pages.push({
+      index,
+      x: 0,
+      y: index * (dims.height + gap),
+      width: dims.width,
+      height: dims.height,
+    });
+  }
+  return pages;
+}
+
 /** Decorative background grid and particle configuration. */
 export interface BackgroundPatternOptions {
   /** World-space grid spacing. Defaults to `32`. */
@@ -33,6 +107,10 @@ export interface BackgroundPatternOptions {
   readonly majorGridEvery?: number;
   /** Whether to paint the subtle grid. Defaults to `true`. */
   readonly showGrid?: boolean;
+  /** Paper background template style (`grid`, `dot-grid`, `ruled`, `cornell`, `blank`). */
+  readonly paperTemplate?: CanvasPaperTemplate;
+  /** Optional continuous paged layout mode (`infinite`, `a4`, `letter`). */
+  readonly pageLayout?: CanvasPageLayoutOptions;
   /** Whether to paint decorative particles. Defaults to `true`. */
   readonly showParticles?: boolean;
   /** Whether to paint a subtle decorative astrolabe overlay. Defaults to `false`. */
@@ -215,6 +293,8 @@ export class BackgroundEntity extends Entity {
   private gridSizeValue: number;
   private majorGridEveryValue: number;
   private showGridValue: boolean;
+  private paperTemplateValue: CanvasPaperTemplate;
+  private pageLayoutValue: CanvasPageLayoutOptions;
   private showParticlesValue: boolean;
   private showAstrolabeValue: boolean;
   private gridOpacityValue: number;
@@ -258,6 +338,13 @@ export class BackgroundEntity extends Entity {
       ),
     );
     this.showGridValue = options.showGrid ?? true;
+    this.paperTemplateValue =
+      options.paperTemplate ?? (this.showGridValue ? "grid" : "blank");
+    this.pageLayoutValue = options.pageLayout ?? {
+      mode: "infinite",
+      pageCount: 1,
+      pageGap: DEFAULT_CANVAS_PAGE_GAP,
+    };
     this.showParticlesValue = options.showParticles ?? true;
     this.showAstrolabeValue = options.showAstrolabe ?? false;
     this.gridOpacityValue = finiteUnit(options.gridOpacity ?? 1);
@@ -357,6 +444,8 @@ export class BackgroundEntity extends Entity {
     const previousGridSize = this.gridSizeValue;
     const previousMajor = this.majorGridEveryValue;
     const previousShowGrid = this.showGridValue;
+    const previousTemplate = this.paperTemplateValue;
+    const previousLayoutKey = `${this.pageLayoutValue.mode}:${this.pageLayoutValue.pageCount}:${this.pageLayoutValue.pageGap ?? DEFAULT_CANVAS_PAGE_GAP}`;
     const previousShowParticles = this.showParticlesValue;
     const previousShowAstrolabe = this.showAstrolabeValue;
     const previousGridOpacity = this.gridOpacityValue;
@@ -376,6 +465,16 @@ export class BackgroundEntity extends Entity {
     }
     if (options.showGrid !== undefined) {
       this.showGridValue = options.showGrid;
+    }
+    if (options.paperTemplate !== undefined) {
+      this.paperTemplateValue = options.paperTemplate;
+    }
+    if (options.pageLayout !== undefined) {
+      this.pageLayoutValue = {
+        mode: options.pageLayout.mode,
+        pageCount: options.pageLayout.pageCount,
+        pageGap: options.pageLayout.pageGap ?? DEFAULT_CANVAS_PAGE_GAP,
+      };
     }
     if (options.showParticles !== undefined) {
       this.showParticlesValue = options.showParticles;
@@ -441,10 +540,13 @@ export class BackgroundEntity extends Entity {
     ) {
       this.regenerateParticles();
     }
+    const nextLayoutKey = `${this.pageLayoutValue.mode}:${this.pageLayoutValue.pageCount}:${this.pageLayoutValue.pageGap ?? DEFAULT_CANVAS_PAGE_GAP}`;
     if (
       previousGridSize !== this.gridSizeValue ||
       previousMajor !== this.majorGridEveryValue ||
       previousShowGrid !== this.showGridValue ||
+      previousTemplate !== this.paperTemplateValue ||
+      previousLayoutKey !== nextLayoutKey ||
       previousShowParticles !== this.showParticlesValue ||
       previousShowAstrolabe !== this.showAstrolabeValue ||
       previousGridOpacity !== this.gridOpacityValue ||
@@ -738,6 +840,7 @@ export class BackgroundEntity extends Entity {
       `pan=${this.viewportValue.panX},${this.viewportValue.panY}`,
       `zoom=${this.viewportValue.zoom}`,
       `grid=${this.showGridValue ? this.gridSizeValue : 0}:${this.majorGridEveryValue}:${this.gridOpacityValue}`,
+      `paper=${this.paperTemplateValue}:${this.pageLayoutValue.mode}:${this.pageLayoutValue.pageCount}:${this.pageLayoutValue.pageGap ?? DEFAULT_CANVAS_PAGE_GAP}`,
       `astrolabe=${this.showAstrolabeValue ? this.astrolabeOpacityValue : 0}`,
     ].join("|");
   }
@@ -787,51 +890,198 @@ export class BackgroundEntity extends Entity {
     if (typeof context.clearRect === "function") {
       context.clearRect(0, 0, width, height);
     }
+    if (this.pageLayoutValue.mode !== "infinite") {
+      context.fillStyle = this.themeValue.paint.surfaceOverlay;
+      context.fillRect(0, 0, width, height);
+      const viewport = this.viewportValue;
+      const pages = getCanvasPageRects(this.pageLayoutValue);
+      for (const page of pages) {
+        const sx = page.x * viewport.zoom + viewport.panX;
+        const sy = page.y * viewport.zoom + viewport.panY;
+        const sw = page.width * viewport.zoom;
+        const sh = page.height * viewport.zoom;
+        if (sx + sw < -2 || sx > width + 2 || sy + sh < -2 || sy > height + 2) {
+          continue;
+        }
+        context.fillStyle = this.themeValue.paint.background;
+        context.fillRect(sx, sy, sw, sh);
+        if (typeof context.save === "function") {
+          context.save();
+          if (
+            typeof context.beginPath === "function" &&
+            typeof context.rect === "function" &&
+            typeof context.clip === "function"
+          ) {
+            context.beginPath();
+            context.rect(sx, sy, sw, sh);
+            context.clip();
+          }
+        }
+        this.paintPaperTemplateWithContext(context, sx, sy, sw, sh, page);
+        if (typeof context.restore === "function") {
+          context.restore();
+        }
+        context.strokeStyle = this.themeValue.paint.border;
+        context.lineWidth = 1.25;
+        context.strokeRect(sx, sy, sw, sh);
+      }
+      return;
+    }
     context.fillStyle = this.themeValue.paint.background;
     context.fillRect(0, 0, width, height);
-    if (this.showGridValue) {
-      const geometry = this.computeGridGeometry(width, height);
-      const strokeLines = (
-        xPositions: readonly number[],
-        yPositions: readonly number[],
-        color: string,
-        lineWidth: number,
-      ): void => {
-        if (xPositions.length === 0 && yPositions.length === 0) {
-          return;
-        }
-        context.beginPath();
-        for (const x of xPositions) {
-          context.moveTo(x, 0);
-          context.lineTo(x, height);
-        }
-        for (const y of yPositions) {
-          context.moveTo(0, y);
-          context.lineTo(width, y);
-        }
-        context.strokeStyle = color;
-        context.lineWidth = lineWidth;
-        context.stroke();
-      };
-      const previousAlpha = context.globalAlpha ?? 1;
-      context.globalAlpha = previousAlpha * this.gridOpacityValue;
-      strokeLines(
-        geometry.minorX,
-        geometry.minorY,
-        this.themeValue.paint.gridLine,
-        1,
-      );
-      strokeLines(
-        geometry.majorX,
-        geometry.majorY,
-        this.themeValue.paint.gridMajorLine,
-        1.25,
-      );
-      context.globalAlpha = previousAlpha;
+    if (this.showGridValue || this.paperTemplateValue !== "blank") {
+      this.paintPaperTemplateWithContext(context, 0, 0, width, height, null);
     }
     if (this.showAstrolabeValue) {
       this.paintAstrolabeWithContext(context, width, height);
     }
+  }
+
+  private paintPaperTemplateWithContext(
+    context: CanvasRenderingContext2D,
+    rx: number,
+    ry: number,
+    rw: number,
+    rh: number,
+    page: CanvasPageRect | null,
+  ): void {
+    const template = this.paperTemplateValue;
+    if (template === "blank") {
+      return;
+    }
+    const viewport = this.viewportValue;
+    const zoom = viewport.zoom;
+    const spacing = this.gridSizeValue;
+    if (
+      !Number.isFinite(zoom) ||
+      zoom <= 0 ||
+      spacing * zoom < MIN_GRID_SCREEN_SPACING
+    ) {
+      return;
+    }
+    const previousAlpha = context.globalAlpha ?? 1;
+    context.globalAlpha = previousAlpha * this.gridOpacityValue;
+
+    const minWorldX = page !== null ? page.x : -viewport.panX / zoom;
+    const maxWorldX =
+      page !== null ? page.x + page.width : (rw - viewport.panX) / zoom;
+    const minWorldY = page !== null ? page.y : -viewport.panY / zoom;
+    const maxWorldY =
+      page !== null ? page.y + page.height : (rh - viewport.panY) / zoom;
+    const startIx = Math.floor(minWorldX / spacing);
+    const endIx = Math.min(
+      Math.ceil(maxWorldX / spacing),
+      startIx + MAX_GRID_LINES_PER_AXIS,
+    );
+    const startIy = Math.floor(minWorldY / spacing);
+    const endIy = Math.min(
+      Math.ceil(maxWorldY / spacing),
+      startIy + MAX_GRID_LINES_PER_AXIS,
+    );
+
+    if (template === "dot-grid") {
+      const dotSize = Math.max(1, Math.min(2.4, 1.4 * Math.sqrt(zoom)));
+      const half = dotSize / 2;
+      context.fillStyle = this.themeValue.paint.gridMajorLine;
+      let drawn = 0;
+      for (let ix = startIx; ix <= endIx && drawn < 16384; ix += 1) {
+        const sx = ix * spacing * zoom + viewport.panX;
+        if (sx < rx - 2 || sx > rx + rw + 2) continue;
+        for (let iy = startIy; iy <= endIy && drawn < 16384; iy += 1) {
+          const sy = iy * spacing * zoom + viewport.panY;
+          if (sy < ry - 2 || sy > ry + rh + 2) continue;
+          context.fillRect(sx - half, sy - half, dotSize, dotSize);
+          drawn += 1;
+        }
+      }
+      context.globalAlpha = previousAlpha;
+      return;
+    }
+
+    const drawLines = (
+      xs: readonly number[],
+      ys: readonly number[],
+      color: string,
+      lineWidth: number,
+    ): void => {
+      if (xs.length === 0 && ys.length === 0) return;
+      context.beginPath();
+      for (const x of xs) {
+        context.moveTo(x, ry);
+        context.lineTo(x, ry + rh);
+      }
+      for (const y of ys) {
+        context.moveTo(rx, y);
+        context.lineTo(rx + rw, y);
+      }
+      context.strokeStyle = color;
+      context.lineWidth = lineWidth;
+      context.stroke();
+    };
+
+    const minorX: number[] = [];
+    const majorX: number[] = [];
+    const minorY: number[] = [];
+    const majorY: number[] = [];
+
+    if (template === "grid") {
+      for (let ix = startIx; ix <= endIx; ix += 1) {
+        const sx = ix * spacing * zoom + viewport.panX;
+        if (sx < rx - 1 || sx > rx + rw + 1) continue;
+        if (Math.abs(ix) % this.majorGridEveryValue === 0) {
+          majorX.push(sx);
+        } else {
+          minorX.push(sx);
+        }
+      }
+    }
+    for (let iy = startIy; iy <= endIy; iy += 1) {
+      const sy = iy * spacing * zoom + viewport.panY;
+      if (sy < ry - 1 || sy > ry + rh + 1) continue;
+      if (
+        template === "grid" &&
+        Math.abs(iy) % this.majorGridEveryValue === 0
+      ) {
+        majorY.push(sy);
+      } else {
+        minorY.push(sy);
+      }
+    }
+
+    drawLines(minorX, minorY, this.themeValue.paint.gridLine, 1);
+    drawLines(majorX, majorY, this.themeValue.paint.gridMajorLine, 1.25);
+
+    if (template === "cornell") {
+      const cueX =
+        page !== null
+          ? (page.x + page.width * 0.28) * zoom + viewport.panX
+          : 200 * zoom + viewport.panX;
+      const headerY =
+        page !== null
+          ? (page.y + 96) * zoom + viewport.panY
+          : 112 * zoom + viewport.panY;
+      context.beginPath();
+      if (cueX >= rx && cueX <= rx + rw) {
+        context.moveTo(cueX, ry);
+        context.lineTo(cueX, ry + rh);
+      }
+      if (headerY >= ry && headerY <= ry + rh) {
+        context.moveTo(rx, headerY);
+        context.lineTo(rx + rw, headerY);
+      }
+      if (page !== null) {
+        const summaryY = (page.y + page.height - 140) * zoom + viewport.panY;
+        if (summaryY >= ry && summaryY <= ry + rh) {
+          context.moveTo(rx, summaryY);
+          context.lineTo(rx + rw, summaryY);
+        }
+      }
+      context.strokeStyle = this.themeValue.paint.gridMajorLine;
+      context.lineWidth = 1.5;
+      context.stroke();
+    }
+
+    context.globalAlpha = previousAlpha;
   }
 
   private paintAstrolabeWithContext(

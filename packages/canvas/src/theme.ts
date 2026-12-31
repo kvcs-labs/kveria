@@ -11,6 +11,7 @@ import {
   type GraphBackgroundConfig,
   type GraphConfigColor,
 } from "@kveria/core";
+import type { CanvasDocumentPaperConfig } from "./paper-layout.ts";
 
 const THEME_VARIABLE_NAMES: readonly string[] = [
   "--md-primary",
@@ -240,6 +241,7 @@ export function resolveCanvasBackgroundOptions(
   config: CanvasSurfaceConfig,
   graphBackground: GraphBackgroundConfig | undefined,
   theme: CanvasTheme,
+  paper?: CanvasDocumentPaperConfig,
 ): CanvasBackgroundOptions {
   const pattern = graphBackground?.pattern ?? "grid";
   const reducedMotion =
@@ -248,11 +250,26 @@ export function resolveCanvasBackgroundOptions(
       : graphBackground?.motionPolicy === "full"
         ? false
         : theme.reducedMotion;
-  const showGrid = config.showGrid && pattern !== "none";
+  const paperTemplate =
+    paper?.template ??
+    (config.showGrid && pattern !== "none" ? "grid" : "blank");
+  const showGrid =
+    paper !== undefined
+      ? paper.template !== "blank"
+      : config.showGrid && pattern !== "none";
   const showParticles =
     pattern === "decorative" && (graphBackground?.showParticles ?? false);
   return {
     showGrid,
+    paperTemplate,
+    ...(paper !== undefined
+      ? {
+          pageLayout: {
+            mode: paper.layout,
+            pageCount: paper.pageCount,
+          },
+        }
+      : {}),
     showParticles,
     showAstrolabe:
       pattern === "decorative" && (graphBackground?.showAstrolabe ?? false),
