@@ -9,6 +9,7 @@ import {
   sortLayersInDrawOrder,
   translateStrokePoints,
 } from "./ink-geometry.ts";
+import { CanvasSpatialIndex } from "./spatial-index.ts";
 import { CanvasCommandHistory } from "./history.ts";
 import type { CanvasCommand } from "./history.ts";
 import type {
@@ -105,6 +106,12 @@ export class CanvasRuntime {
   private splitPreviewStrokes: readonly CanvasStroke[] = [];
   private externalDraftRenderer = false;
   private motionFrameValue: CanvasMotionFrame | null = null;
+  private inkRevisionValue = 0;
+  private spatialIndex = new CanvasSpatialIndex<IndexedStrokeEntry>();
+  private spatialIndexDirty = true;
+  private indexedLayerById = new Map<string, CanvasLayer>();
+  private indexedLayerOrder = new Map<string, number>();
+  private canonicalStrokeIds = new Set<string>();
   private disposed = false;
 
   /**
@@ -161,6 +168,7 @@ export class CanvasRuntime {
       return;
     }
     this.motionFrameValue = frame;
+    this.invalidateInkIndex();
     this.requestRedraw("canvas-motion-frame");
   }
 
@@ -204,6 +212,7 @@ export class CanvasRuntime {
     );
     if (next !== this.documentValue) {
       this.documentValue = next;
+      this.invalidateInkIndex();
       this.pruneSelection(next);
       this.onDocumentChange?.(next, `command:${command.type}`);
       this.requestRedraw(`canvas-${command.type}`);
@@ -221,6 +230,7 @@ export class CanvasRuntime {
       return null;
     }
     this.documentValue = next;
+    this.invalidateInkIndex();
     this.pruneSelection(next);
     this.onDocumentChange?.(next, "undo");
     this.requestRedraw("canvas-undo");
@@ -237,6 +247,7 @@ export class CanvasRuntime {
       return null;
     }
     this.documentValue = next;
+    this.invalidateInkIndex();
     this.pruneSelection(next);
     this.onDocumentChange?.(next, "redo");
     this.requestRedraw("canvas-redo");
@@ -263,6 +274,7 @@ export class CanvasRuntime {
     }
     const validated = assertValidCanvasDocument(document);
     this.documentValue = validated;
+    this.invalidateInkIndex();
     this.history.replaceDocument(validated);
     this.savedSnapshot = this.history.getSnapshot();
     this.motionFrameValue = null;
@@ -430,6 +442,109 @@ export class CanvasRuntime {
       )
       .map(({ stroke }) => stroke)
       .reverse();
+  }
+
+  /** Returns the monotonic Ink revision counter used by tile caches. */
+  getInkRevision(): number {
+    return this.inkRevisionValue;
+  }
+
+  /**
+   * Returns visible renderable strokes intersecting `bounds` in draw order
+   * using the lazily-synced R-tree spatial index.
+   *
+   * Time complexity: `O(log N + K log K)` for `K` hits.
+   *
+   * @param bounds Query viewport rectangle in world coordinates.
+   * @returns Ordered stroke/layer pairs inside `bounds`.
+   */
+  queryRenderableStrokes(bounds: ViewportBounds): readonly {
+    readonly stroke: CanvasStroke;
+    readonly layer: CanvasLayer | undefined;
+  }[] {
+    this.ensureSpatialIndex();
+    const hits = this.spatialIndex.query(bounds);
+    const out: IndexedStrokeEntry[] = [];
+    for (const entry of hits) {
+      if (this.erasedPreviewIds.has(entry.stroke.id)) {
+        continue;
+      }
+      if (entry.layer !== undefined && !entry.layer.visible) {
+        continue;
+      }
+      out.push(entry);
+    }
+    if (this.splitPreviewStrokes.length > 0) {
+      const baseIndex = this.getRenderableDocument().strokes.length;
+      for (let i = 0; i < this.splitPreviewStrokes.length; i += 1) {
+        const stroke = this.splitPreviewStrokes[i];
+        if (stroke === undefined) {
+          continue;
+        }
+        const layer = this.indexedLayerById.get(stroke.layerId);
+        if (layer !== undefined && !layer.visible) {
+          continue;
+        }
+        const pad = Math.max(1, stroke.width / 2 + 2);
+        const sb = computeStrokeBounds(stroke.points, pad);
+        if (
+          sb.minX <= bounds.x + bounds.width &&
+          sb.maxX >= bounds.x &&
+          sb.minY <= bounds.y + bounds.height &&
+          sb.maxY >= bounds.y
+        ) {
+          out.push({
+            stroke,
+            layer,
+            layerOrder: this.indexedLayerOrder.get(stroke.layerId) ?? -1,
+            orderIndex: baseIndex + i,
+          });
+        }
+      }
+    }
+    out.sort((left, right) => {
+      if (left.layerOrder !== right.layerOrder) {
+        return left.layerOrder - right.layerOrder;
+      }
+      return left.orderIndex - right.orderIndex;
+    });
+    return out.map((entry) => ({ stroke: entry.stroke, layer: entry.layer }));
+  }
+
+  /**
+   * Returns canonical editable strokes near `point` in topmost-first paint
+   * order using the R-tree spatial index.
+   *
+   * Time complexity: `O(log N + K log K)` for `K` candidate hits.
+   *
+   * @param point World-space pointer coordinate.
+   * @param margin Search radius in world units around `point`.
+   * @returns Candidate editable strokes ordered topmost-first.
+   */
+  queryEditableStrokesAtPoint(
+    point: { readonly x: number; readonly y: number },
+    margin = 0,
+  ): readonly CanvasStroke[] {
+    this.ensureSpatialIndex();
+    const hits = this.spatialIndex.queryPoint(point, margin);
+    return this.filterEditableTopmostFirst(hits);
+  }
+
+  /**
+   * Returns canonical editable strokes whose bounds intersect `bounds` in
+   * topmost-first paint order using the R-tree spatial index.
+   *
+   * Time complexity: `O(log N + K log K)` for `K` candidate hits.
+   *
+   * @param bounds World-space query rectangle.
+   * @returns Candidate editable strokes ordered topmost-first.
+   */
+  queryEditableStrokesInBounds(
+    bounds: ViewportBounds,
+  ): readonly CanvasStroke[] {
+    this.ensureSpatialIndex();
+    const hits = this.spatialIndex.query(bounds);
+    return this.filterEditableTopmostFirst(hits);
   }
 
   /** Sets the in-progress Ink stroke preview. */
@@ -705,9 +820,82 @@ export class CanvasRuntime {
     this.erasedPreviewIds.clear();
     this.splitPreviewStrokes = [];
     this.externalDraftRenderer = false;
+    this.spatialIndex.clear();
+    this.spatialIndexDirty = true;
     if (this.ownsViewport) {
       this.viewport.dispose();
     }
+  }
+
+  private invalidateInkIndex(): void {
+    this.inkRevisionValue += 1;
+    this.spatialIndexDirty = true;
+  }
+
+  private ensureSpatialIndex(): void {
+    if (!this.spatialIndexDirty) {
+      return;
+    }
+    this.spatialIndexDirty = false;
+    const renderable = this.getRenderableDocument();
+    const sortedLayers = sortLayersInDrawOrder(renderable.layers);
+    this.indexedLayerOrder = new Map(
+      sortedLayers.map((layer, index) => [layer.id, index]),
+    );
+    this.indexedLayerById = new Map(
+      renderable.layers.map((layer) => [layer.id, layer] as const),
+    );
+    this.canonicalStrokeIds = new Set(
+      this.documentValue.strokes.map((stroke) => stroke.id),
+    );
+    const entries = renderable.strokes.map((stroke, index) => {
+      const pad = Math.max(1, stroke.width / 2 + 2);
+      const bounds = computeStrokeBounds(stroke.points, pad);
+      return {
+        id: stroke.id,
+        bounds: {
+          minX: bounds.minX,
+          minY: bounds.minY,
+          maxX: bounds.maxX,
+          maxY: bounds.maxY,
+        },
+        value: {
+          stroke,
+          layer: this.indexedLayerById.get(stroke.layerId),
+          layerOrder: this.indexedLayerOrder.get(stroke.layerId) ?? -1,
+          orderIndex: index,
+        },
+      };
+    });
+    this.spatialIndex.rebuild(entries);
+  }
+
+  private filterEditableTopmostFirst(
+    hits: readonly IndexedStrokeEntry[],
+  ): CanvasStroke[] {
+    const editable: IndexedStrokeEntry[] = [];
+    for (const entry of hits) {
+      if (this.erasedPreviewIds.has(entry.stroke.id)) {
+        continue;
+      }
+      if (!this.canonicalStrokeIds.has(entry.stroke.id)) {
+        continue;
+      }
+      if (
+        entry.layer !== undefined &&
+        (entry.layer.locked || !entry.layer.visible)
+      ) {
+        continue;
+      }
+      editable.push(entry);
+    }
+    editable.sort((left, right) => {
+      if (left.layerOrder !== right.layerOrder) {
+        return right.layerOrder - left.layerOrder;
+      }
+      return right.orderIndex - left.orderIndex;
+    });
+    return editable.map((entry) => entry.stroke);
   }
 
   private pruneSelection(document: CanvasDocument): void {
@@ -747,6 +935,13 @@ export interface CanvasWorldPolygonPoint {
 }
 
 type CanvasWorldPolygon = CanvasWorldPolygonPoint[];
+
+interface IndexedStrokeEntry {
+  readonly stroke: CanvasStroke;
+  readonly layer: CanvasLayer | undefined;
+  readonly layerOrder: number;
+  readonly orderIndex: number;
+}
 
 /**
  * Ensures a document is valid or throws a structured Canvas error.

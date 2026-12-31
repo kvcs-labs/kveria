@@ -21,6 +21,7 @@ import {
   computeInkSelectionHandles,
   computeStrokeBounds,
 } from "./ink-geometry.ts";
+import { CanvasInkTileCache, formatInkTileZoomKey } from "./ink-tile-cache.ts";
 
 /** Stable layer identifiers registered by the Canvas VectoJS surface. */
 export const CANVAS_PANEL_LAYER_IDS = {
@@ -155,36 +156,56 @@ abstract class CanvasInkEntity extends Entity {
 }
 
 class CanvasInkStrokeEntity extends CanvasInkEntity {
+  private readonly tileCache = new CanvasInkTileCache({
+    tileSizePx: 512,
+    maxTiles: 48,
+  });
+  private lastRevisionKey = "";
+
   constructor(runtime: CanvasRuntime) {
     super(runtime, CANVAS_PANEL_LAYER_IDS.ink);
+  }
+
+  override destroy(): void {
+    this.tileCache.dispose();
+    super.destroy();
   }
 
   protected override paint(
     renderer: IRenderer,
     _theme: CanvasTheme,
-    _viewport: CanvasViewport,
+    viewport: CanvasViewport,
     cullBounds: ViewportBounds,
   ): void {
-    const entries = this.runtime.getRenderableStrokes();
-    for (const { stroke, layer } of entries) {
-      const outlined = outlineForStroke(stroke);
-      if (
-        outlined.outline.length === 0 ||
-        !boundsIntersect(outlined.bounds, cullBounds)
-      ) {
-        continue;
+    const hasTransientPreview =
+      this.runtime.getErasedPreviewIds().length > 0 ||
+      this.runtime.getSplitPreviewStrokes().length > 0;
+    const paintedWithTiles =
+      !hasTransientPreview && this.paintWithTiles(renderer, viewport);
+
+    if (!paintedWithTiles) {
+      const entries = this.runtime.queryRenderableStrokes(cullBounds);
+      for (const { stroke, layer } of entries) {
+        const outlined = outlineForStroke(stroke);
+        if (
+          outlined.outline.length === 0 ||
+          !boundsIntersect(outlined.bounds, cullBounds)
+        ) {
+          continue;
+        }
+        const layerOpacity = layer?.opacity ?? 1;
+        const alpha = clampUnit(stroke.opacity * layerOpacity);
+        if (alpha <= 0) {
+          continue;
+        }
+        renderer.save();
+        renderer.setGlobalAlpha(alpha);
+        traceOutline(renderer, outlined.outline);
+        renderer.fill(stroke.color);
+        renderer.restore();
       }
-      const layerOpacity = layer?.opacity ?? 1;
-      const alpha = clampUnit(stroke.opacity * layerOpacity);
-      if (alpha <= 0) {
-        continue;
-      }
-      renderer.save();
-      renderer.setGlobalAlpha(alpha);
-      traceOutline(renderer, outlined.outline);
-      renderer.fill(stroke.color);
-      renderer.restore();
     }
+
     const draft = this.runtime.hasExternalDraftRenderer()
       ? null
       : this.runtime.getDraftStroke();
@@ -204,6 +225,98 @@ class CanvasInkStrokeEntity extends CanvasInkEntity {
         }
       }
     }
+  }
+
+  private paintWithTiles(
+    renderer: IRenderer,
+    viewport: CanvasViewport,
+  ): boolean {
+    const zoom = Math.max(0.1, viewport.zoom);
+    const tileSizePx = this.tileCache.tileSizePx;
+    const tileWorldSize = tileSizePx / zoom;
+    const visible = viewport.getVisibleWorldBounds();
+    const minTileX = Math.floor(visible.x / tileWorldSize);
+    const maxTileX = Math.floor((visible.x + visible.width) / tileWorldSize);
+    const minTileY = Math.floor(visible.y / tileWorldSize);
+    const maxTileY = Math.floor((visible.y + visible.height) / tileWorldSize);
+
+    // Guard against extreme zoom-out creating too many tile allocations.
+    const tileCount = (maxTileX - minTileX + 1) * (maxTileY - minTileY + 1);
+    if (tileCount <= 0 || tileCount > 36) {
+      return false;
+    }
+
+    const zoomKey = formatInkTileZoomKey(zoom);
+    const revisionKey = String(this.runtime.getInkRevision());
+    if (revisionKey !== this.lastRevisionKey) {
+      this.tileCache.invalidate(revisionKey);
+      this.lastRevisionKey = revisionKey;
+    }
+
+    for (let ty = minTileY; ty <= maxTileY; ty += 1) {
+      for (let tx = minTileX; tx <= maxTileX; tx += 1) {
+        const worldX = tx * tileWorldSize;
+        const worldY = ty * tileWorldSize;
+        const pad = 24 / zoom;
+        const tileQueryBounds: ViewportBounds = {
+          x: worldX - pad,
+          y: worldY - pad,
+          width: tileWorldSize + pad * 2,
+          height: tileWorldSize + pad * 2,
+        };
+        const tileCanvas = this.tileCache.getOrRenderTile(
+          { tileX: tx, tileY: ty, zoomKey, revisionKey },
+          (ctx) => {
+            const entries =
+              this.runtime.queryRenderableStrokes(tileQueryBounds);
+            if (entries.length === 0) {
+              return;
+            }
+            ctx.save();
+            ctx.scale(zoom, zoom);
+            ctx.translate(-worldX, -worldY);
+            for (const { stroke, layer } of entries) {
+              const outlined = outlineForStroke(stroke);
+              if (outlined.outline.length === 0) {
+                continue;
+              }
+              const alpha = clampUnit(stroke.opacity * (layer?.opacity ?? 1));
+              if (alpha <= 0) {
+                continue;
+              }
+              const first = outlined.outline[0];
+              if (first === undefined) {
+                continue;
+              }
+              ctx.globalAlpha = alpha;
+              ctx.fillStyle = stroke.color;
+              ctx.beginPath();
+              ctx.moveTo(first[0], first[1]);
+              for (let index = 1; index < outlined.outline.length; index += 1) {
+                const pt = outlined.outline[index];
+                if (pt !== undefined) {
+                  ctx.lineTo(pt[0], pt[1]);
+                }
+              }
+              ctx.closePath();
+              ctx.fill();
+            }
+            ctx.restore();
+          },
+        );
+        if (tileCanvas === null) {
+          return false;
+        }
+        renderer.drawImage(
+          tileCanvas as unknown as CanvasImageSource,
+          worldX,
+          worldY,
+          tileWorldSize,
+          tileWorldSize,
+        );
+      }
+    }
+    return true;
   }
 }
 

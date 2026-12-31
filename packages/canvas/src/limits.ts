@@ -23,13 +23,13 @@ export const CANVAS_LIMITS = {
   /** Maximum resource count per document. */
   maxResources: 512,
   /** Maximum persisted Ink stroke count. */
-  maxStrokes: 10000,
+  maxStrokes: 25000,
   /** Maximum points accepted per stroke. */
   maxPointsPerStroke: 4096,
   /** Maximum total points across all persisted strokes. */
-  maxTotalStrokePoints: 500000,
+  maxTotalStrokePoints: 1500000,
   /** Maximum total serialized stroke payload bytes. */
-  maxStrokeBytes: 4 * 1024 * 1024,
+  maxStrokeBytes: 8 * 1024 * 1024,
   /** Maximum ports declared per node. */
   maxPortsPerNode: 32,
   /** Maximum characters in titles, labels and short strings. */
