@@ -32,6 +32,14 @@ export interface VaultGrepDialogProps {
   readonly query: string;
   readonly mode: VaultGrepMode;
   readonly caseSensitive: boolean;
+  readonly wholeWord?: boolean;
+  readonly sourceId?: string;
+  readonly availableSources?: ReadonlyArray<{
+    readonly id: string;
+    readonly label: string;
+  }>;
+  readonly includeGlobs?: string;
+  readonly excludeGlobs?: string;
   readonly maxMatches?: number;
   readonly contextLines?: number;
   readonly loading: boolean;
@@ -42,6 +50,10 @@ export interface VaultGrepDialogProps {
   readonly onQueryChange: (query: string) => void;
   readonly onModeChange: (mode: VaultGrepMode) => void;
   readonly onCaseSensitiveChange: (caseSensitive: boolean) => void;
+  readonly onWholeWordChange?: (wholeWord: boolean) => void;
+  readonly onSourceIdChange?: (sourceId: string) => void;
+  readonly onIncludeGlobsChange?: (globs: string) => void;
+  readonly onExcludeGlobsChange?: (globs: string) => void;
   readonly onMaxMatchesChange?: (maxMatches: number) => void;
   readonly onContextLinesChange?: (contextLines: number) => void;
   readonly onLoadMore?: () =>
@@ -50,6 +62,10 @@ export interface VaultGrepDialogProps {
     readonly pattern?: string;
     readonly mode?: VaultGrepMode;
     readonly caseSensitive?: boolean;
+    readonly wholeWord?: boolean;
+    readonly sourceId?: string;
+    readonly includeGlobs?: string;
+    readonly excludeGlobs?: string;
     readonly maxMatches?: number;
     readonly contextLines?: number;
   }) => Promise<void> | Promise<VaultGrepResult | null> | void;
@@ -121,6 +137,11 @@ export function VaultGrepDialog({
   query,
   mode,
   caseSensitive,
+  wholeWord = false,
+  sourceId = "",
+  availableSources = [],
+  includeGlobs = "",
+  excludeGlobs = "",
   maxMatches = 200,
   contextLines = 0,
   loading,
@@ -131,6 +152,10 @@ export function VaultGrepDialog({
   onQueryChange,
   onModeChange,
   onCaseSensitiveChange,
+  onWholeWordChange,
+  onSourceIdChange,
+  onIncludeGlobsChange,
+  onExcludeGlobsChange,
   onMaxMatchesChange,
   onContextLinesChange,
   onLoadMore,
@@ -389,6 +414,10 @@ export function VaultGrepDialog({
       pattern: query,
       mode,
       caseSensitive,
+      wholeWord,
+      sourceId,
+      includeGlobs,
+      excludeGlobs,
       maxMatches,
       contextLines,
     });
@@ -721,6 +750,29 @@ export function VaultGrepDialog({
                 >
                   {t.vaultGrepCaseSensitive}
                 </button>
+                {onWholeWordChange !== undefined && (
+                  <button
+                    type="button"
+                    data-testid="kveria-vault-grep-whole-word"
+                    aria-pressed={wholeWord}
+                    onClick={() => {
+                      const nextWord = !wholeWord;
+                      onWholeWordChange(nextWord);
+                      if (query.length > 0) {
+                        void onSearch({
+                          pattern: query,
+                          mode,
+                          caseSensitive,
+                          wholeWord: nextWord,
+                        });
+                      }
+                    }}
+                    className="kveria-pill-chip text-[11px] font-medium"
+                    data-active={wholeWord ? "true" : "false"}
+                  >
+                    {t.vaultGrepWholeWord}
+                  </button>
+                )}
                 <button
                   type="button"
                   data-testid="kveria-vault-grep-group-toggle"
@@ -831,6 +883,98 @@ export function VaultGrepDialog({
                 </span>
               )}
             </div>
+
+            {(onSourceIdChange !== undefined ||
+              onIncludeGlobsChange !== undefined ||
+              onExcludeGlobsChange !== undefined) && (
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                {onSourceIdChange !== undefined && (
+                  <label className="inline-flex items-center gap-1">
+                    <span style={{ color: "var(--text-muted)" }}>
+                      {t.vaultGrepSourceScopeLabel}
+                    </span>
+                    <select
+                      data-testid="kveria-vault-grep-source-select"
+                      value={sourceId}
+                      onChange={(event) => {
+                        const nextSrc = event.target.value;
+                        onSourceIdChange(nextSrc);
+                        if (query.length > 0) {
+                          void onSearch({
+                            pattern: query,
+                            mode,
+                            caseSensitive,
+                            wholeWord,
+                            sourceId: nextSrc,
+                            includeGlobs,
+                            excludeGlobs,
+                            maxMatches,
+                            contextLines,
+                          });
+                        }
+                      }}
+                      className="rounded border px-1.5 py-0.5 text-[11px]"
+                      style={{
+                        backgroundColor: "var(--surface-canvas)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--text-primary)",
+                      }}
+                    >
+                      <option value="">{t.vaultGrepAllSources}</option>
+                      {availableSources.map((src) => (
+                        <option key={src.id} value={src.id}>
+                          {src.label} ({src.id})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {onIncludeGlobsChange !== undefined && (
+                  <label className="inline-flex min-w-32 flex-1 items-center gap-1">
+                    <span style={{ color: "var(--text-muted)" }}>
+                      {t.vaultGrepIncludeGlobsLabel}
+                    </span>
+                    <input
+                      type="text"
+                      data-testid="kveria-vault-grep-include-globs"
+                      value={includeGlobs}
+                      onChange={(event) =>
+                        onIncludeGlobsChange(event.target.value)
+                      }
+                      placeholder={t.vaultGrepIncludeGlobsPlaceholder}
+                      className="min-w-0 flex-1 rounded border px-2 py-0.5 font-mono text-[11px]"
+                      style={{
+                        backgroundColor: "var(--surface-canvas)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--text-primary)",
+                      }}
+                    />
+                  </label>
+                )}
+                {onExcludeGlobsChange !== undefined && (
+                  <label className="inline-flex min-w-32 flex-1 items-center gap-1">
+                    <span style={{ color: "var(--text-muted)" }}>
+                      {t.vaultGrepExcludeGlobsLabel}
+                    </span>
+                    <input
+                      type="text"
+                      data-testid="kveria-vault-grep-exclude-globs"
+                      value={excludeGlobs}
+                      onChange={(event) =>
+                        onExcludeGlobsChange(event.target.value)
+                      }
+                      placeholder={t.vaultGrepExcludeGlobsPlaceholder}
+                      className="min-w-0 flex-1 rounded border px-2 py-0.5 font-mono text-[11px]"
+                      style={{
+                        backgroundColor: "var(--surface-canvas)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--text-primary)",
+                      }}
+                    />
+                  </label>
+                )}
+              </div>
+            )}
           </form>
 
           {error !== null && (

@@ -107,7 +107,10 @@ export interface GrepVaultSourcesOptions {
   readonly pattern: string;
   readonly mode?: VaultGrepMode;
   readonly caseSensitive?: boolean;
+  readonly wholeWord?: boolean;
   readonly sourceId?: string;
+  readonly includeGlobs?: readonly string[];
+  readonly excludeGlobs?: readonly string[];
   readonly allowedSourceRefIds?: readonly string[];
   readonly maxMatches?: number;
   readonly offset?: number;
@@ -491,6 +494,13 @@ export function grepVaultSources(
 ): VaultGrepResult {
   const mode: VaultGrepMode = options.mode ?? "literal";
   const caseSensitive = options.caseSensitive ?? false;
+  const wholeWord = options.wholeWord ?? false;
+  const includeGlobs = (options.includeGlobs ?? [])
+    .map((g) => g.trim())
+    .filter((g) => g.length > 0);
+  const excludeGlobs = (options.excludeGlobs ?? [])
+    .map((g) => g.trim())
+    .filter((g) => g.length > 0);
 
   if (options.pattern.length === 0) {
     throw new Error("Search pattern must be non-empty.");
@@ -547,6 +557,12 @@ export function grepVaultSources(
   let skippedOversizeFiles = 0;
 
   for (const file of candidates) {
+    if (
+      (includeGlobs.length > 0 || excludeGlobs.length > 0) &&
+      !shouldIncludeSourceFile(file.relativePath, includeGlobs, excludeGlobs)
+    ) {
+      continue;
+    }
     const ext = extname(file.relativePath);
     if (KNOWN_BINARY_EXTENSIONS.has(ext.toLowerCase())) {
       skippedBinaryFiles += 1;
@@ -606,6 +622,7 @@ export function grepVaultSources(
           pattern: options.pattern,
           mode,
           caseSensitive,
+          wholeWord,
           maxMatches: effectiveMax,
           contextLines: effectiveContextLines,
         },

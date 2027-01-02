@@ -75,7 +75,7 @@ const VAULT_EXPORT_USAGE =
 const RECONCILE_USAGE =
   "Usage: kveria vault reconcile <vault> [--dry-run] [--confirm-missing] [--json]";
 const VAULT_GREP_USAGE =
-  'Usage: kveria vault grep <vault> "<pattern>" [--regex] [--case-sensitive] [--source-id <id>] [--max <n>] [--json]';
+  'Usage: kveria vault grep <vault> "<pattern>" [--regex] [--case-sensitive] [--whole-word|-w] [--source-id <id>] [--include <glob>] [--exclude <glob>] [--max <n>] [--json]';
 const QUERY_USAGE =
   'Usage: kveria query <vault> "<question>" [--as-of <YYYY-MM-DD>] [--horizon <int>] [--max-cards <int>] [--json]';
 const DOCTOR_VAULT_USAGE =
@@ -985,7 +985,10 @@ function executeVaultGrepCommand(
   const positionals: string[] = [];
   let mode: VaultGrepMode = "literal";
   let caseSensitive = false;
+  let wholeWord = false;
   let sourceId: string | undefined;
+  const includeGlobs: string[] = [];
+  const excludeGlobs: string[] = [];
   let maxMatches: number | undefined;
   let asJson = false;
 
@@ -996,6 +999,22 @@ function executeVaultGrepCommand(
         mode = "regex";
       } else if (arg === "--case-sensitive") {
         caseSensitive = true;
+      } else if (arg === "--whole-word" || arg === "-w") {
+        wholeWord = true;
+      } else if (arg === "--include" || arg.startsWith("--include=")) {
+        const parsed = readFlagValue(args, i, "--include");
+        i = parsed.nextIndex;
+        const trimmed = parsed.value.trim();
+        if (trimmed.length > 0) {
+          includeGlobs.push(trimmed);
+        }
+      } else if (arg === "--exclude" || arg.startsWith("--exclude=")) {
+        const parsed = readFlagValue(args, i, "--exclude");
+        i = parsed.nextIndex;
+        const trimmed = parsed.value.trim();
+        if (trimmed.length > 0) {
+          excludeGlobs.push(trimmed);
+        }
       } else if (arg === "--json") {
         asJson = true;
       } else if (arg === "--source-id" || arg.startsWith("--source-id=")) {
@@ -1078,7 +1097,10 @@ function executeVaultGrepCommand(
       pattern,
       mode,
       caseSensitive,
+      wholeWord,
       sourceId,
+      ...(includeGlobs.length > 0 ? { includeGlobs } : {}),
+      ...(excludeGlobs.length > 0 ? { excludeGlobs } : {}),
       maxMatches,
       env,
       vaultBaseDir,

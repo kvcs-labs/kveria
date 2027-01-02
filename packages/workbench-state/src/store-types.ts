@@ -332,6 +332,10 @@ export interface WorkbenchState {
   readonly vaultGrepQuery: string;
   readonly vaultGrepMode: VaultGrepMode;
   readonly vaultGrepCaseSensitive: boolean;
+  readonly vaultGrepWholeWord: boolean;
+  readonly vaultGrepSourceId: string;
+  readonly vaultGrepIncludeGlobs: string;
+  readonly vaultGrepExcludeGlobs: string;
   readonly vaultGrepMaxMatches: number;
   readonly vaultGrepContextLines: number;
   readonly vaultGrepLoading: boolean;
@@ -790,13 +794,20 @@ export interface WorkbenchState {
   setVaultGrepQuery: (query: string) => void;
   setVaultGrepMode: (mode: VaultGrepMode) => void;
   setVaultGrepCaseSensitive: (caseSensitive: boolean) => void;
+  setVaultGrepWholeWord: (wholeWord: boolean) => void;
+  setVaultGrepSourceId: (sourceId: string) => void;
+  setVaultGrepIncludeGlobs: (globs: string) => void;
+  setVaultGrepExcludeGlobs: (globs: string) => void;
   setVaultGrepMaxMatches: (maxMatches: number) => void;
   setVaultGrepContextLines: (contextLines: number) => void;
   runVaultGrep: (overrides?: {
     readonly pattern?: string;
     readonly mode?: VaultGrepMode;
     readonly caseSensitive?: boolean;
+    readonly wholeWord?: boolean;
     readonly sourceId?: string;
+    readonly includeGlobs?: string | readonly string[];
+    readonly excludeGlobs?: string | readonly string[];
     readonly maxMatches?: number;
     readonly offset?: number;
     readonly contextLines?: number;
@@ -1271,6 +1282,10 @@ export type WorkbenchActionKey =
   | "setVaultGrepQuery"
   | "setVaultGrepMode"
   | "setVaultGrepCaseSensitive"
+  | "setVaultGrepWholeWord"
+  | "setVaultGrepSourceId"
+  | "setVaultGrepIncludeGlobs"
+  | "setVaultGrepExcludeGlobs"
   | "setVaultGrepMaxMatches"
   | "setVaultGrepContextLines"
   | "runVaultGrep"

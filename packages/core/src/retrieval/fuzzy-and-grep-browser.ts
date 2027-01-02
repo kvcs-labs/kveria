@@ -48,7 +48,10 @@ export interface VaultGrepOptions {
   readonly pattern: string;
   readonly mode?: VaultGrepMode;
   readonly caseSensitive?: boolean;
+  readonly wholeWord?: boolean;
   readonly sourceId?: string;
+  readonly includeGlobs?: readonly string[];
+  readonly excludeGlobs?: readonly string[];
   readonly maxMatches?: number;
   readonly offset?: number;
   readonly contextLines?: number;
@@ -85,9 +88,46 @@ export interface FuzzyMatchResult<T> {
 interface CompiledGrepMatcher {
   readonly mode: VaultGrepMode;
   readonly caseSensitive: boolean;
+  readonly wholeWord: boolean;
   readonly pattern: string;
   readonly needleLower: string;
   readonly regex?: RegExp;
+}
+
+const UNICODE_WORD_CHAR_RE = /[\p{L}\p{N}_]/u;
+
+function isWordBoundaryBefore(line: string, index: number): boolean {
+  if (index <= 0) {
+    return true;
+  }
+  const low = line.charCodeAt(index - 1);
+  if (low >= 0xdc00 && low <= 0xdfff && index >= 2) {
+    const high = line.charCodeAt(index - 2);
+    if (high >= 0xd800 && high <= 0xdbff) {
+      const cp = line.codePointAt(index - 2);
+      return (
+        cp === undefined || !UNICODE_WORD_CHAR_RE.test(String.fromCodePoint(cp))
+      );
+    }
+  }
+  return !UNICODE_WORD_CHAR_RE.test(line[index - 1]!);
+}
+
+function isWordBoundaryAfter(line: string, endIndex: number): boolean {
+  if (endIndex >= line.length) {
+    return true;
+  }
+  const cp = line.codePointAt(endIndex);
+  return (
+    cp === undefined || !UNICODE_WORD_CHAR_RE.test(String.fromCodePoint(cp))
+  );
+}
+
+function isWholeWordHit(line: string, index: number, length: number): boolean {
+  return (
+    isWordBoundaryBefore(line, index) &&
+    isWordBoundaryAfter(line, index + length)
+  );
 }
 
 function compareStrings(a: string, b: string): number {
@@ -358,6 +398,7 @@ export function validateSafeRegexPattern(pattern: string): void {
 function compileGrepMatcher(options: VaultGrepOptions): CompiledGrepMatcher {
   const mode: VaultGrepMode = options.mode ?? "literal";
   const caseSensitive = options.caseSensitive ?? false;
+  const wholeWord = options.wholeWord ?? false;
   const pattern = options.pattern;
 
   if (pattern.length === 0) {
@@ -377,6 +418,7 @@ function compileGrepMatcher(options: VaultGrepOptions): CompiledGrepMatcher {
     return {
       mode,
       caseSensitive,
+      wholeWord,
       pattern,
       needleLower: "",
       regex,
@@ -386,6 +428,7 @@ function compileGrepMatcher(options: VaultGrepOptions): CompiledGrepMatcher {
   return {
     mode,
     caseSensitive,
+    wholeWord,
     pattern,
     needleLower: caseSensitive ? pattern : pattern.toLowerCase(),
   };
@@ -458,7 +501,12 @@ function findLineMatches(
         matcher.regex.lastIndex += 1;
         continue;
       }
-      hits.push({ index: match.index, length: match[0].length });
+      if (
+        !matcher.wholeWord ||
+        isWholeWordHit(boundedLine, match.index, match[0].length)
+      ) {
+        hits.push({ index: match.index, length: match[0].length });
+      }
     }
     return hits;
   }
@@ -471,7 +519,9 @@ function findLineMatches(
       if (idx === -1) {
         break;
       }
-      hits.push({ index: idx, length: needle.length });
+      if (!matcher.wholeWord || isWholeWordHit(line, idx, needle.length)) {
+        hits.push({ index: idx, length: needle.length });
+      }
       from = idx + Math.max(1, needle.length);
     }
     return hits;
@@ -485,7 +535,9 @@ function findLineMatches(
       if (idx === -1) {
         break;
       }
-      hits.push({ index: idx, length: needle.length });
+      if (!matcher.wholeWord || isWholeWordHit(line, idx, needle.length)) {
+        hits.push({ index: idx, length: needle.length });
+      }
       from = idx + Math.max(1, needle.length);
     }
     return hits;
@@ -496,7 +548,9 @@ function findLineMatches(
   let pos = 0;
   while (pos <= line.length - needleLen) {
     if (line.slice(pos, pos + needleLen).toLowerCase() === needle) {
-      hits.push({ index: pos, length: needleLen });
+      if (!matcher.wholeWord || isWholeWordHit(line, pos, needleLen)) {
+        hits.push({ index: pos, length: needleLen });
+      }
       pos += Math.max(1, needleLen);
     } else {
       pos += 1;
@@ -671,11 +725,29 @@ export function grepInMemoryDocuments(
   const contextLines = clampContextLines(options.contextLines);
   const collectBudget = offset + maxMatches;
 
+  const includeGlobs = (options.includeGlobs ?? [])
+    .map((g) => g.trim())
+    .filter((g) => g.length > 0);
+  const excludeGlobs = (options.excludeGlobs ?? [])
+    .map((g) => g.trim())
+    .filter((g) => g.length > 0);
+
   const filteredDocs = [...docs]
-    .filter(
-      (doc) =>
-        options.sourceId === undefined || doc.sourceRefId === options.sourceId,
-    )
+    .filter((doc) => {
+      if (
+        options.sourceId !== undefined &&
+        doc.sourceRefId !== options.sourceId
+      ) {
+        return false;
+      }
+      if (
+        (includeGlobs.length > 0 || excludeGlobs.length > 0) &&
+        !shouldIncludeSourceFile(doc.relativePath, includeGlobs, excludeGlobs)
+      ) {
+        return false;
+      }
+      return true;
+    })
     .sort((a, b) => {
       const bySource = compareStrings(a.sourceRefId, b.sourceRefId);
       if (bySource !== 0) {
