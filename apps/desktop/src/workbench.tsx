@@ -3941,6 +3941,16 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         query={state.vaultGrepQuery}
         mode={state.vaultGrepMode}
         caseSensitive={state.vaultGrepCaseSensitive}
+        wholeWord={state.vaultGrepWholeWord}
+        sourceId={state.vaultGrepSourceId}
+        availableSources={
+          state.activeVault?.sources.map((src) => ({
+            id: src.id,
+            label: src.label,
+          })) ?? []
+        }
+        includeGlobs={state.vaultGrepIncludeGlobs}
+        excludeGlobs={state.vaultGrepExcludeGlobs}
         maxMatches={state.vaultGrepMaxMatches}
         contextLines={state.vaultGrepContextLines}
         loading={state.vaultGrepLoading}
@@ -3951,6 +3961,10 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         onQueryChange={(query) => state.setVaultGrepQuery(query)}
         onModeChange={(mode) => state.setVaultGrepMode(mode)}
         onCaseSensitiveChange={(cs) => state.setVaultGrepCaseSensitive(cs)}
+        onWholeWordChange={(ww) => state.setVaultGrepWholeWord(ww)}
+        onSourceIdChange={(srcId) => state.setVaultGrepSourceId(srcId)}
+        onIncludeGlobsChange={(globs) => state.setVaultGrepIncludeGlobs(globs)}
+        onExcludeGlobsChange={(globs) => state.setVaultGrepExcludeGlobs(globs)}
         onMaxMatchesChange={(max) => state.setVaultGrepMaxMatches(max)}
         onContextLinesChange={(ctx) => state.setVaultGrepContextLines(ctx)}
         onLoadMore={() => state.loadMoreVaultGrepMatches()}

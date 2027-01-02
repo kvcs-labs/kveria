@@ -2034,7 +2034,10 @@ export interface KveriaRendererBridge {
     readonly pattern: string;
     readonly mode?: VaultGrepMode;
     readonly caseSensitive?: boolean;
+    readonly wholeWord?: boolean;
     readonly sourceId?: string;
+    readonly includeGlobs?: readonly string[];
+    readonly excludeGlobs?: readonly string[];
     readonly maxMatches?: number;
     readonly offset?: number;
     readonly contextLines?: number;

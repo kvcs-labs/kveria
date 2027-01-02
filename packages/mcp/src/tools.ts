@@ -1503,13 +1503,21 @@ export function executeVaultGrep(
   }
   const effectiveMax = Math.min(rawMax, MAX_MCP_GREP_MATCHES);
   const caseSensitive = input.caseSensitive ?? false;
+  const wholeWord = input.wholeWord ?? false;
 
   const result = grepVaultSources({
     manifest: options.manifest,
     pattern: input.pattern,
     mode,
     caseSensitive,
+    wholeWord,
     sourceId,
+    ...(input.includeGlobs !== undefined
+      ? { includeGlobs: input.includeGlobs }
+      : {}),
+    ...(input.excludeGlobs !== undefined
+      ? { excludeGlobs: input.excludeGlobs }
+      : {}),
     allowedSourceRefIds: options.acl.allowedSourceRefIds,
     maxMatches: effectiveMax,
     env: options.env,

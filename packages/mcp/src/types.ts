@@ -389,8 +389,14 @@ export interface McpVaultGrepInput {
   readonly mode?: VaultGrepMode;
   /** Whether matching is case-sensitive (default `false`). */
   readonly caseSensitive?: boolean;
+  /** Whether matches must start and end on Unicode word boundaries (default `false`). */
+  readonly wholeWord?: boolean;
   /** Optional `SourceRef.id` filter within ACL scope. */
   readonly sourceId?: string;
+  /** Optional ad-hoc include glob filters (source-relative POSIX paths). */
+  readonly includeGlobs?: readonly string[];
+  /** Optional ad-hoc exclude glob filters (source-relative POSIX paths). */
+  readonly excludeGlobs?: readonly string[];
   /** Maximum matches returned (default `100`, capped at `500`). */
   readonly maxMatches?: number;
 }

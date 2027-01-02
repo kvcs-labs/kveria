@@ -29,6 +29,10 @@ type UiSlice = Pick<
   | "setVaultGrepQuery"
   | "setVaultGrepMode"
   | "setVaultGrepCaseSensitive"
+  | "setVaultGrepWholeWord"
+  | "setVaultGrepSourceId"
+  | "setVaultGrepIncludeGlobs"
+  | "setVaultGrepExcludeGlobs"
   | "setVaultGrepMaxMatches"
   | "setVaultGrepContextLines"
   | "runVaultGrep"
@@ -143,6 +147,22 @@ export function createUiSlice(ctx: WorkbenchSliceContext): UiSlice {
       set({ vaultGrepCaseSensitive: caseSensitive });
     },
 
+    setVaultGrepWholeWord: (wholeWord) => {
+      set({ vaultGrepWholeWord: wholeWord });
+    },
+
+    setVaultGrepSourceId: (sourceId) => {
+      set({ vaultGrepSourceId: sourceId });
+    },
+
+    setVaultGrepIncludeGlobs: (globs) => {
+      set({ vaultGrepIncludeGlobs: globs });
+    },
+
+    setVaultGrepExcludeGlobs: (globs) => {
+      set({ vaultGrepExcludeGlobs: globs });
+    },
+
     setVaultGrepMaxMatches: (maxMatches) => {
       const clamped = Number.isFinite(maxMatches)
         ? Math.max(
@@ -170,6 +190,27 @@ export function createUiSlice(ctx: WorkbenchSliceContext): UiSlice {
       const mode = overrides?.mode ?? state.vaultGrepMode;
       const caseSensitive =
         overrides?.caseSensitive ?? state.vaultGrepCaseSensitive;
+      const wholeWord = overrides?.wholeWord ?? state.vaultGrepWholeWord;
+      const rawSourceId = overrides?.sourceId ?? state.vaultGrepSourceId;
+      const effectiveSourceId =
+        rawSourceId.trim().length > 0 ? rawSourceId.trim() : undefined;
+      const parseGlobInput = (
+        value: string | readonly string[],
+      ): readonly string[] => {
+        if (Array.isArray(value)) {
+          return value.map((v) => String(v).trim()).filter((v) => v.length > 0);
+        }
+        return String(value)
+          .split(",")
+          .map((v) => v.trim())
+          .filter((v) => v.length > 0);
+      };
+      const includeGlobsRaw =
+        overrides?.includeGlobs ?? state.vaultGrepIncludeGlobs;
+      const excludeGlobsRaw =
+        overrides?.excludeGlobs ?? state.vaultGrepExcludeGlobs;
+      const includeGlobs = parseGlobInput(includeGlobsRaw);
+      const excludeGlobs = parseGlobInput(excludeGlobsRaw);
       const append = overrides?.append === true;
       const rawMax = overrides?.maxMatches ?? state.vaultGrepMaxMatches;
       const maxMatches = Number.isFinite(rawMax)
@@ -257,9 +298,12 @@ export function createUiSlice(ctx: WorkbenchSliceContext): UiSlice {
             pattern,
             mode,
             caseSensitive,
-            ...(overrides?.sourceId !== undefined
-              ? { sourceId: overrides.sourceId }
+            ...(wholeWord ? { wholeWord: true } : {}),
+            ...(effectiveSourceId !== undefined
+              ? { sourceId: effectiveSourceId }
               : {}),
+            ...(includeGlobs.length > 0 ? { includeGlobs } : {}),
+            ...(excludeGlobs.length > 0 ? { excludeGlobs } : {}),
             maxMatches,
             ...(offset > 0 ? { offset } : {}),
             ...(contextLines > 0 ? { contextLines } : {}),
@@ -301,9 +345,12 @@ export function createUiSlice(ctx: WorkbenchSliceContext): UiSlice {
           pattern,
           mode,
           caseSensitive,
-          ...(overrides?.sourceId !== undefined
-            ? { sourceId: overrides.sourceId }
+          ...(wholeWord ? { wholeWord: true } : {}),
+          ...(effectiveSourceId !== undefined
+            ? { sourceId: effectiveSourceId }
             : {}),
+          ...(includeGlobs.length > 0 ? { includeGlobs } : {}),
+          ...(excludeGlobs.length > 0 ? { excludeGlobs } : {}),
           maxMatches,
           offset,
           contextLines,

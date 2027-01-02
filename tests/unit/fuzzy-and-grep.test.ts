@@ -491,4 +491,103 @@ describe("fzf Fuzzy Ranking, Browser In-Memory Grep & Confined Disk Vault Grep",
     expect(html).toContain('data-testid="kveria-vault-grep-load-more"');
     expect(html).toContain("Load more (4 remaining)");
   });
+
+  test("grep supports wholeWord (ASCII/Unicode) and ad-hoc includeGlobs/excludeGlobs filters", () => {
+    const docs = [
+      {
+        sourceRefId: "src-a",
+        docPath: "/vault/docs/guide.md",
+        relativePath: "docs/guide.md",
+        text: "cat scatter cat_1 (cat) CAT! cat中文",
+      },
+      {
+        sourceRefId: "src-a",
+        docPath: "/vault/archive/old.md",
+        relativePath: "archive/old.md",
+        text: "cat in archive",
+      },
+      {
+        sourceRefId: "src-a",
+        docPath: "/vault/docs/raw.txt",
+        relativePath: "docs/raw.txt",
+        text: "cat in txt",
+      },
+    ];
+
+    const literalWord = grepInMemoryDocuments(docs, {
+      pattern: "cat",
+      mode: "literal",
+      wholeWord: true,
+      includeGlobs: ["**/*.md"],
+      excludeGlobs: ["archive/**"],
+    });
+    expect(
+      literalWord.matches.map((m) => `${m.relativePath}:${m.column}`),
+    ).toEqual(["docs/guide.md:1", "docs/guide.md:20", "docs/guide.md:25"]);
+
+    const regexWord = grepInMemoryDocuments(docs, {
+      pattern: "cat",
+      mode: "regex",
+      caseSensitive: true,
+      wholeWord: true,
+      includeGlobs: ["docs/**/*.md"],
+    });
+    expect(regexWord.matches.map((m) => m.column)).toEqual([1, 20]);
+
+    const validated = validateVaultGrepRequest({
+      pattern: "cat",
+      wholeWord: true,
+      includeGlobs: [" **/*.md "],
+      excludeGlobs: ["**/archive/**"],
+    });
+    expect(validated.wholeWord).toBe(true);
+    expect(validated.includeGlobs).toEqual(["**/*.md"]);
+    expect(validated.excludeGlobs).toEqual(["**/archive/**"]);
+
+    expect(() =>
+      validateVaultGrepRequest({
+        pattern: "cat",
+        includeGlobs: ["bad\u0000glob"],
+      }),
+    ).toThrow();
+    expect(() =>
+      validateVaultGrepRequest({
+        pattern: "cat",
+        excludeGlobs: Array.from({ length: 33 }, () => "*.md"),
+      }),
+    ).toThrow();
+
+    const html = renderToStaticMarkup(
+      createElement(VaultGrepDialog, {
+        open: true,
+        locale: "en",
+        query: "cat",
+        mode: "literal",
+        caseSensitive: false,
+        wholeWord: true,
+        sourceId: "src-a",
+        availableSources: [{ id: "src-a", label: "Primary" }],
+        includeGlobs: "**/*.md",
+        excludeGlobs: "archive/**",
+        loading: false,
+        error: null,
+        result: null,
+        onClose: () => {},
+        onQueryChange: () => {},
+        onModeChange: () => {},
+        onCaseSensitiveChange: () => {},
+        onWholeWordChange: () => {},
+        onSourceIdChange: () => {},
+        onIncludeGlobsChange: () => {},
+        onExcludeGlobsChange: () => {},
+        onSearch: () => {},
+        onSelectMatch: () => {},
+      }),
+    );
+    expect(html).toContain('data-testid="kveria-vault-grep-whole-word"');
+    expect(html).toContain('data-testid="kveria-vault-grep-source-select"');
+    expect(html).toContain('data-testid="kveria-vault-grep-include-globs"');
+    expect(html).toContain('data-testid="kveria-vault-grep-exclude-globs"');
+    expect(html).toContain("Primary (src-a)");
+  });
 });

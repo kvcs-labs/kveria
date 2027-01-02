@@ -7281,7 +7281,10 @@ export interface VaultGrepRequest {
   readonly pattern: string;
   readonly mode?: VaultGrepMode;
   readonly caseSensitive?: boolean;
+  readonly wholeWord?: boolean;
   readonly sourceId?: string;
+  readonly includeGlobs?: readonly string[];
+  readonly excludeGlobs?: readonly string[];
   readonly maxMatches?: number;
   readonly offset?: number;
   readonly contextLines?: number;
@@ -7354,10 +7357,44 @@ export function validateVaultGrepRequest(payload: unknown): VaultGrepRequest {
   }
 
   const caseSensitive = optionalBoolean(record, "caseSensitive", channel);
+  const wholeWord = optionalBoolean(record, "wholeWord", channel);
   const sourceId =
     record.sourceId !== undefined
       ? requireSourceRefId(record, "sourceId", channel)
       : undefined;
+  const parseGlobList = (
+    key: "includeGlobs" | "excludeGlobs",
+  ): string[] | undefined => {
+    const raw = record[key];
+    if (raw === undefined) {
+      return undefined;
+    }
+    if (!Array.isArray(raw) || raw.length > 32) {
+      throw new IpcProtocolError(
+        "INVALID_PAYLOAD",
+        `${key} must be an array of at most 32 glob strings.`,
+        channel,
+      );
+    }
+    const out: string[] = [];
+    for (const entry of raw) {
+      if (typeof entry !== "string" || entry.length > 256) {
+        throw new IpcProtocolError(
+          "INVALID_PAYLOAD",
+          `${key} entries must be strings of at most 256 characters.`,
+          channel,
+        );
+      }
+      assertNoControlOrNul(entry, key, channel);
+      const trimmed = entry.trim();
+      if (trimmed.length > 0) {
+        out.push(trimmed);
+      }
+    }
+    return out;
+  };
+  const includeGlobs = parseGlobList("includeGlobs");
+  const excludeGlobs = parseGlobList("excludeGlobs");
   const maxMatches = optionalBoundedInt(
     record,
     "maxMatches",
@@ -7392,7 +7429,10 @@ export function validateVaultGrepRequest(payload: unknown): VaultGrepRequest {
     pattern: rawPattern,
     ...(mode !== undefined ? { mode } : {}),
     ...(caseSensitive !== undefined ? { caseSensitive } : {}),
+    ...(wholeWord !== undefined ? { wholeWord } : {}),
     ...(sourceId !== undefined ? { sourceId } : {}),
+    ...(includeGlobs !== undefined ? { includeGlobs } : {}),
+    ...(excludeGlobs !== undefined ? { excludeGlobs } : {}),
     ...(maxMatches !== undefined ? { maxMatches } : {}),
     ...(offset !== undefined ? { offset } : {}),
     ...(contextLines !== undefined ? { contextLines } : {}),

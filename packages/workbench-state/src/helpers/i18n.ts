@@ -767,6 +767,13 @@ export interface WorkbenchTranslationCatalog {
   readonly vaultGrepLoadMore: string;
   readonly vaultGrepLoadingMore: string;
   readonly vaultGrepFileMatchCount: string;
+  readonly vaultGrepWholeWord: string;
+  readonly vaultGrepSourceScopeLabel: string;
+  readonly vaultGrepAllSources: string;
+  readonly vaultGrepIncludeGlobsLabel: string;
+  readonly vaultGrepIncludeGlobsPlaceholder: string;
+  readonly vaultGrepExcludeGlobsLabel: string;
+  readonly vaultGrepExcludeGlobsPlaceholder: string;
   readonly searchTierQuickOpen: string;
   readonly searchTierExactText: string;
   readonly searchTierAskVault: string;
@@ -2029,6 +2036,13 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     vaultGrepLoadMore: "Load more ({remaining} remaining)",
     vaultGrepLoadingMore: "Loading more...",
     vaultGrepFileMatchCount: "{count}",
+    vaultGrepWholeWord: "Word \\b",
+    vaultGrepSourceScopeLabel: "Source",
+    vaultGrepAllSources: "All sources",
+    vaultGrepIncludeGlobsLabel: "Include",
+    vaultGrepIncludeGlobsPlaceholder: "e.g. **/*.md, docs/**",
+    vaultGrepExcludeGlobsLabel: "Exclude",
+    vaultGrepExcludeGlobsPlaceholder: "e.g. **/archive/**",
     searchTierQuickOpen: "Quick Open",
     searchTierExactText: "Exact Text",
     searchTierAskVault: "Ask Vault",
@@ -3314,6 +3328,13 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     vaultGrepLoadMore: "加载更多（剩余 {remaining} 处）",
     vaultGrepLoadingMore: "正在加载更多...",
     vaultGrepFileMatchCount: "{count}",
+    vaultGrepWholeWord: "全词 \\b",
+    vaultGrepSourceScopeLabel: "来源",
+    vaultGrepAllSources: "全部来源",
+    vaultGrepIncludeGlobsLabel: "包含",
+    vaultGrepIncludeGlobsPlaceholder: "如 **/*.md, docs/**",
+    vaultGrepExcludeGlobsLabel: "排除",
+    vaultGrepExcludeGlobsPlaceholder: "如 **/archive/**",
     searchTierQuickOpen: "快速打开",
     searchTierExactText: "精确文本",
     searchTierAskVault: "提问检索",
