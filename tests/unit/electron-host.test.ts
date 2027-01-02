@@ -2321,7 +2321,7 @@ describe("Preload Bridge & Main IPC Host Integration", () => {
       validateVaultGrepRequest({ pattern: "(a+)+", mode: "regex" }),
     ).toThrow(IpcProtocolError);
     expect(() =>
-      validateVaultGrepRequest({ pattern: "abc", maxMatches: 501 }),
+      validateVaultGrepRequest({ pattern: "abc", maxMatches: 2001 }),
     ).toThrow(IpcProtocolError);
 
     const validated = validateVaultGrepRequest({
