@@ -35,6 +35,10 @@ type UiSlice = Pick<
   | "setVaultGrepExcludeGlobs"
   | "setVaultGrepMaxMatches"
   | "setVaultGrepContextLines"
+  | "recordVaultGrepHistory"
+  | "clearVaultGrepHistory"
+  | "pinVaultGrepResults"
+  | "clearPinnedVaultGrepResults"
   | "runVaultGrep"
   | "loadMoreVaultGrepMatches"
   | "jumpToVaultGrepMatch"
@@ -183,6 +187,45 @@ export function createUiSlice(ctx: WorkbenchSliceContext): UiSlice {
       set({ vaultGrepContextLines: clamped });
     },
 
+    recordVaultGrepHistory: (query) => {
+      const trimmed = query.trim();
+      if (trimmed.length === 0) {
+        return;
+      }
+      set((prev) => {
+        const next = [
+          trimmed,
+          ...prev.vaultGrepHistory.filter((item) => item !== trimmed),
+        ].slice(0, 12);
+        return { vaultGrepHistory: next };
+      });
+    },
+
+    clearVaultGrepHistory: () => {
+      set({ vaultGrepHistory: [] });
+    },
+
+    pinVaultGrepResults: () => {
+      const state = get();
+      if (
+        state.vaultGrepResult === null ||
+        state.vaultGrepResult.matches.length === 0
+      ) {
+        return;
+      }
+      set({
+        vaultGrepPinnedQuery: state.vaultGrepQuery,
+        vaultGrepPinnedResult: state.vaultGrepResult,
+      });
+    },
+
+    clearPinnedVaultGrepResults: () => {
+      set({
+        vaultGrepPinnedQuery: null,
+        vaultGrepPinnedResult: null,
+      });
+    },
+
     runVaultGrep: async (overrides) => {
       const reqSeq = ++runtime.latestVaultGrepReqSeq;
       const state = get();
@@ -212,6 +255,7 @@ export function createUiSlice(ctx: WorkbenchSliceContext): UiSlice {
       const includeGlobs = parseGlobInput(includeGlobsRaw);
       const excludeGlobs = parseGlobInput(excludeGlobsRaw);
       const append = overrides?.append === true;
+      const shouldRecordHistory = overrides?.recordHistory === true;
       const rawMax = overrides?.maxMatches ?? state.vaultGrepMaxMatches;
       const maxMatches = Number.isFinite(rawMax)
         ? Math.max(1, Math.min(MAX_VAULT_GREP_MAX_MATCHES, Math.floor(rawMax)))
@@ -273,6 +317,9 @@ export function createUiSlice(ctx: WorkbenchSliceContext): UiSlice {
         vaultGrepLoadingMore: append,
         vaultGrepError: null,
       });
+      if (shouldRecordHistory) {
+        get().recordVaultGrepHistory(pattern);
+      }
 
       const mergeResult = (page: VaultGrepResult): VaultGrepResult => {
         if (!append || state.vaultGrepResult === null) {

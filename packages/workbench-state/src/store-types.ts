@@ -338,6 +338,9 @@ export interface WorkbenchState {
   readonly vaultGrepExcludeGlobs: string;
   readonly vaultGrepMaxMatches: number;
   readonly vaultGrepContextLines: number;
+  readonly vaultGrepHistory: readonly string[];
+  readonly vaultGrepPinnedQuery: string | null;
+  readonly vaultGrepPinnedResult: VaultGrepResult | null;
   readonly vaultGrepLoading: boolean;
   readonly vaultGrepLoadingMore: boolean;
   readonly vaultGrepError: string | null;
@@ -800,6 +803,10 @@ export interface WorkbenchState {
   setVaultGrepExcludeGlobs: (globs: string) => void;
   setVaultGrepMaxMatches: (maxMatches: number) => void;
   setVaultGrepContextLines: (contextLines: number) => void;
+  recordVaultGrepHistory: (query: string) => void;
+  clearVaultGrepHistory: () => void;
+  pinVaultGrepResults: () => void;
+  clearPinnedVaultGrepResults: () => void;
   runVaultGrep: (overrides?: {
     readonly pattern?: string;
     readonly mode?: VaultGrepMode;
@@ -812,6 +819,7 @@ export interface WorkbenchState {
     readonly offset?: number;
     readonly contextLines?: number;
     readonly append?: boolean;
+    readonly recordHistory?: boolean;
   }) => Promise<VaultGrepResult | null>;
   loadMoreVaultGrepMatches: () => Promise<VaultGrepResult | null>;
   jumpToVaultGrepMatch: (match: VaultGrepMatch, openInNewTab?: boolean) => void;
@@ -1288,6 +1296,10 @@ export type WorkbenchActionKey =
   | "setVaultGrepExcludeGlobs"
   | "setVaultGrepMaxMatches"
   | "setVaultGrepContextLines"
+  | "recordVaultGrepHistory"
+  | "clearVaultGrepHistory"
+  | "pinVaultGrepResults"
+  | "clearPinnedVaultGrepResults"
   | "runVaultGrep"
   | "loadMoreVaultGrepMatches"
   | "jumpToVaultGrepMatch"

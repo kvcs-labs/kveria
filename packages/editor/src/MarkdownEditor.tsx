@@ -65,6 +65,7 @@ export interface MarkdownEditorProps {
   readonly noteTitle?: string;
   readonly jumpToRequest?: {
     readonly offset: number;
+    readonly length?: number;
     readonly seq: number;
   } | null;
   readonly activeCitation?: K5CitationSpan | null;
@@ -972,8 +973,16 @@ export function MarkdownEditor({
       0,
       Math.min(view.state.doc.length, jumpToRequest.offset),
     );
+    const spanLen =
+      jumpToRequest.length !== undefined && jumpToRequest.length > 0
+        ? jumpToRequest.length
+        : 0;
+    const head = Math.max(
+      clamped,
+      Math.min(view.state.doc.length, clamped + spanLen),
+    );
     view.dispatch({
-      selection: { anchor: clamped, head: clamped },
+      selection: { anchor: clamped, head },
       effects: EditorView.scrollIntoView(clamped, { y: "start" }),
     });
     view.focus();

@@ -27,6 +27,7 @@ import {
   MAX_GREP_FILE_BYTES,
 } from "@kveria/retrieval";
 import { VaultGrepDialog } from "@kveria/workbench-ui";
+import { createWorkbenchStore } from "@kveria/workbench-state";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -589,5 +590,68 @@ describe("fzf Fuzzy Ranking, Browser In-Memory Grep & Confined Disk Vault Grep",
     expect(html).toContain('data-testid="kveria-vault-grep-include-globs"');
     expect(html).toContain('data-testid="kveria-vault-grep-exclude-globs"');
     expect(html).toContain("Primary (src-a)");
+  });
+
+  test("workbench store manages bounded search history, pinning, and VaultGrepDialog renders history/pin UI", async () => {
+    const store = createWorkbenchStore({
+      locale: "en",
+    });
+    store.setState({
+      activeNotePath: "/vault/a.md",
+      activeDocumentText: "alpha beta needle\nneedle two",
+    });
+
+    for (let i = 0; i < 15; i += 1) {
+      store.getState().recordVaultGrepHistory(`q-${i}`);
+    }
+    store.getState().recordVaultGrepHistory("q-3"); // moves to front, deduplicated
+    const history = store.getState().vaultGrepHistory;
+    expect(history).toHaveLength(12);
+    expect(history[0]).toBe("q-3");
+    expect(history.filter((h) => h === "q-3")).toHaveLength(1);
+
+    await store.getState().runVaultGrep({
+      pattern: "needle",
+      recordHistory: true,
+    });
+    expect(store.getState().vaultGrepHistory[0]).toBe("needle");
+    expect(store.getState().vaultGrepResult?.matches.length).toBeGreaterThan(0);
+
+    store.getState().pinVaultGrepResults();
+    expect(store.getState().vaultGrepPinnedQuery).toBe("needle");
+    expect(store.getState().vaultGrepPinnedResult?.matches.length).toBe(
+      store.getState().vaultGrepResult?.matches.length,
+    );
+
+    const html = renderToStaticMarkup(
+      createElement(VaultGrepDialog, {
+        open: true,
+        locale: "en",
+        query: "needle",
+        mode: "literal",
+        caseSensitive: false,
+        history: store.getState().vaultGrepHistory,
+        pinnedQuery: store.getState().vaultGrepPinnedQuery,
+        loading: false,
+        error: null,
+        result: store.getState().vaultGrepResult,
+        onClose: () => {},
+        onQueryChange: () => {},
+        onModeChange: () => {},
+        onCaseSensitiveChange: () => {},
+        onClearHistory: () => {},
+        onPinResults: () => {},
+        onSearch: () => {},
+        onSelectMatch: () => {},
+      }),
+    );
+    expect(html).toContain('data-testid="kveria-vault-grep-pin"');
+    expect(html).toContain('data-testid="kveria-vault-grep-history"');
+    expect(html).toContain('data-testid="kveria-vault-grep-history-clear"');
+
+    store.getState().clearPinnedVaultGrepResults();
+    expect(store.getState().vaultGrepPinnedResult).toBeNull();
+    store.getState().clearVaultGrepHistory();
+    expect(store.getState().vaultGrepHistory).toEqual([]);
   });
 });

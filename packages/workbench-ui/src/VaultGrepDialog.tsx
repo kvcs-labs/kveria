@@ -42,6 +42,8 @@ export interface VaultGrepDialogProps {
   readonly excludeGlobs?: string;
   readonly maxMatches?: number;
   readonly contextLines?: number;
+  readonly history?: readonly string[];
+  readonly pinnedQuery?: string | null;
   readonly loading: boolean;
   readonly loadingMore?: boolean;
   readonly error: string | null;
@@ -56,6 +58,8 @@ export interface VaultGrepDialogProps {
   readonly onExcludeGlobsChange?: (globs: string) => void;
   readonly onMaxMatchesChange?: (maxMatches: number) => void;
   readonly onContextLinesChange?: (contextLines: number) => void;
+  readonly onClearHistory?: () => void;
+  readonly onPinResults?: () => void;
   readonly onLoadMore?: () =>
     Promise<void> | Promise<VaultGrepResult | null> | void;
   readonly onSearch: (overrides?: {
@@ -68,6 +72,7 @@ export interface VaultGrepDialogProps {
     readonly excludeGlobs?: string;
     readonly maxMatches?: number;
     readonly contextLines?: number;
+    readonly recordHistory?: boolean;
   }) => Promise<void> | Promise<VaultGrepResult | null> | void;
   readonly onSelectMatch: (
     match: VaultGrepMatch,
@@ -144,6 +149,8 @@ export function VaultGrepDialog({
   excludeGlobs = "",
   maxMatches = 200,
   contextLines = 0,
+  history = [],
+  pinnedQuery = null,
   loading,
   loadingMore = false,
   error,
@@ -158,6 +165,8 @@ export function VaultGrepDialog({
   onExcludeGlobsChange,
   onMaxMatchesChange,
   onContextLinesChange,
+  onClearHistory,
+  onPinResults,
   onLoadMore,
   onSearch,
   onSelectMatch,
@@ -197,6 +206,7 @@ export function VaultGrepDialog({
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const qcceInputRef = useRef<HTMLInputElement | null>(null);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const titleId = useId();
   const inputId = useId();
   const [activeIndex, setActiveIndex] = useState(0);
@@ -205,6 +215,15 @@ export function VaultGrepDialog({
     () => new Set(),
   );
   const [qcceFilterOpen, setQcceFilterOpen] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (debounceTimerRef.current !== null) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const el = dialogRef.current;
@@ -408,6 +427,10 @@ export function VaultGrepDialog({
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
+    if (debounceTimerRef.current !== null) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
     setActiveIndex(0);
     setCollapsedFiles(new Set());
     void onSearch({
@@ -420,6 +443,7 @@ export function VaultGrepDialog({
       excludeGlobs,
       maxMatches,
       contextLines,
+      recordHistory: true,
     });
   };
 
@@ -669,7 +693,28 @@ export function VaultGrepDialog({
                   const nextQuery = event.target.value;
                   onQueryChange(nextQuery);
                   setActiveIndex(0);
-                  void onSearch({ pattern: nextQuery, mode, caseSensitive });
+                  if (debounceTimerRef.current !== null) {
+                    clearTimeout(debounceTimerRef.current);
+                    debounceTimerRef.current = null;
+                  }
+                  if (nextQuery.length === 0) {
+                    void onSearch({ pattern: "", mode, caseSensitive });
+                    return;
+                  }
+                  debounceTimerRef.current = setTimeout(() => {
+                    debounceTimerRef.current = null;
+                    void onSearch({
+                      pattern: nextQuery,
+                      mode,
+                      caseSensitive,
+                      wholeWord,
+                      sourceId,
+                      includeGlobs,
+                      excludeGlobs,
+                      maxMatches,
+                      contextLines,
+                    });
+                  }, 180);
                 }}
                 onKeyDown={handleInputKeyDown}
                 placeholder={t.vaultGrepSearchPlaceholder}
@@ -688,6 +733,20 @@ export function VaultGrepDialog({
               >
                 {loading ? t.vaultGrepSearching : t.vaultGrepSearchButton}
               </button>
+              {onPinResults !== undefined &&
+                result !== null &&
+                matches.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="kveria-vault-grep-pin"
+                    onClick={onPinResults}
+                    className="kveria-btn kveria-btn-tonal min-h-8 px-2.5 py-1 text-xs font-medium"
+                  >
+                    {pinnedQuery === query
+                      ? `${t.vaultGrepPinResults} ✓`
+                      : t.vaultGrepPinResults}
+                  </button>
+                )}
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -972,6 +1031,53 @@ export function VaultGrepDialog({
                       }}
                     />
                   </label>
+                )}
+              </div>
+            )}
+            {history.length > 0 && (
+              <div
+                data-testid="kveria-vault-grep-history"
+                className="flex flex-wrap items-center gap-1.5 text-[11px]"
+              >
+                <span style={{ color: "var(--text-muted)" }}>
+                  {t.vaultGrepRecentSearches}
+                </span>
+                {history.slice(0, 6).map((item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    data-testid={`kveria-vault-grep-history-${item}`}
+                    onClick={() => {
+                      onQueryChange(item);
+                      setActiveIndex(0);
+                      void onSearch({
+                        pattern: item,
+                        mode,
+                        caseSensitive,
+                        wholeWord,
+                        sourceId,
+                        includeGlobs,
+                        excludeGlobs,
+                        maxMatches,
+                        contextLines,
+                        recordHistory: true,
+                      });
+                    }}
+                    className="kveria-pill-chip max-w-36 truncate text-[10px] font-medium"
+                  >
+                    {item}
+                  </button>
+                ))}
+                {onClearHistory !== undefined && (
+                  <button
+                    type="button"
+                    data-testid="kveria-vault-grep-history-clear"
+                    onClick={onClearHistory}
+                    className="px-1 text-[10px] underline opacity-75 hover:opacity-100"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    {t.vaultGrepClearHistory}
+                  </button>
                 )}
               </div>
             )}
