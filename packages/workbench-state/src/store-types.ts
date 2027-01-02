@@ -332,7 +332,10 @@ export interface WorkbenchState {
   readonly vaultGrepQuery: string;
   readonly vaultGrepMode: VaultGrepMode;
   readonly vaultGrepCaseSensitive: boolean;
+  readonly vaultGrepMaxMatches: number;
+  readonly vaultGrepContextLines: number;
   readonly vaultGrepLoading: boolean;
+  readonly vaultGrepLoadingMore: boolean;
   readonly vaultGrepError: string | null;
   readonly vaultGrepResult: VaultGrepResult | null;
   readonly vaultSearchTier: VaultSearchTier;
@@ -787,13 +790,19 @@ export interface WorkbenchState {
   setVaultGrepQuery: (query: string) => void;
   setVaultGrepMode: (mode: VaultGrepMode) => void;
   setVaultGrepCaseSensitive: (caseSensitive: boolean) => void;
+  setVaultGrepMaxMatches: (maxMatches: number) => void;
+  setVaultGrepContextLines: (contextLines: number) => void;
   runVaultGrep: (overrides?: {
     readonly pattern?: string;
     readonly mode?: VaultGrepMode;
     readonly caseSensitive?: boolean;
     readonly sourceId?: string;
     readonly maxMatches?: number;
+    readonly offset?: number;
+    readonly contextLines?: number;
+    readonly append?: boolean;
   }) => Promise<VaultGrepResult | null>;
+  loadMoreVaultGrepMatches: () => Promise<VaultGrepResult | null>;
   jumpToVaultGrepMatch: (match: VaultGrepMatch, openInNewTab?: boolean) => void;
   setVaultSearchTier: (tier: VaultSearchTier) => void;
   openQcceSearchDialog: (initialQuery?: string) => void;
@@ -1262,7 +1271,10 @@ export type WorkbenchActionKey =
   | "setVaultGrepQuery"
   | "setVaultGrepMode"
   | "setVaultGrepCaseSensitive"
+  | "setVaultGrepMaxMatches"
+  | "setVaultGrepContextLines"
   | "runVaultGrep"
+  | "loadMoreVaultGrepMatches"
   | "jumpToVaultGrepMatch"
   | "setVaultSearchTier"
   | "openQcceSearchDialog"

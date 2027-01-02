@@ -12,6 +12,7 @@ import {
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   DEFAULT_VAULT_GREP_MAX_MATCHES,
+  MAX_VAULT_GREP_CONTEXT_LINES,
   MAX_VAULT_GREP_MAX_MATCHES,
   compareVaultGrepMatches,
   fuzzyMatchItems,
@@ -109,6 +110,8 @@ export interface GrepVaultSourcesOptions {
   readonly sourceId?: string;
   readonly allowedSourceRefIds?: readonly string[];
   readonly maxMatches?: number;
+  readonly offset?: number;
+  readonly contextLines?: number;
   readonly env?: EnvMap;
   readonly vaultBaseDir?: string;
   readonly mountsFilePath?: string;
@@ -507,6 +510,26 @@ export function grepVaultSources(
   }
   const effectiveMax = Math.min(maxMatches, MAX_VAULT_GREP_MAX_MATCHES);
 
+  const effectiveOffset = options.offset === undefined ? 0 : options.offset;
+  if (!Number.isInteger(effectiveOffset) || effectiveOffset < 0) {
+    throw new Error(
+      `offset must be a non-negative integer; received ${String(effectiveOffset)}.`,
+    );
+  }
+
+  const rawContext =
+    options.contextLines === undefined ? 0 : options.contextLines;
+  if (!Number.isInteger(rawContext) || rawContext < 0) {
+    throw new Error(
+      `contextLines must be a non-negative integer; received ${String(rawContext)}.`,
+    );
+  }
+  const effectiveContextLines = Math.min(
+    rawContext,
+    MAX_VAULT_GREP_CONTEXT_LINES,
+  );
+  const collectBudget = effectiveOffset + effectiveMax;
+
   const { files: candidates, skippedUnavailableSources } =
     collectVaultSourceFilesWithDiagnostics(options.manifest, {
       sourceId: options.sourceId,
@@ -571,7 +594,7 @@ export function grepVaultSources(
 
       searchedFiles += 1;
       const decodedText = rawBuf.toString("utf8");
-      const remaining = Math.max(0, effectiveMax - matches.length);
+      const remaining = Math.max(0, collectBudget - matches.length);
       const docRes = grepSingleDocumentText(
         {
           sourceRefId: file.sourceRefId,
@@ -584,6 +607,7 @@ export function grepVaultSources(
           mode,
           caseSensitive,
           maxMatches: effectiveMax,
+          contextLines: effectiveContextLines,
         },
         remaining,
       );
@@ -597,12 +621,15 @@ export function grepVaultSources(
   }
 
   matches.sort(compareVaultGrepMatches);
-  const capped = matches.slice(0, effectiveMax);
+  const capped = matches.slice(effectiveOffset, effectiveOffset + effectiveMax);
+  const hasMore = effectiveOffset + capped.length < totalMatches;
 
   return {
     matches: capped,
     totalMatches,
-    truncated: totalMatches > capped.length,
+    truncated: hasMore,
+    offset: effectiveOffset,
+    hasMore,
     searchedFiles,
     skippedBinaryFiles,
     skippedOversizeFiles,

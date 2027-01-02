@@ -1,4 +1,7 @@
 import {
+  DEFAULT_VAULT_GREP_MAX_MATCHES,
+  MAX_VAULT_GREP_CONTEXT_LINES,
+  MAX_VAULT_GREP_MAX_MATCHES,
   grepInMemoryDocuments,
   validateSafeRegexPattern,
   verifyVimActivationCommand,
@@ -26,7 +29,10 @@ type UiSlice = Pick<
   | "setVaultGrepQuery"
   | "setVaultGrepMode"
   | "setVaultGrepCaseSensitive"
+  | "setVaultGrepMaxMatches"
+  | "setVaultGrepContextLines"
   | "runVaultGrep"
+  | "loadMoreVaultGrepMatches"
   | "jumpToVaultGrepMatch"
 >;
 
@@ -116,7 +122,9 @@ export function createUiSlice(ctx: WorkbenchSliceContext): UiSlice {
     setVaultGrepOpen: (open) => {
       set((prev) => ({
         vaultGrepOpen: open,
-        ...(open ? {} : { vaultGrepLoading: false }),
+        ...(open
+          ? {}
+          : { vaultGrepLoading: false, vaultGrepLoadingMore: false }),
         ...(open && prev.vaultGrepError !== null
           ? { vaultGrepError: null }
           : {}),
@@ -135,6 +143,26 @@ export function createUiSlice(ctx: WorkbenchSliceContext): UiSlice {
       set({ vaultGrepCaseSensitive: caseSensitive });
     },
 
+    setVaultGrepMaxMatches: (maxMatches) => {
+      const clamped = Number.isFinite(maxMatches)
+        ? Math.max(
+            1,
+            Math.min(MAX_VAULT_GREP_MAX_MATCHES, Math.floor(maxMatches)),
+          )
+        : DEFAULT_VAULT_GREP_MAX_MATCHES;
+      set({ vaultGrepMaxMatches: clamped });
+    },
+
+    setVaultGrepContextLines: (contextLines) => {
+      const clamped = Number.isFinite(contextLines)
+        ? Math.max(
+            0,
+            Math.min(MAX_VAULT_GREP_CONTEXT_LINES, Math.floor(contextLines)),
+          )
+        : 0;
+      set({ vaultGrepContextLines: clamped });
+    },
+
     runVaultGrep: async (overrides) => {
       const reqSeq = ++runtime.latestVaultGrepReqSeq;
       const state = get();
@@ -142,13 +170,31 @@ export function createUiSlice(ctx: WorkbenchSliceContext): UiSlice {
       const mode = overrides?.mode ?? state.vaultGrepMode;
       const caseSensitive =
         overrides?.caseSensitive ?? state.vaultGrepCaseSensitive;
+      const append = overrides?.append === true;
+      const rawMax = overrides?.maxMatches ?? state.vaultGrepMaxMatches;
+      const maxMatches = Number.isFinite(rawMax)
+        ? Math.max(1, Math.min(MAX_VAULT_GREP_MAX_MATCHES, Math.floor(rawMax)))
+        : DEFAULT_VAULT_GREP_MAX_MATCHES;
+      const rawContext = overrides?.contextLines ?? state.vaultGrepContextLines;
+      const contextLines = Number.isFinite(rawContext)
+        ? Math.max(
+            0,
+            Math.min(MAX_VAULT_GREP_CONTEXT_LINES, Math.floor(rawContext)),
+          )
+        : 0;
+      const offset =
+        overrides?.offset ??
+        (append ? (state.vaultGrepResult?.matches.length ?? 0) : 0);
 
       if (pattern.length === 0) {
         set({
           vaultGrepQuery: pattern,
           vaultGrepMode: mode,
           vaultGrepCaseSensitive: caseSensitive,
+          vaultGrepMaxMatches: maxMatches,
+          vaultGrepContextLines: contextLines,
           vaultGrepLoading: false,
+          vaultGrepLoadingMore: false,
           vaultGrepError: null,
           vaultGrepResult: null,
         });
@@ -165,9 +211,12 @@ export function createUiSlice(ctx: WorkbenchSliceContext): UiSlice {
             vaultGrepQuery: pattern,
             vaultGrepMode: mode,
             vaultGrepCaseSensitive: caseSensitive,
+            vaultGrepMaxMatches: maxMatches,
+            vaultGrepContextLines: contextLines,
             vaultGrepLoading: false,
+            vaultGrepLoadingMore: false,
             vaultGrepError: detail,
-            vaultGrepResult: null,
+            vaultGrepResult: append ? state.vaultGrepResult : null,
           });
           return null;
         }
@@ -177,9 +226,28 @@ export function createUiSlice(ctx: WorkbenchSliceContext): UiSlice {
         vaultGrepQuery: pattern,
         vaultGrepMode: mode,
         vaultGrepCaseSensitive: caseSensitive,
-        vaultGrepLoading: true,
+        vaultGrepMaxMatches: maxMatches,
+        vaultGrepContextLines: contextLines,
+        vaultGrepLoading: !append,
+        vaultGrepLoadingMore: append,
         vaultGrepError: null,
       });
+
+      const mergeResult = (page: VaultGrepResult): VaultGrepResult => {
+        if (!append || state.vaultGrepResult === null) {
+          return page;
+        }
+        const existing = state.vaultGrepResult.matches;
+        const merged = [...existing, ...page.matches];
+        const hasMore = merged.length < page.totalMatches;
+        return {
+          ...page,
+          matches: merged,
+          offset: 0,
+          truncated: hasMore,
+          hasMore,
+        };
+      };
 
       try {
         const bridge = getBridge();
@@ -192,21 +260,31 @@ export function createUiSlice(ctx: WorkbenchSliceContext): UiSlice {
             ...(overrides?.sourceId !== undefined
               ? { sourceId: overrides.sourceId }
               : {}),
-            maxMatches: overrides?.maxMatches ?? 200,
+            maxMatches,
+            ...(offset > 0 ? { offset } : {}),
+            ...(contextLines > 0 ? { contextLines } : {}),
           });
           if (reqSeq !== runtime.latestVaultGrepReqSeq) {
             return null;
           }
-          const result: VaultGrepResult = {
+          const pageResult: VaultGrepResult = {
             matches: response.matches,
             totalMatches: response.totalMatches,
             truncated: response.truncated,
+            ...(response.offset !== undefined
+              ? { offset: response.offset }
+              : {}),
+            ...(response.hasMore !== undefined
+              ? { hasMore: response.hasMore }
+              : {}),
             searchedFiles: response.searchedFiles,
             skippedBinaryFiles: response.skippedBinaryFiles,
             skippedOversizeFiles: response.skippedOversizeFiles,
           };
+          const result = mergeResult(pageResult);
           set({
             vaultGrepLoading: false,
+            vaultGrepLoadingMore: false,
             vaultGrepError: null,
             vaultGrepResult: result,
           });
@@ -219,20 +297,24 @@ export function createUiSlice(ctx: WorkbenchSliceContext): UiSlice {
           state.activeNotePath,
           state.activeDocumentText,
         );
-        const result = grepInMemoryDocuments(docs, {
+        const pageResult = grepInMemoryDocuments(docs, {
           pattern,
           mode,
           caseSensitive,
           ...(overrides?.sourceId !== undefined
             ? { sourceId: overrides.sourceId }
             : {}),
-          maxMatches: overrides?.maxMatches ?? 200,
+          maxMatches,
+          offset,
+          contextLines,
         });
         if (reqSeq !== runtime.latestVaultGrepReqSeq) {
           return null;
         }
+        const result = mergeResult(pageResult);
         set({
           vaultGrepLoading: false,
+          vaultGrepLoadingMore: false,
           vaultGrepError: null,
           vaultGrepResult: result,
         });
@@ -243,11 +325,31 @@ export function createUiSlice(ctx: WorkbenchSliceContext): UiSlice {
         }
         set({
           vaultGrepLoading: false,
+          vaultGrepLoadingMore: false,
           vaultGrepError: sanitizeUserErrorMessage(error, get().locale),
-          vaultGrepResult: null,
+          vaultGrepResult: append ? state.vaultGrepResult : null,
         });
         return null;
       }
+    },
+
+    loadMoreVaultGrepMatches: async () => {
+      const state = get();
+      if (
+        state.vaultGrepLoading ||
+        state.vaultGrepLoadingMore ||
+        state.vaultGrepResult === null
+      ) {
+        return null;
+      }
+      const nextOffset = state.vaultGrepResult.matches.length;
+      if (nextOffset >= state.vaultGrepResult.totalMatches) {
+        return state.vaultGrepResult;
+      }
+      return get().runVaultGrep({
+        offset: nextOffset,
+        append: true,
+      });
     },
 
     jumpToVaultGrepMatch: (match, openInNewTab = false) => {

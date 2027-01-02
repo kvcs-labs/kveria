@@ -2036,6 +2036,8 @@ export interface KveriaRendererBridge {
     readonly caseSensitive?: boolean;
     readonly sourceId?: string;
     readonly maxMatches?: number;
+    readonly offset?: number;
+    readonly contextLines?: number;
   }) => Promise<{
     readonly vaultId: string;
     readonly pattern: string;
@@ -2044,6 +2046,8 @@ export interface KveriaRendererBridge {
     readonly matches: readonly VaultGrepMatch[];
     readonly totalMatches: number;
     readonly truncated: boolean;
+    readonly offset?: number;
+    readonly hasMore?: boolean;
     readonly searchedFiles: number;
     readonly skippedBinaryFiles: number;
     readonly skippedOversizeFiles: number;

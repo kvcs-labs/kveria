@@ -32,17 +32,26 @@ export interface VaultGrepDialogProps {
   readonly query: string;
   readonly mode: VaultGrepMode;
   readonly caseSensitive: boolean;
+  readonly maxMatches?: number;
+  readonly contextLines?: number;
   readonly loading: boolean;
+  readonly loadingMore?: boolean;
   readonly error: string | null;
   readonly result: VaultGrepResult | null;
   readonly onClose: () => void;
   readonly onQueryChange: (query: string) => void;
   readonly onModeChange: (mode: VaultGrepMode) => void;
   readonly onCaseSensitiveChange: (caseSensitive: boolean) => void;
+  readonly onMaxMatchesChange?: (maxMatches: number) => void;
+  readonly onContextLinesChange?: (contextLines: number) => void;
+  readonly onLoadMore?: () =>
+    Promise<void> | Promise<VaultGrepResult | null> | void;
   readonly onSearch: (overrides?: {
     readonly pattern?: string;
     readonly mode?: VaultGrepMode;
     readonly caseSensitive?: boolean;
+    readonly maxMatches?: number;
+    readonly contextLines?: number;
   }) => Promise<void> | Promise<VaultGrepResult | null> | void;
   readonly onSelectMatch: (
     match: VaultGrepMatch,
@@ -112,13 +121,19 @@ export function VaultGrepDialog({
   query,
   mode,
   caseSensitive,
+  maxMatches = 200,
+  contextLines = 0,
   loading,
+  loadingMore = false,
   error,
   result,
   onClose,
   onQueryChange,
   onModeChange,
   onCaseSensitiveChange,
+  onMaxMatchesChange,
+  onContextLinesChange,
+  onLoadMore,
   onSearch,
   onSelectMatch,
   searchTier = "grep",
@@ -160,6 +175,10 @@ export function VaultGrepDialog({
   const titleId = useId();
   const inputId = useId();
   const [activeIndex, setActiveIndex] = useState(0);
+  const [groupByFile, setGroupByFile] = useState(true);
+  const [collapsedFiles, setCollapsedFiles] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [qcceFilterOpen, setQcceFilterOpen] = useState(false);
 
   useEffect(() => {
@@ -207,10 +226,172 @@ export function VaultGrepDialog({
       ? 0
       : Math.max(0, Math.min(matches.length - 1, activeIndex));
 
+  const hasMoreMatches =
+    result !== null &&
+    (result.hasMore === true ||
+      (result.truncated && matches.length < result.totalMatches));
+  const remainingMatches =
+    result !== null ? Math.max(0, result.totalMatches - matches.length) : 0;
+
+  const groupedMatches: Array<{
+    readonly fileKey: string;
+    readonly label: string;
+    readonly items: ReadonlyArray<{
+      readonly match: VaultGrepMatch;
+      readonly idx: number;
+    }>;
+  }> = [];
+  if (groupByFile && matches.length > 0) {
+    const bucketMap = new Map<
+      string,
+      {
+        readonly fileKey: string;
+        readonly label: string;
+        items: Array<{ readonly match: VaultGrepMatch; readonly idx: number }>;
+      }
+    >();
+    matches.forEach((match, idx) => {
+      const fileKey = `${match.sourceRefId}:${match.relativePath}`;
+      let bucket = bucketMap.get(fileKey);
+      if (bucket === undefined) {
+        bucket = { fileKey, label: fileKey, items: [] };
+        bucketMap.set(fileKey, bucket);
+        groupedMatches.push(bucket);
+      }
+      bucket.items.push({ match, idx });
+    });
+  }
+
+  const toggleFileGroup = (fileKey: string): void => {
+    setCollapsedFiles((prev) => {
+      const next = new Set(prev);
+      if (next.has(fileKey)) {
+        next.delete(fileKey);
+      } else {
+        next.add(fileKey);
+      }
+      return next;
+    });
+  };
+
+  const renderMatchItem = (match: VaultGrepMatch, idx: number) => {
+    const isActive = idx === clampedIndex;
+    const matchKey = `${match.sourceRefId}:${match.relativePath}:${match.line}:${match.column}:${match.utf8ByteOffset}`;
+    const hasBefore =
+      match.beforeLines !== undefined && match.beforeLines.length > 0;
+    const hasAfter =
+      match.afterLines !== undefined && match.afterLines.length > 0;
+    return (
+      <li
+        key={matchKey}
+        className="flex items-stretch gap-1 rounded-lg"
+        style={{
+          backgroundColor: isActive
+            ? "var(--md-primary-container)"
+            : "transparent",
+          color: isActive
+            ? "var(--md-on-primary-container)"
+            : "var(--text-primary)",
+        }}
+      >
+        <button
+          type="button"
+          id={`${inputId}-option-${idx}`}
+          role="option"
+          aria-selected={isActive}
+          data-testid={`kveria-vault-grep-match-${idx}`}
+          onMouseEnter={() => setActiveIndex(idx)}
+          onClick={() => onSelectMatch(match, false)}
+          className="flex min-w-0 flex-1 flex-col gap-1 rounded-lg px-3 py-2 text-left"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {!groupByFile && (
+              <span className="truncate font-semibold">
+                {match.sourceRefId}:{match.relativePath}
+              </span>
+            )}
+            <span
+              className="font-mono text-[10px]"
+              style={{
+                color: isActive
+                  ? "var(--md-on-primary-container)"
+                  : "var(--text-muted)",
+              }}
+            >
+              {formatTemplate(t.vaultGrepLocationLabel, {
+                line: match.line,
+                col: match.column,
+                byte: match.utf8ByteOffset,
+              })}
+            </span>
+          </div>
+          {hasBefore && (
+            <div
+              className="space-y-0.5 rounded px-1.5 py-0.5 font-mono text-[10px] opacity-75"
+              style={{
+                backgroundColor: "var(--surface-canvas)",
+                color: "var(--text-muted)",
+              }}
+            >
+              {match.beforeLines!.map((ctxLine, ctxIdx) => (
+                <div key={`b-${ctxIdx}`} className="truncate">
+                  {ctxLine}
+                </div>
+              ))}
+            </div>
+          )}
+          <code
+            className="block truncate rounded px-1.5 py-0.5 font-mono text-[11px]"
+            style={{
+              backgroundColor: "var(--surface-panel)",
+              color: "var(--text-primary)",
+            }}
+          >
+            {renderGrepLineHighlight(
+              match.lineText,
+              match.column,
+              match.matchLength,
+            )}
+          </code>
+          {hasAfter && (
+            <div
+              className="space-y-0.5 rounded px-1.5 py-0.5 font-mono text-[10px] opacity-75"
+              style={{
+                backgroundColor: "var(--surface-canvas)",
+                color: "var(--text-muted)",
+              }}
+            >
+              {match.afterLines!.map((ctxLine, ctxIdx) => (
+                <div key={`a-${ctxIdx}`} className="truncate">
+                  {ctxLine}
+                </div>
+              ))}
+            </div>
+          )}
+        </button>
+        <button
+          type="button"
+          data-testid={`kveria-vault-grep-new-tab-${idx}`}
+          onClick={() => onSelectMatch(match, true)}
+          className="kveria-btn my-1.5 mr-1.5 shrink-0 px-2 py-1 text-[10px] font-medium"
+        >
+          {t.vaultGrepOpenNewTab}
+        </button>
+      </li>
+    );
+  };
+
   const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
     setActiveIndex(0);
-    void onSearch({ pattern: query, mode, caseSensitive });
+    setCollapsedFiles(new Set());
+    void onSearch({
+      pattern: query,
+      mode,
+      caseSensitive,
+      maxMatches,
+      contextLines,
+    });
   };
 
   const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
@@ -540,6 +721,88 @@ export function VaultGrepDialog({
                 >
                   {t.vaultGrepCaseSensitive}
                 </button>
+                <button
+                  type="button"
+                  data-testid="kveria-vault-grep-group-toggle"
+                  aria-pressed={groupByFile}
+                  onClick={() => setGroupByFile((prev) => !prev)}
+                  className="kveria-pill-chip text-[11px] font-medium"
+                  data-active={groupByFile ? "true" : "false"}
+                >
+                  {t.vaultGrepGroupByFile}
+                </button>
+                {onMaxMatchesChange !== undefined && (
+                  <label className="inline-flex items-center gap-1 text-[11px]">
+                    <span style={{ color: "var(--text-muted)" }}>
+                      {t.vaultGrepMaxMatchesLabel}
+                    </span>
+                    <select
+                      data-testid="kveria-vault-grep-max-matches"
+                      value={maxMatches}
+                      onChange={(event) => {
+                        const nextMax = Number(event.target.value);
+                        onMaxMatchesChange(nextMax);
+                        if (query.length > 0) {
+                          void onSearch({
+                            pattern: query,
+                            mode,
+                            caseSensitive,
+                            maxMatches: nextMax,
+                            contextLines,
+                          });
+                        }
+                      }}
+                      className="rounded border px-1.5 py-0.5 text-[11px]"
+                      style={{
+                        backgroundColor: "var(--surface-canvas)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--text-primary)",
+                      }}
+                    >
+                      {[50, 200, 500, 1000, 2000].map((val) => (
+                        <option key={val} value={val}>
+                          {val}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {onContextLinesChange !== undefined && (
+                  <label className="inline-flex items-center gap-1 text-[11px]">
+                    <span style={{ color: "var(--text-muted)" }}>
+                      {t.vaultGrepContextLinesLabel}
+                    </span>
+                    <select
+                      data-testid="kveria-vault-grep-context-lines"
+                      value={contextLines}
+                      onChange={(event) => {
+                        const nextCtx = Number(event.target.value);
+                        onContextLinesChange(nextCtx);
+                        if (query.length > 0) {
+                          void onSearch({
+                            pattern: query,
+                            mode,
+                            caseSensitive,
+                            maxMatches,
+                            contextLines: nextCtx,
+                          });
+                        }
+                      }}
+                      className="rounded border px-1.5 py-0.5 text-[11px]"
+                      style={{
+                        backgroundColor: "var(--surface-canvas)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--text-primary)",
+                      }}
+                    >
+                      {[0, 1, 2, 3, 5].map((val) => (
+                        <option key={val} value={val}>
+                          {val}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
               </div>
 
               {result !== null && (
@@ -621,77 +884,71 @@ export function VaultGrepDialog({
                     </button>
                   )}
               </li>
-            ) : (
-              matches.map((match, idx) => {
-                const isActive = idx === clampedIndex;
-                const matchKey = `${match.sourceRefId}:${match.relativePath}:${match.line}:${match.column}:${match.utf8ByteOffset}`;
+            ) : groupByFile ? (
+              groupedMatches.map((group) => {
+                const isCollapsed = collapsedFiles.has(group.fileKey);
                 return (
                   <li
-                    key={matchKey}
-                    className="flex items-stretch gap-1 rounded-lg"
-                    style={{
-                      backgroundColor: isActive
-                        ? "var(--md-primary-container)"
-                        : "transparent",
-                      color: isActive
-                        ? "var(--md-on-primary-container)"
-                        : "var(--text-primary)",
-                    }}
+                    key={group.fileKey}
+                    data-testid={`kveria-vault-grep-group-${group.fileKey}`}
+                    className="space-y-1"
                   >
                     <button
                       type="button"
-                      id={`${inputId}-option-${idx}`}
-                      role="option"
-                      aria-selected={isActive}
-                      data-testid={`kveria-vault-grep-match-${idx}`}
-                      onMouseEnter={() => setActiveIndex(idx)}
-                      onClick={() => onSelectMatch(match, false)}
-                      className="flex min-w-0 flex-1 flex-col gap-1 rounded-lg px-3 py-2 text-left"
+                      aria-expanded={!isCollapsed}
+                      onClick={() => toggleFileGroup(group.fileKey)}
+                      className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-[11px] font-semibold"
+                      style={{
+                        backgroundColor: "var(--surface-panel)",
+                        color: "var(--text-primary)",
+                      }}
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="truncate font-semibold">
-                          {match.sourceRefId}:{match.relativePath}
-                        </span>
-                        <span
-                          className="font-mono text-[10px]"
-                          style={{
-                            color: isActive
-                              ? "var(--md-on-primary-container)"
-                              : "var(--text-muted)",
-                          }}
-                        >
-                          {formatTemplate(t.vaultGrepLocationLabel, {
-                            line: match.line,
-                            col: match.column,
-                            byte: match.utf8ByteOffset,
-                          })}
-                        </span>
-                      </div>
-                      <code
-                        className="block truncate rounded px-1.5 py-0.5 font-mono text-[11px]"
+                      <span className="truncate">
+                        {isCollapsed ? "▸" : "▾"} {group.label}
+                      </span>
+                      <span
+                        className="shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[10px]"
                         style={{
-                          backgroundColor: "var(--surface-panel)",
-                          color: "var(--text-primary)",
+                          backgroundColor: "var(--surface-canvas)",
+                          color: "var(--text-muted)",
                         }}
                       >
-                        {renderGrepLineHighlight(
-                          match.lineText,
-                          match.column,
-                          match.matchLength,
+                        {formatTemplate(t.vaultGrepFileMatchCount, {
+                          count: group.items.length,
+                        })}
+                      </span>
+                    </button>
+                    {!isCollapsed && (
+                      <ul className="space-y-1 pl-2">
+                        {group.items.map(({ match, idx }) =>
+                          renderMatchItem(match, idx),
                         )}
-                      </code>
-                    </button>
-                    <button
-                      type="button"
-                      data-testid={`kveria-vault-grep-new-tab-${idx}`}
-                      onClick={() => onSelectMatch(match, true)}
-                      className="kveria-btn my-1.5 mr-1.5 shrink-0 px-2 py-1 text-[10px] font-medium"
-                    >
-                      {t.vaultGrepOpenNewTab}
-                    </button>
+                      </ul>
+                    )}
                   </li>
                 );
               })
+            ) : (
+              matches.map((match, idx) => renderMatchItem(match, idx))
+            )}
+            {hasMoreMatches && onLoadMore !== undefined && (
+              <li className="px-2 py-2 text-center">
+                <button
+                  type="button"
+                  data-testid="kveria-vault-grep-load-more"
+                  disabled={loading || loadingMore}
+                  onClick={() => {
+                    void onLoadMore();
+                  }}
+                  className="kveria-btn kveria-btn-tonal px-3 py-1.5 text-xs font-semibold"
+                >
+                  {loadingMore
+                    ? t.vaultGrepLoadingMore
+                    : formatTemplate(t.vaultGrepLoadMore, {
+                        remaining: remainingMatches,
+                      })}
+                </button>
+              </li>
             )}
           </ul>
         </>

@@ -3941,13 +3941,19 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         query={state.vaultGrepQuery}
         mode={state.vaultGrepMode}
         caseSensitive={state.vaultGrepCaseSensitive}
+        maxMatches={state.vaultGrepMaxMatches}
+        contextLines={state.vaultGrepContextLines}
         loading={state.vaultGrepLoading}
+        loadingMore={state.vaultGrepLoadingMore}
         error={state.vaultGrepError}
         result={state.vaultGrepResult}
         onClose={() => state.setVaultGrepOpen(false)}
         onQueryChange={(query) => state.setVaultGrepQuery(query)}
         onModeChange={(mode) => state.setVaultGrepMode(mode)}
         onCaseSensitiveChange={(cs) => state.setVaultGrepCaseSensitive(cs)}
+        onMaxMatchesChange={(max) => state.setVaultGrepMaxMatches(max)}
+        onContextLinesChange={(ctx) => state.setVaultGrepContextLines(ctx)}
+        onLoadMore={() => state.loadMoreVaultGrepMatches()}
         onSearch={(overrides) => state.runVaultGrep(overrides)}
         onSelectMatch={(match, openInNewTab) =>
           state.jumpToVaultGrepMatch(match, openInNewTab)
