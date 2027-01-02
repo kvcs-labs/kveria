@@ -9,6 +9,9 @@ export const DEFAULT_VAULT_GREP_MAX_MATCHES = 200;
 /** Hard upper bound on matches returned by a Vault grep search. */
 export const MAX_VAULT_GREP_MAX_MATCHES = 2000;
 
+/** Hard upper bound on surrounding context lines returned per grep match. */
+export const MAX_VAULT_GREP_CONTEXT_LINES = 5;
+
 /** Maximum character length preserved for a single `lineText` preview. */
 export const MAX_VAULT_GREP_LINE_PREVIEW_CHARS = 1024;
 
@@ -28,6 +31,8 @@ export interface VaultGrepMatch {
   readonly utf8ByteOffset: number;
   readonly matchLength: number;
   readonly lineText: string;
+  readonly beforeLines?: readonly string[];
+  readonly afterLines?: readonly string[];
 }
 
 /** In-memory document descriptor accepted by `grepInMemoryDocuments`. */
@@ -45,6 +50,8 @@ export interface VaultGrepOptions {
   readonly caseSensitive?: boolean;
   readonly sourceId?: string;
   readonly maxMatches?: number;
+  readonly offset?: number;
+  readonly contextLines?: number;
 }
 
 /** Deterministic search report returned by `grepInMemoryDocuments` and `grepVaultSources`. */
@@ -52,6 +59,8 @@ export interface VaultGrepResult {
   readonly matches: readonly VaultGrepMatch[];
   readonly totalMatches: number;
   readonly truncated: boolean;
+  readonly offset?: number;
+  readonly hasMore?: boolean;
   readonly searchedFiles: number;
   readonly skippedBinaryFiles: number;
   readonly skippedOversizeFiles: number;
@@ -394,6 +403,30 @@ function clampMaxMatches(raw: number | undefined): number {
   return Math.min(raw, MAX_VAULT_GREP_MAX_MATCHES);
 }
 
+function clampOffset(raw: number | undefined): number {
+  if (raw === undefined) {
+    return 0;
+  }
+  if (!Number.isInteger(raw) || raw < 0) {
+    throw new Error(
+      `offset must be a non-negative integer; received ${String(raw)}.`,
+    );
+  }
+  return raw;
+}
+
+function clampContextLines(raw: number | undefined): number {
+  if (raw === undefined) {
+    return 0;
+  }
+  if (!Number.isInteger(raw) || raw < 0) {
+    throw new Error(
+      `contextLines must be a non-negative integer; received ${String(raw)}.`,
+    );
+  }
+  return Math.min(raw, MAX_VAULT_GREP_CONTEXT_LINES);
+}
+
 function formatLinePreview(line: string): string {
   if (line.length <= MAX_VAULT_GREP_LINE_PREVIEW_CHARS) {
     return line;
@@ -492,13 +525,36 @@ export function grepSingleDocumentText(
   readonly totalInDoc: number;
 } {
   const matcher = compileGrepMatcher(options);
-  return grepSingleDocumentWithMatcher(doc, matcher, remainingLimit);
+  const contextLines = clampContextLines(options.contextLines);
+  return grepSingleDocumentWithMatcher(
+    doc,
+    matcher,
+    remainingLimit,
+    contextLines,
+  );
+}
+
+function extractContextSlices(
+  lines: readonly string[],
+  lineIndex: number,
+  contextLines: number,
+): {
+  readonly beforeLines: readonly string[];
+  readonly afterLines: readonly string[];
+} {
+  const start = Math.max(0, lineIndex - contextLines);
+  const end = Math.min(lines.length, lineIndex + 1 + contextLines);
+  return {
+    beforeLines: lines.slice(start, lineIndex).map(formatLinePreview),
+    afterLines: lines.slice(lineIndex + 1, end).map(formatLinePreview),
+  };
 }
 
 function grepSingleDocumentWithMatcher(
   doc: InMemoryGrepDocument,
   matcher: CompiledGrepMatcher,
   remainingLimit: number,
+  contextLines: number,
 ): {
   readonly matches: readonly VaultGrepMatch[];
   readonly totalInDoc: number;
@@ -507,6 +563,11 @@ function grepSingleDocumentWithMatcher(
   if (text.length === 0) {
     return { matches: [], totalInDoc: 0 };
   }
+
+  const allLines =
+    contextLines > 0
+      ? text.split("\n").map((l) => (l.endsWith("\r") ? l.slice(0, -1) : l))
+      : null;
 
   const matches: VaultGrepMatch[] = [];
   let totalInDoc = 0;
@@ -524,6 +585,10 @@ function grepSingleDocumentWithMatcher(
     const lineHits = findLineMatches(cleanLine, matcher);
     if (lineHits.length > 0) {
       const preview = formatLinePreview(cleanLine);
+      const context =
+        allLines !== null
+          ? extractContextSlices(allLines, lineNumber - 1, contextLines)
+          : null;
       for (const hit of lineHits) {
         totalInDoc += 1;
         if (matches.length < remainingLimit) {
@@ -537,6 +602,12 @@ function grepSingleDocumentWithMatcher(
             utf8ByteOffset: lineStartUtf8Byte + prefixBytes,
             matchLength: hit.length,
             lineText: preview,
+            ...(context !== null
+              ? {
+                  beforeLines: context.beforeLines,
+                  afterLines: context.afterLines,
+                }
+              : {}),
           });
         }
       }
@@ -596,6 +667,9 @@ export function grepInMemoryDocuments(
 ): VaultGrepResult {
   const matcher = compileGrepMatcher(options);
   const maxMatches = clampMaxMatches(options.maxMatches);
+  const offset = clampOffset(options.offset);
+  const contextLines = clampContextLines(options.contextLines);
+  const collectBudget = offset + maxMatches;
 
   const filteredDocs = [...docs]
     .filter(
@@ -614,8 +688,13 @@ export function grepInMemoryDocuments(
   let totalMatches = 0;
 
   for (const doc of filteredDocs) {
-    const remaining = Math.max(0, maxMatches - collected.length);
-    const docRes = grepSingleDocumentWithMatcher(doc, matcher, remaining);
+    const remaining = Math.max(0, collectBudget - collected.length);
+    const docRes = grepSingleDocumentWithMatcher(
+      doc,
+      matcher,
+      remaining,
+      contextLines,
+    );
     totalMatches += docRes.totalInDoc;
     for (const hit of docRes.matches) {
       collected.push(hit);
@@ -623,12 +702,15 @@ export function grepInMemoryDocuments(
   }
 
   collected.sort(compareVaultGrepMatches);
-  const capped = collected.slice(0, maxMatches);
+  const capped = collected.slice(offset, offset + maxMatches);
+  const hasMore = offset + capped.length < totalMatches;
 
   return {
     matches: capped,
     totalMatches,
-    truncated: totalMatches > capped.length,
+    truncated: hasMore,
+    offset,
+    hasMore,
     searchedFiles: filteredDocs.length,
     skippedBinaryFiles: 0,
     skippedOversizeFiles: 0,

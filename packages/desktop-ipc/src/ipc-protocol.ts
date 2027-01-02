@@ -85,6 +85,8 @@ import {
   type ProviderPricingConfig,
   type SafeAttachmentMimeType,
   type SourceRef,
+  MAX_VAULT_GREP_CONTEXT_LINES,
+  MAX_VAULT_GREP_MAX_MATCHES,
   type SourceRefAccessMode,
   type ThemeMode,
   type UnusedVaultAttachmentItem,
@@ -7281,6 +7283,8 @@ export interface VaultGrepRequest {
   readonly caseSensitive?: boolean;
   readonly sourceId?: string;
   readonly maxMatches?: number;
+  readonly offset?: number;
+  readonly contextLines?: number;
 }
 
 /** IPC response payload for `kveria:vault:grep`. */
@@ -7292,6 +7296,8 @@ export interface VaultGrepResponse {
   readonly matches: readonly VaultGrepMatch[];
   readonly totalMatches: number;
   readonly truncated: boolean;
+  readonly offset?: number;
+  readonly hasMore?: boolean;
   readonly searchedFiles: number;
   readonly skippedBinaryFiles: number;
   readonly skippedOversizeFiles: number;
@@ -7352,7 +7358,21 @@ export function validateVaultGrepRequest(payload: unknown): VaultGrepRequest {
     record.sourceId !== undefined
       ? requireSourceRefId(record, "sourceId", channel)
       : undefined;
-  const maxMatches = optionalBoundedInt(record, "maxMatches", 1, 500, channel);
+  const maxMatches = optionalBoundedInt(
+    record,
+    "maxMatches",
+    1,
+    MAX_VAULT_GREP_MAX_MATCHES,
+    channel,
+  );
+  const offset = optionalBoundedInt(record, "offset", 0, 1_000_000, channel);
+  const contextLines = optionalBoundedInt(
+    record,
+    "contextLines",
+    0,
+    MAX_VAULT_GREP_CONTEXT_LINES,
+    channel,
+  );
 
   if (mode === "regex") {
     try {
@@ -7374,6 +7394,8 @@ export function validateVaultGrepRequest(payload: unknown): VaultGrepRequest {
     ...(caseSensitive !== undefined ? { caseSensitive } : {}),
     ...(sourceId !== undefined ? { sourceId } : {}),
     ...(maxMatches !== undefined ? { maxMatches } : {}),
+    ...(offset !== undefined ? { offset } : {}),
+    ...(contextLines !== undefined ? { contextLines } : {}),
   };
 }
 

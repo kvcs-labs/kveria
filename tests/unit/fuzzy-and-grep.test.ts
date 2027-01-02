@@ -10,6 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DEFAULT_KEYBINDINGS,
+  MAX_VAULT_GREP_CONTEXT_LINES,
+  MAX_VAULT_GREP_MAX_MATCHES,
   fuzzyMatchItems,
   grepInMemoryDocuments,
   matchesSourceGlob,
@@ -18,11 +20,15 @@ import {
   validateSafeRegexPattern,
   type VaultManifest,
 } from "@kveria/core";
+import { validateVaultGrepRequest } from "@kveria/desktop-ipc";
 import {
   fuzzyFindVaultFiles,
   grepVaultSources,
   MAX_GREP_FILE_BYTES,
 } from "@kveria/retrieval";
+import { VaultGrepDialog } from "@kveria/workbench-ui";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 
 const tempDirs: string[] = [];
 
@@ -281,5 +287,208 @@ describe("fzf Fuzzy Ranking, Browser In-Memory Grep & Confined Disk Vault Grep",
       (b) => b.commandId === "workbench.vaultSearch",
     );
     expect(vaultSearchBinding?.chord).toBe("Mod+Shift+F");
+  });
+
+  test("grepInMemoryDocuments supports offset pagination and bounded context lines", () => {
+    const docs = [
+      {
+        sourceRefId: "src-a",
+        docPath: "/vault/a.md",
+        relativePath: "a.md",
+        text: ["line0", "line1 hit-1", "line2", "line3 hit-2", "line4"].join(
+          "\r\n",
+        ),
+      },
+      {
+        sourceRefId: "src-a",
+        docPath: "/vault/b.md",
+        relativePath: "b.md",
+        text: ["top hit-3", "mid", "bot hit-4"].join("\n"),
+      },
+    ];
+
+    const page1 = grepInMemoryDocuments(docs, {
+      pattern: "hit-",
+      maxMatches: 2,
+      offset: 0,
+      contextLines: 1,
+    });
+    expect(page1.totalMatches).toBe(4);
+    expect(page1.offset).toBe(0);
+    expect(page1.truncated).toBe(true);
+    expect(page1.hasMore).toBe(true);
+    expect(page1.matches.map((m) => `${m.relativePath}:${m.line}`)).toEqual([
+      "a.md:2",
+      "a.md:4",
+    ]);
+    expect(page1.matches[0]?.beforeLines).toEqual(["line0"]);
+    expect(page1.matches[0]?.afterLines).toEqual(["line2"]);
+
+    const page2 = grepInMemoryDocuments(docs, {
+      pattern: "hit-",
+      maxMatches: 2,
+      offset: 2,
+      contextLines: 10, // clamped to MAX_VAULT_GREP_CONTEXT_LINES (5)
+    });
+    expect(page2.totalMatches).toBe(4);
+    expect(page2.offset).toBe(2);
+    expect(page2.truncated).toBe(false);
+    expect(page2.hasMore).toBe(false);
+    expect(page2.matches.map((m) => `${m.relativePath}:${m.line}`)).toEqual([
+      "b.md:1",
+      "b.md:3",
+    ]);
+    expect(page2.matches[0]?.beforeLines).toEqual([]);
+    expect(page2.matches[0]?.afterLines).toEqual(["mid", "bot hit-4"]);
+    expect(page2.matches[1]?.beforeLines).toEqual(["top hit-3", "mid"]);
+    expect(page2.matches[1]?.afterLines).toEqual([]);
+
+    expect(() =>
+      grepInMemoryDocuments(docs, { pattern: "hit-", offset: -1 }),
+    ).toThrow();
+    expect(() =>
+      grepInMemoryDocuments(docs, { pattern: "hit-", contextLines: -1 }),
+    ).toThrow();
+  });
+
+  test("grepVaultSources and validateVaultGrepRequest enforce pagination and context bounds", () => {
+    const srcRoot = makeTempDir("kveria-grep-page-");
+    writeFileSync(
+      join(srcRoot, "one.md"),
+      "before-1\nneedle A\nafter-1\nneedle B\nafter-2\n",
+      "utf8",
+    );
+    writeFileSync(join(srcRoot, "two.md"), "ctx\nneedle C\nend\n", "utf8");
+
+    const manifest: VaultManifest = {
+      schemaVersion: 1,
+      id: "grep-page-vault",
+      name: "Grep Page Vault",
+      createdAt: "2026-12-14T00:00:00.000Z",
+      relocationHint: "prompt",
+      sources: [
+        {
+          id: "src-notes",
+          label: "Notes",
+          rootUri: `file://${srcRoot}`,
+          includeGlobs: [],
+          excludeGlobs: [],
+        },
+      ],
+    };
+
+    const page1 = grepVaultSources({
+      manifest,
+      pattern: "needle",
+      maxMatches: 2,
+      offset: 0,
+      contextLines: 1,
+    });
+    expect(page1.totalMatches).toBe(3);
+    expect(page1.hasMore).toBe(true);
+    expect(page1.matches).toHaveLength(2);
+    expect(page1.matches[0]?.beforeLines).toEqual(["before-1"]);
+    expect(page1.matches[0]?.afterLines).toEqual(["after-1"]);
+
+    const page2 = grepVaultSources({
+      manifest,
+      pattern: "needle",
+      maxMatches: 2,
+      offset: 2,
+      contextLines: 1,
+    });
+    expect(page2.totalMatches).toBe(3);
+    expect(page2.hasMore).toBe(false);
+    expect(page2.matches).toHaveLength(1);
+    expect(page2.matches[0]?.relativePath).toBe("two.md");
+    expect(page2.matches[0]?.beforeLines).toEqual(["ctx"]);
+    expect(page2.matches[0]?.afterLines).toEqual(["end"]);
+
+    const validated = validateVaultGrepRequest({
+      pattern: "needle",
+      maxMatches: MAX_VAULT_GREP_MAX_MATCHES,
+      offset: 200,
+      contextLines: MAX_VAULT_GREP_CONTEXT_LINES,
+    });
+    expect(validated.maxMatches).toBe(MAX_VAULT_GREP_MAX_MATCHES);
+    expect(validated.offset).toBe(200);
+    expect(validated.contextLines).toBe(MAX_VAULT_GREP_CONTEXT_LINES);
+
+    expect(() =>
+      validateVaultGrepRequest({
+        pattern: "needle",
+        maxMatches: MAX_VAULT_GREP_MAX_MATCHES + 1,
+      }),
+    ).toThrow();
+    expect(() =>
+      validateVaultGrepRequest({
+        pattern: "needle",
+        contextLines: MAX_VAULT_GREP_CONTEXT_LINES + 1,
+      }),
+    ).toThrow();
+    expect(() =>
+      validateVaultGrepRequest({
+        pattern: "needle",
+        offset: -5,
+      }),
+    ).toThrow();
+  });
+
+  test("VaultGrepDialog renders grouped file headers, context lines, selectors, and load-more button", () => {
+    const html = renderToStaticMarkup(
+      createElement(VaultGrepDialog, {
+        open: true,
+        locale: "en",
+        query: "needle",
+        mode: "literal",
+        caseSensitive: false,
+        maxMatches: 200,
+        contextLines: 1,
+        loading: false,
+        loadingMore: false,
+        error: null,
+        result: {
+          matches: [
+            {
+              sourceRefId: "src-a",
+              docPath: "/vault/a.md",
+              relativePath: "a.md",
+              line: 2,
+              column: 1,
+              utf8ByteOffset: 7,
+              matchLength: 6,
+              lineText: "needle hit",
+              beforeLines: ["before line"],
+              afterLines: ["after line"],
+            },
+          ],
+          totalMatches: 5,
+          truncated: true,
+          offset: 0,
+          hasMore: true,
+          searchedFiles: 2,
+          skippedBinaryFiles: 0,
+          skippedOversizeFiles: 0,
+        },
+        onClose: () => {},
+        onQueryChange: () => {},
+        onModeChange: () => {},
+        onCaseSensitiveChange: () => {},
+        onMaxMatchesChange: () => {},
+        onContextLinesChange: () => {},
+        onLoadMore: () => {},
+        onSearch: () => {},
+        onSelectMatch: () => {},
+      }),
+    );
+
+    expect(html).toContain('data-testid="kveria-vault-grep-group-toggle"');
+    expect(html).toContain('data-testid="kveria-vault-grep-max-matches"');
+    expect(html).toContain('data-testid="kveria-vault-grep-context-lines"');
+    expect(html).toContain('data-testid="kveria-vault-grep-group-src-a:a.md"');
+    expect(html).toContain("before line");
+    expect(html).toContain("after line");
+    expect(html).toContain('data-testid="kveria-vault-grep-load-more"');
+    expect(html).toContain("Load more (4 remaining)");
   });
 });

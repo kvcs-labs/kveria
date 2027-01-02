@@ -761,6 +761,12 @@ export interface WorkbenchTranslationCatalog {
   readonly vaultGrepSkippedFormat: string;
   readonly vaultGrepOpenNewTab: string;
   readonly vaultGrepLocationLabel: string;
+  readonly vaultGrepMaxMatchesLabel: string;
+  readonly vaultGrepContextLinesLabel: string;
+  readonly vaultGrepGroupByFile: string;
+  readonly vaultGrepLoadMore: string;
+  readonly vaultGrepLoadingMore: string;
+  readonly vaultGrepFileMatchCount: string;
   readonly searchTierQuickOpen: string;
   readonly searchTierExactText: string;
   readonly searchTierAskVault: string;
@@ -2017,6 +2023,12 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     vaultGrepSkippedFormat: "Skipped {binary} binary · {oversize} >4 MiB",
     vaultGrepOpenNewTab: "New Tab",
     vaultGrepLocationLabel: "Line {line}, Col {col} · UTF-8 byte {byte}",
+    vaultGrepMaxMatchesLabel: "Limit",
+    vaultGrepContextLinesLabel: "Context",
+    vaultGrepGroupByFile: "Group by file",
+    vaultGrepLoadMore: "Load more ({remaining} remaining)",
+    vaultGrepLoadingMore: "Loading more...",
+    vaultGrepFileMatchCount: "{count}",
     searchTierQuickOpen: "Quick Open",
     searchTierExactText: "Exact Text",
     searchTierAskVault: "Ask Vault",
@@ -3296,6 +3308,12 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
       "已跳过 {binary} 个二进制 · {oversize} 个超过 4 MiB 文件",
     vaultGrepOpenNewTab: "新标签页",
     vaultGrepLocationLabel: "第 {line} 行，第 {col} 列 · UTF-8 字节 {byte}",
+    vaultGrepMaxMatchesLabel: "上限",
+    vaultGrepContextLinesLabel: "上下文",
+    vaultGrepGroupByFile: "按文件分组",
+    vaultGrepLoadMore: "加载更多（剩余 {remaining} 处）",
+    vaultGrepLoadingMore: "正在加载更多...",
+    vaultGrepFileMatchCount: "{count}",
     searchTierQuickOpen: "快速打开",
     searchTierExactText: "精确文本",
     searchTierAskVault: "提问检索",

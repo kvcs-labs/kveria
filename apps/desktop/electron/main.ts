@@ -7888,6 +7888,8 @@ export function createKveriaMainHost(
       caseSensitive,
       sourceId: req.sourceId,
       maxMatches: req.maxMatches,
+      offset: req.offset,
+      contextLines: req.contextLines,
       env,
       vaultBaseDir,
     });
