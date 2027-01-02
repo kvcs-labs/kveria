@@ -1257,6 +1257,7 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
   );
   const [jumpToRequest, setJumpToRequest] = useState<{
     readonly offset: number;
+    readonly length?: number;
     readonly seq: number;
   } | null>(null);
   const [emptyActionMode, setEmptyActionMode] = useState<
@@ -1537,6 +1538,9 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
     );
     setJumpToRequest((prev) => ({
       offset: utf16Offset,
+      ...(pending.matchLength !== undefined && pending.matchLength > 0
+        ? { length: pending.matchLength }
+        : {}),
       seq: Math.max((prev?.seq ?? 0) + 1, pending.seq),
     }));
   }, [
@@ -3953,6 +3957,8 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         excludeGlobs={state.vaultGrepExcludeGlobs}
         maxMatches={state.vaultGrepMaxMatches}
         contextLines={state.vaultGrepContextLines}
+        history={state.vaultGrepHistory}
+        pinnedQuery={state.vaultGrepPinnedQuery}
         loading={state.vaultGrepLoading}
         loadingMore={state.vaultGrepLoadingMore}
         error={state.vaultGrepError}
@@ -3967,6 +3973,8 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         onExcludeGlobsChange={(globs) => state.setVaultGrepExcludeGlobs(globs)}
         onMaxMatchesChange={(max) => state.setVaultGrepMaxMatches(max)}
         onContextLinesChange={(ctx) => state.setVaultGrepContextLines(ctx)}
+        onClearHistory={() => state.clearVaultGrepHistory()}
+        onPinResults={() => state.pinVaultGrepResults()}
         onLoadMore={() => state.loadMoreVaultGrepMatches()}
         onSearch={(overrides) => state.runVaultGrep(overrides)}
         onSelectMatch={(match, openInNewTab) =>
@@ -4008,6 +4016,71 @@ export function WorkbenchShell({ state }: WorkbenchShellProps) {
         }}
         onQcceDismissExtractPrompt={() => state.dismissQcceExtractPrompt()}
       />
+
+      {state.vaultGrepPinnedResult !== null &&
+        state.vaultGrepPinnedResult.matches.length > 0 && (
+          <aside
+            data-testid="kveria-vault-grep-pinned-panel"
+            aria-label={uxT.vaultGrepPinnedTitle
+              .replace("{query}", state.vaultGrepPinnedQuery ?? "")
+              .replace(
+                "{count}",
+                String(state.vaultGrepPinnedResult.matches.length),
+              )}
+            className="fixed right-3 bottom-8 z-30 flex max-h-56 w-80 flex-col overflow-hidden rounded-lg border shadow-lg"
+            style={{
+              backgroundColor: "var(--surface-elevated)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-primary)",
+            }}
+          >
+            <div
+              className="flex items-center justify-between gap-2 border-b px-2.5 py-1.5 text-[11px] font-semibold"
+              style={{ borderColor: "var(--border-subtle)" }}
+            >
+              <span className="truncate">
+                {uxT.vaultGrepPinnedTitle
+                  .replace("{query}", state.vaultGrepPinnedQuery ?? "")
+                  .replace(
+                    "{count}",
+                    String(state.vaultGrepPinnedResult.matches.length),
+                  )}
+              </span>
+              <button
+                type="button"
+                data-testid="kveria-vault-grep-unpin"
+                onClick={() => state.clearPinnedVaultGrepResults()}
+                className="shrink-0 text-[10px] underline opacity-75 hover:opacity-100"
+                style={{ color: "var(--text-muted)" }}
+              >
+                {uxT.vaultGrepUnpinResults}
+              </button>
+            </div>
+            <ul className="min-h-0 flex-1 divide-y overflow-y-auto text-[11px]">
+              {state.vaultGrepPinnedResult.matches.map((match, idx) => (
+                <li
+                  key={`${match.sourceRefId}:${match.relativePath}:${match.line}:${match.column}:${idx}`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => state.jumpToVaultGrepMatch(match, false)}
+                    className="flex w-full flex-col gap-0.5 px-2.5 py-1.5 text-left hover:opacity-90"
+                  >
+                    <span className="truncate font-medium">
+                      {match.relativePath}:{match.line}:{match.column}
+                    </span>
+                    <span
+                      className="truncate font-mono text-[10px]"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      {match.lineText}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </aside>
+        )}
 
       <SettingsDialog
         open={state.settingsOpen}

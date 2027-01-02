@@ -774,6 +774,11 @@ export interface WorkbenchTranslationCatalog {
   readonly vaultGrepIncludeGlobsPlaceholder: string;
   readonly vaultGrepExcludeGlobsLabel: string;
   readonly vaultGrepExcludeGlobsPlaceholder: string;
+  readonly vaultGrepRecentSearches: string;
+  readonly vaultGrepClearHistory: string;
+  readonly vaultGrepPinResults: string;
+  readonly vaultGrepPinnedTitle: string;
+  readonly vaultGrepUnpinResults: string;
   readonly searchTierQuickOpen: string;
   readonly searchTierExactText: string;
   readonly searchTierAskVault: string;
@@ -2043,6 +2048,11 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     vaultGrepIncludeGlobsPlaceholder: "e.g. **/*.md, docs/**",
     vaultGrepExcludeGlobsLabel: "Exclude",
     vaultGrepExcludeGlobsPlaceholder: "e.g. **/archive/**",
+    vaultGrepRecentSearches: "Recent",
+    vaultGrepClearHistory: "Clear",
+    vaultGrepPinResults: "Pin",
+    vaultGrepPinnedTitle: "Pinned search: {query} ({count})",
+    vaultGrepUnpinResults: "Unpin",
     searchTierQuickOpen: "Quick Open",
     searchTierExactText: "Exact Text",
     searchTierAskVault: "Ask Vault",
@@ -3335,6 +3345,11 @@ export const WORKBENCH_I18N_DICTIONARY: Readonly<
     vaultGrepIncludeGlobsPlaceholder: "如 **/*.md, docs/**",
     vaultGrepExcludeGlobsLabel: "排除",
     vaultGrepExcludeGlobsPlaceholder: "如 **/archive/**",
+    vaultGrepRecentSearches: "最近",
+    vaultGrepClearHistory: "清空",
+    vaultGrepPinResults: "固定",
+    vaultGrepPinnedTitle: "固定搜索：{query}（{count}）",
+    vaultGrepUnpinResults: "取消固定",
     searchTierQuickOpen: "快速打开",
     searchTierExactText: "精确文本",
     searchTierAskVault: "提问检索",
